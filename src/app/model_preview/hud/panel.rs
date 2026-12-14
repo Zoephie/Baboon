@@ -22,7 +22,7 @@ use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, Widg
 use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_of_hud};
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
-use crate::app::editor::fields::{BoxPart, draw_foundation_box, draw_foundation_card, draw_resettable_box};
+use crate::app::editor::fields::{BoxPart, FOUNDATION_CONTAINER_RADIUS, draw_foundation_card, draw_resettable_card};
 use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, weapon_dropdown};
@@ -137,11 +137,58 @@ const WIDGETS_LIMITS: SidebarLimits = SidebarLimits {
 };
 
 const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
-    min: 220.0,
-    max: 480.0,
+    min: 220.0 + RAIL_WIDTH + RAIL_GAP,
+    max: 480.0 + RAIL_WIDTH + RAIL_GAP,
     min_main: 320.0,
     gap: 8.0,
 };
+
+/// The sidebar folded to its tab strip.
+const FOLDED_LIMITS: SidebarLimits = SidebarLimits { min: RAIL_WIDTH, max: RAIL_WIDTH, ..SIDEBAR_LIMITS };
+
+/// The tab strip down the sidebar's left, and the gap after it.
+const RAIL_WIDTH: f32 = 32.0;
+const RAIL_GAP: f32 = 6.0;
+/// A tab's square button in the strip.
+const RAIL_BUTTON: f32 = 26.0;
+
+/// The sidebar's sections, one shown at a time from its tab strip.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum SidebarTab {
+    #[default]
+    Details,
+    Weapons,
+    Values,
+    GameState,
+}
+
+/// What a tab's button shows.
+#[derive(Clone, Copy)]
+enum RailIcon {
+    Button(ButtonIcon),
+    /// A tag type's icon, by its group tag.
+    Tag([u8; 4]),
+}
+
+impl SidebarTab {
+    fn icon(self) -> RailIcon {
+        match self {
+            Self::Details => RailIcon::Tag(*b"chdt"),
+            Self::Weapons => RailIcon::Tag(*b"weap"),
+            Self::Values => RailIcon::Button(ButtonIcon::Function),
+            Self::GameState => RailIcon::Button(ButtonIcon::Filter),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Details => "Details",
+            Self::Weapons => "Weapons",
+            Self::Values => "Values",
+            Self::GameState => "Game State",
+        }
+    }
+}
 
 const FOOTER_HEIGHT: f32 = 32.0;
 
@@ -288,6 +335,9 @@ pub(in crate::app) struct HudPreviewState {
     /// of their files.
     live: Vec<(String, ContentStamp, Arc<TagFile>)>,
     sidebar_width: f32,
+    /// The sidebar's section shown, and whether it is folded to its tabs.
+    sidebar_tab: SidebarTab,
+    sidebar_folded: bool,
     /// The Widgets pane's width, left of the preview.
     widgets_width: f32,
     /// The HUDs folded shut in the Widgets pane, on a page that shows
@@ -384,7 +434,9 @@ impl Default for HudPreviewState {
             details_documents: HashMap::new(),
             details_docs: HashMap::new(),
             live: Vec::new(),
-            sidebar_width: 280.0,
+            sidebar_width: 280.0 + RAIL_WIDTH + RAIL_GAP,
+            sidebar_tab: SidebarTab::Details,
+            sidebar_folded: false,
             widgets_width: 260.0,
             folded_huds: std::collections::HashSet::new(),
             built: None,
@@ -553,6 +605,18 @@ impl HudPreviewState {
     /// For screenshots: the crosshair lowered.
     pub(in crate::app) fn lower_crosshair_for_shot(&mut self) {
         self.lowered_crosshair = true;
+    }
+
+    /// For screenshots: the sidebar's `tab` (details, weapons, values or
+    /// states) shown, or with `folded`, the sidebar folded.
+    pub(in crate::app) fn sidebar_for_shot(&mut self, tab: &str) {
+        match tab {
+            "folded" => self.sidebar_folded = true,
+            "weapons" => self.sidebar_tab = SidebarTab::Weapons,
+            "values" => self.sidebar_tab = SidebarTab::Values,
+            "states" => self.sidebar_tab = SidebarTab::GameState,
+            _ => self.sidebar_tab = SidebarTab::Details,
+        }
     }
 
     /// For screenshots: every widget shown whatever the game state.
@@ -950,7 +1014,7 @@ fn draw_weapons_card(ui: &mut Ui, state: &mut HudPreviewState) {
     }
     let changed = state.weapons.iter().any(Option::is_some) || state.grenade != Some(0);
     let mut grenade_picked = false;
-    let reset = draw_resettable_box(ui, "Weapons", "hud_preview_weapons", changed, |ui, part| {
+    let reset = draw_resettable_card(ui, "Weapons", "hud_preview_weapons", changed, |ui, part| {
         if part != BoxPart::Body {
             return;
         }
@@ -1057,8 +1121,16 @@ fn draw_page(ui: &mut Ui, state: &mut HudPreviewState) {
     draw_sidebar_resize_handle(ui, &left, whole.width(), &mut state.widgets_width, WIDGETS_LIMITS, "hud_preview_widgets_resize");
     in_rect(ui, left.sidebar, "hud_preview_widgets_pane", |ui| draw_widgets_pane(ui, state));
     let page = left.main;
-    let split = split_sidebar(page, state.sidebar_width, SIDEBAR_LIMITS);
-    draw_sidebar_resize_handle(ui, &split, page.width(), &mut state.sidebar_width, SIDEBAR_LIMITS, "hud_preview_resize");
+    let split = if state.sidebar_folded {
+        split_sidebar(page, RAIL_WIDTH, FOLDED_LIMITS)
+    } else {
+        let split = split_sidebar(page, state.sidebar_width, SIDEBAR_LIMITS);
+        draw_sidebar_resize_handle(ui, &split, page.width(), &mut state.sidebar_width, SIDEBAR_LIMITS, "hud_preview_resize");
+        split
+    };
+    let rail = Rect::from_min_size(split.sidebar.min, Vec2::new(RAIL_WIDTH, split.sidebar.height()));
+    draw_sidebar_rail(ui, rail, state);
+    let content = Rect::from_min_max(Pos2::new(rail.right() + RAIL_GAP, split.sidebar.top()), split.sidebar.max);
     in_rect(ui, split.main, "hud_preview_screen_card", |ui| {
         draw_model_preview_section_with_header_wrap(ui, SectionKind::Bitmap, "HUD Preview", None, None, |ui, part| {
             match part {
@@ -1067,7 +1139,11 @@ fn draw_page(ui: &mut Ui, state: &mut HudPreviewState) {
             }
         });
     });
-    in_rect(ui, split.sidebar, "hud_preview_sidebar", |ui| {
+    if state.sidebar_folded {
+        state.details_slot = None;
+        return;
+    }
+    in_rect(ui, content, "hud_preview_sidebar", |ui| {
         let gutter = sidebar_scroll_gutter(ui);
         crate::app::ScrollArea::vertical()
             .id_salt("hud_preview_sidebar_body")
@@ -2525,16 +2601,102 @@ fn value_label(input: &str) -> &str {
     }
 }
 
+/// Whether the page has a Weapons section: an object's, or a HUD with
+/// grenades to pick.
+fn has_weapons(state: &HudPreviewState) -> bool {
+    state.unit.is_some() || state.built.as_ref().is_some_and(|built| !built.grenades.is_empty())
+}
+
+/// The sidebar's tabs: those this page has.
+fn sidebar_tabs(state: &HudPreviewState) -> impl Iterator<Item = SidebarTab> {
+    let weapons = has_weapons(state);
+    [SidebarTab::Details, SidebarTab::Weapons, SidebarTab::Values, SidebarTab::GameState]
+        .into_iter()
+        .filter(move |tab| *tab != SidebarTab::Weapons || weapons)
+}
+
+/// The strip down the sidebar's left: a button that folds the sidebar to
+/// the strip (or opens it again), then a tab per section.
+fn draw_sidebar_rail(ui: &mut Ui, rail: Rect, state: &mut HudPreviewState) {
+    ui.painter().rect(
+        rail,
+        FOUNDATION_CONTAINER_RADIUS,
+        foundation_group_bg(),
+        Stroke::new(1.0, foundation_group_edge()),
+        egui::StrokeKind::Inside,
+    );
+    let x = rail.center().x;
+    let mut y = rail.top() + (RAIL_WIDTH - RAIL_BUTTON) * 0.5;
+    let fold_tip = if state.sidebar_folded { "Show the sidebar" } else { "Hide the sidebar" };
+    let at = |y: f32| Rect::from_center_size(Pos2::new(x, y + RAIL_BUTTON * 0.5), Vec2::splat(RAIL_BUTTON));
+    if rail_button(ui, at(y), "hud_preview_rail_fold", RailIcon::Button(ButtonIcon::NavigationPane), fold_tip, false).clicked() {
+        state.sidebar_folded = !state.sidebar_folded;
+    }
+    y += RAIL_BUTTON + 4.0;
+    let line = rail.left() + 6.0..=rail.right() - 6.0;
+    ui.painter().hline(line, y, Stroke::new(1.0, foundation_group_edge()));
+    y += 5.0;
+    let tabs: Vec<SidebarTab> = sidebar_tabs(state).collect();
+    for tab in tabs {
+        let picked = state.sidebar_tab == tab && !state.sidebar_folded;
+        if rail_button(ui, at(y), ("hud_preview_rail", tab.name()), tab.icon(), tab.name(), picked).clicked() {
+            state.sidebar_tab = tab;
+            state.sidebar_folded = false;
+        }
+        y += RAIL_BUTTON + 4.0;
+    }
+}
+
+/// A tab's square button: its icon, filled while `picked` or hovered.
+fn rail_button(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, icon: RailIcon, tip: &str, picked: bool) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
+    let visuals = ui.visuals();
+    let fill = if picked {
+        Some(visuals.selection.bg_fill)
+    } else if response.hovered() {
+        Some(visuals.widgets.hovered.weak_bg_fill)
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, FOUNDATION_CONTAINER_RADIUS - 1.0, fill);
+    }
+    let glyph = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+    match icon {
+        RailIcon::Button(icon) => crate::app::ui_kit::paint_button_icon_at(ui, icon, glyph, text_dark()),
+        RailIcon::Tag(group) => {
+            crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(u32::from_be_bytes(group)), Some(GameId::HaloReach), glyph)
+        }
+    }
+    response
+}
+
 fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
-    draw_weapons_card(ui, state);
-    draw_details_card(ui, state);
+    // A tab this page lacks (Weapons on a bare HUD) shows Details.
+    if !sidebar_tabs(state).any(|tab| tab == state.sidebar_tab) {
+        state.sidebar_tab = SidebarTab::Details;
+    }
+    let tab = state.sidebar_tab;
+    if tab != SidebarTab::Details {
+        state.details_slot = None;
+    }
+    match tab {
+        SidebarTab::Details => draw_details_card(ui, state),
+        SidebarTab::Weapons => draw_weapons_card(ui, state),
+        SidebarTab::Values => draw_values_card(ui, state),
+        SidebarTab::GameState => draw_game_state_card(ui, state),
+    }
+}
+
+/// The Values card: the game values the picked widget, group or HUD reads.
+fn draw_values_card(ui: &mut Ui, state: &mut HudPreviewState) {
     let Some(built) = &state.built else {
         return;
     };
     let (selected, group_picked, hud_picked) = (state.selected, state.group_picked, state.hud_picked);
     let values = &mut state.values;
     let values_changed = !values.0.is_empty();
-    let reset_values = draw_resettable_box(ui, "Values", "hud_preview_values", values_changed, |ui, part| {
+    let reset_values = draw_resettable_card(ui, "Values", "hud_preview_values", values_changed, |ui, part| {
         if part != BoxPart::Body {
             return;
         }
@@ -2586,7 +2748,14 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     if reset_values {
         values.0.clear();
     }
+}
 
+/// The Game State card: the states the picked widget, group or HUD names.
+fn draw_game_state_card(ui: &mut Ui, state: &mut HudPreviewState) {
+    let Some(built) = &state.built else {
+        return;
+    };
+    let (selected, group_picked, hud_picked) = (state.selected, state.group_picked, state.hud_picked);
     let mode_conditions: Vec<&str> = MODES.iter().flat_map(|(mode, _)| mode.conditions().iter().copied()).collect();
     // Only the states the picked widget, group or HUD names, or with
     // nothing picked, every state a widget names.
@@ -2613,7 +2782,7 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     let game_states = &mut state.states;
     let show_every_widget = &mut state.show_every_widget;
     let states_changed = *game_states != default_states() || *show_every_widget;
-    let reset_states = draw_resettable_box(ui, "Game State", "hud_preview_states", states_changed, |ui, part| {
+    let reset_states = draw_resettable_card(ui, "Game State", "hud_preview_states", states_changed, |ui, part| {
         if part != BoxPart::Body {
             return;
         }
@@ -2643,7 +2812,6 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
         *show_every_widget = false;
         state.clock_wanted = true;
     }
-
 }
 
 /// The Details card: room for the picked widget's (or group's) fields,
@@ -2651,22 +2819,25 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
 /// HUD definition the widget comes from.
 fn draw_details_card(ui: &mut Ui, state: &mut HudPreviewState) {
     let mut slot = None;
-    if state.selected.is_some() || state.group_picked.is_some() {
-        // As tall as the fields drew last pass.
-        let height = state.details_height.unwrap_or(DETAILS_FIRST_HEIGHT);
-        draw_foundation_box(ui, "Details", "hud_preview_details", |ui, part| {
-            if part != BoxPart::Body {
-                return;
-            }
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-            slot = Some(crate::app::model_preview::material_editor::MaterialSlot {
-                rect,
-                clip: ui.clip_rect(),
-                layer: ui.layer_id(),
-                enabled: ui.is_enabled(),
-            });
+    let picked = state.selected.is_some() || state.group_picked.is_some();
+    // As tall as the fields drew last pass.
+    let height = state.details_height.unwrap_or(DETAILS_FIRST_HEIGHT);
+    draw_foundation_card(ui, "Details", "hud_preview_details", |ui, part| {
+        if part != BoxPart::Body {
+            return;
+        }
+        if !picked {
+            ui.weak("Pick a widget or widget group to see and edit its fields.");
+            return;
+        }
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        slot = Some(crate::app::model_preview::material_editor::MaterialSlot {
+            rect,
+            clip: ui.clip_rect(),
+            layer: ui.layer_id(),
+            enabled: ui.is_enabled(),
         });
-    }
+    });
     state.details_slot = slot;
 }
 

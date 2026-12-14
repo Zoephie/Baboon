@@ -225,11 +225,15 @@ pub(in crate::app) fn draw_hud_details_section(
     let edit_screen = hud.edit_screen();
     let slot = hud.details_slot.take();
     let target = hud.details_target();
-    let (Some(slot), Some(target)) = (slot, target) else {
+    let Some(target) = target else {
         // Nothing picked: what it held and left clean goes.
         if target_released(kit, &page.key) {
             cx.send(EditorCommand::HudDetails(HudDetailsCommand::Release { kit: kit_id, preview: page.key.clone() }));
         }
+        return;
+    };
+    // Another of the sidebar's tabs shows: what it holds stays held.
+    let Some(slot) = slot else {
         return;
     };
     let hold = |path: &str| {
@@ -431,9 +435,9 @@ fn draw_details_header(
     ui.add_space(4.0);
 }
 
-/// The picked widget's (or group's) fields of `tag`: its name, then a
-/// Position group with its placements (and, for a bitmap widget, its
-/// flags, mirroring among them), drawn as on the tag's own page.
+/// The picked widget's (or group's) fields of `tag`, every one as on the
+/// tag's own page: a group's without the widgets in it, which pick on
+/// their own.
 pub(in crate::app) fn draw_hud_details_fields(
     ui: &mut Ui,
     tag: &TagFile,
@@ -448,48 +452,13 @@ pub(in crate::app) fn draw_hud_details_fields(
         ui.label(RichText::new("This widget is no longer in the HUD definition.").color(subtle_dark()));
         return;
     };
-    let Some((base, base_path)) = struct_field(holder, &holder_path, "base") else {
-        return;
-    };
-    let ordinal = |holder: TagStruct<'_>, name: &str| holder.field(name).map(|field| field.ordinal());
-    if let Some(name) = ordinal(base, "artist name") {
-        draw_selected_fields(ui, &base, FieldScope { depth: 1, path_prefix: &base_path }, edit, &[name]);
-    }
-    let placement = placement_holder(base, &base_path);
-    draw_foundation_group(ui, "Position", ("hud_details_position", &holder_path), 1, true, None, |ui| {
-        let Some((placement, placement_path)) = placement else {
-            return;
-        };
-        // A template named here places it in place of its own block: shown
-        // only when one is.
-        if let Some(template) = placement.field("placement data template")
-            && template.value().is_some_and(|value| !matches!(value, blam_tags::TagFieldData::TagReference(reference) if reference.group_tag_and_name.is_none()))
-        {
-            draw_selected_fields(ui, &placement, FieldScope { depth: 2, path_prefix: &placement_path }, edit, &[template.ordinal()]);
-        }
-        // Its first placement's fields, as they are: the others (one per
-        // window state) are on Tag Fields.
-        let count = placement.field("placement data").and_then(|field| field.as_block()).map_or(0, |block| block.len());
-        if let Some((first, first_path)) = block_element(placement, &placement_path, "placement data", 0) {
-            draw_fields_with_docs(ui, &first, FieldScope { depth: 2, path_prefix: &first_path }, edit, None);
-        }
-        if count > 1 {
-            ui.label(
-                RichText::new(format!("The first of {count} placements: the others are on Tag Fields."))
-                    .small()
-                    .color(subtle_dark()),
-            );
-        }
-    });
-    // A bitmap widget's flags, mirroring among them: a long list, closed at
-    // first.
-    if target.widget.is_some_and(|(block, _)| block == "bitmap widgets")
-        && let Some(flags) = ordinal(holder, "flags")
-    {
-        draw_foundation_group(ui, "Flags", ("hud_details_flags", &holder_path), 1, false, None, |ui| {
-            draw_selected_fields(ui, &holder, FieldScope { depth: 2, path_prefix: &holder_path }, edit, &[flags]);
-        });
-    }
+    let group = target.widget.is_none();
+    let ordinals: Vec<usize> = holder
+        .fields()
+        .filter(|field| !(group && field.as_block().is_some() && field.name().ends_with(" widgets")))
+        .map(|field| field.ordinal())
+        .collect();
+    draw_selected_fields(ui, &holder, FieldScope { depth: 1, path_prefix: &holder_path }, edit, &ordinals);
 }
 
 /// The field edits that write `edit` into its placement in `tag`: its
@@ -545,25 +514,10 @@ fn element_field_edits(
     [field(&write.offset, format!("{x}, {y}")), origin].into_iter().flatten().collect()
 }
 
-/// The fields the Details card shows first for a Halo 2 or CE widget, in
-/// a Position group: where it hangs and how it's sized.
-const ELEMENT_POSITION: [&str; 11] = [
-    "anchor",
-    "anchor offset",
-    "width scale",
-    "height scale",
-    "scaling flags",
-    "fullscreen offset",
-    "fullscreen registration point",
-    "halfscreen offset",
-    "halfscreen registration point",
-    "quarterscreen offset",
-    "quarterscreen registration point",
-];
-
 /// A Halo 2 or CE widget's fields: its name, a Position group, then the
 /// rest of its element (or of its run of a CE HUD's fixed fields), its
-/// effects and flags among them, in a group closed at first.
+/// A Halo 2 or CE widget's fields: every one of its element (or of its
+/// run of a CE HUD's fixed fields), each struct's together.
 fn draw_element_details(
     ui: &mut Ui,
     tag: &TagFile,
@@ -575,31 +529,16 @@ fn draw_element_details(
         return;
     };
     let fields = element_fields(element, &path, at.run);
-    // Consecutive fields of one struct draw together.
-    let draw = |ui: &mut Ui, edit: &mut FieldEditContext<'_>, depth: usize, keep: &dyn Fn(&str) -> bool| {
-        let mut index = 0;
-        while index < fields.len() {
-            let (holder, holder_path, _) = &fields[index];
-            let mut ordinals = Vec::new();
-            while index < fields.len() && fields[index].1 == *holder_path {
-                if keep(fields[index].2.name()) {
-                    ordinals.push(fields[index].2.ordinal());
-                }
-                index += 1;
-            }
-            if !ordinals.is_empty() {
-                draw_selected_fields(ui, holder, FieldScope { depth, path_prefix: holder_path }, edit, &ordinals);
-            }
+    let mut index = 0;
+    while index < fields.len() {
+        let (holder, holder_path, _) = &fields[index];
+        let mut ordinals = Vec::new();
+        while index < fields.len() && fields[index].1 == *holder_path {
+            ordinals.push(fields[index].2.ordinal());
+            index += 1;
         }
-    };
-    draw(ui, edit, 1, &|name| name == "name");
-    let id = format!("{path}/{:?}", at.run);
-    draw_foundation_group(ui, "Position", ("hud_details_position", &id), 1, true, None, |ui| {
-        draw(ui, edit, 2, &|name| ELEMENT_POSITION.contains(&name));
-    });
-    draw_foundation_group(ui, "All Fields", ("hud_details_all", &id), 1, false, None, |ui| {
-        draw(ui, edit, 2, &|name| name != "name" && !ELEMENT_POSITION.contains(&name));
-    });
+        draw_selected_fields(ui, holder, FieldScope { depth: 1, path_prefix: holder_path }, edit, &ordinals);
+    }
 }
 
 /// The element `at` names in `tag`, and its editor path: its blocks

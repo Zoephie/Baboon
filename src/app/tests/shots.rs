@@ -1237,6 +1237,11 @@ fn app_shots_of_a_hud_preview() {
     if std::env::var_os("BABOON_SHOT_THEME").is_some() {
         hud.theme_background_for_shot();
     }
+    // `BABOON_SHOT_SIDEBAR=details|weapons|values|states|folded` picks the
+    // sidebar's tab, or folds it.
+    if let Ok(tab) = std::env::var("BABOON_SHOT_SIDEBAR") {
+        hud.sidebar_for_shot(&tab);
+    }
     // `BABOON_SHOT_ALL` shows every widget whatever the game state.
     if std::env::var_os("BABOON_SHOT_ALL").is_some() {
         hud.show_every_widget_for_shot();

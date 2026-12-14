@@ -277,6 +277,28 @@ pub(in crate::app) fn draw_resettable_box(
     reset
 }
 
+/// A [`draw_foundation_card`] (always open, no chevron) with a Reset at the
+/// right of its header, enabled when `changed`. Whether Reset was pressed.
+pub(in crate::app) fn draw_resettable_card(
+    ui: &mut Ui,
+    title: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    changed: bool,
+    mut contents: impl FnMut(&mut Ui, BoxPart),
+) -> bool {
+    let mut reset = false;
+    let tooltip = format!("Reset {title}");
+    draw_foundation_card(ui, title, id_salt, |ui, part| {
+        if part == BoxPart::Trailing {
+            reset = icon_button(ui, ButtonIcon::Reset, &tooltip, changed, foundation_block_text())
+                .clicked();
+        } else {
+            contents(ui, part);
+        }
+    });
+    reset
+}
+
 /// Draws a header's own controls into the part of the header it is given.
 pub(super) type HeaderControls<'a> = &'a mut dyn FnMut(&mut Ui, BoxPart);
 
