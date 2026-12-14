@@ -1233,6 +1233,10 @@ fn app_shots_of_a_hud_preview() {
     if std::env::var_os("BABOON_SHOT_GREEN").is_some() {
         hud.green_screen_for_shot();
     }
+    // `BABOON_SHOT_ALL` shows every widget whatever the game state.
+    if std::env::var_os("BABOON_SHOT_ALL").is_some() {
+        hud.show_every_widget_for_shot();
+    }
     // `BABOON_SHOT_LOWERED` lowers the crosshair.
     if std::env::var_os("BABOON_SHOT_LOWERED").is_some() {
         hud.lower_crosshair_for_shot();
@@ -1245,9 +1249,9 @@ fn app_shots_of_a_hud_preview() {
     if let Some(at) = value("BABOON_SHOT_BOOT") {
         hud.hold_boot_for_shot(at);
     }
-    // `BABOON_SHOT_PRIMARY` and `BABOON_SHOT_BACKPACK` name a biped's
+    // `BABOON_SHOT_PRIMARY`, `_SECONDARY` and `_BACKPACK` name a biped's
     // weapons, by tag path.
-    hud.hold_for_shot(["BABOON_SHOT_PRIMARY", "BABOON_SHOT_BACKPACK"].map(|name| std::env::var(name).ok()));
+    hud.hold_for_shot(["BABOON_SHOT_PRIMARY", "BABOON_SHOT_SECONDARY", "BABOON_SHOT_BACKPACK"].map(|name| std::env::var(name).ok()));
     // `BABOON_SHOT_GRID=10` or `20` draws the grid.
     if let Some(spacing) = value("BABOON_SHOT_GRID") {
         hud.grid_for_shot(spacing);

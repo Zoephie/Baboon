@@ -69,9 +69,20 @@ impl HudKind {
     }
 }
 
-/// The group of the HUD definitions the page's preview reads: Halo 2's
-/// `new_hud_definition`, else `chud_definition`.
 impl HudPreviewState {
+    /// The game states the screen is drawn in: those ticked, and with Show
+    /// Every Widget on, the state that shows all of them.
+    fn shown_states(&self) -> std::borrow::Cow<'_, GameStates> {
+        if !self.show_every_widget {
+            return std::borrow::Cow::Borrowed(&self.states);
+        }
+        let mut states = self.states.clone();
+        states.insert(super::layout::SHOW_EVERY_WIDGET.to_owned());
+        std::borrow::Cow::Owned(states)
+    }
+
+    /// The group of the HUD definitions the page's preview reads: Halo 2's
+    /// `new_hud_definition`, else `chud_definition`.
     pub(in crate::app) fn hud_group(&self) -> u32 {
         match self.built.as_ref().map(|built| built.kind) {
             Some(HudKind::H2) => super::read_h2::NHDT,
@@ -144,6 +155,8 @@ struct Built {
     /// The game's HUD definitions read: Halo 2's and CE's placements the
     /// Details card and Edit mode can't write yet.
     kind: HudKind,
+    /// The game's units dual wield: the Weapons card offers a Secondary.
+    dual_wield: bool,
     /// Each Halo 2 widget's shading, by collection and widget.
     h2_shading: HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
     /// The HUD an object page names, `None` on a HUD's own page.
@@ -153,9 +166,9 @@ struct Built {
     /// The unsaved HUD definitions it read in place of their files.
     live: Vec<(String, ContentStamp)>,
     /// The weapons a biped's HUD shows it holding, in hand and on its back.
-    weapons: [Option<String>; 2],
+    weapons: Weapons,
     /// Those weapons' own HUDs, which the Widgets card opens.
-    weapon_huds: [Option<String>; 2],
+    weapon_huds: Weapons,
     /// How long the HUD takes to boot up, in milliseconds.
     boot_length: f32,
     /// The grenades its grenade collections were drawn for, by name.
@@ -183,6 +196,8 @@ pub(in crate::app) struct HudPreviewState {
     pub(in crate::app) help_requested: bool,
     mode: ScreenMode,
     states: GameStates,
+    /// Draw every widget whatever the game state.
+    show_every_widget: bool,
     values: Values,
     background: ModelPreviewBackground,
     look: Look,
@@ -204,7 +219,7 @@ pub(in crate::app) struct HudPreviewState {
     expanded: std::collections::HashSet<usize>,
     /// The HUD and weapons `hidden` and `expanded` were set for: another
     /// HUD starts with every layer shown and every group closed.
-    layers_of: Option<(Option<String>, [Option<String>; 2])>,
+    layers_of: Option<(Option<String>, Weapons)>,
     /// A HUD definition the Widgets card asked to open, for the page to
     /// open in a tab of its own.
     open_request: Option<String>,
@@ -290,7 +305,7 @@ pub(in crate::app) struct HudPreviewState {
     /// The kit's weapons the biped can hold.
     weapon_list: WeaponList,
     /// The weapons picked, in hand and on its back, by tag path.
-    weapons: [Option<String>; 2],
+    weapons: Weapons,
     /// The grenade picked as selected, by its index in the globals: the
     /// others show as carried. `None` selects none.
     grenade: Option<usize>,
@@ -308,8 +323,18 @@ enum WeaponList {
     Listed(Vec<WeaponOption>),
 }
 
-/// The Weapons card's rows: the weapon in hand, and the one on the back.
-const WEAPON_SLOTS: [(&str, Layer); 2] = [("Primary", Layer::Held), ("Backpack", Layer::Backpacked)];
+/// The Weapons card's rows: the weapon in hand, the one dual wielded in
+/// the left (Halo 2's and Halo 3's), and the one on the back.
+const WEAPON_SLOTS: [(&str, Layer); 3] =
+    [("Primary", Layer::Held), ("Secondary", Layer::Secondary), ("Backpack", Layer::Backpacked)];
+
+/// A biped's weapons, one per [`WEAPON_SLOTS`] row, by tag path.
+type Weapons = [Option<String>; 3];
+
+/// Whether `game`'s units dual wield: Halo 2's, Halo 3's and ODST's.
+fn dual_wields(game: Option<GameId>) -> bool {
+    matches!(game, Some(GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst))
+}
 
 impl Default for HudPreviewState {
     fn default() -> Self {
@@ -318,6 +343,7 @@ impl Default for HudPreviewState {
             help_requested: false,
             mode: ScreenMode::FullscreenWide,
             states: default_states(),
+            show_every_widget: false,
             values: Values::default(),
             background: ModelPreviewBackground::Black,
             look: Look::Game,
@@ -367,7 +393,7 @@ impl Default for HudPreviewState {
             skin: None,
             unit: None,
             weapon_list: WeaponList::Unlisted,
-            weapons: [None, None],
+            weapons: [None, None, None],
             grenade: Some(0),
         }
     }
@@ -529,6 +555,11 @@ impl HudPreviewState {
         self.lowered_crosshair = true;
     }
 
+    /// For screenshots: every widget shown whatever the game state.
+    pub(in crate::app) fn show_every_widget_for_shot(&mut self) {
+        self.show_every_widget = true;
+    }
+
     /// For screenshots: game states turned on (`zoom lvl 1`, say).
     pub(in crate::app) fn turn_on_for_shot<'a>(&mut self, states: impl IntoIterator<Item = &'a str>) {
         self.states.extend(states.into_iter().map(str::to_owned));
@@ -540,8 +571,9 @@ impl HudPreviewState {
     }
 
     /// For screenshots: a biped's weapons, in hand and on its back.
-    pub(in crate::app) fn hold_for_shot(&mut self, weapons: [Option<String>; 2]) {
+    pub(in crate::app) fn hold_for_shot(&mut self, weapons: Weapons) {
         self.weapons = weapons;
+        wield(self);
     }
 
     /// For screenshots: an object page's `index`th HUD.
@@ -603,7 +635,7 @@ fn build(
     tag: &TagFile,
     page_path: Option<&str>,
     hud_path: Option<&str>,
-    weapons: &[Option<String>; 2],
+    weapons: &Weapons,
     reads: Reads<'_>,
     revision: DrawRevision,
     skin: usize,
@@ -631,7 +663,7 @@ fn build(
     }
     .unwrap_or_default();
     // A biped's weapons add their own HUDs over its own.
-    let mut weapon_huds = [None, None];
+    let mut weapon_huds = [None, None, None];
     for ((weapon, (_, layer)), weapon_hud) in weapons.iter().zip(WEAPON_SLOTS).zip(&mut weapon_huds) {
         let Some(weapon) = weapon.as_deref().and_then(|path| reader.load(path, "weapon", *b"weap").ok()) else {
             continue;
@@ -731,6 +763,7 @@ fn build(
     Built {
         revision,
         kind,
+        dual_wield: dual_wields(source.game()),
         h2_shading,
         hud_path: hud_path.map(str::to_owned),
         skin,
@@ -768,7 +801,7 @@ pub(in crate::app) fn draw_hud_preview(
     if state.built.as_ref().is_none_or(|built| {
         built.revision != revision || built.hud_path.is_some() || built.skin != skin
     }) {
-        state.built = Some(build(tag, Some(tag_path), None, &[None, None], Reads { source, live: &[] }, revision, skin));
+        state.built = Some(build(tag, Some(tag_path), None, &[None, None, None], Reads { source, live: &[] }, revision, skin));
         rest_values(state);
         select_grenade(state);
     }
@@ -933,13 +966,26 @@ fn draw_weapons_card(ui: &mut Ui, state: &mut HudPreviewState) {
         }
     });
     if reset {
-        state.weapons = [None, None];
+        state.weapons = [None, None, None];
+        wield(state);
         state.grenade = Some(0);
         grenade_picked = true;
     }
     if grenade_picked {
         select_grenade(state);
     }
+}
+
+/// Dual wielding with a Secondary weapon picked, single wielding without:
+/// the game states that say so, by Halo 3's and Halo 2's names.
+fn wield(state: &mut HudPreviewState) {
+    let dual = state.weapons[1].is_some();
+    for (single, both) in [("single wielding", "dual wielding"), ("unit is single wielding", "unit is dual wielding")] {
+        let (on, off) = if dual { (both, single) } else { (single, both) };
+        state.states.remove(off);
+        state.states.insert(on.to_owned());
+    }
+    state.clock_wanted = true;
 }
 
 /// "frag grenade" as a menu shows it: "Frag Grenade".
@@ -960,7 +1006,12 @@ fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &
         _ => None,
     };
     let mut wanted = false;
-    for (slot, (label, _)) in WEAPON_SLOTS.into_iter().enumerate() {
+    let mut picked = false;
+    let dual_wield = state.built.as_ref().is_some_and(|built| built.dual_wield);
+    for (slot, (label, layer)) in WEAPON_SLOTS.into_iter().enumerate() {
+        if layer == Layer::Secondary && !dual_wield {
+            continue;
+        }
         let pick = weapon_dropdown(
             ui,
             rows,
@@ -973,7 +1024,11 @@ fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &
         wanted |= pick.opened;
         if let Some(choice) = pick.chosen {
             state.weapons[slot] = choice.into_path();
+            picked = true;
         }
+    }
+    if picked {
+        wield(state);
     }
     if wanted && matches!(state.weapon_list, WeaponList::Unlisted) {
         state.weapon_list = WeaponList::Wanted;
@@ -1398,10 +1453,11 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         passes: &built.passes,
         h2_shading: &built.h2_shading,
     };
+    let states = state.shown_states();
     let settings = SceneSettings {
         mode: state.mode,
         hidden: &state.hidden,
-        states: &state.states,
+        states: &states,
         values: &state.values,
         motion: Motion { animate: state.animate, boot, clock },
         look: state.look,
@@ -2516,23 +2572,51 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     }
 
     let mode_conditions: Vec<&str> = MODES.iter().flat_map(|(mode, _)| mode.conditions().iter().copied()).collect();
+    // Only the states the picked widget, group or HUD names, or with
+    // nothing picked, every state a widget names.
+    let collections = &built.hud.collections;
+    let picked: Option<Vec<&super::read::Base>> = if let Some((collection, widget)) = selected {
+        let group = collections.get(collection);
+        let widget = group.and_then(|group| group.widgets.get(widget));
+        Some(group.map(|group| &group.base).into_iter().chain(widget.map(|widget| &widget.base)).collect())
+    } else if let Some(group) = group_picked.and_then(|group| collections.get(group)) {
+        Some(std::iter::once(&group.base).chain(group.widgets.iter().map(|widget| &widget.base)).collect())
+    } else {
+        hud_picked.map(|layer| {
+            let groups = collections.iter().filter(|group| group.layer == layer);
+            groups.flat_map(|group| std::iter::once(&group.base).chain(group.widgets.iter().map(|widget| &widget.base))).collect()
+        })
+    };
+    let mut conditions: Vec<String> = match &picked {
+        None => built.hud.conditions(),
+        Some(bases) => bases.iter().flat_map(|base| base.states.conditions()).map(|condition| condition.name.clone()).collect(),
+    };
+    conditions.sort();
+    conditions.dedup();
+    conditions.retain(|condition| !mode_conditions.contains(&condition.as_str()));
     let game_states = &mut state.states;
-    let states_changed = *game_states != default_states();
+    let show_every_widget = &mut state.show_every_widget;
+    let states_changed = *game_states != default_states() || *show_every_widget;
     let reset_states = draw_resettable_box(ui, "Game State", "hud_preview_states", states_changed, |ui, part| {
         if part != BoxPart::Body {
             return;
         }
-        for condition in built.hud.conditions() {
-            if mode_conditions.contains(&condition.as_str()) {
-                continue;
-            }
-            let mut on = game_states.contains(&condition);
-            if ui.baboon_checkbox(&mut on, condition.as_str()).changed() {
+        ui.baboon_checkbox(show_every_widget, "Show Every Widget").on_hover_text(
+            "Draw every widget whatever the game states below, as if each were in the state it shows in.",
+        );
+        crate::app::browser::context_menu_separator(ui);
+        if conditions.is_empty() {
+            ui.weak(if picked.is_some() { "Shows in every game state." } else { "No widget depends on the game state." });
+        }
+        for condition in &conditions {
+            let mut on = game_states.contains(condition);
+            let shown = ui.add_enabled_ui(!*show_every_widget, |ui| ui.baboon_checkbox(&mut on, condition.as_str())).inner;
+            if shown.changed() {
                 if on {
-                    game_states.insert(condition);
+                    game_states.insert(condition.clone());
                     state.clock_wanted = true;
                 } else {
-                    game_states.remove(&condition);
+                    game_states.remove(condition);
                     state.clock_wanted = true;
                 }
             }
@@ -2540,6 +2624,7 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     });
     if reset_states {
         *game_states = default_states();
+        *show_every_widget = false;
         state.clock_wanted = true;
     }
 
@@ -2580,7 +2665,7 @@ fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
     let Some(built) = &state.built else {
         return;
     };
-    let mut states = state.states.clone();
+    let mut states = state.shown_states().into_owned();
     states.extend(state.mode.conditions().iter().map(|name| (*name).to_owned()));
     // Another HUD, or other weapons, start with every layer shown and
     // none picked.

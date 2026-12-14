@@ -386,6 +386,8 @@ pub(crate) enum Layer {
     #[default]
     Own,
     Held,
+    /// Halo 2's and Halo 3's second weapon, dual wielded in the left hand.
+    Secondary,
     Backpacked,
 }
 

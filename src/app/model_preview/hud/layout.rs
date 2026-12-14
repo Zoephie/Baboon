@@ -55,6 +55,15 @@ pub(crate) fn default_states() -> GameStates {
 /// The states a collection of `layer` sees: a backpacked weapon's HUD has
 /// its weapon on the unit's back, not in its hand.
 pub(crate) fn layer_states(layer: Layer, states: &GameStates) -> Cow<'_, GameStates> {
+    if layer == Layer::Secondary {
+        // The left hand's weapon, as Halo 3 and Halo 2 name it.
+        let mut states = states.clone();
+        states.remove("right hand");
+        states.insert("left hand".to_owned());
+        states.remove("primary weapon");
+        states.insert("secondary weapon".to_owned());
+        return Cow::Owned(states);
+    }
     if layer != Layer::Backpacked {
         return Cow::Borrowed(states);
     }
@@ -91,8 +100,38 @@ fn holds(tree: &StateTree, states: &GameStates, empty: bool) -> bool {
     })
 }
 
-/// Whether `base` shows in game: active and not hidden.
+/// A state that shows every widget whatever its trees say: the Game State
+/// card's Show Every Widget. Not a name a tag can hold.
+pub(crate) const SHOW_EVERY_WIDGET: &str = "\u{1}show every widget";
+
+/// Whether `base` shows in game: active and not hidden. With
+/// [`SHOW_EVERY_WIDGET`], every condition but the screen mode's is taken
+/// as the tree wants it: an Active group holds by any other condition, and
+/// a Hidden group only by a screen mode's.
 pub(crate) fn shows(base: &Base, states: &GameStates) -> bool {
+    if states.contains(SHOW_EVERY_WIDGET) {
+        let screen = |condition: &super::read::Condition| {
+            [
+                ScreenMode::FullscreenWide,
+                ScreenMode::FullscreenStandard,
+                ScreenMode::Halfscreen,
+                ScreenMode::QuarterscreenWide,
+                ScreenMode::QuarterscreenStandard,
+            ]
+            .iter()
+            .any(|mode| mode.conditions().contains(&condition.name.as_str()))
+        };
+        let met = |condition: &super::read::Condition| states.contains(&condition.name) != condition.invert;
+        let active = base.states.active.iter().all(|group| {
+            group.is_empty() || group.iter().any(|condition| !screen(condition) || met(condition))
+        });
+        let hidden = &base.states.hidden;
+        let hidden = !hidden.iter().all(Vec::is_empty)
+            && hidden.iter().all(|group| {
+                group.is_empty() || group.iter().any(|condition| screen(condition) && met(condition))
+            });
+        return active && !hidden;
+    }
     holds(&base.states.active, states, true) && !holds(&base.states.hidden, states, false)
 }
 
