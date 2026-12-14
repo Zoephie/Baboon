@@ -10,6 +10,7 @@ pub(super) struct H2ParameterInstance<'a> {
 }
 
 pub(super) fn h2_unused_parameters(
+    fields: H2ShaderFields,
     root: TagStruct<'_>,
     template: TagStruct<'_>,
     names: &TagNameIndex,
@@ -22,7 +23,7 @@ pub(super) fn h2_unused_parameters(
         return Vec::new();
     }
     let active = h2_template_parameter_names(template);
-    let Some(parameters) = root.field("parameters").and_then(|field| field.as_block()) else {
+    let Some(parameters) = root.field(fields.parameters).and_then(|field| field.as_block()) else {
         return Vec::new();
     };
     // The template's rows read the first parameter of each name; a later one
@@ -37,7 +38,7 @@ pub(super) fn h2_unused_parameters(
                 return None;
             }
             let mut rows = Vec::new();
-            if let Some(row) = h2_compact_parameter_row(parameter, index, names) {
+            if let Some(row) = h2_compact_parameter_row(fields, parameter, index, names) {
                 rows.push(row);
             }
             if let Some(animations) = parameter
@@ -49,7 +50,7 @@ pub(super) fn h2_unused_parameters(
                         parameter,
                         index,
                         animation,
-                        &format!("parameters[{index}]/animation properties[{animation_index}]"),
+                        &format!("{}[{index}]/animation properties[{animation_index}]", fields.parameters),
                     ) {
                         rows.push(row);
                     }
@@ -61,7 +62,7 @@ pub(super) fn h2_unused_parameters(
                 category: None,
                 rows,
                 delete: BlockOp {
-                    path: "parameters".to_owned(),
+                    path: fields.parameters.to_owned(),
                     kind: BlockOpKind::Delete(index),
                 },
             })
@@ -70,12 +71,13 @@ pub(super) fn h2_unused_parameters(
 }
 
 pub(super) fn h2_template_parameter_sections(
+    fields: H2ShaderFields,
     shader_root: TagStruct<'_>,
     template_root: TagStruct<'_>,
     names: &TagNameIndex,
 ) -> Vec<ShaderEditorSection> {
     let mut sections = Vec::new();
-    let instances = h2_shader_parameter_instances(shader_root);
+    let instances = h2_shader_parameter_instances(fields, shader_root);
     let Some(categories) = template_root
         .field("categories")
         .and_then(|field| field.as_block())
@@ -108,7 +110,7 @@ pub(super) fn h2_template_parameter_sections(
                 continue;
             }
             let instance = instances.iter().find(|instance| instance.name == name);
-            rows.extend(h2_template_parameter_display_rows(
+            rows.extend(h2_template_parameter_display_rows(fields, 
                 template_param,
                 instance,
                 names,
@@ -119,8 +121,8 @@ pub(super) fn h2_template_parameter_sections(
     sections
 }
 
-pub(super) fn h2_shader_parameter_instances(root: TagStruct<'_>) -> Vec<H2ParameterInstance<'_>> {
-    let Some(block) = root.field("parameters").and_then(|field| field.as_block()) else {
+pub(super) fn h2_shader_parameter_instances(fields: H2ShaderFields, root: TagStruct<'_>) -> Vec<H2ParameterInstance<'_>> {
+    let Some(block) = root.field(fields.parameters).and_then(|field| field.as_block()) else {
         return Vec::new();
     };
     block
@@ -135,6 +137,7 @@ pub(super) fn h2_shader_parameter_instances(root: TagStruct<'_>) -> Vec<H2Parame
 }
 
 pub(super) fn h2_template_parameter_display_rows(
+    fields: H2ShaderFields,
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
     names: &TagNameIndex,
@@ -145,18 +148,18 @@ pub(super) fn h2_template_parameter_display_rows(
     {
         // Scalar animation data is the effective parameter value. Keep that
         // row's backing and value, presented under the template parameter name.
-        let row = h2_template_value_animation_row(template_param, instance);
+        let row = h2_template_value_animation_row(fields, template_param, instance);
         // As for a colour below: with no function to show, an instance's own
         // `const value` is what the shader holds, so show and clear that,
         // offering the animation as the row's f()+.
         if row.function.is_none() && row.constant_function_view.is_none()
-            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, names)
+            && let Some(mut base) = h2_template_base_parameter_row(fields, template_param, instance, names)
             && base.edit.as_ref().is_some_and(|edit| !matches!(edit.kind, ShaderRowEditKind::H2CreateTemplateValue { .. }))
         {
             let value = base.edit.as_ref().and_then(|edit| edit.current.trim().parse::<f32>().ok())
                 .unwrap_or_else(|| h2_template_animation_default_value(template_param, Halo2ShaderAnimationType::Value));
             base.create_anim_op = Some(ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
-                parameters_block_path: "parameters".to_owned(),
+                parameters_block_path: fields.parameters.to_owned(),
                 parameter_name: h2_template_parameter_name(template_param),
                 parameter_type: h2_parameter_type(template_param),
                 animation_type: Halo2ShaderAnimationType::Value,
@@ -172,15 +175,15 @@ pub(super) fn h2_template_parameter_display_rows(
     {
         // A color parameter's tint is its animated value, not an additional
         // parameter. Present one canonical row, keeping live function backing.
-        let mut row = h2_template_value_animation_row(template_param, instance);
+        let mut row = h2_template_value_animation_row(fields, template_param, instance);
         if row.function.is_none() && row.constant_function_view.is_none()
-            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, names)
+            && let Some(mut base) = h2_template_base_parameter_row(fields, template_param, instance, names)
                 && base.edit.as_ref().is_some_and(|edit| matches!(edit.kind, ShaderRowEditKind::ColorField { .. }))
             {
                 let rgba = base.edit.as_ref().and_then(|edit| parse_shader_rgba(&edit.current))
                     .or_else(|| h2_template_default_color(template_param)).unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 base.create_anim_op = Some(ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
-                    parameters_block_path: "parameters".to_owned(),
+                    parameters_block_path: fields.parameters.to_owned(),
                     parameter_name: h2_template_parameter_name(template_param),
                     parameter_type: Halo2ShaderParameterType::Color,
                     animation_type: Halo2ShaderAnimationType::Color,
@@ -192,17 +195,17 @@ pub(super) fn h2_template_parameter_display_rows(
         return vec![row];
     }
     if let Some(row) =
-        h2_template_base_parameter_row(template_param, instance, names)
+        h2_template_base_parameter_row(fields, template_param, instance, names)
     {
         rows.push(row);
     }
     if h2_parameter_type(template_param) == Halo2ShaderParameterType::Bitmap {
-        rows.extend(h2_template_bitmap_animation_rows(
+        rows.extend(h2_template_bitmap_animation_rows(fields, 
             template_param,
             instance,
         ));
     } else if h2_flag(template_param, "flags", "animated") {
-        rows.push(h2_template_value_animation_row(
+        rows.push(h2_template_value_animation_row(fields, 
             template_param,
             instance,
         ));
@@ -211,6 +214,7 @@ pub(super) fn h2_template_parameter_display_rows(
 }
 
 pub(super) fn h2_template_base_parameter_row(
+    fields: H2ShaderFields,
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
     names: &TagNameIndex,
@@ -236,8 +240,7 @@ pub(super) fn h2_template_base_parameter_row(
     if parameter_type == Halo2ShaderParameterType::Color
         && let Some(function) = instance.and_then(|instance| {
             h2_find_animation_by_type(instance.element, Halo2ShaderAnimationType::Color).and_then(|(anim_index, anim)| {
-                let path = format!(
-                    "parameters[{}]/animation properties[{anim_index}]",
+                let path = format!("{}[{}]/animation properties[{anim_index}]", fields.parameters,
                     instance.index
                 );
                 let function_struct = anim.field("function")?.as_struct()?;
@@ -257,8 +260,7 @@ pub(super) fn h2_template_base_parameter_row(
             .and_then(|field| field.value())
             .map(|value| {
                 (
-                    format!(
-                        "parameters[{index}]/{}",
+                    format!("{}[{index}]/{}", fields.parameters,
                         escape_field_path_segment(field_name),
                         index = instance.index
                     ),
@@ -315,14 +317,14 @@ pub(super) fn h2_template_base_parameter_row(
         });
         let kind = if parameter_type == Halo2ShaderParameterType::Color {
             ShaderRowEditKind::H2CreateTemplateColor {
-                parameters_block_path: "parameters".to_owned(),
+                parameters_block_path: fields.parameters.to_owned(),
                 parameter_name: label.clone(),
                 parameter_type,
                 field: field_name.to_owned(),
             }
         } else {
             ShaderRowEditKind::H2CreateTemplateValue {
-                parameters_block_path: "parameters".to_owned(),
+                parameters_block_path: fields.parameters.to_owned(),
                 parameter_name: label.clone(),
                 parameter_type,
                 field: field_name.to_owned(),
@@ -332,8 +334,7 @@ pub(super) fn h2_template_base_parameter_row(
             fallback,
             color,
             Some(ShaderRowEdit {
-                path: Some(format!(
-                    "parameters/<{}>/{}",
+                path: Some(format!("{}/<{}>/{}", fields.parameters,
                     label,
                     escape_field_path_segment(field_name)
                 )),
@@ -361,7 +362,7 @@ pub(super) fn h2_template_base_parameter_row(
         // Clear removes it.
         template: instance.map(|instance| RowTemplate {
             revert: Some(BlockOp {
-                path: "parameters".to_owned(),
+                path: fields.parameters.to_owned(),
                 kind: BlockOpKind::Delete(instance.index),
             }),
             ..RowTemplate::default()
@@ -373,6 +374,7 @@ pub(super) fn h2_template_base_parameter_row(
 }
 
 pub(super) fn h2_template_bitmap_animation_rows(
+    fields: H2ShaderFields,
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
 ) -> Vec<ShaderGridRow> {
@@ -380,7 +382,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
     let is_3d = h2_template_bitmap_is_3d(template_param);
     let mut rows = Vec::new();
     if flag("scale uniform") {
-        rows.push(h2_template_animation_row(
+        rows.push(h2_template_animation_row(fields, 
             template_param,
             instance,
             Halo2ShaderAnimationType::BitmapScaleUniform,
@@ -388,20 +390,20 @@ pub(super) fn h2_template_bitmap_animation_rows(
         ));
     }
     if flag("scale") {
-        rows.push(h2_template_animation_row(
+        rows.push(h2_template_animation_row(fields, 
             template_param,
             instance,
             Halo2ShaderAnimationType::BitmapScaleX,
             "scale_x",
         ));
-        rows.push(h2_template_animation_row(
+        rows.push(h2_template_animation_row(fields, 
             template_param,
             instance,
             Halo2ShaderAnimationType::BitmapScaleY,
             "scale_y",
         ));
         if is_3d {
-            rows.push(h2_template_animation_row(
+            rows.push(h2_template_animation_row(fields, 
                 template_param,
                 instance,
                 Halo2ShaderAnimationType::BitmapScaleZ,
@@ -410,20 +412,20 @@ pub(super) fn h2_template_bitmap_animation_rows(
         }
     }
     if flag("translation") {
-        rows.push(h2_template_animation_row(
+        rows.push(h2_template_animation_row(fields, 
             template_param,
             instance,
             Halo2ShaderAnimationType::BitmapTranslationX,
             "translation_x",
         ));
-        rows.push(h2_template_animation_row(
+        rows.push(h2_template_animation_row(fields, 
             template_param,
             instance,
             Halo2ShaderAnimationType::BitmapTranslationY,
             "translation_y",
         ));
         if is_3d {
-            rows.push(h2_template_animation_row(
+            rows.push(h2_template_animation_row(fields, 
                 template_param,
                 instance,
                 Halo2ShaderAnimationType::BitmapTranslationZ,
@@ -432,7 +434,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
         }
     }
     if flag("rotation") {
-        rows.push(h2_template_animation_row(
+        rows.push(h2_template_animation_row(fields, 
             template_param,
             instance,
             Halo2ShaderAnimationType::BitmapRotationAngle,
@@ -440,7 +442,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
         ));
     }
     if flag("index") {
-        rows.push(h2_template_animation_row(
+        rows.push(h2_template_animation_row(fields, 
             template_param,
             instance,
             Halo2ShaderAnimationType::BitmapIndex,
@@ -451,11 +453,12 @@ pub(super) fn h2_template_bitmap_animation_rows(
 }
 
 pub(super) fn h2_template_value_animation_row(
+    fields: H2ShaderFields,
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
 ) -> ShaderGridRow {
     let is_color = h2_parameter_type(template_param) == Halo2ShaderParameterType::Color;
-    h2_template_animation_row(
+    h2_template_animation_row(fields, 
         template_param,
         instance,
         if is_color {
@@ -468,6 +471,7 @@ pub(super) fn h2_template_value_animation_row(
 }
 
 pub(super) fn h2_template_animation_row(
+    fields: H2ShaderFields,
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
     animation_type: Halo2ShaderAnimationType,
@@ -479,7 +483,7 @@ pub(super) fn h2_template_animation_row(
     // (tool rebuilds those from it); a first edit creates the property.
     let function = instance.and_then(|instance| {
         h2_find_animation_by_type(instance.element, animation_type).and_then(|(anim_index, anim)| {
-            let path = format!("parameters[{}]/animation properties[{anim_index}]", instance.index);
+            let path = format!("{}[{}]/animation properties[{anim_index}]", fields.parameters, instance.index);
             let function_struct = anim.field("function")?.as_struct()?;
             let function_path = append_field_path(&path, "function");
             h2_function_view_from_animation_property(anim, function_struct, &function_path)
@@ -495,7 +499,7 @@ pub(super) fn h2_template_animation_row(
             h2_template_animation_default_value(template_param, animation_type),
             h2_template_animation_default_color(template_param, animation_type),
             H2ShaderParamOp::EnsureAnimationProperty {
-                parameters_block_path: "parameters".to_owned(),
+                parameters_block_path: fields.parameters.to_owned(),
                 parameter_name: base,
                 parameter_type: h2_parameter_type(template_param),
                 animation_type,

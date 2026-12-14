@@ -1306,6 +1306,7 @@ mod tests {
                     revision: crate::app::editor::DrawRevision::default(),
                     model: None,
                     failure: None,
+                    embedded: Vec::new(),
                 },
             );
             kit.loading_tags.insert(key.to_owned());

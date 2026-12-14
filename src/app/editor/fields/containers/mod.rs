@@ -577,6 +577,20 @@ pub(in crate::app) fn draw_field(
     if meta.advanced && !expert_mode {
         return;
     }
+    // A Halo 2 particle's shader: one group with its grid at the template's row, which
+    // takes in the parameters too. Without a grid both show as fields.
+    if path_prefix.is_empty()
+        && let Some(is_template) = halo2_particle_shader_field(edit, &field)
+    {
+        let shader = EmbeddedShader::Halo2Particle;
+        let key = H2ShaderFields::PARTICLE.template;
+        if embedded_shader_model(edit, key, shader).is_some() {
+            if is_template {
+                draw_embedded_shader_group(ui, key, shader, edit);
+            }
+            return;
+        }
+    }
     if is_internal_schema_marker_name(field.name()) {
         return;
     }
@@ -666,6 +680,17 @@ pub(in crate::app) fn draw_field(
     }
 
     if let Some(nested) = field.as_struct() {
+        if !expert_mode && is_unused_render_method(nested, edit.game) {
+            return;
+        }
+        // The render method or material an effect system embeds, as the grid a shader
+        // or material tag of it would draw, in a group titled for what it is.
+        if let Some(shader) = embedded_shader_in(nested, edit.game)
+            && embedded_shader_model(edit, field_path, shader).is_some()
+        {
+            draw_embedded_shader_group(ui, field_path, shader, edit);
+            return;
+        }
         if !edits_inline(edit) {
             // Halo 2 HUD functions keep their row under the section's own heading.
             if let Some((function_view, data_path)) = inline_mapping_function_from_struct(nested, field_path) {
@@ -687,7 +712,7 @@ pub(in crate::app) fn draw_field(
             // animation's, a sound effect's), or in a struct that only wraps one (a screen
             // effect's distance falloff around its Mapping): one group under the outer
             // name, editing in place as a particle property does.
-            draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+            draw_field_struct_group(ui, &field, field_path, path_prefix, edit, FUNCTION_ICON, |ui, edit| {
                 if !draw_struct_function_box(ui, &function, &data_path, depth + 1, edit) {
                     // Bytes that are not a function show as the fields they are.
                     draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
@@ -696,9 +721,16 @@ pub(in crate::app) fn draw_field(
             return;
         }
         if let Some(property) = variable_function_property(nested, field_path) {
-            draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+            draw_field_struct_group(ui, &field, field_path, path_prefix, edit, FUNCTION_ICON, |ui, edit| {
                 draw_variable_function_property(ui, property, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
             });
+            return;
+        }
+        // "your momma" and "more damn nodes" are Bungie's joke names for structs that
+        // only group a few fields (a unit's boarding melee and gun node, a projectile's
+        // super detonation): their fields show with no header of their own.
+        if is_placeholder_struct_name(&meta.label) {
+            draw_struct_fields_inline(ui, nested, FieldScope { path_prefix: field_path, ..scope }, edit);
             return;
         }
         // Guerilla lays out these HUD wrappers inline. Their unnamed and
@@ -713,7 +745,7 @@ pub(in crate::app) fn draw_field(
             draw_struct_fields_inline(ui, nested, FieldScope { path_prefix: field_path, ..scope }, edit);
             return;
         }
-        draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+        draw_field_struct_group(ui, &field, field_path, path_prefix, edit, None, |ui, edit| {
             draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
         });
     } else if let Some(block) = field.as_block() {
@@ -745,6 +777,38 @@ pub(in crate::app) fn draw_field(
     }
 }
 
+/// Whether a struct field's label is one of Bungie's joke names ("your momma", "more
+/// damn nodes"), which name no section a user would look for.
+fn is_placeholder_struct_name(label: &str) -> bool {
+    let label = label.trim();
+    ["your momma", "more damn nodes"].iter().any(|name| label.eq_ignore_ascii_case(name))
+}
+
+/// An embedded shader's group: a red bar titled Shader or Material with the shader
+/// icon, then the grid the shader at `path` builds.
+fn draw_embedded_shader_group(
+    ui: &mut Ui,
+    path: &str,
+    shader: EmbeddedShader,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let title = if matches!(shader, EmbeddedShader::Material) { "Material" } else { "Shader" };
+    let default_open = edit.default_open(true);
+    let open_override = edit.resolve_open(path, default_open);
+    draw_foundation_group_with_bar_and_icon(
+        ui,
+        title,
+        ("field_struct", strip_node_indices(path)),
+        default_open,
+        open_override,
+        foundation_section_bar_red(),
+        Some(HeaderIcon::Tag(SHADER_ICON)),
+        |ui| {
+            draw_embedded_shader(ui, path, shader, edit);
+        },
+    );
+}
+
 pub(in crate::app) fn draw_struct_fields_inline(
     ui: &mut Ui,
     tag_struct: TagStruct<'_>,
@@ -764,28 +828,34 @@ pub(in crate::app) fn draw_struct_fields_inline(
 /// single fixed sub-structure (not a paginated collection like a block or array), so it
 /// shows expanded, as in Foundation and Guerilla. The user can still collapse it, and that
 /// choice persists: its open state is keyed without element indices (see
-/// `strip_node_indices`).
+/// `strip_node_indices`). `icon` goes before the title: [`FUNCTION_ICON`] on a group
+/// that holds a function.
 fn draw_field_struct_group<'e>(
     ui: &mut Ui,
     field: &TagField<'_>,
     field_path: &str,
     path_prefix: &str,
-    depth: usize,
     edit: &mut FieldEditContext<'e>,
+    icon: Option<HeaderIcon>,
     body: impl FnOnce(&mut Ui, &mut FieldEditContext<'e>),
 ) {
     let default_open = edit.default_open(true);
     let open_override = edit.resolve_open(field_path, default_open);
-    draw_foundation_group(
+    draw_foundation_group_with_bar_and_icon(
         ui,
         &visible_container_title(field.name(), path_prefix),
         ("field_struct", strip_node_indices(field_path)),
-        depth + 1,
         default_open,
         open_override,
+        foundation_section_bar(),
+        icon,
         |ui| body(ui, edit),
     );
 }
+
+/// The icon on the header of a group holding a function: a property box, or a
+/// function in a struct of its own.
+const FUNCTION_ICON: Option<HeaderIcon> = Some(HeaderIcon::Button(ButtonIcon::Function));
 
 /// Where a struct keeps its function, found without parsing it: the parse waits until the
 /// row showing it is on screen (see `draw_struct_function_box`), as a function field's
@@ -831,7 +901,8 @@ impl StructFunction<'_> {
 }
 
 /// The function a struct holds directly, and the write path of its bytes: a Halo 2
-/// `mapping_function`'s byte-block, or the first data field the definition says holds a
+/// `mapping_function`'s byte-block (or, at its older version, the struct's own fields), or
+/// the first data field the definition says holds a
 /// function. Nothing is parsed.
 pub(super) fn struct_function<'t>(
     tag_struct: TagStruct<'t>,
@@ -839,6 +910,11 @@ pub(super) fn struct_function<'t>(
 ) -> Option<(StructFunction<'t>, String)> {
     if let Some(bytes) = halo2_function_bytes_from_struct(tag_struct) {
         return Some((StructFunction::Halo2(bytes), append_field_path(struct_path, "data")));
+    }
+    // The older Halo 2 layout keeps the same bytes as fields of the struct itself, so the
+    // struct is the write path.
+    if let Some(bytes) = crate::core::document::apply::halo2_legacy_function_bytes(tag_struct) {
+        return Some((StructFunction::Halo2(bytes), struct_path.to_owned()));
     }
     let field = tag_struct
         .fields_all()

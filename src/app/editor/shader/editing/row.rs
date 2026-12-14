@@ -342,6 +342,10 @@ pub(super) fn draw_shader_grid_row_body(
         );
     let has_function_menu = plan.has_clear || function_clipboard.has_items();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(plan.available, plan.height), Sense::click());
+    let find_path = grid_find_row_path(ui, &row.label);
+    if let Some(path) = &find_path {
+        mark_grid_find_row(ui, edit, path);
+    }
     let label_rect = draw_shader_row_label(ui, row, rect, &plan);
     let default_rect = draw_shader_row_default(ui, row, label_rect, &plan, color_popup, edit);
     let cells = ShaderRowCells::new(rect, default_rect, &plan);
@@ -369,6 +373,9 @@ pub(super) fn draw_shader_grid_row_body(
     }
     // Paint after fills and controls so the row border stays visible.
     shader_row_separator(ui, rect);
+    if let Some(path) = &find_path {
+        finish_grid_find_row(ui, edit, path, rect);
+    }
 }
 
 /// The row's fill, its modified or unused accent and its label with the
@@ -461,16 +468,18 @@ fn draw_shader_row_label(
     // text, so a label cut short there still offers its full name.
     let painted_label = truncate_for_cell(&row.label, label_rect.width() - 12.0);
     let label_truncated = painted_label != row.label;
-    ui.painter().text(
+    paint_findable_shown_text(
+        ui,
         label_position,
         label_alignment,
-        painted_label,
+        ShownText { full: &row.label, shown: &painted_label },
         FontId::proportional(12.5),
         if plan.unused_delete.is_some() {
             unused_value_text()
         } else {
             row_text
         },
+        FindTargetKind::Label,
     );
     // Per-parameter "help": hovering the label shows the full (untruncated) name
     // plus its parameter type — rmop parameters carry no description text.

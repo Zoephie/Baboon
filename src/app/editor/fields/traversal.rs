@@ -41,6 +41,33 @@ pub(in crate::app) fn compute_find_field_filter(
     }
 }
 
+/// Keep showing the shader grids `occurrences` matched in `tag_key` (their paths run
+/// `<struct>/@grid/...`): the filter walk reads fields, not what a grid shows, so a
+/// grid whose only matches are its texts would otherwise be hidden.
+pub(in crate::app) fn show_find_grid_matches(
+    filter: &mut FieldFilter,
+    occurrences: &[crate::app::search::FindOccurrence],
+    tag_key: &str,
+) {
+    let mut last: Option<&str> = None;
+    for hit in occurrences.iter().filter(|hit| hit.tag_key == tag_key) {
+        let Some((root, _)) = hit.field_path.split_once("/@grid/") else { continue };
+        // A grid's matches are consecutive: its ancestors are in once.
+        if last == Some(root) {
+            continue;
+        }
+        last = Some(root);
+        let mut path = strip_node_indices(root).into_owned();
+        while !path.is_empty() && !filter.visible_paths.contains(&path) {
+            filter.visible_paths.insert(path.clone());
+            match path.rfind('/') {
+                Some(slash) => path.truncate(slash),
+                None => break,
+            }
+        }
+    }
+}
+
 /// A manual Replace pass filters by its captured cells, including fields
 /// whose replacement no longer contains the query. Open their ancestors too.
 pub(in crate::app) fn captured_find_field_filter(

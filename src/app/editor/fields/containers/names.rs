@@ -39,7 +39,7 @@ pub(in crate::app) fn draw_foundation_explanation_row(
                 bar_fill: foundation_section_bar(),
                 find_kind: FindTargetKind::Documentation,
                 collapsible: has_body,
-                leading_icon: has_body.then_some(ButtonIcon::Doc),
+                leading_icon: has_body.then_some(HeaderIcon::Button(ButtonIcon::Doc)),
             },
             |ui| {
                 if has_body {

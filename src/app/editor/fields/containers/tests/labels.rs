@@ -37,3 +37,44 @@ fn block_labels_come_from_the_games_editor() {
         crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &delta);
     }
 }
+
+/// "your momma" and "more damn nodes" are Bungie's joke names for structs that only group
+/// a few fields (a unit's boarding melee and gun node): their fields show where they sit,
+/// with no header.
+#[test]
+fn joke_named_structs_show_their_fields_without_a_header() {
+    let definitions = crate::core::bundled::locate_definitions_root();
+    // Halo 2 kits differ in where they keep the brute: `objects/characters/brute` in some,
+    // under `covenant` in others.
+    for (game, rels) in [
+        ("halo2_mcc", &["objects/characters/brute/brute.biped", "objects/characters/covenant/brute/brute.biped"][..]),
+        ("halo3_mcc", &["objects/characters/masterchief/masterchief.biped"][..]),
+    ] {
+        let mut paths = rels.iter().map(|rel| std::path::PathBuf::from(crate::core::test_kits::tag_path(game, rel)));
+        let Some(path) = paths.clone().find(|path| path.exists()) else {
+            crate::core::test_kits::skip_missing_kit_file(game, &paths.next_back().unwrap());
+            continue;
+        };
+        let group = u32::from_be_bytes(*b"bipd");
+        let tag = crate::core::source::read_tag_at_path(&path, GameId::from_id(game), Some(&definitions), group).unwrap();
+        let mut sinks = crate::app::editor::state::EditSinks::default();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app::foundation_fonts());
+        let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+        edit.game = GameId::from_id(game);
+        edit.group_tag = group;
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 60000.0))),
+            ..Default::default()
+        }, |ui| {
+            crate::app::editor::fields::draw_struct_fields(ui, tag.root(), 0, "", &mut edit);
+        });
+        let texts = crate::app::painted_texts(&output).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+        for field in ["boarding melee damage", "preferred_gun_node"] {
+            assert!(texts.iter().any(|text| text == field), "{game}: {field} shows: {texts:?}");
+        }
+        for header in ["your momma", "more damn nodes"] {
+            assert!(!texts.iter().any(|text| text.eq_ignore_ascii_case(header)), "{game}: no {header} header");
+        }
+    }
+}

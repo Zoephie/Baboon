@@ -213,8 +213,8 @@ pub(super) fn h2_standard_field_label(field_name: &str) -> &str {
     }
 }
 
-pub(super) fn h2_fallback_parameter_section_title(root: TagStruct<'_>, names: &TagNameIndex) -> String {
-    let Some(value) = root.field("template").and_then(|field| field.value()) else {
+pub(super) fn h2_fallback_parameter_section_title(fields: H2ShaderFields, root: TagStruct<'_>, names: &TagNameIndex) -> String {
+    let Some(value) = root.field(fields.template).and_then(|field| field.value()) else {
         return "PARAMETERS".to_owned();
     };
     let formatted = trim_formatted_value(&format_value(names, &value, false));
@@ -234,12 +234,13 @@ pub(super) fn h2_fallback_parameter_section_title(root: TagStruct<'_>, names: &T
 }
 
 pub(super) fn h2_parameter_sections(
+    fields: H2ShaderFields,
     root: TagStruct<'_>,
     template: Option<TagStruct<'_>>,
     names: &TagNameIndex,
 ) -> Vec<ShaderEditorSection> {
     if let Some(template) = template {
-        let sections = h2_template_parameter_sections(root, template, names);
+        let sections = h2_template_parameter_sections(fields, root, template, names);
         if template
             .field("categories")
             .and_then(|field| field.as_block())
@@ -251,19 +252,19 @@ pub(super) fn h2_parameter_sections(
     let mut sections = Vec::new();
     h2_push_section(
         &mut sections,
-        &h2_fallback_parameter_section_title(root, names),
-        h2_compact_parameter_rows(root, names),
+        &h2_fallback_parameter_section_title(fields, root, names),
+        h2_compact_parameter_rows(fields, root, names),
     );
     sections
 }
 
-pub(super) fn h2_compact_parameter_rows(root: TagStruct<'_>, names: &TagNameIndex) -> Vec<ShaderGridRow> {
+pub(super) fn h2_compact_parameter_rows(fields: H2ShaderFields, root: TagStruct<'_>, names: &TagNameIndex) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
-    let Some(block) = root.field("parameters").and_then(|field| field.as_block()) else {
+    let Some(block) = root.field(fields.parameters).and_then(|field| field.as_block()) else {
         return rows;
     };
     for (index, element) in block.iter().enumerate() {
-        if let Some(row) = h2_compact_parameter_row(element, index, names) {
+        if let Some(row) = h2_compact_parameter_row(fields, element, index, names) {
             rows.push(row);
         }
         if let Some(animated) = element
@@ -271,7 +272,7 @@ pub(super) fn h2_compact_parameter_rows(root: TagStruct<'_>, names: &TagNameInde
             .and_then(|field| field.as_block())
         {
             for (anim_index, animation) in animated.iter().enumerate() {
-                let path = format!("parameters[{index}]/animation properties[{anim_index}]");
+                let path = format!("{}[{index}]/animation properties[{anim_index}]", fields.parameters);
                 if let Some(row) = h2_animation_parameter_row(element, index, animation, &path) {
                     rows.push(row);
                 }

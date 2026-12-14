@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) fn h2_compact_parameter_row(
+    fields: H2ShaderFields,
     element: TagStruct<'_>,
     index: usize,
     names: &TagNameIndex,
@@ -15,8 +16,7 @@ pub(super) fn h2_compact_parameter_row(
         Halo2ShaderParameterType::Value | Halo2ShaderParameterType::Switch => ("const value", "value"),
     };
     let field = element.field(field_name)?;
-    let path = format!(
-        "parameters[{index}]/{}",
+    let path = format!("{}[{index}]/{}", fields.parameters,
         escape_field_path_segment(field_name)
     );
     let value = field.value()?;
@@ -73,14 +73,14 @@ pub(super) fn h2_animation_parameter_row(
     Some(row)
 }
 
-pub(super) fn h2_raw_parameter_rows(root: TagStruct<'_>) -> Vec<ShaderGridRow> {
+pub(super) fn h2_raw_parameter_rows(fields: H2ShaderFields, root: TagStruct<'_>) -> Vec<ShaderGridRow> {
     let count = root
-        .field("parameters")
+        .field(fields.parameters)
         .and_then(|field| field.as_block())
         .map(|block| block.len())
         .unwrap_or_default();
     vec![ShaderGridRow {
-        label: "parameters".to_owned(),
+        label: fields.parameters.to_owned(),
         default_cell: None,
         value_cell: ShaderGridCell {
             text: count.to_string(),
@@ -235,8 +235,15 @@ pub(super) fn h2_function_view_from_animation_property(
     function_struct: TagStruct<'_>,
     function_path: &str,
 ) -> Option<FunctionView> {
-    let data_block_path = h2_function_data_path(function_struct, function_path)?;
-    let bytes = halo2_function_bytes_from_struct(function_struct)?;
+    let (data_block_path, bytes) = match halo2_function_bytes_from_struct(function_struct) {
+        Some(bytes) => (h2_function_data_path(function_struct, function_path)?, bytes),
+        // At the older `mapping_function` version the struct's own fields are the bytes,
+        // and an edit writes them back there.
+        None => (
+            function_path.to_owned(),
+            crate::core::document::apply::halo2_legacy_function_bytes(function_struct)?,
+        ),
+    };
     let animation_type = animation_property
         .read_enum_name("type")
         .and_then(|name| Halo2ShaderAnimationType::from_schema_name(&name));

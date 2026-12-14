@@ -14,6 +14,7 @@ use crate::app::references::{PendingRefJump, RefOccurrence};
 
 pub(in crate::app) mod find;
 pub(in crate::app) use find::*;
+mod find_grids;
 pub(in crate::app) mod find_window;
 pub(in crate::app) use find_window::FindWindow;
 pub(in crate::app) mod find_state;

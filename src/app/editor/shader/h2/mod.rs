@@ -10,6 +10,20 @@ pub(in crate::app) use raw::*;
 #[cfg(test)]
 mod tests;
 
+/// Where a Halo 2 shader's template reference and parameters block live: a shader tag's
+/// own `template` and `parameters`, or the `shader template` and `shader parameters` a
+/// particle carries for the shader it draws with. Both sit on the tag's root.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct H2ShaderFields {
+    pub(in crate::app) template: &'static str,
+    pub(in crate::app) parameters: &'static str,
+}
+
+impl H2ShaderFields {
+    pub(in crate::app) const SHADER: Self = Self { template: "template", parameters: "parameters" };
+    pub(in crate::app) const PARTICLE: Self = Self { template: "shader template", parameters: "shader parameters" };
+}
+
 pub(in crate::app) fn build_h2ek_shader_editor_model(
     tag: &TagFile,
     entry: &TagEntry,
@@ -23,20 +37,33 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
     if !is_h2ek_shader_family_group(entry.group_tag) {
         return None;
     }
+    build_h2_shader_grid(tag.root(), H2ShaderFields::SHADER, names, source, templates)
+}
 
-    let root = tag.root();
-    let template_tag = h2_load_shader_template(source, root, templates);
+/// The grid of the Halo 2 shader whose template and parameters `fields` names on `root`:
+/// a shader tag's, or the one a particle carries. Only a shader tag has the standard
+/// parameters (a particle's `flags` are its own).
+pub(in crate::app) fn build_h2_shader_grid(
+    root: TagStruct<'_>,
+    fields: H2ShaderFields,
+    names: &TagNameIndex,
+    source: Option<&TagSource>,
+    templates: &mut H2TemplateCache,
+) -> Option<ShaderEditorModel> {
+    let template_tag = h2_load_shader_template(fields, source, root, templates);
     let template_root = template_tag.as_ref().map(|template| template.root());
     let mut top_rows = Vec::new();
-    h2_push_direct_field_row(root, "template", "", names, &mut top_rows);
+    h2_push_direct_field_row(root, fields.template, "", names, &mut top_rows);
     let mut sections = Vec::new();
-    h2_push_section(
-        &mut sections,
-        "STANDARD_PARAMETERS",
-        h2_standard_parameter_rows(root, template_root, names),
-    );
-    sections.extend(h2_parameter_sections(root, template_root, names));
-    h2_push_section(&mut sections, "RAW PARAMETERS", h2_raw_parameter_rows(root));
+    if fields.template == H2ShaderFields::SHADER.template {
+        h2_push_section(
+            &mut sections,
+            "STANDARD_PARAMETERS",
+            h2_standard_parameter_rows(root, template_root, names),
+        );
+    }
+    sections.extend(h2_parameter_sections(fields, root, template_root, names));
+    h2_push_section(&mut sections, "RAW PARAMETERS", h2_raw_parameter_rows(fields, root));
 
     if sections.is_empty() {
         return None;
@@ -55,7 +82,7 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
         shader_template_path: None,
         categories: Vec::new(),
         unused_parameters: template_root
-            .map(|template| h2_unused_parameters(root, template, names))
+            .map(|template| h2_unused_parameters(fields, root, template, names))
             .unwrap_or_default(),
         top_rows,
         sections,
@@ -75,12 +102,13 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
 }
 
 fn h2_load_shader_template(
+    fields: H2ShaderFields,
     source: Option<&TagSource>,
     root: TagStruct<'_>,
     templates: &mut H2TemplateCache,
 ) -> Option<Arc<TagFile>> {
     let source = source?;
-    let reference = h2_shader_template_reference(root)?;
+    let reference = h2_shader_template_reference(fields, root)?;
     templates.get(source, &reference)
 }
 
@@ -161,8 +189,8 @@ fn template_stamp(source: &TagSource, reference: &str, extension: &str) -> Optio
     Some((metadata.len(), metadata.modified().ok()?))
 }
 
-fn h2_shader_template_reference(root: TagStruct<'_>) -> Option<String> {
-    let value = root.field("template")?.value()?;
+fn h2_shader_template_reference(fields: H2ShaderFields, root: TagStruct<'_>) -> Option<String> {
+    let value = root.field(fields.template)?.value()?;
     let TagFieldData::TagReference(reference) = value else {
         return None;
     };

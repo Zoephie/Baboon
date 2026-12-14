@@ -71,6 +71,29 @@ pub(in crate::app) struct DrawRevision {
     pub(in crate::app) render_method_epoch: u64,
 }
 
+impl DrawRevision {
+    /// The revision `doc`, open in `kit`, is drawn at, its shader grids read against
+    /// the kit's render-method caches at `render_method_epoch`. A template open in
+    /// another tab feeds the shader grid its unsaved values, so its edits move the
+    /// revision too.
+    pub(in crate::app) fn of(kit: &crate::app::kits::Kit, render_method_epoch: u64, doc: &TagDocument) -> Self {
+        let game = kit.source.as_ref().and_then(|source| source.game);
+        let open_render_methods = kit
+            .parsed_tags
+            .values()
+            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag().header.group_tag, game))
+            .fold(0u64, |sum, open| {
+                sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
+            });
+        Self {
+            document: doc.id,
+            edit: doc.dirty.revision(),
+            kit_generation: kit.generation,
+            render_method_epoch: render_method_epoch.wrapping_add(open_render_methods),
+        }
+    }
+}
+
 /// The tag a page draws and what it is read against: the document, its
 /// draw revision, its browser entry, the kit's names, and the source it came
 /// from with that source's game.
@@ -92,6 +115,10 @@ pub(in crate::app) struct ShaderModelMemo {
     pub(in crate::app) revision: DrawRevision,
     pub(in crate::app) model: Option<Arc<ShaderEditorModel>>,
     pub(in crate::app) failure: Option<Arc<str>>,
+    /// The grids of the shaders the tag embeds (a particle's, each beam's), by the path
+    /// of the struct or field they are drawn at: built for this revision as they are
+    /// first drawn. `None` where no grid could be built.
+    pub(in crate::app) embedded: Vec<(String, Option<Arc<ShaderEditorModel>>)>,
 }
 
 /// Shader grid memos by tag key, dropped with their document.
@@ -105,6 +132,16 @@ pub(in crate::app) struct ShaderPageState<'a> {
     pub(in crate::app) render_methods: &'a mut RenderMethodCaches,
     pub(in crate::app) color_popup: &'a mut Option<MaterialColorPopup>,
     pub(in crate::app) function_popup: &'a mut Option<FunctionPopup>,
+}
+
+/// The shader pages' caches and the source they read templates and definitions from,
+/// lent to a tag page's fields so the shader a tag embeds is drawn as a shader grid.
+pub(in crate::app) struct EmbeddedShaders<'a> {
+    pub(in crate::app) state: ShaderPageState<'a>,
+    pub(in crate::app) source: Option<&'a TagSource>,
+    pub(in crate::app) revision: DrawRevision,
+    /// The tag the page draws, which the grids are built from.
+    pub(in crate::app) tag: &'a TagFile,
 }
 
 /// How a tag page is drawn.
@@ -122,7 +159,6 @@ pub(in crate::app) struct TagPageMode {
 pub(super) fn draw_tag(
     ui: &mut Ui,
     drawn: DrawnTag<'_>,
-    shader_state: &mut ShaderPageState<'_>,
     model_preview: &mut ModelPreviewState,
     model_setup_width: &mut f32,
     mode: TagPageMode,
@@ -170,7 +206,7 @@ pub(super) fn draw_tag(
         return;
     }
 
-    draw_tag_fields_scroll(ui, drawn, shader_state, mode, edit, is_object_family, is_shaderish);
+    draw_tag_fields_scroll(ui, drawn, mode, edit, is_object_family, is_shaderish);
 }
 
 fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32) {
@@ -332,7 +368,6 @@ fn view_tab_button_optional_icon(
 fn draw_tag_fields_scroll(
     ui: &mut Ui,
     drawn: DrawnTag<'_>,
-    shader_state: &mut ShaderPageState<'_>,
     // As `draw_tag`'s: `own_pane` false draws the fields at their full height.
     mode: TagPageMode,
     edit: &mut FieldEditContext<'_>,
@@ -350,12 +385,32 @@ fn draw_tag_fields_scroll(
         let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
         let simplified = !edit.shader_grid_classic;
         let scope = (edit.view_scope, "fields");
+        let marks = edit.rows.find_marks.filter(|_| own_pane && is_shader);
         let mut contents = |ui: &mut Ui| {
             scroll_during_drag(ui);
+                if marks.is_some() && let Some(heights) = edit.rows.heights.as_deref_mut() {
+                    heights.set_origin(ui.max_rect().top());
+                }
                 if !is_shader {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
                 }
-                draw_material_tag(ui, drawn, shader_state, expert_mode, edit);
+                // The pane lends its shader caches through `edit`; a view without them
+                // (a test) builds its grid without a cache.
+                match edit.shaders.take() {
+                    Some(mut embedded) => {
+                        draw_material_tag(ui, drawn, &mut embedded.state, expert_mode, edit);
+                        edit.shaders = Some(embedded);
+                    }
+                    None => {
+                        let state = &mut ShaderPageState {
+                            shader_models: &mut HashMap::new(),
+                            render_methods: &mut RenderMethodCaches::default(),
+                            color_popup: &mut None,
+                            function_popup: &mut None,
+                        };
+                        draw_material_tag(ui, drawn, state, expert_mode, edit);
+                    }
+                }
         };
         if !own_pane {
             if is_shader {
@@ -364,7 +419,16 @@ fn draw_tag_fields_scroll(
                 contents(ui);
             }
         } else if is_shader {
-            draw_shader_scroll_area(ui, scope, simplified, &mut contents);
+            // Find's matches mark the grid's scroll bar as they do the field tree's.
+            let previous_scroll = ui.spacing().scroll;
+            if marks.is_some() {
+                show_find_scroll_bar(ui);
+            }
+            let output = draw_shader_scroll_area(ui, scope, simplified, &mut contents);
+            ui.spacing_mut().scroll = previous_scroll;
+            if let (Some(marks), Some(heights)) = (marks, edit.rows.heights.as_deref_mut()) {
+                paint_find_scroll_marks(ui, &output, marks, edit.tag_key, heights);
+            }
         } else {
             ScrollArea::both().id_salt(("tag_scroll", scope)).max_height(scroll_height)
                 .auto_shrink([false, false]).show(ui, &mut contents);
@@ -584,19 +648,13 @@ mod scroll_during_drag_tests {
 mod responsive_page_tests {
     use super::*;
 
-    /// Draws a tag's fields page in its own pane, with empty shader caches
-    /// and no names or source, as `draw_tag` would.
+    /// Draws a tag's fields page in its own pane, with no shader caches, names
+    /// or source, as `draw_tag` would.
     fn draw_test_fields_page(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut FieldEditContext<'_>, is_shaderish: bool) {
         let names = TagNameIndex::default();
         let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
-        let mut state = ShaderPageState {
-            shader_models: &mut HashMap::new(),
-            render_methods: &mut RenderMethodCaches::default(),
-            color_popup: &mut None,
-            function_popup: &mut None,
-        };
         let mode = TagPageMode { expert_mode: false, own_pane: true };
-        draw_tag_fields_scroll(ui, drawn, &mut state, mode, edit, false, is_shaderish);
+        draw_tag_fields_scroll(ui, drawn, mode, edit, false, is_shaderish);
     }
 
     #[test]

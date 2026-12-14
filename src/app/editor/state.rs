@@ -941,6 +941,9 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// The definitions lookups the rows share, resolved once per context
     /// rather than once per row (see [`DefinitionLookups`]).
     pub(in crate::app) lookups: DefinitionLookups<'a>,
+    /// What draws the shader a tag embeds (a particle's, a beam's) as a shader grid in
+    /// place of its fields. `None` outside a tag pane, where those show as fields.
+    pub(in crate::app) shaders: Option<EmbeddedShaders<'a>>,
 }
 
 /// What a tag pane's field rows measured when last drawn, so the rows outside
@@ -1385,6 +1388,7 @@ impl<'a> FieldEditContext<'a> {
             rows: RowsView::default(),
             string_editor_tag: None,
             lookups: DefinitionLookups::default(),
+            shaders: None,
         }
     }
 }
