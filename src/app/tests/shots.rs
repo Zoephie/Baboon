@@ -1233,6 +1233,10 @@ fn app_shots_of_a_hud_preview() {
     if std::env::var_os("BABOON_SHOT_GREEN").is_some() {
         hud.green_screen_for_shot();
     }
+    // `BABOON_SHOT_THEME` shoots on the theme's background.
+    if std::env::var_os("BABOON_SHOT_THEME").is_some() {
+        hud.theme_background_for_shot();
+    }
     // `BABOON_SHOT_ALL` shows every widget whatever the game state.
     if std::env::var_os("BABOON_SHOT_ALL").is_some() {
         hud.show_every_widget_for_shot();

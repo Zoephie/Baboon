@@ -613,6 +613,12 @@ impl HudPreviewState {
         self.grid = if spacing >= 20.0 { HudGrid::Twenty } else { HudGrid::Ten };
     }
 
+    /// For screenshots: the theme's background.
+    #[cfg(test)]
+    pub(in crate::app) fn theme_background_for_shot(&mut self) {
+        self.background = ModelPreviewBackground::Theme;
+    }
+
     /// For screenshots: both guides on, over the theme's background.
     #[cfg(test)]
     pub(in crate::app) fn show_guides_for_shot(&mut self) {
@@ -1143,12 +1149,15 @@ fn draw_view_menu(ui: &mut Ui, state: &mut HudPreviewState) {
             for (look, label, hint) in LOOKS {
                 ui.selectable_value(&mut state.look, look, label).on_hover_text(hint);
             }
-            crate::app::browser::context_menu_separator(ui);
-            ui.label(RichText::new("Shape").strong().color(text_dark()));
-            ui.selectable_value(&mut state.curved, true, "Curved")
-                .on_hover_text("Bent through the HUD globals' curvature, as the game draws it.");
-            ui.selectable_value(&mut state.curved, false, "Flat")
-                .on_hover_text("Laid out on the virtual screen as authored, unbent, as Foundation shows it.");
+            // Halo 2's and CE's HUDs are always flat: no Shape to pick.
+            if state.built.as_ref().is_none_or(|built| built.kind == HudKind::Chud) {
+                crate::app::browser::context_menu_separator(ui);
+                ui.label(RichText::new("Shape").strong().color(text_dark()));
+                ui.selectable_value(&mut state.curved, true, "Curved")
+                    .on_hover_text("Bent through the HUD globals' curvature, as the game draws it.");
+                ui.selectable_value(&mut state.curved, false, "Flat")
+                    .on_hover_text("Laid out on the virtual screen as authored, unbent, as Foundation shows it.");
+            }
             crate::app::browser::context_menu_separator(ui);
             ui.label(RichText::new("Crosshair").strong().color(text_dark()));
             ui.selectable_value(&mut state.lowered_crosshair, false, "Centered")
