@@ -480,6 +480,26 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         26.0
     }
 
+    /// egui_tiles' preview of where a dragged kit will dock, except while the
+    /// pointer is off the window, where a release moves it to another window.
+    fn paint_drag_preview(
+        &self,
+        visuals: &egui::Visuals,
+        painter: &egui::Painter,
+        parent_rect: Option<egui::Rect>,
+        preview_rect: egui::Rect,
+    ) {
+        if crate::app::shell::windows::pointer_off_window(painter.ctx()) {
+            return;
+        }
+        let preview_stroke = self.drag_preview_stroke(visuals);
+        let preview_color = self.drag_preview_color(visuals);
+        if let Some(parent_rect) = parent_rect {
+            painter.rect_stroke(parent_rect, 1.0, preview_stroke, egui::StrokeKind::Inside);
+        }
+        painter.rect(preview_rect, 1.0, preview_color, preview_stroke, egui::StrokeKind::Inside);
+    }
+
     fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
         egui_tiles::SimplificationOptions {
             all_panes_must_have_tabs: true,
@@ -549,6 +569,11 @@ pub(in crate::app) fn draw_kit_tiles(
     inputs: &TileInputs,
     kit_tree: &mut egui_tiles::Tree<KitId>,
 ) {
+    let dragged = kit_tree.dragged_id(ui.ctx()).and_then(|tile| match kit_tree.tiles.get(tile) {
+        Some(egui_tiles::Tile::Pane(kit)) => Some(crate::app::shell::windows::DraggedOut::Kit(*kit)),
+        _ => None,
+    });
+    crate::app::shell::windows::note_dragged_off_window(ui.ctx(), cx, &mut parts.shell.cross_drag, dragged, inputs.window);
     let mut behavior = KitPaneBehavior {
         cx,
         parts,

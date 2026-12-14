@@ -352,6 +352,8 @@ impl Baboon {
         set_zoom_speed(ctx, self.model.prefs.zoom_speed);
         // Kits opened or closed since the last frame, in every window.
         self.sync_kit_tree();
+        // Last frame's drag off a window, for the window under it to show.
+        self.shell.cross_drag_shown = self.shell.cross_drag.take();
     }
 
     /// One window's frame: it becomes the active window when it has the
@@ -401,6 +403,7 @@ impl Baboon {
             .show(ui, |ui| {
                 self.draw_workspace_tiles(ui, ctx, window);
             });
+        self.paint_drop_target(ctx, window);
         crate::app::browser::drag_move::draw_drag_label(ctx);
         if self.windows.active_id() == window {
             crate::app::editor::draw_sound_mini_player(&cx!(self, ctx), &self.audio);

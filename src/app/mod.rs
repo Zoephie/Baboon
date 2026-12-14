@@ -505,6 +505,8 @@ impl Baboon {
                 window_focused: true,
             },
             shell: ShellFeature {
+                cross_drag: None,
+                cross_drag_shown: None,
                 home_open: false,
                 home_groups: HashSet::new(),
                 last_update_check: None,

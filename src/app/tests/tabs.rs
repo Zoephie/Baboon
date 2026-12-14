@@ -581,3 +581,49 @@ fn a_tab_dragged_within_its_window_stays_there() {
 
     assert_eq!(h.app.windows.len(), 1);
 }
+
+/// A kit's workspace tab dragged out of the window and released where no
+/// window is opens the kit, with its tabs, in a window of its own.
+#[test]
+fn a_kit_dragged_out_of_the_window_opens_in_a_new_one() {
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let tab = h.kit_tab_rect(kit);
+
+    h.drag(tab.center(), egui::vec2(0.0, 2_000.0));
+
+    let window = h.app.windows.active_id();
+    assert!(h.app.windows.get(window).unwrap().shows(kit));
+    let (at, _) = h.app.views[kit].tag_trees.tile_for_key(&keys[0]).expect("still open");
+    assert_eq!(at, window, "its tabs went with it");
+    assert_eq!(h.app.windows.len(), 1, "the window it left had nothing else, and closed");
+}
+
+/// A tab dragged from another window over this one shows where it would
+/// land: the tab bar of the kit's tab group in front here.
+#[test]
+fn a_drag_from_another_window_shows_where_it_lands() {
+    use crate::app::shell::windows::{CrossWindowDrag, DraggedOut};
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let window = h.app.windows.active_id();
+    let screen = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(1200.0, 800.0));
+    h.app.windows.get_mut(window).unwrap().screen_rect = Some(screen);
+    h.app.shell.cross_drag_shown = Some(CrossWindowDrag {
+        what: DraggedOut::Tab { kit, key: "elsewhere".to_owned() },
+        from: crate::app::shell::WindowId(99),
+        at: Some(screen.center()),
+    });
+
+    let target = h.app.drop_target_rect(window).expect("a target is shown");
+
+    let tree = h.app.views[kit].tag_trees.home_tree().unwrap();
+    let front = h.tag_tile(kit, &keys[2]);
+    let group = tree.tiles.rect(tree.tiles.parent_of(front).unwrap()).unwrap();
+    assert_eq!(target.min, group.min);
+    assert_eq!(target.height(), 24.0);
+
+    // Off this window, nothing.
+    h.app.shell.cross_drag_shown.as_mut().unwrap().at = Some(egui::pos2(5_000.0, 5_000.0));
+    assert!(h.app.drop_target_rect(window).is_none());
+}

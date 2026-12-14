@@ -12,6 +12,65 @@ use super::*;
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
 pub(in crate::app) struct WindowId(pub(in crate::app) u64);
 
+/// What is being dragged off a window.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) enum DraggedOut {
+    /// A tag tab, with its kit.
+    Tab { kit: KitId, key: String },
+    /// A kit's workspace tab.
+    Kit(KitId),
+}
+
+/// A tab or kit dragged off the window `from`, with the pointer at `at` on
+/// screen (points).
+#[derive(Clone, Debug)]
+pub(in crate::app) struct CrossWindowDrag {
+    pub(in crate::app) what: DraggedOut,
+    pub(in crate::app) from: WindowId,
+    pub(in crate::app) at: Option<egui::Pos2>,
+}
+
+/// While `dragged` (a tab or kit of `tree`, drawn in `window`) is held off
+/// the window: record it for the window under the pointer to show where it
+/// would land, and once released, send it there. The OS goes on reporting the
+/// pointer to the window the press began in while the button is held, outside
+/// it too, so its position there, added to where the window is on screen, is
+/// the point on screen.
+pub(in crate::app) fn note_dragged_off_window(
+    ctx: &egui::Context,
+    cx: &Ctx,
+    cross_drag: &mut Option<CrossWindowDrag>,
+    what: Option<DraggedOut>,
+    window: WindowId,
+) {
+    let Some(what) = what else {
+        return;
+    };
+    if !pointer_off_window(ctx) {
+        return;
+    }
+    let (released, pointer, inner) = ctx.input(|input| {
+        (input.pointer.any_released(), input.pointer.latest_pos(), input.viewport().inner_rect)
+    });
+    let at = pointer.zip(inner).map(|(pos, inner)| inner.min + pos.to_vec2());
+    if released {
+        cx.send(match what {
+            DraggedOut::Tab { kit, key } => crate::app::shell::AppAction::DropTabOutside { kit, key, from: window, at },
+            DraggedOut::Kit(kit) => crate::app::shell::AppAction::DropKitOutside { kit, from: window, at },
+        });
+    } else {
+        *cross_drag = Some(CrossWindowDrag { what, from: window, at });
+        // The window under the pointer shows it next frame.
+        ctx.request_repaint();
+    }
+}
+
+/// Whether the pointer is off this window's content: a tab or kit dragged
+/// there leaves the window when released.
+pub(in crate::app) fn pointer_off_window(ctx: &egui::Context) -> bool {
+    ctx.input(|input| input.pointer.latest_pos()).is_none_or(|pos| !ctx.content_rect().contains(pos))
+}
+
 /// One window: where it draws and how its kits are laid out.
 pub(in crate::app) struct AppWindow {
     pub(in crate::app) id: WindowId,
@@ -434,6 +493,126 @@ impl Baboon {
         window
     }
 
+    /// A kit's workspace tab dragged out of `from` and released at `at` on
+    /// screen: the kit moves to the window there, or to a new window opened
+    /// at that point. See [`Self::move_kit_to_window`].
+    pub(in crate::app) fn drop_kit_outside(&mut self, kit: KitId, from: WindowId, at: Option<egui::Pos2>) {
+        let target = match at.and_then(|point| self.windows.at_screen_point(point, from)) {
+            Some(target) => target,
+            None => {
+                let window = self.windows.open_child();
+                if let Some(open) = self.windows.get_mut(window) {
+                    open.open_at = at.map(|point| point - egui::vec2(60.0, 12.0));
+                }
+                window
+            }
+        };
+        self.move_kit_to_window(kit, from, target);
+    }
+
+    /// Move `kit` from window `from` to `to`, with its tabs there. A window
+    /// that did not show the kit takes its layout from `from` as it was; one
+    /// that did takes the tabs into its own, beside the tab in front. The kit
+    /// then leaves `from` (it stays open, in `to`), and a window left with no
+    /// kit closes, as everything in it has moved.
+    pub(in crate::app) fn move_kit_to_window(&mut self, kit: KitId, from: WindowId, to: WindowId) {
+        let Some(index) = self.model.kit_index(kit) else {
+            return;
+        };
+        if from == to || self.windows.get(to).is_none() {
+            return;
+        }
+        let had_tabs_there = self.views[kit].tag_trees.get(to).is_some_and(|tree| !tree.is_empty());
+        if let Some(open) = self.windows.get_mut(to) {
+            crate::app::shell::kit_tiles::lay_out_kit(&mut open.kit_tree, kit, None);
+        }
+        if had_tabs_there {
+            let keys: Vec<String> = self.window_tabs(from).into_iter()
+                .find(|(tabs_kit, _)| *tabs_kit == kit)
+                .map(|(_, keys)| keys)
+                .unwrap_or_default();
+            for key in keys {
+                crate::app::kits::KitMut::new(&mut self.model.kits[index], &mut self.views[kit]).move_tag_pane(&key, to);
+            }
+        } else if let Some(tree) = self.views[kit].tag_trees.remove(from)
+            && let Some(root) = tree.root
+        {
+            // The layout as it was, under the id this window gives it.
+            let moved = egui_tiles::Tree::new(crate::app::kits::tag_tree_id(kit, to), root, tree.tiles);
+            self.views[kit].tag_trees.replace(to, moved);
+        }
+        self.views[kit].tag_trees.remove(from);
+        if let Some(open) = self.windows.get_mut(from) {
+            let tile = open.kit_tree.tiles.iter().find_map(|(tile, content)|
+                matches!(content, egui_tiles::Tile::Pane(shown) if *shown == kit).then_some(*tile));
+            if let Some(tile) = tile {
+                crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut open.kit_tree,
+                    |tree| { tree.remove_recursively(tile); });
+            }
+        }
+        self.views[kit].tag_trees.set_home(to);
+        self.views[kit].browser.set_home(to);
+        self.views[kit].browser.forget_window(from);
+        self.kit_and_view(index).sync_open_tabs();
+        if self.windows.get(from).is_some_and(|open| open.kits().next().is_none()) {
+            self.close_window_now(from);
+        }
+        self.windows.activate(to);
+        self.dialogs.opening_window = to;
+        self.focus_kit(index);
+        if let Some(viewport) = self.windows.get(to).map(|open| open.viewport) {
+            self.egui_ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Show, in `window`, where the tab or kit being dragged off another
+    /// window would land if released here: the tab group a tag tab would join
+    /// (the kit's group in front, or the kit tab bar when this window does not
+    /// show the kit yet), or the kit tab bar for a kit.
+    pub(in crate::app) fn paint_drop_target(&self, ctx: &egui::Context, window: WindowId) {
+        let Some(target) = self.drop_target_rect(window) else {
+            return;
+        };
+        let visuals = ctx.global_style().visuals.clone();
+        let stroke = visuals.selection.stroke;
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cross_window_drop_target")));
+        painter.rect(target, 2.0, stroke.color.gamma_multiply(0.35), stroke, egui::StrokeKind::Inside);
+    }
+
+    /// Where, in `window`, [`Self::paint_drop_target`] shows the drag off
+    /// another window would land, if the pointer is over `window`.
+    pub(in crate::app) fn drop_target_rect(&self, window: WindowId) -> Option<egui::Rect> {
+        let drag = self.shell.cross_drag_shown.as_ref()?;
+        let open = self.windows.get(window)?;
+        if drag.from == window || !drag.at.zip(open.screen_rect).is_some_and(|(at, rect)| rect.contains(at)) {
+            return None;
+        }
+        // The kit tab bar: the top of the kit layout.
+        const KIT_TAB_BAR: f32 = 26.0;
+        const TAG_TAB_BAR: f32 = 24.0;
+        let kit_bar = open.kit_tree.root().and_then(|root| open.kit_tree.tiles.rect(root))
+            .map(|rect| egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), KIT_TAB_BAR)));
+        let target = match &drag.what {
+            DraggedOut::Kit(_) => kit_bar,
+            DraggedOut::Tab { kit, .. } if open.shows(*kit) => {
+                let view = &self.views[*kit];
+                let group = view.tag_trees.get(window).and_then(|tree| {
+                    let front = view.front_pane(window)?;
+                    let tile = tree.tiles.iter().find_map(|(id, tile)|
+                        matches!(tile, egui_tiles::Tile::Pane(key) if *key == front).then_some(*id))?;
+                    let group = tree.tiles.parent_of(tile).unwrap_or(tile);
+                    tree.tiles.rect(group)
+                });
+                group.map(|rect| egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TAG_TAB_BAR)))
+                    .or_else(|| open.kit_tree.tiles.iter().find_map(|(id, tile)|
+                        matches!(tile, egui_tiles::Tile::Pane(shown) if shown == kit).then_some(*id))
+                        .and_then(|tile| open.kit_tree.tiles.rect(tile)))
+            }
+            DraggedOut::Tab { .. } => kit_bar,
+        };
+        target
+    }
+
     /// A tab dragged out of `from` and released at `at` on screen: it moves
     /// to the window there, or to a new window opened at that point.
     pub(in crate::app) fn drop_tab_outside(&mut self, kit: KitId, key: &str, from: WindowId, at: Option<egui::Pos2>) {
@@ -769,6 +948,59 @@ mod tests {
 
         assert_eq!(window_of(&app, &other), Some(app.windows.ids()[0]));
         assert_eq!(window_of(&app, &model), Some(second));
+    }
+
+    /// A kit moved to a window that did not show it takes its tab layout
+    /// there whole; the window it left, with no kit left, closes.
+    #[test]
+    fn a_kit_moved_to_another_window_takes_its_tabs_and_empties_the_source() {
+        let kit = kit("move-kit");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        let first = app.windows.active_id();
+        let second = app.open_new_window();
+
+        app.move_kit_to_window(kit_id, first, second);
+
+        assert!(app.windows.get(first).is_none(), "the emptied window closed");
+        assert!(app.windows.get(second).unwrap().shows(kit_id));
+        assert_eq!(window_of(&app, &model), Some(second));
+        assert_eq!(window_of(&app, &other), Some(second));
+        assert_eq!(app.windows.active_id(), second);
+        assert_eq!(app.model.kits[app.model.active].id, kit_id);
+    }
+
+    /// A kit moved to a window that already shows it joins its tabs there
+    /// to the ones it has, and leaves the window it came from.
+    #[test]
+    fn a_kit_moved_to_a_window_showing_it_merges_its_tabs() {
+        let kit = kit("merge-kit");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        let first = app.windows.active_id();
+        app.move_tab_to_window(kit_id, &model, None);
+        let second = app.windows.active_id();
+        // Something else stays in the first window.
+        let extra = app.add_kit();
+        if let Some(open) = app.windows.get_mut(first) {
+            crate::app::shell::kit_tiles::lay_out_kit(&mut open.kit_tree, extra, None);
+        }
+
+        app.move_kit_to_window(kit_id, first, second);
+
+        assert!(!app.windows.get(first).unwrap().shows(kit_id), "the kit left the first window");
+        assert_eq!(window_of(&app, &other), Some(second));
+        assert_eq!(window_of(&app, &model), Some(second));
+        let index = app.model.kit_index(kit_id).unwrap();
+        assert_eq!(app.model.kits[index].open_tabs.len(), 2);
     }
 
     /// The last window never closes this way: quitting is the app's.
