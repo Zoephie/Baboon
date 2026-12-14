@@ -311,6 +311,16 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     let id = edit.widget_id(("tag_ref", &buffer_key));
     let droppable = edit.can_edit(meta);
     let hierarchy = edit.group_hierarchy();
+    // A bitmap that is there shows itself in its icon's place, decoded off the
+    // UI thread and kept per kit (the shader editors' thumbnail). Asked for
+    // before the draft borrows the buffers.
+    let bitmap_group = u32::from_be_bytes(*b"bitm");
+    let thumbnail = target
+        .filter(|(group, rel)| {
+            *group == bitmap_group && !reference_target_missing_cached(ui, edit.names, edit.tags_root, *group, rel)
+        })
+        .and_then(|(group, rel)| crate::app::editor::shader_bitmap_thumbnail(ui, edit, *group, rel))
+        .map(|texture| texture.id());
     let draft = edit.buffers.draft_mut(&buffer_key, value);
 
     // The groups the field takes, expanded through the hierarchy only when
@@ -379,12 +389,15 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             });
             let is_bitmap_reference = icon_group == Some(u32::from_be_bytes(*b"bitm"));
             let icon = tag_icon(icon_group, edit.game);
+            // The committed bitmap's thumbnail, while the box still names it:
+            // text being typed shows its group's icon until it commits.
+            let thumbnail = thumbnail.filter(|_| is_bitmap_reference && !missing && !draft.changed);
             let value_response = if editable {
                 let changed = draft.changed;
                 let (response, picked) = foundation_tag_reference_text_edit_cell(
                     ui,
                     &mut draft.text,
-                    TagReferenceBox { width: value_width, icon, missing },
+                    TagReferenceBox { width: value_width, icon, missing, thumbnail },
                     id,
                     rejected.as_ref().map(|(label, reason)| (*label, reason.as_str())),
                     Some(LazyCompletion { changed, build: &completion }),
@@ -438,7 +451,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     "(no reference)",
-                    TagReferenceBox { width: value_width, icon, missing: false },
+                    TagReferenceBox { width: value_width, icon, missing: false, thumbnail },
                     subtle_dark(),
                     Some("This reference is empty"),
                     true,
@@ -447,7 +460,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     value,
-                    TagReferenceBox { width: value_width, icon, missing: true },
+                    TagReferenceBox { width: value_width, icon, missing: true, thumbnail: None },
                     invalid_value_text(),
                     Some("Referenced tag not found on disk"),
                     true,
@@ -456,7 +469,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     value,
-                    TagReferenceBox { width: value_width, icon, missing: false },
+                    TagReferenceBox { width: value_width, icon, missing: false, thumbnail },
                     text_dark(),
                     None,
                     !is_bitmap_reference,
@@ -1516,6 +1529,53 @@ mod tests {
             }
         }
         assert_eq!(suffix_positions[0], suffix_positions[1], "error status must stay inside the field rather than moving its action buttons");
+    }
+
+    /// A bitmap reference shows the bitmap in its icon's place once the
+    /// worker has decoded it, in the regular field rows as in the shader
+    /// editors: a Halo CE kit bitmap, which only the classic loader reads.
+    /// Needs a Halo CE kit's `tags` folder in `BLAM_TEST_HCEEK`.
+    #[test]
+    fn a_bitmap_reference_row_paints_its_thumbnail() {
+        let tags = crate::core::test_kits::hceek_tags();
+        let rel = r"vehicles\warthog\bitmaps\antenna";
+        if !tags.join("vehicles/warthog/bitmaps/antenna.bitmap").is_file() {
+            eprintln!("skipping: set BLAM_TEST_HCEEK to a Halo CE kit's tags folder");
+            return;
+        }
+        let definitions_root = locate_definitions_root();
+        let names = TagNameIndex::load_game(&definitions_root, GameId::HaloCe).unwrap();
+        let bitmap = u32::from_be_bytes(*b"bitm");
+        let ctx = egui::Context::default();
+        ctx.set_global_style(foundation_style());
+        egui_extras::install_image_loaders(&ctx);
+        let started = std::time::Instant::now();
+        let mut painted = false;
+        let mut thumbnail = None;
+        while !painted && started.elapsed() < std::time::Duration::from_secs(10) {
+            let mut sinks = EditSinks::default();
+            let mut edit = FieldEditContext::read_only(&mut sinks, "test", "tag");
+            edit.game = Some(GameId::HaloCe);
+            edit.names = Some(&names);
+            edit.tags_root = Some(tags.as_path());
+            edit.definitions_root = Some(definitions_root.as_path());
+            let mut output = crate::app::run_ui_test(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 200.0))),
+                ..Default::default()
+            }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta: &field_display_meta("bitmap"), depth: 0, path: "bitmap" }, &format!("{rel}.bitmap"), Some(&(bitmap, rel.to_owned())), None, &mut edit, 320.0);
+                    thumbnail = crate::app::editor::shader_bitmap_thumbnail(ui, &edit, bitmap, rel).map(|texture| texture.id());
+                });
+            });
+            painted = thumbnail.is_some_and(|texture| {
+                output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture))
+            });
+            output.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(thumbnail.is_some(), "the Halo CE bitmap never decoded");
+        assert!(painted, "the row did not paint the decoded bitmap in its icon's place");
     }
 
     // Foundation unit tests.

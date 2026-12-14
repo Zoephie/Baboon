@@ -7,6 +7,7 @@ use crate::app::documents::saving::register_saved_copy_in_loaded_source;
 use crate::app::mods::campaign_entry_project_parts;
 use crate::app::documents::saving::new_tag_output_path_from_dialog;
 use crate::app::documents::saving::load_new_tag_groups;
+use crate::core::new_tag_defaults::apply_new_tag_defaults;
 
 impl Baboon {
     pub(in crate::app) fn open_new_tag_dialog(&mut self) {
@@ -129,6 +130,7 @@ impl Baboon {
         };
         let tag = match created {
             Ok(mut tag) => {
+                apply_new_tag_defaults(&mut tag, dialog.game);
                 if CONVERSION_PROFILES.contains(&dialog.game.as_str())
                     && let Err(error) = apply_editing_kit_mcc_header(&mut tag, dialog.game.as_str())
                 {
@@ -1566,6 +1568,57 @@ pub(in crate::app) mod tests {
             let tag = read.unwrap_or_else(|error| panic!("{game:?}: {error:#}"));
             assert_eq!(tag.classic_engine(), Some(engine), "{game:?}");
         }
+    }
+
+    /// A shader made with New Tag names the render method definition its
+    /// game's tool gives a new shader, so the shader grid can show its
+    /// options; it used to be written with the reference empty. Control: a
+    /// `sound_classes` is written as `TagFile::new` builds it.
+    #[test]
+    fn a_new_shader_names_its_render_method_definition() {
+        let (mut app, root) = loose_kit(GameId::HaloReach);
+        let create = |app: &mut Baboon, group: &str| {
+            let output = root.join(format!("shaders/new/new.{group}"));
+            app.open_new_tag_dialog();
+            {
+                let dialog = app.dialogs.get_mut::<NewTagDialog>().expect("open");
+                dialog.selected_group = dialog
+                    .groups
+                    .iter()
+                    .position(|candidate| candidate.name == group)
+                    .unwrap_or_else(|| panic!("Reach defines {group}"));
+                dialog.output_path = Some(output.clone());
+            }
+            app.create_new_tag();
+            assert!(
+                app.dialogs.get::<NewTagDialog>().is_none(),
+                "{}",
+                app.model.status
+            );
+            fs::read(&output).unwrap()
+        };
+        let shader = create(&mut app, "shader");
+        let sound_classes = create(&mut app, "sound_classes");
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+
+        let shader = TagFile::read_from_bytes(&shader).expect("the shader reads back");
+        let shader_root = shader.root();
+        let render_method = shader_root.descend("render_method").unwrap();
+        assert_eq!(
+            render_method.read_tag_ref_with_group("definition"),
+            Some((u32::from_be_bytes(*b"rmdf"), "shaders\\shader".to_owned()))
+        );
+        assert_eq!(render_method.read_int_any("version"), Some(8));
+
+        let schema = crate::core::bundled::locate_definitions_root()
+            .join("haloreach_mcc/sound_classes.json");
+        let expected = TagFile::new(schema).unwrap();
+        let sound_classes =
+            TagFile::read_from_bytes(&sound_classes).expect("sound_classes reads back");
+        assert!(
+            sound_classes.root().raw() == expected.root().raw(),
+            "sound_classes is as TagFile::new built it"
+        );
     }
 
     // Editor unit and fixture tests.
