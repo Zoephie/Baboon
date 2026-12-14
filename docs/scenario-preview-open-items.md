@@ -314,3 +314,15 @@ What has to happen before the branch can merge:
    and skip pixel-exact comparisons on software or virtual adapters (WARP,
    Apple's paravirtual GPU), which test the emulators rather than users'
    hardware.
+
+## Banked: Halo 3 cyberdyne airlift haze is fainter than Sapien (2026-12-13, round 16)
+
+Owner shots (Sapien vs Baboon, top-down at z 4.07/2.73/1.12/0.38 and side at 15.90,10.86,-0.04) show the
+airlift haze fainter and narrower in Baboon, and missing at z 1.12 where Sapien keeps a faint one. Checked and
+matching the game: near-fade formula (MCC Sapien `c_particle_emitter_gpu::render` 0x140831250); smoke system
+emitter functions, size/scale, alpha curve (peak 0.142 vs ours 0.141), old-layout enums/flags by name, sprite
+corners (0x1405C21C0), shader options and draw steps; the stale constant gravity/air-friction values are
+recomputed at load in MCC Sapien (0x1405BDFC0), so the plume rises as ours does (effect-tag load flags not
+traced). Not checked: MCC GPU emitter spawn location/orientation, the location LOD used, exposure at these
+views. Resume with Sapien shots at a known yaw/pitch, or the same view with the effect hidden. Notes:
+`todo/scenario-preview/briefs/notes-f16-haze.md`.
