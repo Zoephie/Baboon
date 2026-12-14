@@ -48,8 +48,9 @@ pub(crate) enum CeLook {
     /// Its sprite, tinted by an ARGB colour.
     Tint([f32; 4]),
     /// A meter: its sprite's pixels lit, in a colour from `min` to `max`
-    /// as the value rises, where their alpha is within the value of the
-    /// game value `input`, and the rest in `empty`.
+    /// as the value rises, where their brightness (the order they light
+    /// in) is within the value of the game value `input`, and the rest in
+    /// `empty`.
     Meter { min: [f32; 3], max: [f32; 3], empty: [f32; 4], input: String },
 }
 
@@ -70,9 +71,11 @@ impl CeLook {
 }
 
 /// The pass every CE element draws with: its sprite's colour times the
-/// tint, or, for a meter, the lit colour where the sprite's alpha (which
-/// orders its pixels along the meter) is within the value and the empty
-/// colour past it.
+/// tint, or, for a meter, the lit colour where the sprite's brightness
+/// (which orders its pixels along the meter: the ammo meters' bullets
+/// count up 4, 8, 12... in their A8Y8 bitmaps' luminance) is within the
+/// value and the empty colour past it, both through the sprite's alpha,
+/// its shape.
 pub(crate) static CE_PASS: LazyLock<Arc<Gen3Pass>> = LazyLock::new(|| {
     Arc::new(Gen3Pass {
         fullscreen: false,
@@ -95,10 +98,11 @@ void main() {
     if (c2.x > 1.5) {
         frag = texel * c0;
     } else {
-        // A meter's pixels light in the order of their alpha; any with
-        // none are no part of the meter.
-        bool lit = texel.a > 0.0 && texel.a <= c2.x + 0.002;
-        frag = texel.a > 0.0 ? (lit ? vec4(texel.rgb * c0.rgb, c0.a) : c1) : vec4(0.0);
+        // A meter's pixels light in the order of their brightness, and
+        // its alpha is its shape: nothing lights on an empty meter.
+        bool lit = c2.x > 0.0 && texel.r <= c2.x + 0.002;
+        frag = lit ? c0 : c1;
+        frag.a *= texel.a;
     }
     frag.a *= c2.w;
 }
