@@ -51,8 +51,12 @@ impl Baboon {
             }
         }
         // Every other window, each in a viewport of its own, drawn inside this
-        // pass so it can reach the application as the root's does.
-        for window in self.windows.ids() {
+        // pass so it can reach the application as the root's does. Where egui
+        // cannot open native windows (headless tests) it would draw them inside
+        // the root, sharing one pass and its widget ids with it; they keep their
+        // state there but are not drawn.
+        let native_windows = !ctx.embed_viewports();
+        for window in self.windows.ids().into_iter().filter(|_| native_windows) {
             let Some(viewport) = self.windows.get(window).map(|open| open.viewport) else {
                 continue;
             };

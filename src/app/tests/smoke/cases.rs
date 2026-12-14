@@ -1760,6 +1760,8 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
 /// [`every_window_has_a_smoke_case`].
 pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ("window_state", "native window geometry tracker"),
+    ("shell.cross_drag", "a tab or kit held off its window this frame, for the window under it to highlight"),
+    ("shell.cross_drag_shown", "the last frame's tab or kit held off its window, that highlight's input"),
     ("native_clock", "the clock of the latest input"),
     ("import.pending_copy", "an Import Tags waiting for a kit to load"),
     ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),

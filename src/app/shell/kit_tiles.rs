@@ -6,9 +6,16 @@ use super::*;
 use crate::app::shell::frame::tab_paint::wheel_scroll_tab_bar;
 
 
-fn draw_home_tab(ui: &mut Ui, group: egui_tiles::TileId, active: bool) -> egui::Response {
+/// The id of the Home tab of `window`'s kit tab group `group`.
+pub(in crate::app) fn home_tab_id(window: WindowId, group: egui_tiles::TileId) -> egui::Id {
+    egui::Id::unique("workspace_home_tab").with((window.0, group))
+}
+
+fn draw_home_tab(ui: &mut Ui, window: WindowId, group: egui_tiles::TileId, active: bool) -> egui::Response {
     let (_, rect) = ui.allocate_space(Vec2::new(32.0, 26.0));
-    let response = ui.interact(rect, egui::Id::unique("workspace_home_tab").with(group), Sense::click()).on_hover_text("Home");
+    // Per window too: tile ids repeat between windows' kit layouts, and egui
+    // draws windows it cannot open natively inside one another, sharing ids.
+    let response = ui.interact(rect, home_tab_id(window, group), Sense::click()).on_hover_text("Home");
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, "Home"));
     let fill = if active { left_panel() } else if response.hovered() { context_menu_hover() }
         else { Color32::TRANSPARENT };
@@ -90,7 +97,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         // splits, so the first tab bar is the primary workspace's bar.
         if *self.primary_group.get_or_insert(tile_id) == tile_id {
             let home_active = empty || self.parts.shell.home_groups.contains(&tile_id);
-            let home_tab = draw_home_tab(ui, tile_id, home_active);
+            let home_tab = draw_home_tab(ui, self.inputs.window, tile_id, home_active);
             if !home_active && tabs.children.iter().find(|id| tiles.is_visible(**id))
                 .is_some_and(|id| !tabs.is_active(*id))
             {
@@ -407,7 +414,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         group: egui_tiles::TileId, tabs: &egui_tiles::Tabs,
     ) {
         let (_, rect) = ui.allocate_space(Vec2::new(32.0, 26.0));
-        let response = ui.interact(rect, egui::Id::unique("workspace_add_tab").with(group), Sense::click())
+        let response = ui.interact(rect, egui::Id::unique("workspace_add_tab").with((self.inputs.window.0, group)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::Default)
             .on_hover_text("Add workspace");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Add workspace"));

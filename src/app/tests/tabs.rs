@@ -170,8 +170,8 @@ fn regression_home_only_appears_in_the_primary_split() {
     let right_group = h.app.windows.active().kit_tree.tiles.parent_of(right_pane).unwrap();
     let left_rect = h.app.windows.active().kit_tree.tiles.rect(left_group).unwrap();
     let right_rect = h.app.windows.active().kit_tree.tiles.rect(right_group).unwrap();
-    assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(left_group)).is_some());
-    assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(right_group)).is_none(),
+    assert!(h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), left_group)).is_some());
+    assert!(h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), right_group)).is_none(),
         "only the top-left Editing Kit split has a Home tab");
     h.press_at(left_rect.min + egui::vec2(16.0, 13.0), egui::PointerButton::Primary);
     h.idle(4);
@@ -195,7 +195,7 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     }).collect::<HashMap<_, _>>();
     let before = layout(&h);
     let root = h.app.views[kit].tag_trees.home_tree().unwrap().root();
-    let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect.center();
+    let home = h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), home_group(&h))).unwrap().rect.center();
     h.press_at(home, egui::PointerButton::Primary);
     h.idle(4);
     assert!(h.app.shell.home_open);
@@ -232,7 +232,7 @@ fn add_workspace_tab_follows_the_last_kit_and_opens_the_load_menu() {
     h.idle(4);
     let shapes = h.frame_shapes();
     let group = home_group(&h);
-    let add = h.ctx.read_response(egui::Id::unique("workspace_add_tab").with(group)).unwrap().rect;
+    let add = h.ctx.read_response(egui::Id::unique("workspace_add_tab").with((h.app.windows.active_id().0, group))).unwrap().rect;
     let tree = &h.app.windows.active().kit_tree;
     let last = match tree.tiles.get(group).unwrap() {
         egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs)) => *tabs.children.last().unwrap(),
@@ -265,7 +265,7 @@ fn loading_workspace_activates_its_kit_tab_instead_of_home() {
         assert!(!h.app.open_kit_for(std::path::Path::new("C:/test-loading-kit")));
         h.idle(4);
         let shapes = h.frame_shapes();
-        let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect;
+        let home = h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), home_group(&h))).unwrap().rect;
         let tab = h.kit_tab_rect(h.app.model.active_kit_id());
         let outlined = |rect: egui::Rect| shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Path(path) if path.points.len() > 10
@@ -279,7 +279,7 @@ fn loading_workspace_activates_its_kit_tab_instead_of_home() {
 fn the_empty_workspace_has_only_the_icon_home_tab() {
     let mut h = Harness::new();
     h.idle(4);
-    assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).is_some());
+    assert!(h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), home_group(&h))).is_some());
     assert!(!h.painted.iter().any(|text| text == "New workspace"));
     assert!(h.painted.iter().any(|text| text.contains("Open a tags folder")));
     assert_eq!(h.app.model.kits.len(), 1);
