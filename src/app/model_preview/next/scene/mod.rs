@@ -41,6 +41,18 @@ pub trait InstanceMotion: Send + Sync {
 }
 
 impl Scene {
+    /// Instance `index` as it stands this frame: a moving one
+    /// ([`Self::moving`]) with the transform its motion gives now, else
+    /// itself; none for one missing, or whose motion has it nowhere now.
+    /// What per-draw code reads instead of the instance's own transform.
+    pub fn instance_now(&self, index: u32) -> Option<std::borrow::Cow<'_, Instance>> {
+        let instance = self.instances.get(index as usize)?;
+        match self.moving.get(&index) {
+            Some(motion) => Some(std::borrow::Cow::Owned(Instance { transform: motion.transform_at(self.constants.view.time)?, ..instance.clone() })),
+            None => Some(std::borrow::Cow::Borrowed(instance)),
+        }
+    }
+
     /// Instance `index`'s transform this frame: its motion's at the view's
     /// time where it moves ([`Self::moving`]), else its own; none for one
     /// missing, or whose motion has it nowhere now.

@@ -554,10 +554,10 @@ impl MaterialPasses for H4ObjectImposterMaterial {
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let _ = entry;
         let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
-        let instance = draw.scene.instances.get(draw.instance as usize);
+        let instance = draw.scene.instance_now(draw.instance);
         let mut bytes = vec![0u8; block.size as usize];
         for member in &block.members {
-            if let Some(value) = self.value(&member.name, draw.view, instance, member.count as usize) {
+            if let Some(value) = self.value(&member.name, draw.view, instance.as_deref(), member.count as usize) {
                 write_member(&mut bytes, member, &value);
             }
         }

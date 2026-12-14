@@ -760,10 +760,12 @@ impl H2LevelPassMaterial {
         Arc::clone(&self.instances.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The draw's placement (module doc).
+    /// The draw's placement (module doc): a moving instance's this frame.
     pub fn placement_of(&self, draw: &DrawContext<'_>) -> [f32; 12] {
         match self.placement {
-            H2Placement::Instance => draw.scene.instances.get(draw.instance as usize).map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |i| i.transform),
+            // Where the instance is this frame: a moving one (a turning
+            // gear, `Scene::moving`) where its motion puts it.
+            H2Placement::Instance => draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM),
             H2Placement::Sky { scale, rotation, movement } => sky_transform(scale, rotation, movement, draw.view.position),
         }
     }

@@ -549,7 +549,8 @@ impl MaterialPasses for H2ShadowApplyMaterial {
         if entry != SHADOW_APPLY {
             return Vec::new();
         }
-        let transform = draw.scene.instances.get(draw.instance as usize).map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |i| i.transform);
+        // A moving instance (a turning gear) where it is this frame.
+        let transform = draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM);
         self.block_for(&transform, self.shared.caster_of(draw.instance))
     }
 

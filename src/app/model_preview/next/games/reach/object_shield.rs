@@ -364,7 +364,7 @@ impl ReachShieldMaterial {
         };
         let fade = fade_constants(&view_projection, &camera_to_world);
         values.insert("depth_constants".to_owned(), Gen3Value::Floats(shield_depth_constants(fade, procedural_fade)));
-        let transform = draw.scene.instances.get(draw.instance as usize).map(|instance| instance.transform);
+        let transform = draw.scene.placed(draw.instance);
         Some(ShieldFrame { view_projection, view: view_matrix, camera_to_world, pose: Vec::new(), transform, values })
     }
 

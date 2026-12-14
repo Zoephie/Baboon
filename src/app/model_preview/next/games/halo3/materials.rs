@@ -1964,7 +1964,7 @@ impl Halo3Material {
             view: view_matrix,
             camera_to_world,
             pose,
-            transform: instance.map(|instance| instance.transform),
+            transform: instance.and_then(|_| draw.scene.placed(draw.instance)),
             change_colors: own.change_colors,
             globals,
             bound_sphere: own.bound_sphere,

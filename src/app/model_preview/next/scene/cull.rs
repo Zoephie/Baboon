@@ -78,7 +78,7 @@ pub struct VisibleSet {
 pub fn instance_sphere(scene: &Scene, index: u32) -> Option<BoundingSphere> {
     let instance = scene.instances.get(index as usize)?;
     let mesh = scene.meshes.get(instance.mesh.0 as usize)?;
-    Some(mesh.local_sphere().transformed(&instance.transform))
+    Some(mesh.local_sphere().transformed(&scene.placed(index)?))
 }
 
 fn seen_through(volumes: &[ClusterVolume], sphere: &BoundingSphere) -> bool {

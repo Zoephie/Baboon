@@ -1581,7 +1581,7 @@ impl Halo3LevelMaterial {
             bsp: Some(self.bsp),
             state: &self.state,
         };
-        values.value(name, draw.scene.instances.get(draw.instance as usize), draw.view, globals)
+        values.value(name, draw.scene.instance_now(draw.instance).as_deref(), draw.view, globals)
     }
 }
 
@@ -2481,7 +2481,7 @@ impl MaterialPasses for Halo3LayerMethodMaterial {
     }
 
     fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
-        (entry == LAYER_METHOD).then(|| self.block(draw.scene.instances.get(draw.instance as usize), draw.view, draw.scene.constants.view.time))
+        (entry == LAYER_METHOD).then(|| self.block(draw.scene.instance_now(draw.instance).as_deref(), draw.view, draw.scene.constants.view.time))
     }
 
     fn merges_instances(&self, entry: EntryName) -> bool {

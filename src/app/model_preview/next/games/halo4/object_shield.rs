@@ -371,7 +371,7 @@ impl H4ShieldMaterial {
             }
         }
         let depth_constants = super::materials::h4_depth_constants(view).unwrap_or_else(|| fade_constants(&view_projection, &camera_to_world));
-        Some(ShieldFrame { view_projection, camera_to_world, pose: Vec::new(), transform: instance.map(|instance| instance.transform), values, depth_constants })
+        Some(ShieldFrame { view_projection, camera_to_world, pose: Vec::new(), transform: draw.scene.placed(draw.instance), values, depth_constants })
     }
 }
 

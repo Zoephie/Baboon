@@ -362,10 +362,12 @@ fn gather(stage: &StageDesc, scene: &Scene, vis: &VisibleSet, target: TargetSetI
 fn sort_centroid(scene: &Scene, item: &Item) -> [f32; 3] {
     let instance = &scene.instances[item.instance as usize];
     let mesh = &scene.meshes[item.mesh.0 as usize];
+    // A moving instance sorts from where it is this frame.
+    let t = scene.placed(item.instance).unwrap_or(instance.transform);
     match mesh.desc.parts[item.part as usize].sort {
-        Some(sort) => transform_point(&instance.transform, sort.position),
-        None if instance.tags.intersects(DrawableTags::STRUCTURE) => transform_point(&instance.transform, mesh.desc.bounds.center()),
-        None => [instance.transform[9], instance.transform[10], instance.transform[11]],
+        Some(sort) => transform_point(&t, sort.position),
+        None if instance.tags.intersects(DrawableTags::STRUCTURE) => transform_point(&t, mesh.desc.bounds.center()),
+        None => [t[9], t[10], t[11]],
     }
 }
 
@@ -382,8 +384,9 @@ fn sort_plane(scene: &Scene, item: &Item) -> Option<SortPlane> {
         return Some(sort);
     }
     let unit = [i / scale, j / scale, k / scale];
-    let normal = normalize(transform_vector(&instance.transform, unit));
-    let on_plane = transform_point(&instance.transform, unit.map(|x| x * d / scale));
+    let t = scene.placed(item.instance).unwrap_or(instance.transform);
+    let normal = normalize(transform_vector(&t, unit));
+    let on_plane = transform_point(&t, unit.map(|x| x * d / scale));
     // The normal keeps its length, which `add_element` tests.
     Some(SortPlane { plane: [normal[0] * scale, normal[1] * scale, normal[2] * scale, dot(normal, on_plane) * scale], radius: sort.radius })
 }
@@ -1803,6 +1806,39 @@ pub(crate) mod tests {
         assert_ne!(pipeline_key(&a, targets, None), pipeline_key(&cluster, targets, None), "another fragment stage");
         let culled = PassState { cull: CullKey::BACK, ..a.state };
         assert_ne!(pipeline_key(&a, targets, Some(&culled)), pipeline_key(&a, targets, None), "one state bit differs");
+    }
+
+    /// F16-FAN: per-frame readers take a moving instance where its motion
+    /// has it now: `Scene::instance_now` and the culling sphere
+    /// (`instance_sphere`) follow it. Control: with no motion both read the
+    /// instance's own transform.
+    #[test]
+    fn per_frame_readers_follow_a_moving_instance() {
+        struct Away;
+        impl crate::app::model_preview::next::scene::InstanceMotion for Away {
+            fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
+                Some(scale_translation(1.0, [10.0 + time, 0.0, 0.0]))
+            }
+        }
+        let mut scene = Scene {
+            materials: vec![material([1.0; 4])],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 1.0)],
+            instances: vec![place(0, scale_translation(1.0, [10.0, 0.0, 0.0]), 0)],
+            ..Scene::default()
+        };
+        let read = |scene: &Scene| {
+            let now = scene.instance_now(0).expect("placed").transform[9];
+            let sphere = crate::app::model_preview::next::scene::cull::instance_sphere(scene, 0).expect("a sphere").center[0];
+            (now, sphere)
+        };
+        let (now, sphere) = read(&scene);
+        assert_eq!(now, 10.0, "control: its own transform");
+        assert!((sphere - 10.0).abs() < 1.0, "{sphere}");
+        scene.moving.insert(0, Arc::new(Away));
+        scene.constants.view.time = 5.0;
+        let (now, sphere) = read(&scene);
+        assert_eq!(now, 15.0, "where its motion has it");
+        assert!((sphere - 15.0).abs() < 1.0, "{sphere}");
     }
 
     /// PROJ: an instance that moves with the clock (`Scene::moving`, a

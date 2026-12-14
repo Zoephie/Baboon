@@ -448,7 +448,7 @@ impl MaterialPasses for H2TranslatedMaterial {
         if entry != self.entry {
             return Vec::new();
         }
-        let transform = draw.scene.instances.get(draw.instance as usize).map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |i| i.transform);
+        let transform = draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM);
         self.block_for(draw.view, &transform, draw.scene.constants.view.time, draw.instance)
     }
 

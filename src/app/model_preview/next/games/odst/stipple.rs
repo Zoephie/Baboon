@@ -301,12 +301,11 @@ impl MaterialPasses for OdstEntries {
             return self.inner.draw_block(Self::base(entry), draw);
         }
         let interface = draw.pass.interface.as_deref()?;
-        let instance = draw.scene.instances.get(draw.instance as usize);
         let threshold = stipple_threshold(fade_byte(draw_alpha(draw)));
         let globals = self.state.view();
         let mut bytes = write_block(interface, |name| match name {
             "stipple_threshold" => Some(BlockValue::vec4([threshold, 0.0, 0.0, 0.0])),
-            "Nodes" => Some(BlockValue::Floats(node_rows(&instance.map_or(IDENTITY_TRANSFORM, |i| i.transform)).to_vec())),
+            "Nodes" => Some(BlockValue::Floats(node_rows(&draw.scene.placed(draw.instance).unwrap_or(IDENTITY_TRANSFORM)).to_vec())),
             _ => halo3_global(name, draw.view, &globals),
         });
         // The method's own values (the alpha test's map transform and

@@ -1605,7 +1605,7 @@ impl ReachMaterial {
                 let follow = self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 match follow.as_ref().and_then(|follow| follow.get(&draw.instance)) {
                     Some(&(root, parallax)) => sky_follow_transform(instance.transform, root, parallax, view.position),
-                    None => instance.transform,
+                    None => draw.scene.placed(draw.instance).unwrap_or(instance.transform),
                 }
             }),
             change_colors: [[1.0; 3]; 4],

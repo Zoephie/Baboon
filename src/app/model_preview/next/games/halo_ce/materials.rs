@@ -908,10 +908,7 @@ impl CePassMaterial {
         let transform = if values.sky {
             sky_transform(view.position)
         } else {
-            draw.scene
-                .instances
-                .get(draw.instance as usize)
-                .map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |instance| instance.transform)
+            draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM)
         };
         for (row, values) in object_rows(&transform).iter().enumerate() {
             put(&mut bytes, block, "u_object", row as u32, values);
