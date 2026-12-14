@@ -403,7 +403,9 @@ fn scalar_value(name: &str, render: &Render, externals: [f32; 2]) -> f32 {
 /// heat), so where E is more than 1 its share, 0 to 1, reads as that share
 /// of the maximum.
 /// A meter's scalars with its fill (A over E) counted in rounds, for a
-/// meter the game feeds round counts but whose E reads `zero` here: its
+/// meter the game feeds round counts but whose E holds no maximum here
+/// (Reach's tags set it `zero`; Halo 3's and ODST's lists have no `zero`,
+/// so theirs reads external input A, a share no more than 1): its
 /// value (0 to 1) fills that share of the `rounds` its ticks number, as
 /// `chud_meter` compares each tick's blue value, n / 255, with A / E.
 ///
@@ -417,7 +419,7 @@ fn meter_scalars(mut values: [f32; 6], file: Option<&str>, rounds: Option<u32>) 
     };
     let ticks = |share: f32| (share.clamp(0.0, 1.0) * rounds).round() + 0.5;
     match file {
-        Some("chud_meter") if values[4] == 0.0 => {
+        Some("chud_meter") if values[4] <= 1.0 => {
             values[0] = ticks(values[0]);
             values[4] = 255.0;
         }
@@ -630,6 +632,10 @@ mod tests {
         assert!(fill(0.5) > 16.0 / 255.0 && fill(0.5) < 17.0 / 255.0);
         assert!(fill(0.0) < 1.0 / 255.0);
         assert!(fill(1.0) > 32.0 / 255.0);
+        // Halo 3's and ODST's E reads external input A, the same share as
+        // A: still counted in rounds, every tick of a full meter lit.
+        let values = meter_scalars([1.0, 0.0, 1.0, 0.1, 1.0, 1.0], Some("chud_meter"), Some(32));
+        assert_eq!((values[0], values[4]), (32.5, 255.0));
         // A full shield with no recent damage fills every tick, flashing
         // none; a half one with a quarter just lost fills three quarters,
         // flashing the quarter past half.
