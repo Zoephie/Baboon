@@ -174,6 +174,7 @@ impl Kit {
                 pending_restore_folders: Vec::new(),
                 pending_restore_layout: None,
                 pending_restore_selected: None,
+                pending_restore_windows: Vec::new(),
                 pending_history: HashMap::new(),
                 pending_history_identity: HashMap::new(),
                 pending_restore_chimp_packages: Vec::new(),
@@ -312,6 +313,7 @@ impl Kit {
         self.restore.pending_restore_folders.clear();
         self.restore.pending_restore_layout = None;
         self.restore.pending_restore_selected = None;
+        self.restore.pending_restore_windows.clear();
         self.restore.pending_restore_chimp_packages.clear();
         self.restore.pending_restore_bitmap_library = false;
         self.restore.pending_restore_model_library = false;

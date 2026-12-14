@@ -22,8 +22,11 @@ pub(in crate::app) struct AppWindow {
     /// Where the window's content is on screen, in points, as of its last
     /// frame: what a tab dropped from another window is tested against.
     pub(in crate::app) screen_rect: Option<egui::Rect>,
-    /// Where a new window opens: under the cursor a tab was dropped at.
+    /// Where a new window opens: under the cursor a tab was dropped at, or
+    /// where a restored window was.
     pub(in crate::app) open_at: Option<egui::Pos2>,
+    /// The size a restored window opens at.
+    pub(in crate::app) open_size: Option<egui::Vec2>,
     /// Layout of the kits this window shows: which workspaces are visible and
     /// how they are split. References kits by [`KitId`]; `Model::kits` is the
     /// content store, so repairing the tree never creates or destroys a kit.
@@ -60,13 +63,25 @@ pub(in crate::app) struct Windows {
     /// kit opens and where menu actions land, as `Model::active` is for kits.
     active: usize,
     next: u64,
+    /// A session restore's windows, by their index in the session: each kit
+    /// that loads goes to the windows it showed in, opened as the first kit
+    /// naming them lands.
+    pub(in crate::app) restored: std::collections::BTreeMap<usize, WindowId>,
+    /// The kit that was in front in each restored window.
+    pub(in crate::app) restored_front: std::collections::HashMap<WindowId, KitId>,
 }
 
 impl Windows {
     /// The first window, drawing in `viewport` with an empty layout. There is
     /// always at least one window while the app runs.
     pub(in crate::app) fn new(viewport: egui::ViewportId) -> Self {
-        let mut windows = Self { list: Vec::new(), active: 0, next: 0 };
+        let mut windows = Self {
+            list: Vec::new(),
+            active: 0,
+            next: 0,
+            restored: std::collections::BTreeMap::new(),
+            restored_front: std::collections::HashMap::new(),
+        };
         windows.open(viewport);
         windows
     }
@@ -81,6 +96,7 @@ impl Windows {
             title: String::new(),
             screen_rect: None,
             open_at: None,
+            open_size: None,
             kit_tree: egui_tiles::Tree::empty(egui::Id::unique(("kit_tree", id.0))),
         });
         id
@@ -181,6 +197,108 @@ impl Windows {
 }
 
 impl Baboon {
+    /// The live window for a session's window `index`: the first window for
+    /// 0, else the one the restore opened for it, opened now (where it was,
+    /// at the size it was) if none has been.
+    fn window_for_session_index(&mut self, index: usize, rect: Option<[f32; 4]>) -> WindowId {
+        if index == 0 {
+            return self.windows.ids()[0];
+        }
+        if let Some(window) = self.windows.restored.get(&index).filter(|window| self.windows.get(**window).is_some()) {
+            return *window;
+        }
+        let window = self.windows.open_child();
+        if let Some(open) = self.windows.get_mut(window) {
+            open.open_at = rect.map(|[x, y, ..]| egui::pos2(x, y));
+            open.open_size = rect.map(|[.., width, height]| egui::vec2(width, height));
+        }
+        self.windows.restored.insert(index, window);
+        window
+    }
+
+    /// Put a kit a session restore is loading in the windows it showed in,
+    /// and out of any it did not (a new kit is laid out in the active window).
+    /// Each window's front kit is put back in front. No windows saved means
+    /// one window, which the kit is already in.
+    pub(in crate::app) fn place_restored_kit_in_windows(&mut self, kit: KitId, windows: &[crate::app::shell::session::SessionKitWindow]) {
+        if windows.is_empty() {
+            return;
+        }
+        let mut shown_in = Vec::new();
+        for saved in windows {
+            let window = self.window_for_session_index(saved.index, saved.rect);
+            shown_in.push(window);
+            if saved.front {
+                self.windows.restored_front.insert(window, kit);
+            }
+            if let Some(open) = self.windows.get_mut(window) {
+                crate::app::shell::kit_tiles::lay_out_kit(&mut open.kit_tree, kit, None);
+            }
+        }
+        for window in self.windows.ids() {
+            if shown_in.contains(&window) {
+                continue;
+            }
+            let Some(open) = self.windows.get_mut(window) else { continue };
+            let tile = open.kit_tree.tiles.iter().find_map(|(tile, content)|
+                matches!(content, egui_tiles::Tile::Pane(shown) if *shown == kit).then_some(*tile));
+            if let Some(tile) = tile {
+                crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut open.kit_tree,
+                    |tree| { tree.remove_recursively(tile); });
+            }
+        }
+        for (window, front) in self.windows.restored_front.clone() {
+            if let Some(open) = self.windows.get_mut(window) {
+                open.kit_tree.make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(shown) if *shown == front));
+            }
+        }
+    }
+
+    /// Once a restored kit's panes have opened (in one window), lay them out
+    /// in the windows they were in, each as it was. Nothing changes unless
+    /// the windows' layouts hold exactly the panes that opened.
+    pub(in crate::app) fn lay_out_restored_windows(
+        &mut self,
+        kit_index: usize,
+        windows: &[crate::app::shell::session::SessionKitWindow],
+        opened_keys: &std::collections::HashMap<crate::app::shell::session_layout::SessionPaneRef, String>,
+    ) {
+        if windows.is_empty() {
+            return;
+        }
+        let kit = self.model.kits[kit_index].id;
+        let mut seen = std::collections::HashSet::new();
+        let mut layouts = Vec::new();
+        for saved in windows {
+            let window = if saved.index == 0 {
+                self.windows.ids()[0]
+            } else {
+                match self.windows.restored.get(&saved.index) {
+                    Some(window) if self.windows.get(*window).is_some() => *window,
+                    _ => continue,
+                }
+            };
+            let Some(layout) = saved.layout.as_ref().and_then(|layout| layout.filter_map(&mut |pane| {
+                opened_keys.get(pane).filter(|key| seen.insert((*key).clone())).cloned()
+            })) else {
+                continue;
+            };
+            layouts.push((window, layout));
+        }
+        if layouts.is_empty() {
+            return;
+        }
+        let open: std::collections::HashSet<String> = self.views[kit].tabs_from_tree().into_iter().collect();
+        if open != seen {
+            return;
+        }
+        self.views[kit].tag_trees.clear_all();
+        for (window, layout) in layouts {
+            self.views[kit].tag_trees.replace(window, layout.to_tree(crate::app::kits::tag_tree_id(kit, window)));
+        }
+        self.kit_and_view(kit_index).sync_open_tabs();
+    }
+
     /// Bring forward a window a tag was focused in this frame from elsewhere
     /// (a Find result, a reference, a reveal): it becomes the active window,
     /// with the tag's kit the active kit in it, and its OS window takes focus.
@@ -613,6 +731,44 @@ mod tests {
         let third = app.windows.active_id();
         assert_eq!(window_of(&app, &model), Some(third));
         assert!(app.windows.get(third).unwrap().open_at.is_some(), "the new window opens at the cursor");
+    }
+
+    /// A restored kit goes to the windows it showed in, opened where they
+    /// were, and once its panes are open each window gets its own.
+    #[test]
+    fn a_restored_kits_panes_go_back_to_their_windows() {
+        use crate::app::shell::session::SessionKitWindow;
+        use crate::app::shell::session_layout::{SessionLayout, SessionPaneRef};
+        let kit = kit("restore-windows");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        let saved = vec![
+            SessionKitWindow { index: 0, rect: None, front: true, layout: SessionLayout::complete(None, &[SessionPaneRef::Tag(0)]) },
+            SessionKitWindow { index: 1, rect: Some([900.0, 40.0, 700.0, 500.0]), front: true, layout: SessionLayout::complete(None, &[SessionPaneRef::Tag(1)]) },
+        ];
+
+        app.place_restored_kit_in_windows(kit_id, &saved);
+
+        assert_eq!(app.windows.len(), 2);
+        let second = app.windows.ids()[1];
+        let opened = app.windows.get(second).unwrap();
+        assert!(opened.shows(kit_id));
+        assert_eq!(opened.open_at, Some(egui::pos2(900.0, 40.0)));
+        assert_eq!(opened.open_size, Some(egui::vec2(700.0, 500.0)));
+
+        let opened_keys = std::collections::HashMap::from([
+            (SessionPaneRef::Tag(0), other.clone()),
+            (SessionPaneRef::Tag(1), model.clone()),
+        ]);
+        let index = app.model.kit_index(kit_id).unwrap();
+        app.lay_out_restored_windows(index, &saved, &opened_keys);
+
+        assert_eq!(window_of(&app, &other), Some(app.windows.ids()[0]));
+        assert_eq!(window_of(&app, &model), Some(second));
     }
 
     /// The last window never closes this way: quitting is the app's.

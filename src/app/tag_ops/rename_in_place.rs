@@ -1570,6 +1570,7 @@ mod tests {
             // Not addressed by a tag key at all; consumed once the source lands.
             pending_restore_folders: _,
             pending_restore_layout: _,
+            pending_restore_windows: _,
             pending_restore_selected: _,
             pending_restore_bitmap_library: _,
             pending_restore_model_library: _,

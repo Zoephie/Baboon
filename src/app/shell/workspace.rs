@@ -66,6 +66,9 @@ impl Baboon {
             if let Some(at) = self.windows.get(window).and_then(|open| open.open_at) {
                 builder = builder.with_position(at);
             }
+            if let Some(size) = self.windows.get(window).and_then(|open| open.open_size) {
+                builder = builder.with_inner_size(size);
+            }
             ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
                 self.draw_window(ui, window);
             });
