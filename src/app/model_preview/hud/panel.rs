@@ -736,6 +736,13 @@ fn build(
                 if kind != HudKind::Chud {
                     image.bitmap.1 = crate::app::model_preview::common::image::ImageTexels::Linear;
                 }
+                // CE places a sprite by its whole rectangle, the sheet's
+                // padding included, as it does a bitmap by its whole
+                // (power-of-two) size: that is how a meter lands inside
+                // its outline.
+                if widget.base.ce.is_some() {
+                    image.reach = image.size;
+                }
                 images.insert((collection_index, widget_index), image);
             }
             if let Some(file) = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render))
