@@ -19,4 +19,5 @@ pub mod provider;
 pub mod reach_compose;
 mod reach_falls;
 mod riverworld_cannon;
+mod riverworld_spawns;
 pub mod scene_build;
