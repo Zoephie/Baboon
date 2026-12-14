@@ -620,11 +620,6 @@ pub(super) fn variable_function_property<'t>(
         rest.push(field.ordinal());
     }
     let (function, data_path) = mapping?;
-    // Halo 2 particles keep Guerilla's raw function types; this layout is
-    // for the Basic / Curve editor.
-    if !matches!(function, StructFunction::Blob(_)) {
-        return None;
-    }
     let [Some(input), Some(range), Some(modifier), Some(modifier_input)] = found else {
         return None;
     };
@@ -653,6 +648,10 @@ pub(super) fn draw_variable_function_property(
     let FieldScope { depth, path_prefix: struct_path, .. } = scope;
     let VariableFunctionProperty { tag_struct, function, data_path, mut variables, color, rest } = property;
     let key = function_bytes_key(ui, function.bytes(), struct_path, depth, edit.editable);
+    let encoding = match function {
+        StructFunction::Halo2(_) => FunctionEncoding::H2,
+        StructFunction::Blob(_) => FunctionEncoding::Blob,
+    };
     let is_function = draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path), key, |ui| {
         note_function_parse();
         let Some(function) = function.parse() else {
@@ -660,7 +659,7 @@ pub(super) fn draw_variable_function_property(
         };
         let color = color || function.color_graph_type() != blam_tags::ColorGraphType::Scalar;
         let mut view = FunctionView::from_function(function)
-            .with_edit(foundation_function_edit_paths(&data_path, FunctionEncoding::Blob));
+            .with_edit(foundation_function_edit_paths(&data_path, encoding));
         // The property fixes its output: a colour one picks 1 to 4 colours, a scalar one
         // none (the editor locks a basic function's either way).
         view.color_types = if color { ColorTypeChoices::ColorsOnly } else { ColorTypeChoices::Locked };
@@ -1486,8 +1485,7 @@ mod tests {
     }
 
     /// Particle, beam and light volume properties (four variables beside a
-    /// function) get the property layout; Halo 2's raw-typed ones and plain
-    /// functions do not.
+    /// function) get the property layout, Halo 2's included; plain functions do not.
     #[test]
     fn variable_fed_properties_are_found_by_their_fields() {
         let property = |schema: &str, path: &str| {
@@ -1509,11 +1507,63 @@ mod tests {
         let (color, _) = property("halo3_mcc/particle.json", "aspect ratio").expect("a scalar one");
         assert!(!color);
         assert!(property("haloreach_mcc/particle.json", "aspect ratio").is_some());
-        assert!(property("halo2_mcc/particle.json", "aspect ratio").is_none());
+        assert_eq!(property("halo2_mcc/particle.json", "color").map(|(color, _)| color), Some(true));
+        assert_eq!(property("halo2_mcc/particle.json", "alpha").map(|(color, _)| color), Some(false));
         // A struct with no variables, even one holding a function, is no property.
         let biped = "halo3_mcc/biped.json";
         let tag = TagFile::new(test_definition_path(biped)).unwrap();
         assert!(variable_function_property(tag.root(), "").is_none());
+    }
+
+    /// Most shipped Halo 2 particles store their properties at the older
+    /// `mapping_function` version, as fields rather than a byte block. They get the property
+    /// box too: the fields read as the byte block's bytes (magnum_casings' alpha is the
+    /// transition Guerilla shows), and an edit that changes the type writes the fields back,
+    /// growing the Values block to the new type's graph.
+    #[test]
+    fn older_halo2_particle_properties_read_and_write_their_fields() {
+        let path = crate::core::test_kits::h2ek_tags()
+            .join("effects")
+            .join("objects")
+            .join("weapons")
+            .join("pistol")
+            .join("magnum")
+            .join("magnum_casings.particle");
+        if !path.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &path);
+            return;
+        }
+        let defs = crate::core::test_kits::definitions();
+        let mut tag = crate::core::source::read_tag_at_path(
+            &path,
+            Some(crate::core::game::GameId::Halo2),
+            Some(defs),
+            u32::from_be_bytes(*b"prt3"),
+        )
+        .expect("the particle reads");
+        let read = |tag: &TagFile| {
+            let alpha = tag.root().field_path("alpha").and_then(|field| field.as_struct()).expect("alpha");
+            let property = variable_function_property(alpha, "alpha").expect("an older-layout property");
+            let StructFunction::Halo2(bytes) = property.function else {
+                panic!("a Halo 2 function");
+            };
+            (property.data_path, bytes)
+        };
+        let (data_path, bytes) = read(&tag);
+        assert!(!data_path.ends_with("/data"), "the older layout writes the struct's own fields: {data_path}");
+        let mut function = H2Function::parse(&bytes).expect("the fields read as a function");
+        assert_eq!(function.function_type(), FunctionType::Transition);
+        assert_eq!(function.function_index(0), 4, "Guerilla's 'very late'");
+        assert_eq!((function.graph_value(0, 0), function.graph_value(0, 1)), (1.0, 0.0));
+
+        function.set_function_type(FunctionType::Periodic);
+        function.set_ranged(true);
+        let edited = function.to_bytes();
+        crate::core::document::apply::replace_halo2_function_byte_block(&mut tag, &data_path, &edited)
+            .expect("the edit writes the fields");
+        let (_, reread) = read(&tag);
+        assert_eq!(reread, edited, "the fields read back as the edited bytes");
+        tag.write_to_bytes().expect("the edited tag still writes");
     }
 
     /// One frame of `draw` in a 900x400 pane scrolled to `offset`, under a fresh test edit

@@ -1521,9 +1521,10 @@ fn set_variable_function_ranged(editor: &mut TagFunctionEditor, ranged: bool) ->
 }
 
 /// A property's function with the variables that feed it, laid out as one
-/// group: the type row, then Input | Range | Output panels holding the
-/// variables (and a basic function's values), then the graph for any other
-/// type. `view.color_types` is what the property offers: [`ColorTypeChoices::ColorsOnly`]
+/// group: the type row, then Input | Range | Output Modifier panels holding the
+/// variables (and a basic function's values, or a periodic, exponent or
+/// transition function's settings for each curve), then the graph for any
+/// other type. `view.color_types` is what the property offers: [`ColorTypeChoices::ColorsOnly`]
 /// for a colour property, [`ColorTypeChoices::Locked`] for a scalar one; a basic function
 /// is locked either way. A variable picked is queued as its field's edit; returns whether
 /// the function changed.
@@ -1559,6 +1560,10 @@ pub(in crate::app) fn draw_variable_function_editor(
         VARIABLE_PANEL_WIDTH,
     );
     let basic = editor.master_type() == EngineMasterType::Basic;
+    let has_slots = matches!(
+        editor.master_type(),
+        EngineMasterType::Periodic | EngineMasterType::Exponent | EngineMasterType::Transition
+    );
     ui.add_space(4.0);
     // The panels share the tallest one's height, measured last frame.
     let height_id = ui.scope_id().with("variable_panel_height");
@@ -1572,6 +1577,10 @@ pub(in crate::app) fn draw_variable_function_editor(
             variable_combo(ui, &mut variables.input, None, edit);
             if basic {
                 changed |= basic_value(ui, &mut editor, editable, false, color_popup);
+            } else if has_slots {
+                // A periodic, exponent or transition function's first curve, as the
+                // shader function editors place it.
+                changed |= draw_function_slot(ui, &mut editor, editable, 0);
             }
         }));
         measure(variable_panel(ui, 1, min_height, |ui| {
@@ -1593,10 +1602,12 @@ pub(in crate::app) fn draw_variable_function_editor(
             variable_combo(ui, &mut variables.range, (!ranged).then_some("Only used with Range on"), edit);
             if basic && ranged {
                 changed |= basic_value(ui, &mut editor, editable, true, color_popup);
+            } else if has_slots && editor.graph_count() > 1 {
+                changed |= draw_function_slot(ui, &mut editor, editable, 1);
             }
         }));
         measure(variable_panel(ui, 2, min_height, |ui| {
-            panel_heading(ui, "Output");
+            panel_heading(ui, "Output Modifier");
             variable_combo(ui, &mut variables.modifier, None, edit);
             let modifies = variables.modifies_output();
             variable_combo(
@@ -1612,20 +1623,6 @@ pub(in crate::app) fn draw_variable_function_editor(
         ui.ctx().request_repaint();
     }
     if !basic {
-        if matches!(
-            editor.master_type(),
-            EngineMasterType::Periodic | EngineMasterType::Exponent | EngineMasterType::Transition
-        ) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for slot in 0..editor.graph_count() {
-                    ui.vertical(|ui| {
-                        ui.set_width(VARIABLE_PANEL_WIDTH);
-                        changed |= draw_function_slot(ui, &mut editor, editable, slot);
-                    });
-                }
-            });
-        }
         ui.add_space(4.0);
         changed |= draw_function_graph_section(
             ui,
@@ -1879,6 +1876,11 @@ pub(super) mod tests {
     }
 
     fn property_texts(view: &mut FunctionView, color: bool) -> Vec<String> {
+        property_labels(view, color).into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// Every text a property box paints, with where it starts.
+    fn property_labels(view: &mut FunctionView, color: bool) -> Vec<(String, egui::Pos2)> {
         let ctx = egui::Context::default();
         let mut variables = particle_variables();
         let mut frame = || crate::app::run_ui_test(&ctx, egui::RawInput {
@@ -1892,9 +1894,32 @@ pub(super) mod tests {
         });
         frame();
         frame().shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
             _ => None,
         }).collect()
+    }
+
+    #[test]
+    fn a_transition_propertys_settings_sit_in_its_input_and_range_panels() {
+        let mut editor = constant_editor();
+        editor.set_master_type(EngineMasterType::Transition).unwrap();
+        editor.set_ranged(true).unwrap();
+        let mut view = FunctionView::from_function(editor.into_function());
+        let labels = property_labels(&mut view, false);
+        let all = |label: &str| labels.iter().filter(|(text, _)| text == label).map(|(_, pos)| *pos).collect::<Vec<_>>();
+        let [input] = all("Input")[..] else { panic!("{labels:?}") };
+        let [range] = all("Range")[..] else { panic!("{labels:?}") };
+        let [modifier] = all("Output Modifier")[..] else { panic!("{labels:?}") };
+        let functions = all("Function");
+        assert_eq!(functions.len(), 2, "one per curve: {labels:?}");
+        let mins = all("Min");
+        assert_eq!(mins.len(), 2, "{labels:?}");
+        // Each curve's settings sit under its own panel's heading, left of the next panel.
+        for (heading, function, min, next) in [(input, functions[0], mins[0], range), (range, functions[1], mins[1], modifier)] {
+            assert!(function.y > heading.y && min.y > function.y, "{labels:?}");
+            assert!(function.x >= heading.x - 40.0 && function.x < next.x - 40.0, "{labels:?}");
+        }
+        assert!(all("Selected Point")[0].y > mins[0].y, "the graph comes after the panels");
     }
 
     #[test]
@@ -1902,7 +1927,7 @@ pub(super) mod tests {
         let mut view = FunctionView::from_function(constant_editor().into_function());
         let texts = property_texts(&mut view, false);
         let count = |label: &str| texts.iter().filter(|text| *text == label).count();
-        for label in ["Function Type", "Output Type", "Input", "Range", "Output", "particle age", "None"] {
+        for label in ["Function Type", "Output Type", "Input", "Range", "Output Modifier", "particle age", "None"] {
             assert!(count(label) > 0, "{label} missing: {texts:?}");
         }
         assert_eq!(count("Value:"), 1, "one value unranged: {texts:?}");
@@ -1925,7 +1950,7 @@ pub(super) mod tests {
         let has = |label: &str| texts.iter().any(|text| text == label);
         assert!(has("Selected Point") && has("Max:"), "{texts:?}");
         assert!(!has("Value:"), "{texts:?}");
-        assert!(has("Output") && has("None"), "{texts:?}");
+        assert!(has("Output Modifier") && has("None"), "{texts:?}");
     }
 
     /// The engine keeps Range on through Basic (blam-tags #21): a ranged constant is two

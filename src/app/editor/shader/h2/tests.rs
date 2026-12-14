@@ -15,7 +15,7 @@ fn h2_template_parameter_rows(
     template_root: TagStruct<'_>,
     names: &TagNameIndex,
 ) -> Vec<ShaderGridRow> {
-    h2_template_parameter_sections(shader_root, template_root, names)
+    h2_template_parameter_sections(H2ShaderFields::SHADER, shader_root, template_root, names)
         .into_iter()
         .flat_map(|section| section.rows)
         .collect()
@@ -198,7 +198,7 @@ fn h2_template_row_function_data_path_for_test(
 }
 
 fn h2_shader_template_reference_for_test(tag: &TagFile) -> Option<String> {
-    h2_shader_template_reference(tag.root())
+    h2_shader_template_reference(H2ShaderFields::SHADER, tag.root())
 }
 
 struct H2FunctionEditSummary {
@@ -669,7 +669,7 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
         )
         .unwrap();
     }
-    let sections = h2_parameter_sections(
+    let sections = h2_parameter_sections(H2ShaderFields::SHADER, 
         shader.root(),
         Some(template.root()),
         &TagNameIndex::default(),
@@ -708,7 +708,7 @@ fn a_second_h2_parameter_of_a_template_name_is_listed_as_unused() {
         apply_field_edit(&mut shader, &format!("parameters[{index}]/name"), "keep_me").unwrap();
     }
     let template = h2_template("", &[("keep_me", &[])]);
-    let unused = h2_unused_parameters(shader.root(), template.root(), &TagNameIndex::default());
+    let unused = h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default());
     assert_eq!(unused.len(), 1);
     assert!(matches!(unused[0].delete.kind, BlockOpKind::Delete(1)));
 }
@@ -756,7 +756,7 @@ fn h2_unused_parameter_preserves_its_value_until_explicitly_cleared() {
         .unwrap();
     }
     let template = h2_template("", &[("keep_me", &[])]);
-    let unused = h2_unused_parameters(shader.root(), template.root(), &TagNameIndex::default());
+    let unused = h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default());
     assert_eq!(unused.len(), 1);
     assert_eq!(unused[0].rows[0].label, "unused_value");
     assert_eq!(
@@ -772,7 +772,7 @@ fn h2_unused_parameter_preserves_its_value_until_explicitly_cleared() {
     assert_h2_write_atomic_verifies(&shader, "h2_unused_parameter");
     apply_one_block_op(&mut shader, &unused[0].delete).unwrap();
     assert!(
-        h2_unused_parameters(shader.root(), template.root(), &TagNameIndex::default())
+        h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default())
             .is_empty()
     );
     let parameters = shader
@@ -807,11 +807,11 @@ fn h2ek_shader_missing_template_falls_back_but_empty_template_marks_parameters_u
     apply_field_edit(&mut shader, "parameters[0]/type", "1").unwrap();
     let template =
         TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    let sections = h2_parameter_sections(shader.root(), None, &TagNameIndex::default());
+    let sections = h2_parameter_sections(H2ShaderFields::SHADER, shader.root(), None, &TagNameIndex::default());
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].rows[0].label, "brightness");
     assert!(
-        h2_parameter_sections(
+        h2_parameter_sections(H2ShaderFields::SHADER, 
             shader.root(),
             Some(template.root()),
             &TagNameIndex::default()
@@ -819,7 +819,7 @@ fn h2ek_shader_missing_template_falls_back_but_empty_template_marks_parameters_u
         .is_empty()
     );
     assert_eq!(
-        h2_unused_parameters(shader.root(), template.root(), &TagNameIndex::default()).len(),
+        h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default()).len(),
         1
     );
 }

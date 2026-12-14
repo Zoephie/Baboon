@@ -83,7 +83,31 @@ pub(in crate::app) fn build_material_tag_editor_model(
     if group_tag != u32::from_be_bytes(*b"mat ") {
         return None;
     }
-    let root = tag.root();
+    build_material_grid(tag.root(), "", source, templates, docs)
+}
+
+/// The grid of the material a Halo 4 or Halo 2 Anniversary particle, light volume or
+/// decal system embeds at `struct_path` (`actual material?`). Its rows edit the struct in
+/// place.
+pub(in crate::app) fn build_embedded_material_editor_model(
+    tag: &TagFile,
+    struct_path: &str,
+    source: Option<&TagSource>,
+    templates: &mut H2TemplateCache,
+    docs: Option<&crate::app::help::DefDocs>,
+) -> Option<ShaderEditorModel> {
+    build_material_grid(tag.root().field_path(struct_path)?.as_struct()?, struct_path, source, templates, docs)
+}
+
+/// The grid of the material struct `root`, whose fields' paths start with `prefix`.
+fn build_material_grid(
+    root: TagStruct<'_>,
+    prefix: &str,
+    source: Option<&TagSource>,
+    templates: &mut H2TemplateCache,
+    docs: Option<&crate::app::help::DefDocs>,
+) -> Option<ShaderEditorModel> {
+    let block = &append_field_path(prefix, PARAMETERS);
     let mut shader_path = root.read_tag_ref_path("material shader").unwrap_or_default();
     // A Halo 5 tag names what it references by tag id, which the engine
     // reads as a placeholder when no path can be found for it here: id 0 is
@@ -107,7 +131,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
         .unwrap_or_default();
     let overrides = read_parameters(&root, blam_tags::material::Material::from_struct(&root).parameters);
 
-    let mut top_rows = vec![material_shader_row(&shader_path)];
+    let mut top_rows = vec![material_shader_row(prefix, &shader_path)];
     if !shader_path.is_empty() && shader_tag.is_none() {
         let why = if unresolved {
             "named by a tag id this source can't open: its parameters can't be listed"
@@ -126,7 +150,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
             parameter.display_group.to_uppercase()
         };
         let own = overrides.iter().find(|own| own.parsed.name == parameter.parsed.name);
-        let rows = parameter_rows(parameter, own);
+        let rows = parameter_rows(block, parameter, own);
         match sections.iter_mut().find(|section| section.title == title) {
             Some(section) => section.rows.extend(rows),
             None => sections.push(ShaderEditorSection { title, option_name: String::new(), rows, expert_only: Vec::new() }),
@@ -174,14 +198,14 @@ pub(in crate::app) fn build_material_tag_editor_model(
                 category: None,
                 rows,
                 delete: BlockOp {
-                    path: PARAMETERS.to_owned(),
+                    path: block.to_owned(),
                     kind: BlockOpKind::Delete(own.parsed.index),
                 },
             }
         })
         .collect();
 
-    let (rows, expert_only) = property_rows(&root, docs);
+    let (rows, expert_only) = property_rows(prefix, &root, docs);
     sections.push(ShaderEditorSection {
         title: "MATERIAL PROPERTIES".to_owned(),
         option_name: String::new(),
@@ -221,7 +245,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
 /// as the material's first row, with no expert-mode gate. Re-pointing it
 /// leaves the overrides as they are, as Foundation does a render method's
 /// definition; those the new shader doesn't declare show as unused.
-fn material_shader_row(shader_path: &str) -> ShaderGridRow {
+fn material_shader_row(prefix: &str, shader_path: &str) -> ShaderGridRow {
     let shown = if shader_path.is_empty() {
         "NONE".to_owned()
     } else {
@@ -235,7 +259,7 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         is_overridden: true,
         function: None,
         edit: Some(ShaderRowEdit {
-            path: Some("material shader".to_owned()),
+            path: Some(append_field_path(prefix, "material shader")),
             // As shown: a reference is committed as `path.extension` (or
             // `NONE`), and a bare path is refused by the reference parser.
             current: shown,
@@ -302,17 +326,19 @@ fn describe_value(parameter: &blam_tags::material::MaterialParameter) -> String 
 /// The path of `field` of override `index`.
 /// Whether `path` is a field of a material's parameters block.
 pub(super) fn is_material_parameter_path(path: &str) -> bool {
-    path.strip_prefix(PARAMETERS).is_some_and(|rest| rest.starts_with('['))
+    // A material tag's own block, or one a particle's embedded material holds.
+    path.match_indices(PARAMETERS)
+        .any(|(at, _)| (at == 0 || path[..at].ends_with('/')) && path[at + PARAMETERS.len()..].starts_with('['))
 }
 
-fn field_path(index: usize, field: &str) -> String {
-    format!("{PARAMETERS}[{index}]/{}", escape_field_path_segment(field))
+fn field_path(block: &str, index: usize, field: &str) -> String {
+    format!("{block}[{index}]/{}", escape_field_path_segment(field))
 }
 
 /// The function editor's write targets for function `function` of override
 /// `index`.
-fn function_paths(index: usize, function: usize) -> FunctionEditPaths {
-    let block_path = format!("{PARAMETERS}[{index}]/function parameters");
+fn function_paths(block: &str, index: usize, function: usize) -> FunctionEditPaths {
+    let block_path = format!("{block}[{index}]/function parameters");
     let base = format!("{block_path}[{function}]");
     FunctionEditPaths {
         data: FunctionDataStorage::DataField(format!("{base}/function/data")),
@@ -339,18 +365,18 @@ fn function_view(
 
 /// What creates a function of `kind` on the parameter: on its override when
 /// it has one, else on a new override.
-fn function_target(
+fn function_target(block: &str, 
     parameter: &Parameter,
     own: Option<&Parameter>,
     kind: MaterialFunctionType,
 ) -> ShaderFunctionCreateTarget {
     match own {
         Some(own) => ShaderFunctionCreateTarget::ExistingParameter {
-            animated_block_path: format!("{PARAMETERS}[{}]/function parameters", own.parsed.index),
+            animated_block_path: format!("{block}[{}]/function parameters", own.parsed.index),
             output: FunctionOutput::Material(kind),
         },
         None => ShaderFunctionCreateTarget::NewParameter {
-            parameters_block_path: PARAMETERS.to_owned(),
+            parameters_block_path: block.to_owned(),
             parameter_name: parameter.parsed.name.clone(),
             parameter_type: ShaderParameterKind::Material(parameter.parsed.kind),
             output: FunctionOutput::Material(kind),
@@ -374,9 +400,9 @@ fn function_target(
 }
 
 /// A new override of `parameter` with `field` set, made on commit.
-fn create_target(parameter: &Parameter, field: &'static str) -> ShaderParamCreateTarget {
+fn create_target(block: &str, parameter: &Parameter, field: &'static str) -> ShaderParamCreateTarget {
     ShaderParamCreateTarget {
-        parameters_block_path: PARAMETERS.to_owned(),
+        parameters_block_path: block.to_owned(),
         parameter_name: parameter.parsed.name.clone(),
         parameter_type: ShaderParameterKind::Material(parameter.parsed.kind),
         field,
@@ -387,7 +413,7 @@ fn create_target(parameter: &Parameter, field: &'static str) -> ShaderParamCreat
 /// The rows of one declared parameter: its value, then any function of its
 /// override the value row doesn't stand for (a bitmap's scale or offset, an
 /// alpha), each as a function row.
-fn parameter_rows(parameter: &Parameter, own: Option<&Parameter>) -> Vec<ShaderGridRow> {
+fn parameter_rows(block: &str, parameter: &Parameter, own: Option<&Parameter>) -> Vec<ShaderGridRow> {
     let label = if parameter.display_name.is_empty() {
         parameter.parsed.name.clone()
     } else {
@@ -398,11 +424,11 @@ fn parameter_rows(parameter: &Parameter, own: Option<&Parameter>) -> Vec<ShaderG
         MaterialParameterType::Color => Some(MaterialFunctionType::Color),
         _ => None,
     };
-    let mut rows = vec![value_row(&label, parameter, own, value_function)];
+    let mut rows = vec![value_row(block, &label, parameter, own, value_function)];
     if parameter.parsed.kind == MaterialParameterType::Bitmap
         && let Some(own) = own
     {
-        rows.extend(transform_rows(&label, parameter, own));
+        rows.extend(transform_rows(block, &label, parameter, own));
     }
     if let Some(own) = own {
         let shown_by_value = own
@@ -417,7 +443,7 @@ fn parameter_rows(parameter: &Parameter, own: Option<&Parameter>) -> Vec<ShaderG
             let Some(curve) = function.function.clone() else {
                 continue;
             };
-            let view = function_view(function, curve, function_paths(own.parsed.index, index));
+            let view = function_view(function, curve, function_paths(block, own.parsed.index, index));
             rows.push(shader_function_grid_row(
                 format!("{label} {}", function_kind_label(function.kind)),
                 view,
@@ -469,7 +495,7 @@ fn transform_seed(parameter: &Parameter) -> Vec<ShaderParamInitialField> {
 /// one the game uses (the override's own only where the bake keeps it, else
 /// the shader's), with the shader's as the default. An override with
 /// functions always draws with the shader's, so its rows are read-only.
-fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [ShaderGridRow; 2] {
+fn transform_rows(block: &str, label: &str, parameter: &Parameter, own: &Parameter) -> [ShaderGridRow; 2] {
     let holds = override_transform_holds(own);
     let editable = own.parsed.functions.is_empty();
     let effective = if holds { &own.parsed } else { &parameter.parsed };
@@ -482,7 +508,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     );
     scale_u.is_overridden = holds;
     scale_u.edit = editable.then(|| ShaderRowEdit {
-        path: Some(field_path(own.parsed.index, "real")),
+        path: Some(field_path(block, own.parsed.index, "real")),
         current: format_shader_float(own.parsed.real),
         kind: ShaderRowEditKind::Scalar,
     });
@@ -490,7 +516,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     // never deletes the override with its bitmap and functions (Foundation
     // has no per-field clear that removes an element).
     scale_u.field_reset = editable.then(|| PendingFieldEdit {
-        path: field_path(own.parsed.index, "real"),
+        path: field_path(block, own.parsed.index, "real"),
         input: exact_shader_float(parameter.parsed.real),
     });
     let mut rest = shader_plain_value_row(
@@ -502,19 +528,19 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     rest.is_overridden = holds;
     // A text box: the field parser reads the three components.
     rest.edit = editable.then(|| ShaderRowEdit {
-        path: Some(field_path(own.parsed.index, "vector")),
+        path: Some(field_path(block, own.parsed.index, "vector")),
         current: transform_vector_text(own.parsed.vector),
         kind: ShaderRowEditKind::Text,
     });
     rest.field_reset = editable.then(|| PendingFieldEdit {
-        path: field_path(own.parsed.index, "vector"),
+        path: field_path(block, own.parsed.index, "vector"),
         input: parameter.parsed.vector.map(exact_shader_float).join(", "),
     });
     [scale_u, rest]
 }
 
 /// The row that shows and edits a parameter's value.
-fn value_row(
+fn value_row(block: &str, 
     label: &str,
     parameter: &Parameter,
     own: Option<&Parameter>,
@@ -528,7 +554,7 @@ fn value_row(
             own.parsed.functions.iter().enumerate().find(|(_, function)| function.kind == kind)
         && let Some(curve) = function.function.clone()
     {
-        return function_value_row(label, default, own.parsed.index, index, function, &curve);
+        return function_value_row(block, label, default, own.parsed.index, index, function, &curve);
     }
     match default.kind {
         MaterialParameterType::Real => {
@@ -543,7 +569,7 @@ fn value_row(
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
                 Some(own) => ShaderRowEdit {
-                    path: Some(field_path(own.parsed.index, "real")),
+                    path: Some(field_path(block, own.parsed.index, "real")),
                     current: format_shader_float(current),
                     kind: ShaderRowEditKind::Scalar,
                 },
@@ -551,7 +577,7 @@ fn value_row(
                     path: None,
                     current: exact_shader_float(default.real),
                     kind: ShaderRowEditKind::CreateScalarParam {
-                        parameters_block_path: PARAMETERS.to_owned(),
+                        parameters_block_path: block.to_owned(),
                         parameter_name: default.name.clone(),
                         parameter_type: ShaderParameterKind::Material(default.kind),
                         field: "real",
@@ -565,7 +591,7 @@ fn value_row(
                 },
             });
             row.create_anim_op = Some(shader_function_action(
-                &function_target(parameter, own, MaterialFunctionType::Value),
+                &function_target(block, parameter, own, MaterialFunctionType::Value),
                 constant_function_data(current),
             ));
             row
@@ -581,7 +607,7 @@ fn value_row(
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
                 Some(own) => ShaderRowEdit {
-                    path: Some(field_path(own.parsed.index, "int/bool")),
+                    path: Some(field_path(block, own.parsed.index, "int/bool")),
                     current: current.to_string(),
                     kind: ShaderRowEditKind::Int,
                 },
@@ -589,7 +615,7 @@ fn value_row(
                     path: None,
                     current: default.int_bool.to_string(),
                     kind: ShaderRowEditKind::CreateScalarParam {
-                        parameters_block_path: PARAMETERS.to_owned(),
+                        parameters_block_path: block.to_owned(),
                         parameter_name: default.name.clone(),
                         parameter_type: ShaderParameterKind::Material(default.kind),
                         field: "int/bool",
@@ -609,10 +635,10 @@ fn value_row(
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
-                path: own.map(|own| field_path(own.parsed.index, "int/bool")),
+                path: own.map(|own| field_path(block, own.parsed.index, "int/bool")),
                 current: current.to_string(),
                 kind: ShaderRowEditKind::Bool {
-                    create: own.is_none().then(|| create_target(parameter, "int/bool")),
+                    create: own.is_none().then(|| create_target(block, parameter, "int/bool")),
                 },
             });
             row
@@ -633,7 +659,7 @@ fn value_row(
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
-                path: own.map(|own| field_path(own.parsed.index, "bitmap")),
+                path: own.map(|own| field_path(block, own.parsed.index, "bitmap")),
                 // With its extension, as the render method grid's bitmap rows
                 // write it: a bare path is not a reference the applier takes.
                 current: reference_input(
@@ -648,7 +674,7 @@ fn value_row(
                     // and a scale edit then takes effect.
                     create: own.is_none().then(|| ShaderParamCreateTarget {
                         seed: transform_seed(parameter),
-                        ..create_target(parameter, "bitmap")
+                        ..create_target(block, parameter, "bitmap")
                     }),
                 },
             });
@@ -665,7 +691,7 @@ fn value_row(
             };
             let current_text = h2_color_edit_current(current);
             let create_action = shader_function_action(
-                &function_target(parameter, own, MaterialFunctionType::Color),
+                &function_target(block, parameter, own, MaterialFunctionType::Color),
                 constant_color_function_data(current[0], current[1], current[2], current[3]),
             );
             ShaderGridRow {
@@ -685,7 +711,7 @@ fn value_row(
                 function: None,
                 edit: Some(match own {
                     Some(own) => ShaderRowEdit {
-                        path: Some(field_path(own.parsed.index, "color")),
+                        path: Some(field_path(block, own.parsed.index, "color")),
                         current: current_text,
                         kind: ShaderRowEditKind::ColorField { argb: true },
                     },
@@ -695,7 +721,7 @@ fn value_row(
                         path: None,
                         current: current_text,
                         kind: ShaderRowEditKind::CreateFunctionColor {
-                            target: function_target(parameter, own, MaterialFunctionType::Color),
+                            target: function_target(block, parameter, own, MaterialFunctionType::Color),
                         },
                     },
                 }),
@@ -713,7 +739,7 @@ fn value_row(
 
 /// A value row backed by function `function` of override `index`: a
 /// constant one edits in place, any other is a function row.
-fn function_value_row(
+fn function_value_row(block: &str, 
     label: &str,
     default: &blam_tags::material::MaterialParameter,
     index: usize,
@@ -721,7 +747,7 @@ fn function_value_row(
     function: &blam_tags::material::MaterialFunctionParameter,
     curve: &TagFunction,
 ) -> ShaderGridRow {
-    let paths = function_paths(index, function_index);
+    let paths = function_paths(block, index, function_index);
     let data_path = format!("{}[{function_index}]/function/data", paths.block_path);
     let block_path = paths.block_path.clone();
     let view = function_view(function, curve.clone(), paths);
@@ -812,7 +838,7 @@ fn without_default(mut row: ShaderGridRow) -> ShaderGridRow {
 /// a read-only (`*`) one is drawn without an edit. A tag's layout stores bare
 /// names, so the markup comes from `docs`, matched by clean name in field
 /// order as the field panel matches them; the name's own markup still counts.
-fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>) -> (Vec<ShaderGridRow>, Vec<String>) {
+fn property_rows(prefix: &str, root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>) -> (Vec<ShaderGridRow>, Vec<String>) {
     use crate::app::help::DefEntry;
     let entries = docs.map(|docs| docs.entries_for_struct(root)).unwrap_or(&[]);
     let mut cursor = 0;
@@ -833,7 +859,7 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
             cursor = index + 1;
         }
         let before = rows.len();
-        let path = append_field_path_for("", &field);
+        let path = append_field_path_for(prefix, &field);
         match field.options() {
             Some(blam_tags::TagOptions::Enum { names, current }) => {
                 let options: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
@@ -949,7 +975,7 @@ mod tests {
     fn a_bitmap_transform_row_offers_no_range() {
         let shader = bitmap_parameter(0, 1.0, [1.0, 0.25, 0.5]);
         let own = bitmap_parameter(3, 2.0, [3.0, 0.0, 0.0]);
-        let [scale, _] = transform_rows("base", &shader, &own);
+        let [scale, _] = transform_rows(PARAMETERS, "base", &shader, &own);
         assert!(scale.edit.is_some(), "the scale is still editable");
         assert!(super::super::editing::shader_range_control(&scale).is_none());
     }
@@ -962,10 +988,10 @@ mod tests {
         use super::super::editing::{reset_op_for_row, shader_function_default_edit, ShaderFunctionReset};
         let shader = bitmap_parameter(0, 1.0, [1.0, 0.25, 0.5]);
         let own = bitmap_parameter(3, 2.0, [3.0, 0.0, 0.0]);
-        let [scale, rest] = transform_rows("base", &shader, &own);
+        let [scale, rest] = transform_rows(PARAMETERS, "base", &shader, &own);
         for (row, path, input) in [
-            (&scale, field_path(3, "real"), "1.0".to_owned()),
-            (&rest, field_path(3, "vector"), "1.0, 0.25, 0.5".to_owned()),
+            (&scale, field_path(PARAMETERS, 3, "real"), "1.0".to_owned()),
+            (&rest, field_path(PARAMETERS, 3, "vector"), "1.0, 0.25, 0.5".to_owned()),
         ] {
             assert!(row.is_overridden);
             assert!(reset_op_for_row(row).is_none(), "no delete of the override");
@@ -982,14 +1008,14 @@ mod tests {
     fn a_bitmap_overrides_transform_rows_show_what_the_bake_uses() {
         let shader = bitmap_parameter(0, 1.0, [1.0, 0.25, 0.5]);
         let zeroed = bitmap_parameter(3, 0.0, [0.0, 0.0, 0.0]);
-        let [scale, rest] = transform_rows("base", &shader, &zeroed);
+        let [scale, rest] = transform_rows(PARAMETERS, "base", &shader, &zeroed);
         assert_eq!(scale.value_cell.text, format_shader_float(1.0));
         assert_eq!(rest.value_cell.text, transform_vector_text([1.0, 0.25, 0.5]));
         assert!(!scale.is_overridden);
         assert!(scale.edit.is_some());
 
         let own = bitmap_parameter(3, 2.0, [3.0, 0.0, 0.0]);
-        let [scale, _] = transform_rows("base", &shader, &own);
+        let [scale, _] = transform_rows(PARAMETERS, "base", &shader, &own);
         assert_eq!(scale.value_cell.text, format_shader_float(2.0));
         assert_eq!(scale.default_cell.as_ref().unwrap().text, format_shader_float(1.0));
 
@@ -1003,7 +1029,7 @@ mod tests {
             time_period: 0.0,
             function: None,
         });
-        let [scale, rest] = transform_rows("base", &shader, &animated);
+        let [scale, rest] = transform_rows(PARAMETERS, "base", &shader, &animated);
         assert_eq!(scale.value_cell.text, format_shader_float(1.0));
         assert!(scale.edit.is_none() && rest.edit.is_none());
     }
@@ -1016,7 +1042,7 @@ mod tests {
         let mut tint = bitmap_parameter(0, 0.0, [0.0; 3]);
         tint.parsed.kind = MaterialParameterType::Color;
         tint.parsed.color = [0.75, 1.0, 0.5, 0.25];
-        let ShaderFunctionCreateTarget::NewParameter { seed, .. } = function_target(&tint, None, MaterialFunctionType::Color) else {
+        let ShaderFunctionCreateTarget::NewParameter { seed, .. } = function_target(PARAMETERS, &tint, None, MaterialFunctionType::Color) else {
             panic!("no override yet: a new parameter");
         };
         let seeded: Vec<(&str, &str)> = seed.iter().map(|f| (f.field.as_str(), f.input.as_str())).collect();
@@ -1030,7 +1056,7 @@ mod tests {
     fn a_new_real_function_override_keeps_the_shaders_later_registers() {
         let mut tint = bitmap_parameter(0, 0.5, [0.25, 0.75, 1.0]);
         tint.parsed.kind = MaterialParameterType::Real;
-        let ShaderFunctionCreateTarget::NewParameter { seed, .. } = function_target(&tint, None, MaterialFunctionType::Value) else {
+        let ShaderFunctionCreateTarget::NewParameter { seed, .. } = function_target(PARAMETERS, &tint, None, MaterialFunctionType::Value) else {
             panic!("no override yet: a new parameter");
         };
         let seeded: Vec<(&str, &str)> = seed.iter().map(|f| (f.field.as_str(), f.input.as_str())).collect();
@@ -1044,7 +1070,7 @@ mod tests {
     fn a_new_real_override_keeps_the_shaders_later_registers() {
         let mut tint = bitmap_parameter(0, 0.5, [0.25, 0.75, 1.0]);
         tint.parsed.kind = MaterialParameterType::Real;
-        let row = value_row("tint", &tint, None, None);
+        let row = value_row(PARAMETERS, "tint", &tint, None, None);
         let Some(ShaderRowEdit { kind: ShaderRowEditKind::CreateScalarParam { field, seed, .. }, .. }) = row.edit else {
             panic!("an inherited real creates its override");
         };
@@ -1074,9 +1100,9 @@ mod tests {
 
     #[test]
     fn material_reference_edits_carry_their_extension() {
-        let row = material_shader_row("shaders\\lit");
+        let row = material_shader_row("", "shaders\\lit");
         assert_eq!(row.edit.unwrap().current, "shaders\\lit.material_shader");
-        assert_eq!(material_shader_row("").edit.unwrap().current, "NONE");
+        assert_eq!(material_shader_row("", "").edit.unwrap().current, "NONE");
         assert_eq!(reference_input(Some("textures\\a"), "bitmap"), "textures\\a.bitmap");
         assert_eq!(reference_input(Some(""), "bitmap"), "NONE");
         assert_eq!(reference_input(None, "bitmap"), "NONE");
@@ -1129,11 +1155,11 @@ mod tests {
     #[test]
     fn material_properties_keep_their_markup() {
         let tag = blam_tags::TagFile::new(crate::app::loose_fixture::definition("halo4_mcc", "material")).unwrap();
-        let (bare, nothing_hidden) = property_rows(&tag.root(), None);
+        let (bare, nothing_hidden) = property_rows("", &tag.root(), None);
         assert!(bare.iter().any(|row| row.label == "sort layer" && row.edit.is_some()));
         assert!(nothing_hidden.is_empty());
         let docs = crate::app::help::build_def_docs(&locate_definitions_root(), GameId::Halo4, "material");
-        let (rows, expert_only) = property_rows(&tag.root(), Some(&docs));
+        let (rows, expert_only) = property_rows("", &tag.root(), Some(&docs));
         let row = |label: &str| rows.iter().find(|row| row.label == label).unwrap_or_else(|| panic!("no {label} row"));
         assert!(row("sort layer").edit.is_none(), "read-only");
         assert!(row("flags").edit.is_some());
@@ -1148,7 +1174,7 @@ mod tests {
     fn a_material_flags_row_keeps_bits_the_schema_does_not_name() {
         let mut tag = blam_tags::TagFile::new(crate::app::loose_fixture::definition("halo4_mcc", "material")).unwrap();
         crate::core::document::apply::apply_field_edit(&mut tag, "flags", "129").unwrap();
-        let (rows, _) = property_rows(&tag.root(), None);
+        let (rows, _) = property_rows("", &tag.root(), None);
         let edit = rows
             .iter()
             .filter_map(|row| row.edit.as_ref())

@@ -144,7 +144,7 @@ impl ReplaceMatches {
 }
 
 /// All ranges refer to the original text. Never search inserted text.
-fn replace_ranges(
+pub(super) fn replace_ranges(
     text: &str,
     hits: &[FindOccurrence],
     replacement: &str,
@@ -207,12 +207,12 @@ impl Baboon {
         let has_results = replace && self.search.find.open && !self.search.find.progress.searching
             && !self.search.find.progress.capped
             && self.search.find.query.within != FindWithin::AllTags && !self.search.find.query.text.is_empty()
-            && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable());
+            && self.search.find.occurrences.iter().any(|hit| hit.is_replaceable());
         // Validate the existing Find results before capturing them. Opening
         // Replace on its own must still wait for an explicit Find.
         if has_results { self.refresh_find(ctx); }
         let carry_results = has_results && (!self.search.find.replace_mode || !self.search.find.replace_needs_refresh())
-            && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable())
+            && self.search.find.occurrences.iter().any(|hit| hit.is_replaceable())
             && (!self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows)
                 || !self.search.find.selection_needs_refresh());
         let active = carry_results.then(|| self.search.find.active_occurrence().cloned()).flatten();
@@ -245,7 +245,7 @@ impl Baboon {
         find.all_closed_occurrences.clear();
         find.progress.stop();
         if carry_results {
-            find.occurrences.retain(|hit| hit.kind.is_replaceable());
+            find.occurrences.retain(|hit| hit.is_replaceable());
             if change_scope {
                 let selected = &find.string_context.as_ref().unwrap().selected;
                 find.occurrences.retain(|hit| hit.kind.string_row().is_some_and(|index| selected.contains(&index)));
@@ -448,7 +448,12 @@ impl Baboon {
         {
             let mut checked: HashMap<(&str, &str), bool> = HashMap::new();
             let mut tags: Vec<&str> = Vec::new();
-            for hit in hits.iter().filter(|hit| hit.kind == FindTargetKind::Value) {
+            // A grid's values are not fields the expert gate knows: their rows say
+            // themselves what Replace may change (see `grid_replace_ops`).
+            let field_value = |hit: &FindOccurrence| {
+                hit.kind == FindTargetKind::Value && !crate::app::editor::is_shader_grid_find_path(&hit.field_path)
+            };
+            for hit in hits.iter().filter(|hit| field_value(hit)) {
                 if !tags.contains(&hit.tag_key.as_str()) {
                     tags.push(&hit.tag_key);
                 }
@@ -459,7 +464,7 @@ impl Baboon {
                 let doc = self.model.kits[index].parsed_tags.get(tag_key).ok_or("A matching tag is no longer open.")?;
                 let mut plans = FindPlans::new(docs.as_deref(), "", false, false);
                 for (hit_index, hit) in hits.iter().enumerate() {
-                    if hit.kind != FindTargetKind::Value || hit.tag_key != tag_key {
+                    if !field_value(hit) || hit.tag_key != tag_key {
                         continue;
                     }
                     let is_locked = match checked.entry((hit.tag_key.as_str(), hit.field_path.as_str())) {
@@ -524,7 +529,7 @@ impl Baboon {
         let mut groups: Vec<Vec<FindOccurrence>> = Vec::new();
         let mut group_indices = HashMap::new();
         for hit in &hits {
-            if !hit.kind.is_replaceable() {
+            if !hit.is_replaceable() {
                 return Err(
                     "Only field values, string text and string IDs can be replaced.".to_owned(),
                 );
@@ -535,6 +540,17 @@ impl Baboon {
                 groups.len() - 1
             });
             groups[group].push(hit.clone());
+        }
+        // A grid match's edit, and the text it leaves, by its group: worked out from
+        // the grid the open tag draws, which the candidate starts as a copy of.
+        let mut grid_edits: HashMap<usize, crate::core::document::apply::DeferredOps> = HashMap::new();
+        for (group_index, group) in groups.iter().enumerate() {
+            let hit = &group[0];
+            if hit.kind == FindTargetKind::Value && crate::app::editor::is_shader_grid_find_path(&hit.field_path) {
+                let row = hit.field_path.rsplit('/').next().unwrap_or_default();
+                let edit = self.grid_replace_ops(group, &replacement).map_err(|error| format!("{row}: {error}"))?;
+                grid_edits.insert(group_index, edit);
+            }
         }
         // Serialize originals, then edit independent candidates. No journal,
         // draft, or live value changes until every candidate has succeeded.
@@ -574,11 +590,15 @@ impl Baboon {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
                 let mut edits = Vec::new();
                 let string_list = self.search.find.query.strings.as_ref().and_then(|_| strings::read_string_list(candidate));
-                for group in groups.iter().filter(|group| group[0].tag_key == *key) {
+                for (group_index, group) in groups.iter().enumerate().filter(|(_, group)| group[0].tag_key == *key) {
                     let hit = &group[0];
                     let label = if hit.field_path.is_empty() { format!("{:?}", hit.kind) } else { hit.field_path.clone() };
                     let mut apply = || -> Result<(), String> {
                         match hit.kind {
+                            FindTargetKind::Value if let Some(ops) = grid_edits.remove(&group_index) => {
+                                let game = self.model.kits[index].source.as_ref().and_then(|source| source.game);
+                                crate::core::document::apply::apply_ops_to_tag(candidate, ops, game)?;
+                            }
                             FindTargetKind::Value => {
                                 let current = candidate.root().field_path(&hit.field_path).and_then(|field| field.value())
                                     .map(|value| format_foundation_scalar_value(self.model.names(), &value))
@@ -662,6 +682,10 @@ impl Baboon {
             for group in groups.iter().filter(|group| group[0].tag_key == *key) {
                 let hit = &group[0];
                 let text = match hit.kind {
+                    // What the row's box holds once it is set to it.
+                    FindTargetKind::Value if crate::app::editor::is_shader_grid_find_path(&hit.field_path) => {
+                        replace_ranges(&hit.text, group, &replacement)?
+                    }
                     FindTargetKind::Value => candidate.root().field_path(&hit.field_path).and_then(|field| field.value())
                         .map(|value| format_foundation_scalar_value(self.model.names(), &value)).ok_or("The replacement field is unavailable.")?,
                     FindTargetKind::StringId(row) => list.as_ref().and_then(|list| list.entries.get(row)).and_then(|row| row.id.clone()).ok_or("The replacement ID is unavailable.")?,

@@ -141,16 +141,18 @@ pub(super) fn draw_shader_reference_cell(
     shader_cell_scope(ui, text_rect, |ui| {
         ui.visuals_mut().extreme_bg_color = foundation_input();
         let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _width: f32| {
+            let full = text.as_str();
             let display = if ui.memory(|m| m.has_focus(id)) {
-                text.as_str()
+                full
             } else {
-                shader_reference_name(text.as_str())
+                shader_reference_name(full)
             };
-            ui.painter().layout_no_wrap(
-                display.to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()),
-                text_color,
-            )
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            // Find matched the whole path; the matches in the name shown are marked.
+            match findable_part_layout_job(ui, (full, full.len() - display.len(), display), font.clone(), text_color, grid_value_kind(ui)) {
+                Some(job) => ui.fonts_mut(|fonts| fonts.layout_job(job)),
+                None => ui.painter().layout_no_wrap(display.to_owned(), font, text_color),
+            }
         };
         let text_edit = crate::app::ui_kit::singleline_text_edit(&mut draft.text)
                 .id(id)

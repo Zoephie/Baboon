@@ -14,13 +14,17 @@ pub(in crate::app) use rows::*;
 mod editing;
 pub(in crate::app) use editing::*;
 mod material_tag;
-pub(in crate::app) use material_tag::build_material_tag_editor_model;
+pub(in crate::app) use material_tag::{build_embedded_material_editor_model, build_material_tag_editor_model};
 mod widgets;
 pub(in crate::app) use widgets::*;
 mod function_clipboard;
 pub(in crate::app) use function_clipboard::RowFunctionClipboard;
 mod template;
 pub(in crate::app) use template::*;
+mod embedded;
+mod find;
+pub(in crate::app) use find::*;
+pub(in crate::app) use embedded::*;
 
 #[derive(Clone)]
 /// Display-ready shader cell.
@@ -538,6 +542,44 @@ pub(in crate::app) fn build_shader_editor_model(
     caches: &mut RenderMethodCaches,
     open_tags: Option<&dyn OpenTags>,
 ) -> Option<ShaderEditorModel> {
+    let render_method = RenderMethod::from_tag(tag).ok()?;
+    let edit_prefix = render_method_edit_prefix(tag);
+    build_render_method_grid(tag, render_method, &edit_prefix, group_tag, false, source, caches, open_tags)
+}
+
+/// The shader grid of a render method a tag embeds at `struct_path` (a Halo 3 to Reach
+/// particle's, beam's, contrail's, light volume's or decal system's `actual shader?`), as
+/// a shader tag of `shader_group` (`rmp `, `rmb `...) would draw it. Its rows edit the
+/// struct in place.
+pub(in crate::app) fn build_embedded_shader_editor_model(
+    tag: &TagFile,
+    struct_path: &str,
+    shader_group: u32,
+    source: Option<&TagSource>,
+    caches: &mut RenderMethodCaches,
+    open_tags: Option<&dyn OpenTags>,
+) -> Option<ShaderEditorModel> {
+    let embedded = tag.root().field_path(struct_path)?.as_struct()?;
+    let mut render_method = RenderMethod::from_struct(&embedded).ok()?;
+    render_method.group_tag = shader_group;
+    render_method.class =
+        blam_tags::render_method::RenderMethodClass::from_group_tag_or_other(shader_group.to_be_bytes());
+    build_render_method_grid(tag, render_method, struct_path, shader_group, true, source, caches, open_tags)
+}
+
+/// The grid of the render method at `edit_prefix` in `tag`: a shader tag's own, or one
+/// the tag `embedded` (which has no material names of its own).
+#[allow(clippy::too_many_arguments)]
+fn build_render_method_grid(
+    tag: &TagFile,
+    render_method: RenderMethod,
+    edit_prefix: &str,
+    group_tag: u32,
+    embedded: bool,
+    source: Option<&TagSource>,
+    caches: &mut RenderMethodCaches,
+    open_tags: Option<&dyn OpenTags>,
+) -> Option<ShaderEditorModel> {
     let RenderMethodCaches { rmdf: rmdf_cache, rmop: rmop_cache, templates, .. } = caches;
     let source = source?;
     // No `catch_unwind` here, and that is worth keeping straight: this used to be
@@ -546,16 +588,14 @@ pub(in crate::app) fn build_shader_editor_model(
     // value now (`TagStruct::enum_value` gives `EnumRead::Unknown`), so a tag that names an
     // option this build does not map reads with that field defaulted instead of
     // taking the pane down. `ok()` is only for a genuine parse error.
-    let render_method = RenderMethod::from_tag(tag).ok()?;
     if render_method.definition_path.is_empty() {
         return None;
     }
     let definition =
         cached_render_method_definition(source, &render_method.definition_path, rmdf_cache)?;
-    let edit_prefix = render_method_edit_prefix(tag);
     // Reach's template fields; Halo 3 and ODST have none.
     let has_template_fields =
-        tag.root().field_path(&append_field_path(&edit_prefix, "is template")).is_some();
+        tag.root().field_path(&append_field_path(edit_prefix, "is template")).is_some();
     let link = if has_template_fields {
         template_link(&render_method, source, templates, open_tags)
     } else {
@@ -565,7 +605,7 @@ pub(in crate::app) fn build_shader_editor_model(
     let template_method = template.map(|template| template.method());
     let authoring_locks = has_template_fields
         && render_method.is_template
-        && tag.root().field_path(&append_field_path(&edit_prefix, "locked options")).is_some();
+        && tag.root().field_path(&append_field_path(edit_prefix, "locked options")).is_some();
 
     let mut active_names = std::collections::HashSet::new();
     let mut options_loaded = true;
@@ -596,7 +636,7 @@ pub(in crate::app) fn build_shader_editor_model(
         let default_option = RenderMethod::inherited_option(index, option_count, template_method);
         let selected_option = category.options.get(selected_index);
         let category_template = if authoring_locks {
-            category_lock_toggle(&render_method, index, &edit_prefix)
+            category_lock_toggle(&render_method, index, edit_prefix)
                 .map(|toggle| RowTemplate { lock_toggle: Some(toggle), ..RowTemplate::default() })
         } else {
             template_method.map(|template| RowTemplate {
@@ -613,9 +653,9 @@ pub(in crate::app) fn build_shader_editor_model(
             default_option,
             can_unset: has_template_fields,
             edit_path: (index < render_method.options.len())
-                .then(|| append_field_path(&edit_prefix, &format!("options[{index}]/short"))),
+                .then(|| append_field_path(edit_prefix, &format!("options[{index}]/short"))),
             grow_path: (index >= render_method.options.len())
-                .then(|| append_field_path(&edit_prefix, "options"))
+                .then(|| append_field_path(edit_prefix, "options"))
                 .filter(|path| tag.root().field_path(path).is_some_and(|field| field.as_block().is_some())),
             template: category_template,
         });
@@ -639,7 +679,7 @@ pub(in crate::app) fn build_shader_editor_model(
             None if authoring_locks => RowTemplateContext::Template { category: index },
             None => RowTemplateContext::None,
         };
-        let rows = shader_rows_from_option(tag, &render_method, &option, &edit_prefix, row_template);
+        let rows = shader_rows_from_option(tag, &render_method, &option, edit_prefix, row_template);
         if rows.is_empty() {
             continue;
         }
@@ -651,7 +691,7 @@ pub(in crate::app) fn build_shader_editor_model(
         });
     }
 
-    let mut materials = read_shader_material_names(tag);
+    let mut materials = if embedded { Vec::new() } else { read_shader_material_names(tag) };
     // Reach's `shader` postprocess hands an unset `material name` the
     // template's (0x141186740; Halo 4's and H2A's do the same).
     if render_method.class == blam_tags::render_method::RenderMethodClass::Shader
@@ -675,21 +715,21 @@ pub(in crate::app) fn build_shader_editor_model(
             .unwrap_or_default()
     };
     let definition_edit_path = resolve_edit_path(&[
-        append_field_path(&edit_prefix, "definition"),
-        append_field_path(&edit_prefix, "definition*"),
+        append_field_path(edit_prefix, "definition"),
+        append_field_path(edit_prefix, "definition*"),
     ]);
     // The template reference hangs off the postprocess block, not the
     // render_method root — `RenderMethod` reads it from `postprocess[0]`.
     let shader_template_edit_path = resolve_edit_path(&[
-        append_field_path(&edit_prefix, "postprocess[0]/shader template"),
-        append_field_path(&edit_prefix, "shader template"),
+        append_field_path(edit_prefix, "postprocess[0]/shader template"),
+        append_field_path(edit_prefix, "shader template"),
     ]);
     let shader_flags_path =
-        render_method_existing_field_path(tag, &edit_prefix, &["shader flags", "shader flags*"]);
+        render_method_existing_field_path(tag, edit_prefix, &["shader flags", "shader flags*"]);
     let custom_fog_path =
-        render_method_existing_field_path(tag, &edit_prefix, &["Custom fog setting index"]);
+        render_method_existing_field_path(tag, edit_prefix, &["Custom fog setting index"]);
     let sort_layer_path =
-        render_method_existing_field_path(tag, &edit_prefix, &["sort layer", "sort layer*"]);
+        render_method_existing_field_path(tag, edit_prefix, &["sort layer", "sort layer*"]);
     let (flags_raw, flags_options) = render_method_flags_schema(tag, &shader_flags_path)
         .unwrap_or_else(|| (render_method_flags_mask(&render_method), Vec::new()));
     let atmosphere_flags = ShaderFlagsRow {
@@ -731,7 +771,7 @@ pub(in crate::app) fn build_shader_editor_model(
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
-                path: Some(append_field_path(&edit_prefix, "is template")),
+                path: Some(append_field_path(edit_prefix, "is template")),
                 current: i32::from(render_method.is_template).to_string(),
                 kind: ShaderRowEditKind::Bool { create: None },
             }),
@@ -743,7 +783,7 @@ pub(in crate::app) fn build_shader_editor_model(
             range_control: Default::default(),
             part: None,
         });
-        let reference_path = append_field_path(&edit_prefix, "reference");
+        let reference_path = append_field_path(edit_prefix, "reference");
         if let Some(extension) = blam_tags::paths::group_tag_to_extension(group_tag)
             && tag.root().field_path(&reference_path).is_some()
         {
@@ -786,7 +826,7 @@ pub(in crate::app) fn build_shader_editor_model(
         .find(|option| !option.filter_mode_names.is_empty() || !option.address_mode_names.is_empty())
         .cloned();
     let mut unused_parameters = if options_loaded {
-        unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names, mode_names.as_deref())
+        unused_render_method_parameters(tag, &render_method, edit_prefix, &active_names, mode_names.as_deref())
     } else {
         Vec::new()
     };

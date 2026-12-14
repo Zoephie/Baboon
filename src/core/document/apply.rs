@@ -121,6 +121,30 @@ pub(crate) struct AppliedDeferredOps {
     pub(crate) outcomes: Vec<FieldEditOutcome>,
     /// A model-variant op ran, so a cached model preview is stale.
     pub(crate) model_variants_changed: bool,
+    /// The first op that failed (beyond the plain field edits, whose
+    /// failures are in `outcomes`), however many ops ran after it.
+    pub(crate) failure: Option<String>,
+}
+
+/// What a run of one kind of op left: the last op's status line, and the
+/// first failure, which a later op's success must not hide.
+#[derive(Default)]
+pub(crate) struct OpsStatus {
+    pub(crate) status: Option<String>,
+    pub(crate) failure: Option<String>,
+}
+
+impl OpsStatus {
+    fn succeeded(&mut self, message: String) {
+        self.status = Some(message);
+    }
+
+    fn failed(&mut self, message: String) {
+        if self.failure.is_none() {
+            self.failure = Some(message.clone());
+        }
+        self.status = Some(message);
+    }
 }
 
 /// Apply one frame's deferred edits to `doc`. Any edit at all takes (or
@@ -193,6 +217,7 @@ pub(crate) fn apply_deferred_ops(
             status: None,
             outcomes: unchanged,
             model_variants_changed: false,
+            failure: None,
         };
     }
     if ops.is_empty() {
@@ -201,6 +226,7 @@ pub(crate) fn apply_deferred_ops(
             status: None,
             outcomes: Vec::new(),
             model_variants_changed: false,
+            failure: None,
         };
     }
     if let Err(error) = block_edit_targets(&ops) {
@@ -277,8 +303,10 @@ fn refused_batch(
         })
         .collect();
     outcomes.extend(unchanged);
+    let status = format!("Edit refused: {reason}");
     AppliedDeferredOps {
-        status: Some(format!("Edit refused: {reason}")),
+        failure: Some(status.clone()),
+        status: Some(status),
         outcomes,
         model_variants_changed: false,
     }
@@ -293,6 +321,22 @@ fn block_edit_targets(ops: &DeferredOps) -> Result<Option<Arc<IndexTargets>>, St
         Some(Ok(targets)) => Ok(Some(targets.clone())),
         Some(Err(error)) => Err(error.clone()),
         None => Err("Block edit refused: index-target metadata was not supplied.".to_owned()),
+    }
+}
+
+/// Apply `ops` to `tag` whole, for a caller that keeps or drops the tag itself (a
+/// Replace's candidate copy): the first edit that fails is the error, and the tag may
+/// then be part-changed.
+pub(crate) fn apply_ops_to_tag(
+    tag: &mut TagFile,
+    ops: DeferredOps,
+    game: Option<crate::core::game::GameId>,
+) -> Result<(), String> {
+    let parsed = ops.pending.iter().map(|_| None).collect();
+    let applied = apply_ops_to(tag, &mut Dirty::default(), ops, parsed, game);
+    match applied.outcomes.into_iter().find_map(|outcome| outcome.result.err()) {
+        Some(error) => Err(error),
+        None => applied.failure.map_or(Ok(()), Err),
     }
 }
 
@@ -322,9 +366,13 @@ fn apply_ops_to(
     } = ops;
     let applied = apply_parsed_pending_edits(tag, pending, parsed, dirty, game);
     let mut status = applied.status;
-    let mut keep = |next: Option<String>| {
-        if next.is_some() {
-            status = next;
+    let mut failure = None;
+    let mut keep = |next: OpsStatus| {
+        if next.status.is_some() {
+            status = next.status;
+        }
+        if failure.is_none() {
+            failure = next.failure;
         }
     };
     // Every op kind below carries element indices taken from the layout the
@@ -339,7 +387,7 @@ fn apply_ops_to(
     keep(apply_shader_param_ops(tag, shader_param_ops, dirty));
     keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty, game));
     let variant_status = apply_model_variant_ops(tag, model_variant_ops, dirty);
-    let model_variants_changed = variant_status.is_some();
+    let model_variants_changed = variant_status.status.is_some();
     keep(variant_status);
     keep(apply_function_data_ops(tag, function_data_ops, dirty));
     if let Some(targets) = targets {
@@ -349,6 +397,7 @@ fn apply_ops_to(
         status,
         outcomes: applied.outcomes,
         model_variants_changed,
+        failure,
     }
 }
 
@@ -426,22 +475,26 @@ fn without_option_names(value: blam_tags::TagFieldData) -> blam_tags::TagFieldDa
 /// not take its value, the substitution pairs after the strings), so a
 /// failure marks the tag dirty when the strings no longer read back as they
 /// did.
-fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Dirty) -> Option<String> {
-    let game = ops.first()?.game;
+fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Dirty) -> OpsStatus {
+    let mut report = OpsStatus::default();
+    let Some(game) = ops.first().map(|op| op.game) else {
+        return report;
+    };
     let edits: Vec<_> = ops.iter().map(|op| op.edit.clone()).collect();
     let before = blam_tags::string_list::try_read_string_list(tag);
     match catch_edit_unwind(|| apply_string_list_edits(tag, game, &edits)) {
         Ok(summary) => {
             dirty.touch();
-            Some(summary)
+            report.succeeded(summary);
         }
         Err(error) => {
             if blam_tags::string_list::try_read_string_list(tag) != before {
                 dirty.touch();
             }
-            Some(format!("String list edit failed: {error}"))
+            report.failed(format!("String list edit failed: {error}"));
         }
     }
+    report
 }
 
 /// Apply `edits` in order, parsing each. Production goes through
@@ -507,8 +560,8 @@ pub(crate) fn apply_block_ops_with_targets(
     ops: Vec<BlockOp>,
     dirty: &mut Dirty,
     targets: &IndexTargets,
-) -> Option<String> {
-    let mut status = None;
+) -> OpsStatus {
+    let mut report = OpsStatus::default();
     for op in ops {
         // A panic part-way may have changed the tag, so it counts as started.
         let (result, started) = caught_edit_panic(|| apply_block_op_reporting(tag, &op, targets))
@@ -516,25 +569,25 @@ pub(crate) fn apply_block_ops_with_targets(
         match result {
             Ok(msg) => {
                 dirty.touch();
-                status = Some(msg);
+                report.succeeded(msg);
             }
             Err(error) => {
                 if started {
                     dirty.touch();
                 }
-                status = Some(format!("Block edit failed for {}: {error}", op.path));
+                report.failed(format!("Block edit failed for {}: {error}", op.path));
             }
         }
     }
-    status
+    report
 }
 
 pub(crate) fn apply_function_data_ops(
     tag: &mut TagFile,
     ops: Vec<FunctionDataOp>,
     dirty: &mut Dirty,
-) -> Option<String> {
-    let mut status = None;
+) -> OpsStatus {
+    let mut report = OpsStatus::default();
     for op in ops {
         // Past this check the replacement starts writing elements.
         let started = H2Function::parse(&op.data).is_ok();
@@ -543,20 +596,20 @@ pub(crate) fn apply_function_data_ops(
         match result {
             Ok(()) => {
                 dirty.touch();
-                status = Some(format!("Edited {}", op.block_path));
+                report.succeeded(format!("Edited {}", op.block_path));
             }
             Err(error) => {
                 if started {
                     dirty.touch();
                 }
-                status = Some(format!(
+                report.failed(format!(
                     "Function edit failed for {}: {error}",
                     op.block_path
                 ));
             }
         }
     }
-    status
+    report
 }
 
 /// Run one edit, turning an engine panic into an error. Engine setters have
@@ -598,6 +651,9 @@ pub(crate) fn replace_halo2_function_byte_block(
         .and_then(|field| field.as_block())
         .map(|block| block.len());
     let Some(current_len) = current_len else {
+        if let Some(result) = replace_halo2_legacy_function_fields(tag, block_path, data) {
+            return result;
+        }
         return replace_halo2_wrapped_function_byte_block(tag, block_path, data)
             .ok_or_else(|| format!("function byte block not found: {block_path}"))?;
     };
@@ -613,6 +669,126 @@ pub(crate) fn replace_halo2_function_byte_block(
         add_block_element(tag, block_path)?;
         let value = (byte as i8).to_string();
         apply_field_edit(tag, &format!("{block_path}[{index}]/Value"), &value)?;
+    }
+    Ok(())
+}
+
+/// The fields of a Halo 2 `mapping_function` stored at its older version,
+/// in byte-block order: what [`halo2_legacy_function_bytes`] reads and
+/// [`replace_halo2_legacy_function_fields`] writes.
+const HALO2_LEGACY_COLOR_SLOTS: [&str; 4] = ["Color 0", "Color 1", "Color 2", "Color 3"];
+
+/// A Halo 2 function stored at the older `mapping_function` version (many
+/// shipped particles): its type, flags and the two function bytes as their
+/// own fields, the header's union in the four colour slots, and the graph
+/// data in a Values block. These are the byte block's bytes, laid out as
+/// fields, so they read back as the same function. `None` for any other
+/// struct.
+pub(crate) fn halo2_legacy_function_bytes(tag_struct: blam_tags::TagStruct<'_>) -> Option<Vec<u8>> {
+    // Drawn every frame: most structs fail on the first lookup, and a legacy one is
+    // read in one pass over its fields rather than a lookup each.
+    let function_type = tag_struct.read_int_any("Function Type")?;
+    let (mut ints, mut colors, mut values) = ([None; 3], [None; 4], None);
+    for field in tag_struct.fields_all() {
+        match field.name() {
+            "Flags" => ints[0] = legacy_function_byte(field.value()),
+            "Function 1" => ints[1] = legacy_function_byte(field.value()),
+            "Function 2" => ints[2] = legacy_function_byte(field.value()),
+            "Values" => values = field.as_block(),
+            name => {
+                if let Some(slot) = HALO2_LEGACY_COLOR_SLOTS.iter().position(|slot| *slot == name)
+                    && let Some(TagFieldData::RgbColor(color)) = field.value()
+                {
+                    colors[slot] = Some(color.0);
+                }
+            }
+        }
+    }
+    let values = values?;
+    let mut bytes = Vec::with_capacity(blam_tags::tag_function::h2::HEADER_SIZE + values.len() * 4);
+    bytes.push(function_type as u8);
+    for int in ints {
+        bytes.push(int?);
+    }
+    for color in colors {
+        bytes.extend(color?.to_le_bytes());
+    }
+    for element in values.iter() {
+        let Some(TagFieldData::Real(value)) = element.field("Value")?.value() else {
+            return None;
+        };
+        bytes.extend(value.to_le_bytes());
+    }
+    Some(bytes)
+}
+
+/// One byte of an older `mapping_function`'s header, from its `char_integer`
+/// (function bytes) or `byte_flags` (flags) field.
+fn legacy_function_byte(value: Option<TagFieldData>) -> Option<u8> {
+    match value? {
+        TagFieldData::CharInteger(value) => Some(value as u8),
+        TagFieldData::ByteFlags { value, .. } => Some(value),
+        _ => None,
+    }
+}
+
+/// Write a Halo 2 function's bytes into the older `mapping_function` fields
+/// at `struct_path`, as [`halo2_legacy_function_bytes`] reads them. `None`
+/// when `struct_path` is not such a struct.
+fn replace_halo2_legacy_function_fields(
+    tag: &mut TagFile,
+    struct_path: &str,
+    data: &[u8],
+) -> Option<Result<(), String>> {
+    let is_legacy = tag
+        .root()
+        .field_path(struct_path)
+        .and_then(|field| field.as_struct())
+        .is_some_and(|mapping| mapping.field("Function Type").is_some() && mapping.field("Values").is_some());
+    if !is_legacy {
+        return None;
+    }
+    Some(write_halo2_legacy_function_fields(tag, struct_path, data))
+}
+
+fn write_halo2_legacy_function_fields(tag: &mut TagFile, struct_path: &str, data: &[u8]) -> Result<(), String> {
+    let header = blam_tags::tag_function::h2::HEADER_SIZE;
+    if data.len() < header || !(data.len() - header).is_multiple_of(4) {
+        return Err("invalid mapping_function data".to_owned());
+    }
+    let set = |tag: &mut TagFile, name: &str, value: TagFieldData| -> Result<(), String> {
+        let path = format!("{struct_path}/{name}");
+        let mut root = tag.root_mut();
+        let mut field = root.field_path_mut(&path).ok_or_else(|| format!("field not found: {path}"))?;
+        field.set(value).map_err(|error| format!("{path}: {error:?}"))
+    };
+    set(tag, "Function Type", TagFieldData::CharInteger(data[0] as i8))?;
+    let flags = tag.root().field_path(&format!("{struct_path}/Flags")).and_then(|field| field.value());
+    let Some(TagFieldData::ByteFlags { names, .. }) = flags else {
+        return Err(format!("field not found: {struct_path}/Flags"));
+    };
+    set(tag, "Flags", TagFieldData::ByteFlags { value: data[1], names })?;
+    set(tag, "Function 1", TagFieldData::CharInteger(data[2] as i8))?;
+    set(tag, "Function 2", TagFieldData::CharInteger(data[3] as i8))?;
+    for (slot, bytes) in HALO2_LEGACY_COLOR_SLOTS.into_iter().zip(data[4..header].as_chunks::<4>().0) {
+        let packed = u32::from_le_bytes(*bytes);
+        set(tag, slot, TagFieldData::RgbColor(blam_tags::math::RgbColor(packed)))?;
+    }
+    let values_path = format!("{struct_path}/Values");
+    let values = data[header..].as_chunks::<4>().0;
+    let current = tag
+        .root()
+        .field_path(&values_path)
+        .and_then(|field| field.as_block())
+        .map_or(0, |block| block.len());
+    if current != values.len() {
+        clear_block(tag, &values_path)?;
+        for _ in values {
+            add_block_element(tag, &values_path)?;
+        }
+    }
+    for (index, bytes) in values.iter().enumerate() {
+        set(tag, &format!("Values[{index}]/Value"), TagFieldData::Real(f32::from_le_bytes(*bytes)))?;
     }
     Ok(())
 }
@@ -670,8 +846,8 @@ pub(crate) fn apply_h2_shader_param_ops(
     ops: Vec<H2ShaderParamOp>,
     dirty: &mut Dirty,
     game: Option<crate::core::game::GameId>,
-) -> Option<String> {
-    let mut status = None;
+) -> OpsStatus {
+    let mut report = OpsStatus::default();
     for op in ops {
         let started = h2_shader_param_op_failure_may_change(tag, &op);
         // A panic part-way may have changed the tag, so it counts as started.
@@ -680,17 +856,17 @@ pub(crate) fn apply_h2_shader_param_ops(
         match result {
             Ok(msg) => {
                 dirty.touch();
-                status = Some(msg);
+                report.succeeded(msg);
             }
             Err(error) => {
                 if started {
                     dirty.touch();
                 }
-                status = Some(format!("H2 shader edit failed: {error}"));
+                report.failed(format!("H2 shader edit failed: {error}"));
             }
         }
     }
-    status
+    report
 }
 
 /// Whether `op` failing could leave `tag` changed. An element the op creates
@@ -1421,58 +1597,58 @@ pub(crate) fn apply_shader_ops(
     tag: &mut TagFile,
     ops: Vec<ShaderOp>,
     dirty: &mut Dirty,
-) -> Option<String> {
-    let mut status = None;
+) -> OpsStatus {
+    let mut report = OpsStatus::default();
     for op in ops {
         match caught_edit_panic(|| apply_one_shader_op(tag, &op)) {
             Ok(Ok(msg)) => {
                 dirty.touch();
-                status = Some(msg);
+                report.succeeded(msg);
             }
             Ok(Err(error)) => {
-                status = Some(format!("Shader op failed: {error}"));
+                report.failed(format!("Shader op failed: {error}"));
             }
             // A panic part-way may have changed the tag.
             Err(panic) => {
                 dirty.touch();
-                status = Some(format!("Shader op failed: {panic}"));
+                report.failed(format!("Shader op failed: {panic}"));
             }
         }
     }
-    status
+    report
 }
 
 pub(crate) fn apply_shader_param_ops(
     tag: &mut TagFile,
     ops: Vec<ShaderParamOp>,
     dirty: &mut Dirty,
-) -> Option<String> {
-    let mut status = None;
+) -> OpsStatus {
+    let mut report = OpsStatus::default();
     for op in ops {
         match caught_edit_panic(|| apply_one_shader_param_op(tag, &op)) {
             Ok(Ok(msg)) => {
                 dirty.touch();
-                status = Some(msg);
+                report.succeeded(msg);
             }
             Ok(Err(error)) => {
-                status = Some(format!("Shader param op failed: {error}"));
+                report.failed(format!("Shader param op failed: {error}"));
             }
             // A panic part-way may have changed the tag.
             Err(panic) => {
                 dirty.touch();
-                status = Some(format!("Shader param op failed: {panic}"));
+                report.failed(format!("Shader param op failed: {panic}"));
             }
         }
     }
-    status
+    report
 }
 
 pub(crate) fn apply_model_variant_ops(
     tag: &mut TagFile,
     ops: Vec<ModelVariantOp>,
     dirty: &mut Dirty,
-) -> Option<String> {
-    let mut status = None;
+) -> OpsStatus {
+    let mut report = OpsStatus::default();
     for op in ops {
         // An update clears the variant's regions before rebuilding them; a
         // create removes its new element on failure (`with_new_element`).
@@ -1481,22 +1657,22 @@ pub(crate) fn apply_model_variant_ops(
         match caught_edit_panic(|| apply_one_model_variant_op(tag, &op)) {
             Ok(Ok(msg)) => {
                 dirty.touch();
-                status = Some(msg);
+                report.succeeded(msg);
             }
             Ok(Err(error)) => {
                 if rebuilds {
                     dirty.touch();
                 }
-                status = Some(format!("Model variant edit failed: {error}"));
+                report.failed(format!("Model variant edit failed: {error}"));
             }
             // A panic part-way may have changed the tag.
             Err(panic) => {
                 dirty.touch();
-                status = Some(format!("Model variant edit failed: {panic}"));
+                report.failed(format!("Model variant edit failed: {panic}"));
             }
         }
     }
-    status
+    report
 }
 
 fn apply_one_model_variant_op(tag: &mut TagFile, op: &ModelVariantOp) -> Result<String, String> {
@@ -1748,7 +1924,7 @@ pub(crate) fn apply_one_block_op(tag: &mut TagFile, op: &BlockOp) -> Result<Stri
 
 #[cfg(test)]
 pub(crate) fn apply_block_ops(tag: &mut TagFile, ops: Vec<BlockOp>, dirty: &mut Dirty) -> Option<String> {
-    apply_block_ops_with_targets(tag, ops, dirty, &Default::default())
+    apply_block_ops_with_targets(tag, ops, dirty, &Default::default()).status
 }
 
 #[cfg(test)]
@@ -2896,7 +3072,7 @@ mod tests {
         let data = blam_tags::tag_function::H2Function::new(blam_tags::tag_function::FunctionType::Identity).to_bytes();
         let mut dirty = Dirty::default();
         let status = apply_function_data_ops(&mut tag, vec![FunctionDataOp { block_path: "variants".to_owned(), data }], &mut dirty);
-        assert!(status.as_deref().is_some_and(|status| status.contains("failed")), "{status:?}");
+        assert!(status.failure.as_deref().is_some_and(|status| status.contains("failed")), "{:?}", status.status);
         assert_ne!(variants(&tag), before, "the failed op did not change the tag, so this tests nothing");
         assert!(dirty.is_set(), "a tag the failed op had changed was left clean");
     }
@@ -2917,7 +3093,7 @@ mod tests {
             }],
             &mut dirty,
         );
-        assert_eq!(status.as_deref(), Some("Created model variant 'test'"));
+        assert_eq!(status.status.as_deref(), Some("Created model variant 'test'"));
         assert!(dirty.is_set());
         assert_variant(&tag, 0, "test", "body", "default");
 
@@ -2932,8 +3108,24 @@ mod tests {
             }],
             &mut dirty,
         );
-        assert_eq!(status.as_deref(), Some("Updated model variant 0"));
+        assert_eq!(status.status.as_deref(), Some("Updated model variant 0"));
         assert_variant(&tag, 0, "test", "head", "damaged");
+    }
+
+    /// A failed op stays the batch's error when a later op of the same kind
+    /// succeeds, though the status line then reads as the success.
+    #[test]
+    fn a_whole_batch_fails_on_an_early_failure_followed_by_a_success() {
+        let mut tag = TagFile::new(test_definition_path("halo2_mcc/model.json")).unwrap();
+        let ops = DeferredOps {
+            model_variant_ops: vec![
+                ModelVariantOp::Update { variant_index: 5, regions: Vec::new() },
+                ModelVariantOp::Create { name: "after".to_owned(), regions: Vec::new() },
+            ],
+            ..DeferredOps::default()
+        };
+        let error = apply_ops_to_tag(&mut tag, ops, None).unwrap_err();
+        assert!(error.contains("Model variant edit failed"), "{error}");
     }
 
     #[test]

@@ -777,6 +777,7 @@ color_accessors! {
     foundation_section_bar => SectionHeaderBackground,
     foundation_section_bar_blue => SectionHeaderBlue,
     foundation_section_bar_green => SectionHeaderGreen,
+    foundation_section_bar_red => SectionHeaderRed,
     function_grid_line => GraphGrid,
     function_plot_bg => GraphBackground,
     /// A game's placeholder badge in Port Tags, until each game has its own
@@ -791,7 +792,7 @@ color_accessors! {
     graph_band_fill => GraphBandBackground,
     /// The box a function graph sits in.
     graph_container_fill => GraphContainerBackground,
-    /// A property's Output panel, a neutral partner to the curve fills its
+    /// A property's Output Modifier panel, a neutral partner to the curve fills its
     /// Input and Range panels use.
     graph_output_fill => GraphOutputFill,
     grid_line => Border,
