@@ -31,19 +31,45 @@
 
 use blam_sim::objects::object_placement::ObjectType;
 
-use crate::app::model_preview::h4::lights::{H4LitLight, read_h4_lights};
+use crate::app::model_preview::h4::lights::{H4Light, H4LitLight, read_h4_lights};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
+use crate::app::model_preview::next::games::halo3::device_animation::{DeviceAnimation, DeviceFunctions};
 use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::reach::attached_lights::{AttachedLightCounts, attachment_markers, world_frame};
 use crate::core::source::TagSource;
 
-/// Every attached light of `objects` that shines at rest (module doc).
-pub(in crate::app::model_preview) fn h4_attached_lights(objects: &Halo3LevelObjects, source: &TagSource) -> (Vec<H4LitLight>, AttachedLightCounts) {
+/// How a turning gear's attached light shines at a scene time (none: dark
+/// then).
+pub(in crate::app::model_preview) type H4Relight = std::sync::Arc<dyn Fn(f32) -> Option<H4LitLight> + Send + Sync>;
+
+/// An attached light of a turning gear ([`h4_attached_lights`]): the light
+/// at its scale's full value (what its pass is built from: whether it adds
+/// or takes away) and how it shines on the clock.
+pub(in crate::app::model_preview) struct H4TurningLight {
+    pub built: H4LitLight,
+    pub relight: H4Relight,
+}
+
+/// Every attached light of `objects` that shines at rest (module doc), and
+/// apart from them every attached light of a turning gear (`turning`, by
+/// object index: `halo3::device_animation::halo3_device_poses`), lit per
+/// frame from the gear's function values at its position then: the game
+/// updates its objects' attachments each tick (`attachments_update`, and
+/// `light_update_state` scales the intensity by the scale's value each
+/// update), so a light whose scale follows the gear's `position` shines
+/// and dims as it turns. Its place stays the marker's at rest
+/// `[not followed: the marker riding the turning node]`.
+pub(in crate::app::model_preview) fn h4_attached_lights(
+    objects: &Halo3LevelObjects,
+    source: &TagSource,
+    turning: &[Option<std::sync::Arc<DeviceAnimation>>],
+) -> (Vec<H4LitLight>, Vec<H4TurningLight>, AttachedLightCounts) {
     let reader = TagReader::new(source);
     let mut counts = AttachedLightCounts::default();
     let mut out = Vec::new();
+    let mut turning_out = Vec::new();
     for (index, object) in objects.objects.iter().enumerate() {
         let Some(definition) = objects.definition_of(index) else { continue };
         let Some(group) = object_group_tag(&definition.tag.group) else { continue };
@@ -52,8 +78,15 @@ pub(in crate::app::model_preview) fn h4_attached_lights(objects: &Halo3LevelObje
         let markers = attachment_markers(objects, index, &tag);
         let loose_weapon = object.kind == ObjectType::Weapon && object.parent.is_none();
         let (lights, cheap) = read_h4_lights(&reader, &tag, 0, &markers, world_frame, loose_weapon);
+        let gear = turning.get(index).cloned().flatten().zip(DeviceFunctions::of(objects, index));
         for light in lights {
             counts.placed += 1;
+            if let Some((animation, device)) = &gear {
+                if let Some(turning) = turning_light(&light, object.change_colors, std::sync::Arc::clone(animation), device.clone()) {
+                    turning_out.push(turning);
+                }
+                continue;
+            }
             let wanted: Vec<String> = light.inputs().filter(|n| !n.is_empty()).map(str::to_owned).collect();
             let values = objects.function_values_at_rest(index, &wanted, OBJECT_FUNCTION_TIME);
             // Lit from its own place, so no camera fade (module doc): the
@@ -89,7 +122,27 @@ pub(in crate::app::model_preview) fn h4_attached_lights(objects: &Halo3LevelObje
             }
         }
     }
-    (out, counts)
+    (out, turning_out, counts)
+}
+
+/// `light` of a turning gear lit on the clock: at scene time `t` from the
+/// gear's values at its position then ([`DeviceFunctions::values_at`],
+/// `H4Light::lit` at its own place), built from its light at its scale's
+/// full value; none for a light that is dark even then.
+fn turning_light(light: &H4Light, change_colors: [[f32; 3]; 4], animation: std::sync::Arc<DeviceAnimation>, device: DeviceFunctions) -> Option<H4TurningLight> {
+    let eye = light.position;
+    let scale = light.inputs().next().unwrap_or_default().to_owned();
+    let mut full = device.values_at(0.0, OBJECT_FUNCTION_TIME);
+    if !scale.is_empty() {
+        full.insert(scale, 1.0);
+    }
+    let built = light.lit(Some(&full), &change_colors, None, OBJECT_FUNCTION_TIME, eye)?;
+    let light = light.clone();
+    let relight: H4Relight = std::sync::Arc::new(move |time: f32| {
+        let values = device.values_at(animation.position_at(time), OBJECT_FUNCTION_TIME);
+        light.lit(Some(&values), &change_colors, None, OBJECT_FUNCTION_TIME, eye)
+    });
+    Some(H4TurningLight { built, relight })
 }
 
 /// The cheap lights (`gldf` parts) every started effect of a Halo 4 level
@@ -266,6 +319,58 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::games::reach::attached_lights::tests::kit_objects;
 
+    /// With the Halo 4 kit: m80_ar_machine is a gear whose `light_a`
+    /// imports `position` and scales its `fx_light_a` light. Turning (a full
+    /// turn in 10 s), the light it makes shines differently over the turn;
+    /// the control: the same gear standing still (velocity 0) shines the
+    /// same at every time.
+    #[test]
+    fn a_turning_gears_attached_light_follows_its_position() {
+        use crate::app::model_preview::functions::{DeviceRestValues, halo3_rest_inputs};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use blam_sim::tag_files::TagRef;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let path = "environments\\solo\\m80_delta\\device_machines\\m80_ar_machine\\m80_ar_machine";
+        let file = tags.join(format!("{}.device_machine", path.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo4, &definitions);
+        let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
+        let mut warnings = Vec::new();
+        let (definition, model) = crate::app::model_preview::next::games::halo3::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("reads");
+        let model = model.expect("a model");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo4);
+        let reader = TagReader::new(&source);
+        let machine = reader.load(path, "device_machine", *b"mach").expect("loads");
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let marker = blam_sim::models::render_model_markers::RenderModelPreviewMarker {
+            name: "fx_light_a".to_owned(),
+            node_index: 0,
+            position: [1.0, 2.0, 3.0],
+            axes: identity,
+            scale: 1.0,
+            only_under: None,
+        };
+        let (lights, _) = read_h4_lights(&reader, &machine, 0, &[marker], crate::app::model_preview::next::games::reach::attached_lights::world_frame, false);
+        let light = lights.iter().find(|l| l.scale_by == "light_a").expect("the `light_a` light");
+        let inputs = halo3_rest_inputs(0, None, Some(DeviceRestValues { position: 0.0, power: 1.0 }));
+        let device = DeviceFunctions::new(definition.functions.clone(), inputs, 1.0, 0);
+        let colors = |velocity: f32| {
+            let animation = std::sync::Arc::new(DeviceAnimation::new(&model.nodes, &[], &[Vec::new()], 0.0, velocity));
+            let turning = turning_light(light, [[1.0; 3]; 4], animation, device.clone()).expect("lit at its scale's full value");
+            (0..20).map(|k| (turning.relight)(k as f32 * 0.5).map(|lit| lit.color)).collect::<Vec<_>>()
+        };
+        let turning = colors(0.1);
+        println!("m80_ar_machine light_a over a turn: {turning:?}");
+        assert!(turning.iter().any(|c| *c != turning[0]), "the light changes as the gear turns: {turning:?}");
+        let still = colors(0.0);
+        assert!(still.iter().all(|c| *c == still[0]), "control: standing still it stays as it is");
+    }
+
     /// Halo 4 ca_blood_crash: each storm warthog makes its variant's
     /// children (gun and nav point); every light and cheap light on
     /// `driver_seat_power` (headlight beam, dashboard, the ghosts' antigrav
@@ -298,7 +403,7 @@ mod tests {
             assert!(wants >= 2, "a storm warthog's variant lists its gun and nav point (variant {:?})", parent.variant);
             assert_eq!(made, wants, "warthog {hog}");
         }
-        let (lights, counts) = h4_attached_lights(&objects, &source);
+        let (lights, _, counts) = h4_attached_lights(&objects, &source, &[]);
         println!("ca_blood_crash attached lights: {}; lit {:?}; dark {:?}", counts.summary(), counts.lit_scales, counts.dark_scales);
         assert!(counts.dark_scales.iter().any(|s| s == "driver_seat_power"), "parked vehicles' driver lights are placed, and dark");
         for off in ["driver_seat_power", "dam_dash_light", "brakelights", "illumination"] {
@@ -324,7 +429,7 @@ mod tests {
             let up = model.markers.iter().find(|m| m.group.eq_ignore_ascii_case("up")).cloned().expect("the cannon's `up` marker");
             model.markers.push(crate::app::model_preview::next::games::halo3::objects::ModelMarker { group: "fx_gravlift".to_owned(), ..up });
         }
-        let (lights, counts) = h4_attached_lights(&marked, &source);
+        let (lights, _, counts) = h4_attached_lights(&marked, &source, &[]);
         println!("with the marker: {}; lit {:?}; dark {:?}", counts.summary(), counts.lit_scales, counts.dark_scales);
         let unscaled = counts.dark_scales.iter().filter(|s| s.is_empty()).count() + counts.lit_scales.iter().filter(|s| s.is_empty()).count();
         assert_eq!(unscaled, cannons.len(), "the control: each cannon's grav-lift light is made at a marker it has");

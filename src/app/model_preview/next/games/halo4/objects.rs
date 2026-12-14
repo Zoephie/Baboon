@@ -332,6 +332,14 @@ impl<'a> H4ObjectMeshes<'a> {
         }
     }
 
+    /// Every material built reads the level's objects' function values
+    /// (`H4Material::set_level_objects`).
+    pub fn set_level_objects(&self, objects: &Arc<[crate::app::model_preview::next::games::halo3::materials::Halo3LevelObjectState]>) {
+        for (_, _, material) in self.materials.values().flatten() {
+            material.set_level_objects(Arc::clone(objects));
+        }
+    }
+
     /// Every material built moves the camera-attached sky instances of
     /// `follow` with the camera.
     pub fn set_sky_follow(&self, follow: &Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>) {

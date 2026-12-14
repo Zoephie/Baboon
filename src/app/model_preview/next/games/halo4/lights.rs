@@ -329,6 +329,9 @@ pub struct H4ScreenLight {
     /// An effect's cheap light's camera fades (`h4::lights::cheap_light_fade`),
     /// applied to its colour per view; `None` for every other light.
     fades: Option<[f32; 3]>,
+    /// A turning gear's attached light: how it shines at each scene time
+    /// (`attached_lights::H4TurningLight`); `None` keeps [`Self::light`].
+    relight: Option<super::attached_lights::H4Relight>,
 }
 
 impl H4ScreenLight {
@@ -340,7 +343,7 @@ impl H4ScreenLight {
         let vertex = light_vertex_stage();
         let subtract = !light.color.iter().any(|channel| *channel > 0.0);
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(subtract) };
-        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None, unturned: Arc::default(), fades: None })
+        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None, unturned: Arc::default(), fades: None, relight: None })
     }
 
     /// A light with stand-in stages and no interface (no kit): for tests of
@@ -355,7 +358,7 @@ impl H4ScreenLight {
         };
         let interface = Arc::new(WgpuInterface::default());
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(false) };
-        Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None, unturned: Arc::default(), fades: None }
+        Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None, unturned: Arc::default(), fades: None, relight: None }
     }
 
     /// The light reading `shadow`'s map (its technique must carry the
@@ -403,10 +406,22 @@ impl H4ScreenLight {
         self
     }
 
-    /// The light as `view` draws it: an effect cheap light's colour faded by
-    /// its distance from the camera.
-    pub fn light_for(&self, eye: [f32; 3]) -> H4LitLight {
-        let mut light = self.light.clone();
+    /// A turning gear's attached light, shining at each scene time as
+    /// `relight` gives it (dark where it gives none).
+    #[must_use]
+    pub fn with_relight(mut self, relight: super::attached_lights::H4Relight) -> Self {
+        self.relight = Some(relight);
+        self
+    }
+
+    /// The light as `view` draws it at scene time `time`: a turning gear's
+    /// as it shines then (dark: no colour), an effect cheap light's colour
+    /// faded by its distance from the camera.
+    pub fn light_for(&self, eye: [f32; 3], time: f32) -> H4LitLight {
+        let mut light = match &self.relight {
+            Some(relight) => relight(time).unwrap_or_else(|| H4LitLight { color: [0.0; 3], ..self.light.clone() }),
+            None => self.light.clone(),
+        };
         if let Some(fades) = self.fades {
             let distance = (0..3).map(|k| (light.position[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
             let fade = crate::app::model_preview::h4::lights::cheap_light_fade(fades, distance);
@@ -427,8 +442,9 @@ impl H4ScreenLight {
         !self.light.color.iter().any(|channel| *channel > 0.0)
     }
 
-    /// The block for `view` (the executor puts its header first).
-    fn block(&self, view: &View) -> Vec<u8> {
+    /// The block for `view` at scene time `time` (the executor puts its
+    /// header first).
+    fn block(&self, view: &View, time: f32) -> Vec<u8> {
         let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
         let mut bytes = vec![0u8; block.size as usize];
         let vp = view.view_projection();
@@ -436,7 +452,7 @@ impl H4ScreenLight {
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let exposure = self.exposure.dark_exposure();
         let turned = !self.unturned.load(std::sync::atomic::Ordering::Relaxed);
-        let light = self.light_for(view.position);
+        let light = self.light_for(view.position, time);
         let constants = pixel_to_relative_world(&vp, view.size, light.position, turned).map(|matrix| {
             let mut constants = light.constants(&matrix, view.position, exposure);
             if let Some(gobo) = &self.gobo {
@@ -532,7 +548,7 @@ impl MaterialPasses for H4ScreenLight {
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
-        if entry == LIGHT { self.block(draw.view) } else { Vec::new() }
+        if entry == LIGHT { self.block(draw.view, draw.scene.constants.view.time) } else { Vec::new() }
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -551,11 +567,28 @@ mod tests {
     fn effect_cheap_lights_fade_per_view() {
         let lit = H4LitLight { physical: false, spot: false, specular: 0.0, diffuse: 1.0, position: [0.0; 3], forward: [1.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], color: [2.0, 1.0, 0.5], start: 1.0, end: 5.0, outer: 6.3, inner: 6.3 };
         let faded = H4ScreenLight::for_tests(lit.clone()).with_cheap_fades([0.0, 8.0, 10.0]);
-        assert_eq!(faded.light_for([1.0, 0.0, 0.0]).color, [2.0, 1.0, 0.5]);
-        assert_eq!(faded.light_for([9.0, 0.0, 0.0]).color, [1.0, 0.5, 0.25]);
-        assert_eq!(faded.light_for([12.0, 0.0, 0.0]).color, [0.0; 3]);
+        assert_eq!(faded.light_for([1.0, 0.0, 0.0], 0.0).color, [2.0, 1.0, 0.5]);
+        assert_eq!(faded.light_for([9.0, 0.0, 0.0], 0.0).color, [1.0, 0.5, 0.25]);
+        assert_eq!(faded.light_for([12.0, 0.0, 0.0], 0.0).color, [0.0; 3]);
         let plain = H4ScreenLight::for_tests(lit);
-        assert_eq!(plain.light_for([12.0, 0.0, 0.0]).color, [2.0, 1.0, 0.5], "the control");
+        assert_eq!(plain.light_for([12.0, 0.0, 0.0], 0.0).color, [2.0, 1.0, 0.5], "the control");
+    }
+
+    /// A turning gear's attached light shines as its relight gives it at
+    /// each scene time, and is dark where it gives none; the control: the
+    /// same light without a relight keeps its built colour at every time.
+    #[test]
+    fn a_turning_gears_light_follows_the_clock() {
+        let lit = H4LitLight { physical: false, spot: false, specular: 0.0, diffuse: 1.0, position: [0.0; 3], forward: [1.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], color: [2.0, 1.0, 0.5], start: 1.0, end: 5.0, outer: 6.3, inner: 6.3 };
+        let shining = lit.clone();
+        let relight: super::super::attached_lights::H4Relight =
+            Arc::new(move |time: f32| (time < 1.0).then(|| H4LitLight { color: shining.color.map(|c| c * time), ..shining.clone() }));
+        let turning = H4ScreenLight::for_tests(lit.clone()).with_relight(relight);
+        assert_eq!(turning.light_for([0.0; 3], 0.5).color, [1.0, 0.5, 0.25]);
+        assert_eq!(turning.light_for([0.0; 3], 2.0).color, [0.0; 3], "dark where it gives none");
+        let still = H4ScreenLight::for_tests(lit);
+        assert_eq!(still.light_for([0.0; 3], 0.5).color, still.light_for([0.0; 3], 2.0).color, "the control");
+        assert_eq!(still.light_for([0.0; 3], 2.0).color, [2.0, 1.0, 0.5]);
     }
     use blam_sim::structures::structure_lighting_info_halo4::Halo4LightDefinition;
 

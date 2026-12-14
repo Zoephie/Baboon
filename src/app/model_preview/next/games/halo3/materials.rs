@@ -1267,6 +1267,14 @@ impl Halo3LevelObjectState {
         }
     }
 
+    /// The function values a draw of `pick` reads at scene time `time` from
+    /// the level's `objects` ([`Self::functions_at`] of the object it names);
+    /// none without a table, for a draw that is no object's, or for an
+    /// object with no functions (Reach's and Halo 4's level materials).
+    pub fn functions_for(objects: Option<&[Self]>, pick: Option<crate::app::model_preview::next::scene::PickId>, time: f32) -> Option<FunctionValues> {
+        objects.and_then(|objects| Self::for_pick(objects, pick).functions_at(time))
+    }
+
     /// The values of the object `pick` names, else the default (a draw
     /// that is no object's, or past the table).
     pub fn for_pick(objects: &[Self], pick: Option<crate::app::model_preview::next::scene::PickId>) -> Self {

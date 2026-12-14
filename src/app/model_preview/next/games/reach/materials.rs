@@ -54,7 +54,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{
-    ALBEDO, BoundTexture, MemberValue, camera_matrices, clamp_prt_ravi, direct_depth_decode, level_global, material_texture, node_rows, pass_state, patch_stage, prt_stream, sampler_groups, write_member,
+    ALBEDO, BoundTexture, Halo3LevelObjectState, MemberValue, camera_matrices, clamp_prt_ravi, direct_depth_decode, level_global, material_texture, node_rows, pass_state, patch_stage, prt_stream, sampler_groups, write_member,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DepthBiasKey, PassState, ShaderId};
@@ -876,6 +876,9 @@ pub struct ReachMaterial {
     /// The level's turning devices, whose draws take their pose per draw
     /// (`halo3::device_animation`).
     devices: Mutex<Option<crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations>>,
+    /// The level's objects' function values by object index
+    /// ([`Self::set_level_objects`]); a draw of no object reads none.
+    level_objects: Mutex<Option<Arc<[Halo3LevelObjectState]>>>,
     entries: Vec<(EntryName, String)>,
     /// A structure material's lightmap bindings; `None` for an object's.
     level: Option<Arc<ReachLevelBindings>>,
@@ -1213,7 +1216,7 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), gel: Mutex::new(None), instance_lights: Mutex::new(None), sky_follow: Mutex::new(None), devices: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None), fog: Mutex::new(None), fogged: takes_transparent_fog(method) };
+        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), gel: Mutex::new(None), instance_lights: Mutex::new(None), sky_follow: Mutex::new(None), devices: Mutex::new(None), level_objects: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None), fog: Mutex::new(None), fogged: takes_transparent_fog(method) };
         made.bind_parameter_textures(shaders, method);
         Ok(made)
     }
@@ -1473,12 +1476,22 @@ impl ReachMaterial {
         *self.instance_lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
-    /// The level's camera-attached sky instances ([`SkyFollow`]).
     /// The level's turning devices (by object index).
     pub(in crate::app::model_preview) fn set_device_animations(&self, devices: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations) {
         *self.devices.lock().unwrap_or_else(PoisonError::into_inner) = Some(devices);
     }
 
+    /// The level's objects by object index: a draw reads its object's
+    /// function values ([`Halo3LevelObjectState::functions_at`]: its
+    /// definition's functions with Reach's exporters, a device's `position`
+    /// and `power` (MCC Reach Sapien `device_compute_function_value`
+    /// `0x1411414B0`, Halo 3's names), a turning gear's at its position
+    /// then), as Halo 3's level draws do.
+    pub(in crate::app::model_preview) fn set_level_objects(&self, objects: Arc<[Halo3LevelObjectState]>) {
+        *self.level_objects.lock().unwrap_or_else(PoisonError::into_inner) = Some(objects);
+    }
+
+    /// The level's camera-attached sky instances ([`SkyFollow`]).
     pub(in crate::app::model_preview) fn set_sky_follow(&self, follow: Arc<SkyFollow>) {
         *self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner) = Some(follow);
     }
@@ -1596,6 +1609,8 @@ impl ReachMaterial {
         // A turning device's pose at the view's time; else the default.
         let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let pose = crate::app::model_preview::next::games::halo3::device_animation::device_pose_for(devices.as_deref(), instance.map(|i| i.pick), draw.scene.constants.view.time);
+        let objects = self.level_objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let functions = Halo3LevelObjectState::functions_for(objects.as_deref(), instance.map(|i| i.pick), draw.scene.constants.view.time);
         Arc::new(ReachObjectValues {
             view_projection,
             view: view_matrix,
@@ -1613,7 +1628,7 @@ impl ReachMaterial {
             bound_sphere: [0.0, 0.0, 0.0, 1.0],
             time: draw.scene.constants.view.time,
             owner: instance_lights.as_ref().and_then(|map| map.unique_ids.get(&draw.instance)).map_or(0, |index| index & 0xFFF),
-            functions: None,
+            functions,
             shadow_view_projection: None,
             camo_factor: None,
             view_height: view.size[1],

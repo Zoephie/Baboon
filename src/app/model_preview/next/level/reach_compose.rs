@@ -1155,6 +1155,12 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                 material.set_device_animations(Arc::clone(&device_animations));
             }
         }
+        // Each object's function values, a turning gear's on the clock (as
+        // Halo 3's level objects: `Halo3LevelObjectState`).
+        let level_objects = crate::app::model_preview::next::games::halo3::materials::Halo3LevelObjectState::of_animated(&objects, &device_animations);
+        for material in &object_materials {
+            material.set_level_objects(Arc::clone(&level_objects));
+        }
         dynamic_materials.extend(builder.material_ids().into_iter().filter(|(_, m)| m.reads_dynamic_cubemaps()).map(|(id, _)| id.0));
         notes.extend(builder.notes.iter().cloned());
         let instance_lights = Arc::new(crate::app::model_preview::next::games::reach::materials::InstanceLights {

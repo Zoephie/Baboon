@@ -47,9 +47,11 @@
 //! `+488h` wrapped at 1).
 //!
 //! - **Power.** The `device:power` channel rests at its first frame over
-//!   the position's pose, whatever the power ([`device_clip`]); Halo 3 and
-//!   ODST (their kits' `bfg`, `bfg_turret`, `bfg_turret_lake`,
-//!   `island_test`). Halo 4's is not laid ([`lays_power`]).
+//!   the position's pose, whatever the power ([`device_clip`]): an overlay
+//!   adds onto it, a base animation replaces it ([`lay_power_rest_frame`]).
+//!   Halo 3 and ODST (their kits' `bfg`, `bfg_turret`, `bfg_turret_lake`,
+//!   `island_test`) and Halo 4 (control panels, cannons, rings: mostly base
+//!   animations) ([`lays_power`]).
 //! - **Function values.** A device exports `position` and `power` as they
 //!   stand (`device_compute_function_value`, MCC `0x1409D7C50`; Halo 4
 //!   `0x1412BBD00`), so a turning gear's `position` runs with it
@@ -359,23 +361,32 @@ pub(crate) fn position_clip(source: &crate::core::source::TagSource, definition:
 /// to its group's value; `device_update` `0x1409D9B20` touches the power
 /// channel only when that value differs or the power velocity is not 0;
 /// `device_preprocess_node_orientations` `0x1409D8C80`; settings constructor
-/// `0x1404BAC30` ratio 0). A device with a power clip and no position clip:
-/// its default pose with the power laid over it, one frame.
+/// `0x1404BAC30` ratio 0). How it lays: [`lay_power_rest_frame`]. A device
+/// with a power clip and no position clip: its default pose with the power
+/// laid over it, one frame.
 pub(crate) fn device_clip(source: &crate::core::source::TagSource, definition: &TagRef, power: bool) -> Result<Option<PositionClip>, String> {
-    use crate::app::model_preview::animation::{RestOverlay, decode_held_animation, decode_overlays_at_rest, lay_overlay_frame, list_model_animations};
+    use crate::app::model_preview::animation::{RestOverlay, decode_held_animation, decode_overlays_at_rest, list_model_animations};
     let entry = super::objects::loose_definition_entry(source, definition, device_group_tag(&definition.group))?;
     let Ok(clips) = list_model_animations(source, &entry) else { return Ok(None) };
     let find = |name: &str| clips.iter().position(|clip| clip.playable && clip.name == name);
-    let power_index = if power { find(DEVICE_POWER_ANIMATION) } else { None };
-    let decoded = match (find(DEVICE_POSITION_ANIMATION), power_index) {
+    let power_clip = if power { find(DEVICE_POWER_ANIMATION).map(|index| (index, clips[index].kind)) } else { None };
+    let decoded = match (find(DEVICE_POSITION_ANIMATION), power_clip) {
         (Some(index), _) => {
             let mut decoded = decode_held_animation(source, &entry, index, &[])?;
-            if let Some(power) = power_index {
-                lay_overlay_frame(source, &entry, power, 0, &decoded.skeleton_names, &mut decoded.frames)?;
+            if let Some((power, kind)) = power_clip {
+                lay_power_rest_frame(source, &entry, power, kind, &decoded.skeleton_names, &mut decoded.frames)?;
             }
             decoded
         }
-        (None, Some(power)) => decode_overlays_at_rest(source, &entry, &[RestOverlay { animation_index: power, ratio: 0.0 }])?,
+        (None, Some((power, "JMO"))) => decode_overlays_at_rest(source, &entry, &[RestOverlay { animation_index: power, ratio: 0.0 }])?,
+        (None, Some((power, kind))) => {
+            let mut decoded = decode_held_animation(source, &entry, power, &[])?;
+            if is_replacement(kind) {
+                return Err(format!("`{DEVICE_POWER_ANIMATION}` is a replacement ({kind}), not laid"));
+            }
+            decoded.frames.truncate(1);
+            decoded
+        }
         (None, None) => return Ok(None),
     };
     if decoded.frames.is_empty() {
@@ -384,15 +395,67 @@ pub(crate) fn device_clip(source: &crate::core::source::TagSource, definition: &
     Ok(Some(Arc::new((decoded.skeleton_names, decoded.frames))))
 }
 
+/// Whether a clip of the JMA-family `kind` is a replacement (`JMR`, `JMRX`).
+fn is_replacement(kind: &str) -> bool {
+    kind.starts_with("JMR")
+}
+
+/// The power clip `power` (of JMA-family `kind`) at its first frame laid
+/// over each of `frames` (rows named by `skeleton_names`), as the power
+/// channel applies at full weight over the position channel's pose: an
+/// overlay adds onto it (`lay_overlay_frame`, Halo 3's runtime overlay); a
+/// base animation replaces every node it holds (the solver's blend method
+/// for a non-overlay at full weight is no blend, a copy: Ares
+/// `animation_compute_orientations.cpp:297`; MCC Halo 4 Sapien `0x14069EC40`
+/// picks method 0 for an animation of type other than overlay (2) at weight
+/// above 0.9999, by the channel apply `0x14063ED90` → `0x1406103D0`, at
+/// weight 1 from `device_preprocess_node_orientations` `0x1412BD250`)
+/// ([`lay_base_frame`]). A replacement is not laid (`Err`).
+fn lay_power_rest_frame(
+    source: &crate::core::source::TagSource,
+    entry: &crate::core::source::TagEntry,
+    power: usize,
+    kind: &str,
+    skeleton_names: &[String],
+    frames: &mut [Vec<PreviewNodeTransform>],
+) -> Result<(), String> {
+    use crate::app::model_preview::animation::{decode_held_animation, lay_overlay_frame};
+    if kind == "JMO" {
+        return lay_overlay_frame(source, entry, power, 0, skeleton_names, frames);
+    }
+    if is_replacement(kind) {
+        return Err(format!("`{DEVICE_POWER_ANIMATION}` is a replacement ({kind}), not laid"));
+    }
+    let base = decode_held_animation(source, entry, power, &[])?;
+    let first = base.frames.first().ok_or_else(|| format!("`{DEVICE_POWER_ANIMATION}` has no frames"))?;
+    lay_base_frame(skeleton_names, frames, &base.skeleton_names, first);
+    Ok(())
+}
+
+/// A base animation's frame `base` (rows named by `base_names`) laid over
+/// each of `frames` (named by `skeleton_names`): every node it names takes
+/// its transform; the rest keep theirs.
+pub(crate) fn lay_base_frame(skeleton_names: &[String], frames: &mut [Vec<PreviewNodeTransform>], base_names: &[String], base: &[PreviewNodeTransform]) {
+    let from: Vec<Option<&PreviewNodeTransform>> =
+        skeleton_names.iter().map(|name| base_names.iter().position(|other| other == name).and_then(|at| base.get(at))).collect();
+    for frame in frames.iter_mut() {
+        for (row, from) in frame.iter_mut().zip(&from) {
+            if let Some(from) = from {
+                *row = **from;
+            }
+        }
+    }
+}
+
 /// Whether `source`'s devices lay their power channel's rest frame
-/// ([`device_clip`]): Halo 3 and ODST, read in their MCC Sapien. Halo 4
-/// applies the two channels in the same order
-/// (`device_preprocess_node_orientations` `0x1412BD250`), but its
-/// `device:power` clips are mostly base animations, whose application over
-/// the position is not yet read; Reach's and Halo 2's kits carry none.
+/// ([`device_clip`]): Halo 3 and ODST, read in their MCC Sapien, and Halo 4
+/// (`device_preprocess_node_orientations` `0x1412BD250`: the position
+/// channel, then the power channel, each at weight 1; its `device:power`
+/// clips are mostly base animations). Reach's and Halo 2's kits carry none
+/// and their order is not read.
 fn lays_power(source: &crate::core::source::TagSource) -> bool {
     use crate::core::game::GameId;
-    matches!(source.game(), Some(GameId::Halo3 | GameId::Halo3Odst))
+    matches!(source.game(), Some(GameId::Halo3 | GameId::Halo3Odst | GameId::Halo4))
 }
 
 /// Pose `objects`' devices (module doc): each device at rest gets its pose
@@ -754,5 +817,136 @@ mod tests {
         assert_ne!(rows(bfg, true), rows(bfg, false), "the power clip's first frame moves the bfg");
         let door = "objects\\levels\\solo\\070_waste\\waste_door_small\\waste_door_small";
         assert_eq!(rows(door, true), rows(door, false), "control: no power clip, no change");
+    }
+
+    /// A base frame laid over a pose: every node it names takes its
+    /// transform in every frame; the control: a node it does not name keeps
+    /// each frame's own.
+    #[test]
+    fn a_base_power_frame_replaces_the_nodes_it_names() {
+        let at = |x: f32| PreviewNodeTransform { rotation: [0.0, 0.0, 0.0, 1.0], translation: [x, 0.0, 0.0], scale: 1.0 };
+        let names = vec!["root".to_owned(), "arm".to_owned()];
+        let mut frames = vec![vec![at(0.0), at(1.0)], vec![at(0.5), at(2.0)]];
+        lay_base_frame(&names, &mut frames, &["arm".to_owned()], &[at(9.0)]);
+        assert_eq!(frames[0][1].translation[0], 9.0);
+        assert_eq!(frames[1][1].translation[0], 9.0);
+        assert_eq!((frames[0][0].translation[0], frames[1][0].translation[0]), (0.0, 0.5), "control: `root` keeps its own");
+    }
+
+    /// Reach's and Halo 4's level draws read their object's function values
+    /// from the level's table: a turning gear's `position` on the clock; the
+    /// controls: without a table (what they read before) and for a draw that
+    /// is no object's, none.
+    #[test]
+    fn level_draws_read_their_objects_functions() {
+        use super::super::materials::Halo3LevelObjectState;
+        use crate::app::model_preview::next::scene::PickId;
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let nodes = vec![RenderModelPreviewNode { name: "wheel".to_owned(), parent: -1, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity }];
+        let device = Arc::new(DeviceFunctions::new(None, Default::default(), 1.0, 1));
+        let turning = Halo3LevelObjectState {
+            functions: Some(device.values_at(0.0, 0.0)),
+            animation: Some(Arc::new(DeviceAnimation::new(&nodes, &[], &[Vec::new()], 0.0, 0.25))),
+            device: Some(device),
+            ..Default::default()
+        };
+        let table = vec![Halo3LevelObjectState::default(), turning];
+        let read = |objects: Option<&[Halo3LevelObjectState]>, pick: PickId| Halo3LevelObjectState::functions_for(objects, Some(pick), 2.0);
+        let values = read(Some(&table), PickId::object(1)).expect("the gear's values");
+        assert!((values["position"] - 0.5).abs() < 1e-6, "half a turn at 2 s: {values:?}");
+        assert_eq!(values["power"], 1.0);
+        assert!(read(None, PickId::object(1)).is_none(), "control: no table, no values");
+        assert!(read(Some(&table), PickId::instance(1)).is_none(), "control: no object, no values");
+    }
+
+    /// With `BLAM_TEST_H4EK`: ff82_scurve's control panel has an overlay
+    /// `device:position` and a base `device:power`; Halo 4 lays the power
+    /// channel, and a base at full weight replaces the pose, so every rest
+    /// frame is the power clip's first; the control: without the power
+    /// channel the position's frames differ.
+    #[test]
+    fn a_halo4_control_panel_rests_at_its_base_power_frame() {
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let path = "levels\\firefight\\ff82_scurve\\device_machines\\dm_scurve_controlpanel\\dm_scurve_controlpanel";
+        let file = tags.join(format!("{}.device_machine", path.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
+            return;
+        }
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo4);
+        assert!(lays_power(&source), "Halo 4 lays the power channel");
+        let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
+        // Each frame as plain numbers (the transforms are not comparable).
+        let frames = |power: bool| -> Vec<Vec<[f32; 8]>> {
+            let clip = device_clip(&source, &tag, power).expect("decodes").expect("a clip");
+            let row = |t: &PreviewNodeTransform| {
+                let (r, p) = (t.rotation, t.translation);
+                [r[0], r[1], r[2], r[3], p[0], p[1], p[2], t.scale]
+            };
+            clip.1.iter().map(|frame| frame.iter().map(row).collect()).collect()
+        };
+        let (powered, position) = (frames(true), frames(false));
+        assert_eq!(powered.len(), position.len(), "one frame per position frame");
+        assert!(powered.iter().all(|frame| *frame == powered[0]), "every frame is the power clip's first");
+        assert!(position.iter().any(|frame| *frame != position[0]), "control: the position clip moves");
+        assert_ne!(powered[0], position[0], "the power frame differs from the position's first");
+    }
+
+    /// With `BLAM_TEST_H4EK`, through the level's own path
+    /// (`halo3_level_objects` then [`halo3_device_poses`] then
+    /// `Halo3LevelObjectState::of_animated`, as `halo4_compose` runs them):
+    /// ff82_scurve's control panels (placed `not automatically`: created
+    /// with Sapien's option, as the app's) rest with the power-laid clip's
+    /// rest rows built in, and their draws read their placed power (0,
+    /// initially off) where the old `functions: None` read the idle 1. The
+    /// power clip's first frame is near the bind pose, so the difference
+    /// from the position's rows alone is printed, not asserted (the
+    /// clip-level control is [`a_halo4_control_panel_rests_at_its_base_power_frame`]).
+    #[test]
+    fn ff82_control_panels_rest_posed_by_power_in_the_level() {
+        use crate::app::model_preview::next::games::reach::attached_lights::tests::kit_objects_with;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let options = blam_sim::objects::object_placement::CreationOptions { not_automatically: true, ..Default::default() };
+        let Some((mut objects, source)) = kit_objects_with(GameId::Halo4, "levels\\firefight\\ff82_scurve\\ff82_scurve", None, &options) else { return };
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo4, &definitions);
+        let panels: Vec<usize> = (0..objects.objects.len())
+            .filter(|&i| objects.definition_of(i).is_some_and(|d| d.tag.path.to_ascii_lowercase().ends_with("dm_scurve_controlpanel")))
+            .collect();
+        assert!(!panels.is_empty(), "ff82_scurve places its control panels");
+        let stored: Vec<bool> = panels.iter().map(|&i| objects.objects[i].pose.is_some()).collect();
+        let mut notes = Vec::new();
+        let animations = halo3_device_poses(&source, &mut provider, &mut objects, &mut notes);
+        println!("notes: {notes:?}; stored poses before: {stored:?}");
+        // The table `halo4_compose` hands the object materials: an initially
+        // off panel's draws read `power` 0, where the old `functions: None`
+        // fell back to the idle 1 (`object_input`).
+        let states = super::super::materials::Halo3LevelObjectState::of_animated(&objects, &animations);
+        for &i in &panels {
+            let pick = crate::app::model_preview::next::scene::PickId::object(i as u32);
+            let values = super::super::materials::Halo3LevelObjectState::functions_for(Some(&states), Some(pick), 0.0).expect("a device's values");
+            let placed = objects.objects[i].device.expect("a device").power;
+            assert_eq!(values["power"], placed, "panel {i} reads its placed power");
+            println!("panel {i}: power {} (idle default {})", values["power"], crate::app::model_preview::functions::object_input("power"));
+        }
+        for &i in &panels {
+            let object = &objects.objects[i];
+            let device = object.device.expect("a device");
+            let model = &objects.models[object.model.expect("a model") as usize];
+            let tag = objects.definition_of(i).expect("a definition").tag.clone();
+            let ratio = device_rest_ratio(&device);
+            let rows = |power: bool| {
+                let clip = device_clip(&source, &tag, power).expect("decodes").expect("a clip");
+                DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, ratio, 0.0).rows_at(0.0)
+            };
+            let (powered, old) = (rows(true), rows(false));
+            let pose = object.pose.as_ref().expect("the rest pose is built in");
+            assert_eq!(&pose[..], &powered[..], "panel {i}: the power-laid rest rows are built in");
+            let most = pose.iter().zip(old.iter()).flat_map(|(a, b)| (0..4).map(move |k| (a[k] - b[k]).abs())).fold(0.0f32, f32::max);
+            println!("panel {i}: power {} position {} ratio {ratio}; largest row difference from the position alone {most}", device.power, device.position);
+        }
     }
 }

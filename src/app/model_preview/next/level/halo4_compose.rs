@@ -733,6 +733,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // The objects' attached lights that shine at rest
     // (`games::halo4::attached_lights`), drawn with the Dynamic ones.
     let mut attached_lights = Vec::new();
+    // A turning gear's attached lights, lit per frame (`attached_lights::H4TurningLight`).
+    let mut turning_lights = Vec::new();
     // H4-FX-AUDIT: the started effects' `gldf` cheap lights, each with its
     // camera fades (`games::halo4::attached_lights::h4_effect_cheap_lights`).
     let mut effect_cheap_lights = Vec::new();
@@ -752,7 +754,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         // machines turning on the clock (`halo3::device_animation`).
         let device_animations: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations =
             crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &mut provider, &mut objects, &mut notes).into();
-        let (attached, attached_counts) = crate::app::model_preview::next::games::halo4::attached_lights::h4_attached_lights(&objects, &tag_source);
+        let (attached, turning, attached_counts) = crate::app::model_preview::next::games::halo4::attached_lights::h4_attached_lights(&objects, &tag_source, &device_animations);
+        turning_lights = turning;
         notes.push(format!("attached lights: {}", attached_counts.summary()));
         attached_lights = attached;
         let flags = crate::app::model_preview::next::games::halo4::effects::spawned_flag_effects(&assembly.effects);
@@ -851,6 +854,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         if device_animations.iter().any(Option::is_some) {
             builder.set_device_animations(&device_animations);
         }
+        // Each object's function values, a turning gear's on the clock (as
+        // Halo 3's level objects: `Halo3LevelObjectState`).
+        builder.set_level_objects(&crate::app::model_preview::next::games::halo3::materials::Halo3LevelObjectState::of_animated(&objects, &device_animations));
         if !follow.is_empty() {
             builder.set_sky_follow(&Arc::new(follow));
         }
@@ -992,6 +998,16 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 Err(why) => {
                     stats.lights_left_out += 1;
                     notes.push(format!("attached light: {why}"));
+                }
+            }
+        }
+        for turning in turning_lights {
+            let technique = turning.built.technique();
+            match H4ScreenLight::new(&mut shaders, &tag_source, turning.built, technique) {
+                Ok(made) => built.push(made.with_exposure(lighting.exposure.clone()).with_relight(turning.relight)),
+                Err(why) => {
+                    stats.lights_left_out += 1;
+                    notes.push(format!("turning attached light: {why}"));
                 }
             }
         }
