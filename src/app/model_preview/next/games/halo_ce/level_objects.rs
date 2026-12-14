@@ -552,6 +552,8 @@ struct DefinitionFacts {
     input_names: [Option<String>; 4],
     modifier: Option<(u32, String)>,
     attachments: Vec<Halo1Attachment>,
+    /// Its `animation graph` (model_animations path).
+    animation_graph: Option<String>,
 }
 
 /// The `A in`…`D in` names of an object definition, its parent structs'
@@ -586,6 +588,7 @@ fn definition_facts(tag: &blam_tags::TagFile) -> DefinitionFacts {
         input_names: input_names(tag),
         modifier: read_ce_modifier_shader(tag),
         attachments: blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0).map(|o| halo1_attachments_read(&o)).unwrap_or_default(),
+        animation_graph: crate::app::editor::object_reference(tag, "animation graph").filter(|path| !path.is_empty()),
     }
 }
 
@@ -617,6 +620,10 @@ fn function_state(facts: &DefinitionFacts, level: &Level, placement: &Placement,
 pub(in crate::app::model_preview) struct CeObjectCaches {
     facts_of: HashMap<String, Option<Rc<DefinitionFacts>>>,
     looks: CeLightLooks,
+    /// Per (model, animation graph): the scenery loop, decoded once
+    /// ([`CeSkyAnimation::read_scenery`] at offset 0), `None` when it applies
+    /// nothing.
+    scenery_animations: HashMap<(String, String), Option<Arc<CeSkyAnimation>>>,
 }
 
 /// What the level build makes for one level object
@@ -706,6 +713,32 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
     let variant = placement.variant.as_deref().and_then(|v| v.trim().parse::<i32>().ok());
     let Some(mesh) = builder.mesh_of_variant(scene, &model, false, variant, facts.modifier.as_ref()) else { return out };
     out.modified = facts.modifier.is_some();
+    // Scenery with an animation graph loops its animation 0 on the level
+    // clock (`scenery_new`, `sky_animation` module doc), offset by the
+    // object's index as its functions' clock is.
+    if placement.kind == blam_sim::objects::object_placement::ObjectType::Scenery
+        && let Some(graph) = facts.animation_graph.as_ref()
+    {
+        let shared = caches
+            .scenery_animations
+            .entry((model.to_ascii_lowercase(), graph.to_ascii_lowercase()))
+            .or_insert_with(|| {
+                let nodes = builder.nodes(&model)?;
+                match CeSkyAnimation::read_scenery(&builder.reader, &model, graph, &nodes, 0) {
+                    Ok(SkyAnimationRead::Animated(animation)) => Some(Arc::from(animation)),
+                    Ok(SkyAnimationRead::Still(why)) => {
+                        notes.push(format!("{}: its animation graph {graph} loops nothing ({why})", model));
+                        None
+                    }
+                    Err(why) => {
+                        notes.push(format!("{}: animation graph {graph}: {why}", model));
+                        None
+                    }
+                }
+            })
+            .clone();
+        out.value.animation = shared.and_then(|animation| animation.with_offset(index as u64)).map(Arc::new);
+    }
     let transform = placement_transform(placement);
     let origin = [transform[9], transform[10], transform[11]];
     let cluster = halo1_camera_cluster(level, origin).map(|c| (c.bsp, c.cluster));
@@ -937,7 +970,7 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
             _ => None,
         };
         for material in &builder.materials[first_material..] {
-            material.set_object(CeObjectValues { sky: true, sky_animation: animation.clone(), ..CeObjectValues::default() });
+            material.set_object(CeObjectValues { sky: true, animation: animation.clone(), ..CeObjectValues::default() });
         }
         if let Some(animation) = animation {
             if builder.materials.len() == first_material {
@@ -1158,6 +1191,91 @@ mod tests {
         });
         let pair = distinct.expect("two objects at different positions");
         assert_ne!(pair[0].1, pair[1].1, "objects {} and {}: different placements build differently", pair[0].0, pair[1].0);
+    }
+
+    /// CRYO (f16): a10's two cryotubes side by side (`vehicles[0]` and
+    /// `[1]`, the same `cryotube.vehicle`) are lit alike. The game puts an
+    /// object's bounding centre at node 0's matrix × `bounding offset`
+    /// (`halo1_root_node_point`); the cryotube's root node turns −90° about
+    /// x, so its offset (−0.1, 0.45, 0) lands 0.45 up, inside the pod, and
+    /// both samples hit the lit ramp under their pods. Control: the offset
+    /// through the placement alone lands 0.45 sideways at the pod's foot, 14
+    /// mm under the floor, where one pod's ray finds nothing (BSP default,
+    /// grey) and the other's a black lightmap 0.4 below: they differ.
+    #[test]
+    fn side_by_side_cryotubes_are_lit_alike() {
+        use blam_sim::render::render_objects_static_lighting::bounding_sphere;
+        use blam_sim::render::render_objects_static_lighting_halo1::{Halo1LightingSource, Halo1LightingSubject, lights_prepare_for_object_static};
+        let Some((level, _source, built)) = a10() else { return };
+        let ce = built.ce.as_ref().expect("a CE part");
+        let assembly = &ce.view.assembly;
+        let pods: Vec<usize> = (0..level.objects.len())
+            .filter(|&i| {
+                let p = &level.scenario.placements[level.objects[i].placement as usize];
+                p.definition.as_ref().is_some_and(|d| d.path == "levels\\a10\\devices\\cryotube\\cryotube" && d.group == "vehicle")
+                    && (p.position.x + 56.32).abs() < 0.1
+            })
+            .collect();
+        assert_eq!(pods.len(), 2, "the two cryotube vehicles by the cryo bay's console");
+        let (a, b) = (&assembly.object_lights[pods[0]], &assembly.object_lights[pods[1]]);
+        for (i, light) in [(pods[0], a), (pods[1], b)] {
+            let p = &level.scenario.placements[level.objects[i].placement as usize];
+            let c = light.sphere.0;
+            assert!((c[0] - (p.position.x - 0.1)).abs() < 1e-3 && (c[1] - p.position.y).abs() < 1e-3, "object {i}: centre {c:?}");
+            assert!((c[2] - (p.position.z + 0.45)).abs() < 1e-3, "object {i}: 0.45 up, inside the pod: {c:?}");
+        }
+        // Each samples the lit ramp under its own pod (texels a few apart),
+        // so they agree closely, not exactly.
+        for light in [a, b] {
+            assert!(matches!(light.source, Halo1LightingSource::Sampled(1)), "a lightmap sample: {light:?}");
+            assert!(light.lighting.distant[0].color.iter().all(|&c| c > 0.4), "lit like the room: {light:?}");
+        }
+        let near = |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.15);
+        assert!(near(a.lighting.ambient, b.lighting.ambient) && near(a.lighting.distant[0].color, b.lighting.distant[0].color), "alike: {a:?} {b:?}");
+        // The control: the offset through the placement alone.
+        let bsp = assembly.bsps.iter().find(|x| level.objects[pods[0]].bsps.contains(x.lighting.bsp)).expect("a BSP");
+        let collision = level.collision.bsp(bsp.lighting.bsp).expect("its collision");
+        let old: Vec<_> = pods
+            .iter()
+            .map(|&i| {
+                let p = &level.scenario.placements[level.objects[i].placement as usize];
+                let offset = blam_tags::math::RealPoint3d { x: -0.1, y: 0.45, z: 0.0 };
+                let (c, r) = bounding_sphere(p.position, p.rotation, 1.0, Some((offset, 0.9)));
+                let subject = Halo1LightingSubject { center: [c.x, c.y, c.z], radius: r, centre_only: true, elevator: false, brighter: false, halo_closeup: false };
+                lights_prepare_for_object_static(&bsp.lighting, collision, &subject)
+            })
+            .collect();
+        let (l0, l1) = (old[0].0.distant[1].color, old[1].0.distant[1].color);
+        assert!(!near(old[0].0.ambient, old[1].0.ambient) || !near(l0, l1), "through the placement alone the two pods differ: {old:?}");
+    }
+
+    /// a10's `tubewire` scenery (its graph's animation 0, `whip`, 75 frames)
+    /// loops on the level clock as `scenery_new` starts it: its bones move
+    /// between 0 s and 1 s, come back one loop (2.5 s) on, and two
+    /// tubewires sit at different frames (their clock offsets). Control:
+    /// scenery whose definition names no animation graph
+    /// (`h_barricade_large`) draws no animation.
+    #[test]
+    fn animated_scenery_loops_on_the_level_clock() {
+        let Some((level, _source, built)) = a10() else { return };
+        let ce = built.ce.as_ref().expect("a CE part");
+        let of = |path: &str| -> Vec<usize> {
+            (0..level.objects.len())
+                .filter(|&i| level.scenario.placements[level.objects[i].placement as usize].definition.as_ref().is_some_and(|d| d.path == path))
+                .collect()
+        };
+        let wires = of("scenery\\tubewire\\tubewire");
+        assert!(wires.len() >= 2, "a10 places tubewires: {wires:?}");
+        let animation = |i: usize| ce.objects.values[i].animation.clone().unwrap_or_else(|| panic!("tubewire {i} animates"));
+        let first = animation(wires[0]);
+        let largest = |x: &[[f32; 4]], y: &[[f32; 4]]| x.iter().zip(y).flat_map(|(p, q)| p.iter().zip(q).map(|(u, v)| (u - v).abs())).fold(0.0f32, f32::max);
+        let (a, b, again) = (first.bones_at(0.0), first.bones_at(1.0), first.bones_at(2.5));
+        assert!(largest(&a, &b) > 1e-3, "a second on, the wire has moved");
+        assert!(largest(&a, &again) < 1e-5, "one loop of 75 ticks on is the same frame");
+        assert!(largest(&a, &animation(wires[1]).bones_at(0.0)) > 1e-3, "another tubewire is at another frame");
+        let barricades = of("scenery\\h_barricade_large\\h_barricade_large");
+        assert!(!barricades.is_empty(), "a10 places large barricades");
+        assert!(barricades.iter().all(|&i| ce.objects.values[i].animation.is_none()), "no graph: no animation");
     }
 
     /// P3-F1: the lighting context's sample is the assembly's record for

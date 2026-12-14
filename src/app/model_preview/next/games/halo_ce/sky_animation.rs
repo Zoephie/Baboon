@@ -35,15 +35,25 @@
 //! The decode is the object preview's (`ce::animation`): the extractor's
 //! skeleton, the gbxmodel's rest pose conjugated and the clip inverted, the
 //! overlay applied as `runtime_overlay_frame`.
+//!
+//! Level scenery with an animation graph loops one too
+//! ([`CeSkyAnimation::read_scenery`]): `scenery_new` (HCEX X360 build
+//! named, read) starts a permutation of the graph's animation 0 and sets
+//! object flag 0x80 when the graph has animations;
+//! `object_compute_node_matrices` (MCC tag_test `0x800F70`, read) then
+//! poses the nodes from that
+//! animation at frame `(object handle + game time) mod frame count` (ticks,
+//! 30 a second; whole frames, no interpolation) through
+//! `animation_get_node_orientations` (MCC `0x7D7360`) over nothing else.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_tags::animation::AnimationType;
 use blam_tags::animation::classic::CeAnimations;
 use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion, RealVector3d};
-use blam_tags::{AnimationClip, NodeTransform, Skeleton};
+use blam_tags::{AnimationClip, JmaKind, NodeTransform, Skeleton};
 
-use crate::app::model_preview::ce::animation::{ce_inverted_clip, ce_rest_pose};
+use crate::app::model_preview::ce::animation::{ce_inverted_clip, ce_jma_kind, ce_rest_pose};
 use crate::app::model_preview::data::RenderModelPreviewNode;
 use crate::app::model_preview::load::TagReader;
 
@@ -75,6 +85,25 @@ struct SkyTrack {
     period: f32,
 }
 
+/// Game ticks a second (`game_time_get` counts these).
+const TICKS_PER_SECOND: f32 = 30.0;
+
+/// A scenery's looping animation: each frame's parent-local pose (skeleton
+/// order) and the object's tick offset.
+#[derive(Clone)]
+struct LoopedClip {
+    frames: Arc<Vec<Vec<NodeTransform>>>,
+    offset: u64,
+}
+
+impl LoopedClip {
+    /// The frame shown at scene time `time`: `(offset + ticks) mod frames`.
+    fn frame_at(&self, time: f32) -> usize {
+        let ticks = if time.is_finite() && time > 0.0 { (time * TICKS_PER_SECOND).floor() as u64 } else { 0 };
+        ((self.offset + ticks) % self.frames.len().max(1) as u64) as usize
+    }
+}
+
 /// A sky's animation: the overlays its entries run, and the model's nodes
 /// the bones are for.
 pub struct CeSkyAnimation {
@@ -82,6 +111,8 @@ pub struct CeSkyAnimation {
     /// The skeleton's rest pose, conjugated (the preview's convention).
     rest: Vec<NodeTransform>,
     tracks: Vec<SkyTrack>,
+    /// A level scenery's looping animation (none for a sky).
+    looped: Option<LoopedClip>,
     /// The model's nodes (the vertices' node indices name these).
     nodes: Vec<RenderModelPreviewNode>,
     /// Per model node: its skeleton node, by name.
@@ -152,7 +183,55 @@ impl CeSkyAnimation {
             transform.rotation = transform.rotation.conjugate();
         }
         let map = nodes.iter().map(|node| skeleton.nodes.iter().position(|s| s.name == node.name)).collect();
-        Ok(SkyAnimationRead::Animated(Box::new(Self { skeleton, rest, tracks, nodes: nodes.to_vec(), map, last: Mutex::new(None) })))
+        Ok(SkyAnimationRead::Animated(Box::new(Self { skeleton, rest, tracks, looped: None, nodes: nodes.to_vec(), map, last: Mutex::new(None) })))
+    }
+
+    /// A level scenery of `model` (gbxmodel path, its `nodes`) whose
+    /// definition names `graph` (model_animations path), looping the
+    /// graph's animation 0 as `scenery_new` and
+    /// `object_compute_node_matrices` run it (module doc). `offset` stands in for the object's
+    /// datum handle, which the game adds to the clock: a preview cannot know
+    /// the handle's salt, so the caller passes the object's index (the
+    /// order the game creates them in). Of animation 0's permutations the
+    /// game picks one at random; animation 0 itself is taken.
+    pub(in crate::app::model_preview) fn read_scenery(reader: &TagReader, model: &str, graph: &str, nodes: &[RenderModelPreviewNode], offset: u64) -> Result<SkyAnimationRead, String> {
+        let antr = reader.load(graph, "model_animations", *b"antr").map_err(|error| error.to_string())?;
+        let gbxmodel = reader.load(model, "gbxmodel", *b"mod2").ok();
+        let animations = CeAnimations::new(&antr);
+        let Some(animation) = animations.get(0) else { return Ok(SkyAnimationRead::Still("the graph has no animations".to_owned())) };
+        if animation.frame_count == 0 {
+            return Ok(SkyAnimationRead::Still(format!("animation `{}` has no frames", animation.name.as_deref().unwrap_or("?"))));
+        }
+        let skeleton = blam_tags::extract::animation::ce_skeleton(&animations, &antr, gbxmodel.as_deref());
+        let mut rest = ce_rest_pose(&skeleton, gbxmodel.as_deref());
+        for transform in &mut rest {
+            transform.rotation = transform.rotation.conjugate();
+        }
+        let clip = ce_inverted_clip(animation);
+        let count = usize::from(clip.frame_count.max(1));
+        let frames = match ce_jma_kind(animation) {
+            JmaKind::Jmo => (0..count).map(|frame| clip.runtime_overlay_frame(&skeleton, &rest, frame)).collect(),
+            JmaKind::Jmr => (0..count).map(|frame| clip.replacement_frame(&skeleton, &rest, frame)).collect(),
+            _ => clip.pose(&skeleton, Some(&rest)).frames,
+        };
+        let map = nodes.iter().map(|node| skeleton.nodes.iter().position(|s| s.name == node.name)).collect();
+        let looped = Some(LoopedClip { frames: Arc::new(frames), offset });
+        Ok(SkyAnimationRead::Animated(Box::new(Self { skeleton, rest, tracks: Vec::new(), looped, nodes: nodes.to_vec(), map, last: Mutex::new(None) })))
+    }
+
+    /// A scenery's animation at another object's clock offset (the decoded
+    /// frames shared); `None` for a sky's.
+    pub fn with_offset(&self, offset: u64) -> Option<Self> {
+        let looped = self.looped.as_ref()?;
+        Some(Self {
+            skeleton: self.skeleton.clone(),
+            rest: self.rest.clone(),
+            tracks: Vec::new(),
+            looped: Some(LoopedClip { frames: Arc::clone(&looped.frames), offset }),
+            nodes: self.nodes.clone(),
+            map: self.map.clone(),
+            last: Mutex::new(None),
+        })
     }
 
     /// The entries applied.
@@ -161,9 +240,13 @@ impl CeSkyAnimation {
     }
 
     /// Each skeleton node's parent-local transform at scene time `time`:
-    /// every entry's overlay over the rest pose in turn.
+    /// a scenery's looping frame (else the rest pose), then every entry's
+    /// overlay over it in turn.
     pub fn locals_at(&self, time: f32) -> Vec<NodeTransform> {
-        let mut base = self.rest.clone();
+        let mut base = match &self.looped {
+            Some(looped) => looped.frames.get(looped.frame_at(time)).cloned().unwrap_or_else(|| self.rest.clone()),
+            None => self.rest.clone(),
+        };
         for track in &self.tracks {
             let (whole, next, fraction) = sky_frames(track.clip.frame_count, sky_phase(time, track.period));
             let a = track.clip.runtime_overlay_frame(&self.skeleton, &base, whole);
@@ -372,7 +455,7 @@ mod tests {
         };
         let set = |animated: bool| {
             for material in &builder.materials {
-                material.set_object(CeObjectValues { sky: true, sky_animation: animated.then(|| Arc::clone(&animation)), ..CeObjectValues::default() });
+                material.set_object(CeObjectValues { sky: true, animation: animated.then(|| Arc::clone(&animation)), ..CeObjectValues::default() });
             }
         };
         const SIZE: [u32; 2] = [320, 240];

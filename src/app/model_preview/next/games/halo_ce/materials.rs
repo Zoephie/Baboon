@@ -93,10 +93,11 @@ pub(in crate::app::model_preview) struct CeObjectValues {
     /// out each draw at the draw's time ([`CeObjectFunctionState`]) in place
     /// of [`Self::outputs`].
     pub object_functions: Option<Arc<CeObjectFunctionState>>,
-    /// An animated sky's overlays (`render_sky` MCC `0x831FC0`): with them,
-    /// the bones are worked out each draw at the draw's time in place of
+    /// An animated sky's overlays (`render_sky` MCC `0x831FC0`) or a level
+    /// scenery's looping animation (`scenery_new`): with them, the bones
+    /// are worked out each draw at the draw's time in place of
     /// [`Self::bones`] (`sky_animation`).
-    pub sky_animation: Option<Arc<super::sky_animation::CeSkyAnimation>>,
+    pub animation: Option<Arc<super::sky_animation::CeSkyAnimation>>,
 }
 
 /// A level object's functions at rest (`object_compute_function_values`,
@@ -181,7 +182,7 @@ impl Default for CeObjectValues {
             lighting: None,
             sky: false,
             object_functions: None,
-            sky_animation: None,
+            animation: None,
         }
     }
 }
@@ -916,9 +917,9 @@ impl CePassMaterial {
             put(&mut bytes, block, "u_object", row as u32, values);
         }
         let time = values.time.unwrap_or(draw.scene.constants.view.time);
-        // An animated sky's pose at this draw's time (the scene clock: a
-        // still view holds one moment), else the fixed bones.
-        let animated = values.sky_animation.as_ref().map(|animation| animation.bones_at(time));
+        // An animated sky's or scenery's pose at this draw's time (the
+        // scene clock: a still view holds one moment), else the fixed bones.
+        let animated = values.animation.as_ref().map(|animation| animation.bones_at(time));
         if let Some(bones) = animated.as_ref().or(values.bones.as_ref()) {
             put(&mut bytes, block, "u_animated", 0, &[1.0]);
             for (row, value) in bones.iter().enumerate().take(super::stages::OBJECT_BONES * 3) {
