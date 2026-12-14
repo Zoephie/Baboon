@@ -9,7 +9,7 @@ use super::*;
 /// A window, for as long as it is open. Never reused: a deferred action that
 /// recorded a closed window's id finds nothing, where a positional index
 /// would retarget whichever window slid into its slot (as [`KitId`]).
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
 pub(in crate::app) struct WindowId(pub(in crate::app) u64);
 
 /// One window: where it draws and how its kits are laid out.
@@ -165,6 +165,28 @@ impl Windows {
 }
 
 impl Baboon {
+    /// Bring forward a window a tag was focused in this frame from elsewhere
+    /// (a Find result, a reference, a reveal): it becomes the active window,
+    /// with the tag's kit the active kit in it, and its OS window takes focus.
+    pub(in crate::app) fn raise_requested_windows(&mut self) {
+        let raised: Vec<(usize, WindowId)> = self.model.kits.iter().enumerate()
+            .filter_map(|(index, kit)| self.views[kit.id].tag_trees.raise.map(|window| (index, window)))
+            .collect();
+        for (index, window) in raised {
+            let kit = self.model.kits[index].id;
+            self.views[kit].tag_trees.take_raise();
+            if self.windows.get(window).is_none() {
+                continue;
+            }
+            self.windows.activate(window);
+            self.dialogs.opening_window = window;
+            self.focus_kit(index);
+            if let Some(viewport) = self.windows.get(window).map(|open| open.viewport) {
+                self.egui_ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            }
+        }
+    }
+
     /// What `window`'s title bar says: `Baboon — <kit> — <tab>`, for its
     /// front kit and that kit's current tab when it is in this window, else
     /// the tab in front here. Just `Baboon` over an empty workspace.
@@ -368,9 +390,12 @@ mod tests {
         app.activate_window(app.windows.ids()[0]);
 
         app.kit_and_view(app.model.active).open_tag_pane(&model);
+        app.raise_requested_windows();
 
         assert_eq!(window_of(&app, &model), Some(second));
         assert_eq!(app.model.kits[app.model.active].open_tabs.iter().filter(|key| **key == model).count(), 1);
+        assert_eq!(app.windows.active_id(), second, "the window it is open in comes to the front");
+        assert_eq!(app.model.kits[app.model.active].id, kit_id);
     }
 
     /// Closing a window closes its tabs; a kit another window still shows

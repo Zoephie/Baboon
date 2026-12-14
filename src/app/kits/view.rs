@@ -535,6 +535,9 @@ impl<'a> KitMut<'a> {
     pub(in crate::app) fn open_tag_pane(&mut self, key: &str) {
         if let Some((window, tile_id)) = self.view.tile_for_key(key) {
             self.view.tag_trees.entry(window).make_active(|id, _| id == tile_id);
+            if window != self.view.tag_trees.home() {
+                self.view.tag_trees.request_raise(window);
+            }
         } else {
             let home = self.view.tag_trees.home();
             let target = self.kit.current_pane.as_deref()

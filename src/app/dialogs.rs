@@ -1,6 +1,7 @@
 //! The dialog host: the windows the application opens over its workspaces, owned and drawn in one place.
 //! It owns which dialogs are open and drawing them; what a dialog shows and what it asks for belong to the feature that defines it.
 
+use crate::app::shell::WindowId;
 use super::*;
 use crate::app::shell::ShellFeature;
 use crate::app::kits::KitsFeature;
@@ -61,10 +62,16 @@ macro_rules! app_reads {
 }
 pub(in crate::app) use app_reads;
 
-/// Every open dialog, in the order they were opened.
+/// Every open dialog, in the order they were opened, each with the window it
+/// shows in.
 #[derive(Default)]
 pub(in crate::app) struct DialogHost {
     open: Vec<Box<dyn Dialog>>,
+    /// The window each dialog in `open` shows in, at the same index.
+    windows: Vec<WindowId>,
+    /// Where a dialog opened now shows: the active window, kept in step by
+    /// the app as the active window changes.
+    pub(in crate::app) opening_window: WindowId,
 }
 
 /// What makes an open dialog the same as another: its type and instance.
@@ -79,12 +86,22 @@ impl DialogHost {
         self.open_boxed(Box::new(dialog));
     }
 
+    /// Reopened from another window, a dialog moves there, its draft kept
+    /// where it keeps one.
     pub(in crate::app) fn open_boxed(&mut self, dialog: Box<dyn Dialog>) {
         let key = key_of(&*dialog);
-        match self.open.iter_mut().find(|open| key_of(&***open) == key) {
-            Some(slot) if slot.kept_when_reopened() => {}
-            Some(slot) => *slot = dialog,
-            None => self.open.push(dialog),
+        let window = self.opening_window;
+        match self.open.iter().position(|open| key_of(&**open) == key) {
+            Some(index) => {
+                if !self.open[index].kept_when_reopened() {
+                    self.open[index] = dialog;
+                }
+                self.windows[index] = window;
+            }
+            None => {
+                self.open.push(dialog);
+                self.windows.push(window);
+            }
         }
     }
 
@@ -116,6 +133,7 @@ impl DialogHost {
         let index = self.open.iter().position(|dialog| {
             (&**dialog as &dyn Any).downcast_ref::<T>().is_some_and(&which)
         })?;
+        self.windows.remove(index);
         let dialog: Box<dyn Any> = self.open.remove(index);
         dialog.downcast::<T>().ok().map(|dialog| *dialog)
     }
@@ -126,13 +144,39 @@ impl DialogHost {
             .open
             .iter()
             .position(|dialog| (&**dialog as &dyn Any).is::<T>())?;
+        self.windows.remove(index);
         let dialog: Box<dyn Any> = self.open.remove(index);
         dialog.downcast::<T>().ok().map(|dialog| *dialog)
     }
 
     /// Draw every open dialog, dropping the ones that closed.
     pub(in crate::app) fn draw(&mut self, cx: &Ctx, app: &AppReads) {
-        self.open.retain_mut(|dialog| dialog.show(cx, app));
+        let mut index = 0;
+        while index < self.open.len() {
+            if self.open[index].show(cx, app) {
+                index += 1;
+            } else {
+                self.open.remove(index);
+                self.windows.remove(index);
+            }
+        }
+    }
+
+    /// Draw the dialogs that show in `window`, dropping the ones that closed:
+    /// those opened there, and in the active window those whose own window
+    /// has closed, so none is left with nowhere to show.
+    pub(in crate::app) fn draw_in(&mut self, cx: &Ctx, app: &AppReads, window: WindowId, active: WindowId, open_windows: &[WindowId]) {
+        let mut index = 0;
+        while index < self.open.len() {
+            let home = self.windows[index];
+            let here = home == window || (window == active && !open_windows.contains(&home));
+            if !here || self.open[index].show(cx, app) {
+                index += 1;
+            } else {
+                self.open.remove(index);
+                self.windows.remove(index);
+            }
+        }
     }
 }
 
@@ -270,5 +314,39 @@ mod tests {
         host.draw(&cx!(app, &ctx), &app_reads!(app));
         assert_eq!(host.open.len(), 1);
         assert!(host.get::<Other>().is_some());
+    }
+
+    /// Each window draws the dialogs opened from it; a dialog whose window
+    /// has closed shows in the active window. Reopened from another window, a
+    /// dialog moves there.
+    #[test]
+    fn dialogs_show_in_the_window_they_were_opened_from() {
+        let app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        let (first, second) = (WindowId(0), WindowId(1));
+        let mut host = DialogHost::default();
+        host.opening_window = second;
+        host.open(Countdown { instance: 0, frames: 1 });
+        host.opening_window = first;
+        host.open(Countdown { instance: 1, frames: 1 });
+
+        // Drawn in the first window: only its own dialog closes (counts down).
+        host.draw_in(&cx!(app, &ctx), &app_reads!(app), first, first, &[first, second]);
+        assert!(host.any::<Countdown>(|dialog| dialog.instance == 0), "the second window's dialog was not drawn there");
+        assert!(!host.any::<Countdown>(|dialog| dialog.instance == 1));
+
+        // Its window gone, the dialog shows in the active one.
+        host.draw_in(&cx!(app, &ctx), &app_reads!(app), first, first, &[first]);
+        assert!(host.get::<Countdown>().is_none());
+
+        // Reopened from the first window, a dialog moves there.
+        host.opening_window = second;
+        host.open(Countdown { instance: 2, frames: 1 });
+        host.opening_window = first;
+        host.open(Countdown { instance: 2, frames: 1 });
+        host.draw_in(&cx!(app, &ctx), &app_reads!(app), second, first, &[first, second]);
+        assert!(host.get::<Countdown>().is_some(), "not drawn in the window it left");
+        host.draw_in(&cx!(app, &ctx), &app_reads!(app), first, first, &[first, second]);
+        assert!(host.get::<Countdown>().is_none());
     }
 }

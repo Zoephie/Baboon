@@ -18,11 +18,25 @@ pub(in crate::app) struct TagTrees {
     /// [`crate::app::Baboon::kit_and_view`] from the window list.
     home: WindowId,
     trees: BTreeMap<WindowId, egui_tiles::Tree<String>>,
+    /// A window to bring to the front once the frame's commands are applied:
+    /// one a tag was focused in that is not the home window (a jump to a tag
+    /// open elsewhere).
+    pub(in crate::app) raise: Option<WindowId>,
 }
 
 impl TagTrees {
     pub(in crate::app) fn new(kit: KitId) -> Self {
-        Self { kit, home: WindowId(0), trees: BTreeMap::new() }
+        Self { kit, home: WindowId(0), trees: BTreeMap::new(), raise: None }
+    }
+
+    /// Ask for `window` to come to the front.
+    pub(in crate::app) fn request_raise(&mut self, window: WindowId) {
+        self.raise = Some(window);
+    }
+
+    /// The window asked to come to the front, taken.
+    pub(in crate::app) fn take_raise(&mut self) -> Option<WindowId> {
+        self.raise.take()
     }
 
     /// The window new tabs open in.

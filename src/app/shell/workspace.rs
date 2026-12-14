@@ -74,6 +74,7 @@ impl Baboon {
         self.apply_commands(ctx);
         self.process_frame_requests(ctx);
         self.apply_commands(ctx);
+        self.raise_requested_windows();
         // A field typed into and then not drawn on this pass -- its section
         // collapsed, its pane switched to another sub-tab or block element,
         // its tab closed or hidden -- never sees its box lose focus, so it
@@ -393,8 +394,8 @@ impl Baboon {
         crate::app::browser::drag_move::draw_drag_label(ctx);
         if self.windows.active_id() == window {
             crate::app::editor::draw_sound_mini_player(&cx!(self, ctx), &self.audio);
-            self.draw_auxiliary_windows(ctx);
         }
+        self.draw_auxiliary_windows(ctx, window);
         end_wheel_gesture(ctx);
         crate::app::ui_kit::autoscroll::draw_blocker(ui);
     }
@@ -403,6 +404,8 @@ impl Baboon {
     /// kit, so the menus, shortcuts and save prompt act on what it shows.
     pub(in crate::app) fn activate_window(&mut self, window: WindowId) {
         self.windows.activate(window);
+        // A dialog opened from here on shows in this window.
+        self.dialogs.opening_window = self.windows.active_id();
         let Some(open) = self.windows.get(window) else {
             return;
         };
@@ -471,12 +474,19 @@ impl Baboon {
         self.track_kit_tool_drop(ctx);
     }
 
-    fn draw_auxiliary_windows(&mut self, ctx: &egui::Context) {
-        self.diff_expanded_mod_export_rows(ctx);
-        // Walk any expanded rows whose fields are not known yet before the
-        // window reads them.
-        self.refresh_ref_jump_occurrences(ctx);
-        self.dialogs.draw(&cx!(self, ctx), &app_reads!(self));
+    /// The app's dialogs that show in `window` (each in the window it was
+    /// opened from), and the lock a folder operation holds over every window.
+    /// The active window also draws a folder merge's review.
+    fn draw_auxiliary_windows(&mut self, ctx: &egui::Context, window: WindowId) {
+        let active = self.windows.active_id();
+        if window == active {
+            self.diff_expanded_mod_export_rows(ctx);
+            // Walk any expanded rows whose fields are not known yet before the
+            // window reads them.
+            self.refresh_ref_jump_occurrences(ctx);
+        }
+        let open_windows = self.windows.ids();
+        self.dialogs.draw_in(&cx!(self, ctx), &app_reads!(self), window, active, &open_windows);
         // While a review is open, it is what the user sees and answers; the
         // lock returns once the operation runs.
         let reviewing = self.tag_ops.folder_merge.as_ref()
@@ -490,7 +500,7 @@ impl Baboon {
         }
         let phase = self.tag_ops.folder_refactor.as_ref().map(|progress| progress.phase.as_str());
         if let Some(merge) = &mut self.tag_ops.folder_merge
-            && reviewing {
+            && reviewing && window == active {
                 crate::app::tag_ops::folder_merge_review::draw(ctx, merge, phase);
                 if merge.items_preview.is_some() {
                     ctx.request_repaint_after(PROGRESS_REPAINT);
