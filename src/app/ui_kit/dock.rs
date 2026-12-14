@@ -170,3 +170,162 @@ mod tests {
         assert!(split.main.left() >= area.left());
     }
 }
+
+/// The strip of tabs down a sidebar's left.
+pub(in crate::app) const TAB_RAIL_WIDTH: f32 = 34.0;
+/// A tab in the strip: as wide as the strip less its inset at the left,
+/// and this tall.
+const TAB_RAIL_TAB: f32 = 30.0;
+/// The room left of each tab, and between tabs.
+const TAB_RAIL_INSET: f32 = 4.0;
+
+/// What a tab's button shows.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) enum RailIcon {
+    Button(super::ButtonIcon),
+    /// A tag type's icon, by its group tag (as Reach names it).
+    Tag([u8; 4]),
+}
+
+/// One of a sidebar's tabs: what it picks, its icon and its name.
+pub(in crate::app) struct RailTab<T> {
+    pub(in crate::app) tab: T,
+    pub(in crate::app) icon: RailIcon,
+    pub(in crate::app) name: &'static str,
+}
+
+/// A sidebar `width` wide in `area`, or with `folded`, only its tab strip:
+/// where the main card, the handle and the sidebar go.
+pub(in crate::app) fn split_tabbed_sidebar(area: Rect, width: f32, limits: SidebarLimits, folded: bool) -> SidebarSplit {
+    if folded {
+        split_sidebar(area, TAB_RAIL_WIDTH, SidebarLimits { min: TAB_RAIL_WIDTH, max: TAB_RAIL_WIDTH, ..limits })
+    } else {
+        split_sidebar(area, width, limits)
+    }
+}
+
+/// What a tabbed sidebar in `sidebar` leaves its tab: inside the border,
+/// right of the strip.
+pub(in crate::app) fn tab_content_rect(sidebar: Rect) -> Rect {
+    Rect::from_min_max(egui::pos2(sidebar.left() + TAB_RAIL_WIDTH, sidebar.top() + 1.0), sidebar.max - egui::vec2(1.0, 1.0))
+}
+
+/// A tabbed sidebar's frame in `sidebar`, its tab strip down the left (a
+/// button at its top that folds the sidebar to the strip and opens it
+/// again, then a tab per section), and what is left for the tab shown:
+/// none while folded. The sidebar reads as one bordered pane: the strip is
+/// recessed in the navigation pane's colour, and the picked tab takes the
+/// page's, open to the content beside it, as a page's tab is to its page.
+pub(in crate::app) fn draw_tab_rail<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    sidebar: Rect,
+    id_salt: &str,
+    tabs: &[RailTab<T>],
+    current: &mut T,
+    folded: &mut bool,
+) -> Option<Rect> {
+    let radius = crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS;
+    let edge = egui::Stroke::new(1.0, foundation_group_edge());
+    let painter = ui.painter();
+    let frame = if *folded { Rect::from_min_size(sidebar.min, egui::vec2(TAB_RAIL_WIDTH, sidebar.height())) } else { sidebar };
+    let rail = Rect::from_min_size(frame.min, egui::vec2(TAB_RAIL_WIDTH, frame.height())).shrink(0.5);
+    let rail_corners = if *folded {
+        egui::CornerRadius::same(radius as u8)
+    } else {
+        egui::CornerRadius { nw: radius as u8, sw: radius as u8, ..Default::default() }
+    };
+    painter.rect_filled(rail, rail_corners, super::left_panel());
+    let at = |y: f32| {
+        Rect::from_min_max(egui::pos2(rail.left() + TAB_RAIL_INSET, y), egui::pos2(rail.right() + 0.5, y + TAB_RAIL_TAB))
+    };
+    let mut y = rail.top() + TAB_RAIL_INSET;
+    let tip = if *folded { "Show the sidebar" } else { "Hide the sidebar" };
+    let fold = RailIcon::Button(super::ButtonIcon::NavigationPaneRight);
+    if rail_button(ui, at(y), (id_salt, "fold"), fold, tip, false).clicked() {
+        *folded = !*folded;
+    }
+    y += TAB_RAIL_TAB + TAB_RAIL_INSET;
+    ui.painter().hline(rail.left() + 6.0..=rail.right() - 6.0, y, edge);
+    y += TAB_RAIL_INSET + 1.0;
+    let mut open = None;
+    for tab in tabs {
+        let picked = *current == tab.tab && !*folded;
+        let rect = at(y);
+        if picked {
+            open = Some(rect.y_range());
+        }
+        if rail_button(ui, rect, (id_salt, tab.name), tab.icon, tab.name, picked).clicked() {
+            *current = tab.tab;
+            *folded = false;
+        }
+        y += TAB_RAIL_TAB + TAB_RAIL_INSET;
+    }
+    // The border round the whole sidebar, and the strip's own edge beside
+    // the content, open where the picked tab meets it.
+    let painter = ui.painter();
+    painter.rect_stroke(frame.shrink(0.5), radius, edge, egui::StrokeKind::Middle);
+    if !*folded {
+        let x = rail.right();
+        match open {
+            Some(span) => {
+                painter.vline(x, rail.top()..=span.min, edge);
+                painter.vline(x, span.max..=rail.bottom(), edge);
+            }
+            None => {
+                painter.vline(x, rail.y_range(), edge);
+            }
+        }
+    }
+    (!*folded).then(|| tab_content_rect(sidebar))
+}
+
+/// A tab's button: its icon, filled with the page's colour and outlined
+/// on three sides while `picked`, lit while hovered.
+fn rail_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    icon: RailIcon,
+    tip: &str,
+    picked: bool,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
+    let radius = crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS as u8;
+    let painter = ui.painter();
+    if picked {
+        let corners = egui::CornerRadius { nw: radius, sw: radius, ..Default::default() };
+        painter.rect_filled(rect, corners, super::tag_tab_active());
+        // Its top, left and bottom edges, as a page's tab has.
+        let edge = egui::Stroke::new(1.0, foundation_group_edge());
+        let shape = rect.shrink(0.5);
+        // Round at its two left corners, as its fill is: each a quarter
+        // circle traced in short steps.
+        let r = f32::from(radius);
+        let arc = |center: egui::Pos2, from: f32| {
+            (0..=8).map(move |step| {
+                let angle = (from + 90.0 * step as f32 / 8.0).to_radians();
+                center + r * egui::vec2(angle.cos(), angle.sin())
+            })
+        };
+        let points: Vec<egui::Pos2> = std::iter::once(egui::pos2(rect.right(), shape.top()))
+            // Top to left, then left to bottom (angles clockwise on screen).
+            .chain(arc(egui::pos2(shape.left() + r, shape.top() + r), 180.0).rev())
+            .chain(arc(egui::pos2(shape.left() + r, shape.bottom() - r), 90.0).rev())
+            .chain(std::iter::once(egui::pos2(rect.right(), shape.bottom())))
+            .collect();
+        painter.add(egui::Shape::line(points, edge));
+    } else if response.hovered() && ui.is_enabled() {
+        painter.rect_filled(rect.with_max_x(rect.right() - TAB_RAIL_INSET), f32::from(radius) - 1.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let glyph = Rect::from_center_size(egui::pos2(rect.center().x - if picked { 0.0 } else { TAB_RAIL_INSET * 0.5 }, rect.center().y), egui::Vec2::splat(16.0));
+    match icon {
+        RailIcon::Button(icon) => super::paint_button_icon_at(ui, icon, glyph, super::text_dark()),
+        RailIcon::Tag(group) => super::tag_icons::paint_tag_icon_at(
+            ui,
+            Some(u32::from_be_bytes(group)),
+            Some(crate::core::game::GameId::HaloReach),
+            glyph,
+        ),
+    }
+    response
+}

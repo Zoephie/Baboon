@@ -22,8 +22,7 @@ fn the_material_editor_is_always_simplified() {
         ),
     );
     h.idle(4);
-    h.toggle("Materials");
-    h.idle(4);
+    h.pick_setup_tab(crate::app::model_preview::state::SetupTab::Materials);
     h.click("None", 0);
     h.idle(4);
     let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).next_back().unwrap();
@@ -36,11 +35,11 @@ fn the_material_editor_is_always_simplified() {
     assert!(h.app.model.prefs.shader_grid_classic, "the shader pages keep Classic");
 }
 
-/// The Material Editor is the sidebar's Materials card, after
-/// Permutations and before Weapons, closed at first. Opened, it shows its
-/// dropdown alone, on "None", holding nothing; a material picked, it
-/// opens that shader as a document of its own, with no tab, held for the
-/// preview, and draws it; closed, it lets go of it.
+/// The Material Editor is the sidebar's Materials card, on a tab of its
+/// own after Permutations', closed at first. Shown, it shows its dropdown
+/// alone, on "None", holding nothing; a material picked, it opens that
+/// shader as a document of its own, with no tab, held for the preview, and
+/// draws it; another tab shown, it lets go of it.
 #[test]
 fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     let mut h = Harness::new();
@@ -62,14 +61,13 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     let rect = |h: &Harness, needle: &str| {
         h.painted_rects.iter().find(|(text, _)| text.trim() == needle).map(|(_, rect)| *rect)
     };
-    let card = rect(&h, "Materials").expect("the Materials card");
-    let permutations = rect(&h, "Permutations").expect("Permutations");
-    assert!(card.top() > permutations.top(), "after Permutations: {card:?} {permutations:?}");
-    assert!(!h.painted_contains("Material Editor"), "no header button");
+    assert!(rect(&h, "Permutations").is_some(), "Permutations' tab first");
+    assert!(rect(&h, "Materials").is_none(), "Materials on a tab of its own: {:?}", h.painted);
     assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_none(), "closed at first");
 
-    h.toggle("Materials");
-    h.idle(4);
+    h.pick_setup_tab(crate::app::model_preview::state::SetupTab::Materials);
+    assert!(rect(&h, "Materials").is_some(), "the Materials card");
+    assert!(!h.painted_contains("Material Editor"), "no header button");
     assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_some(), "opened");
     assert!(h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", h.painted);
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "None holds nothing");
@@ -101,14 +99,13 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     h.idle(4);
     assert_eq!(hovered(&h), None, "unlit away from it");
 
-    // Closed from its header, its clean shader goes.
-    h.toggle("Materials");
-    h.idle(4);
+    // Another tab shown, its clean shader goes.
+    h.pick_setup_tab(crate::app::model_preview::state::SetupTab::Model);
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "let go");
     assert!(h.app.model.kits[0].held_documents.is_empty());
 
-    // Opened again, it shows the shader it showed, not None.
-    h.toggle("Materials");
+    // Shown again, it shows the shader it showed, not None.
+    h.pick_setup_tab(crate::app::model_preview::state::SetupTab::Materials);
     frames_until(&mut h, "the shader to open again", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
     h.idle(4);
     let selected = h.app.views[id].caches.model_previews[&model].material_editor.as_ref().and_then(|editor| editor.selected.clone());
@@ -132,6 +129,7 @@ fn the_materials_card_fits_a_narrow_sidebar() {
         &[(b"rmsh", "shaders\\smoke")],
     );
     state.material_editor = Some(Default::default());
+    state.setup_tab = crate::app::model_preview::state::SetupTab::Materials;
     h.app.views[id].caches.model_previews.insert(model, state);
     h.idle(4);
     let header = h.painted_rects.iter().find(|(text, _)| text.trim() == "Materials").map(|(_, rect)| *rect).unwrap();

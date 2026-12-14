@@ -158,6 +158,8 @@ pub(in crate::app) enum ButtonIcon {
     View,
     Shading,
     NavigationPane,
+    /// A pane down the right: a sidebar folding to its tab strip.
+    NavigationPaneRight,
     FolderClosed,
     FolderOpen,
 }
@@ -290,6 +292,7 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
             }
         }
         ButtonIcon::NavigationPane => include_root_str!("assets/Button Icons/Navigation Pane.svg"),
+        ButtonIcon::NavigationPaneRight => include_root_str!("assets/Button Icons/Navigation Pane - Right.svg"),
         ButtonIcon::FolderClosed => include_root_str!("assets/Button Icons/Folder - closed.svg"),
         ButtonIcon::FolderOpen => include_root_str!("assets/Button Icons/Folder - open.svg"),
     }

@@ -22,7 +22,7 @@ use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, Widg
 use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_of_hud};
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
-use crate::app::editor::fields::{BoxPart, FOUNDATION_CONTAINER_RADIUS, draw_foundation_card, draw_resettable_card};
+use crate::app::editor::fields::{BoxPart, draw_foundation_card, draw_resettable_card};
 use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, weapon_dropdown};
@@ -32,7 +32,8 @@ use crate::app::model_preview::{ModelPreviewSectionPart, SectionKind, draw_model
 use crate::app::TagSource;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::dock::{
-    SidebarLimits, draw_sidebar_resize_handle, in_rect, sidebar_scroll_gutter, split_left_sidebar, split_sidebar,
+    RailIcon, RailTab, SidebarLimits, TAB_RAIL_WIDTH, draw_sidebar_resize_handle, draw_tab_rail, in_rect,
+    split_left_sidebar, split_tabbed_sidebar,
 };
 use crate::app::ui_kit::style::{grid_line, hud_area_guide, hud_title_safe_guide};
 use crate::app::ui_kit::{
@@ -137,20 +138,14 @@ const WIDGETS_LIMITS: SidebarLimits = SidebarLimits {
 };
 
 const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
-    min: 220.0 + RAIL_WIDTH + RAIL_GAP,
-    max: 480.0 + RAIL_WIDTH + RAIL_GAP,
+    min: 220.0 + TAB_RAIL_WIDTH,
+    max: 480.0 + TAB_RAIL_WIDTH,
     min_main: 320.0,
     gap: 8.0,
 };
 
-/// The sidebar folded to its tab strip.
-const FOLDED_LIMITS: SidebarLimits = SidebarLimits { min: RAIL_WIDTH, max: RAIL_WIDTH, ..SIDEBAR_LIMITS };
-
-/// The tab strip down the sidebar's left, and the gap after it.
-const RAIL_WIDTH: f32 = 32.0;
-const RAIL_GAP: f32 = 6.0;
-/// A tab's square button in the strip.
-const RAIL_BUTTON: f32 = 26.0;
+/// The room between the sidebar's border and its cards.
+const SIDEBAR_PADDING: f32 = 8.0;
 
 /// The sidebar's sections, one shown at a time from its tab strip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -162,15 +157,11 @@ enum SidebarTab {
     GameState,
 }
 
-/// What a tab's button shows.
-#[derive(Clone, Copy)]
-enum RailIcon {
-    Button(ButtonIcon),
-    /// A tag type's icon, by its group tag.
-    Tag([u8; 4]),
-}
-
 impl SidebarTab {
+    fn rail(self) -> RailTab<Self> {
+        RailTab { tab: self, icon: self.icon(), name: self.name() }
+    }
+
     fn icon(self) -> RailIcon {
         match self {
             Self::Details => RailIcon::Tag(*b"chdt"),
@@ -434,7 +425,7 @@ impl Default for HudPreviewState {
             details_documents: HashMap::new(),
             details_docs: HashMap::new(),
             live: Vec::new(),
-            sidebar_width: 280.0 + RAIL_WIDTH + RAIL_GAP,
+            sidebar_width: 280.0 + TAB_RAIL_WIDTH,
             sidebar_tab: SidebarTab::Details,
             sidebar_folded: false,
             widgets_width: 260.0,
@@ -1116,21 +1107,24 @@ fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &
 fn draw_page(ui: &mut Ui, state: &mut HudPreviewState) {
     let size = Vec2::new(ui.available_width().max(1.0), ui.available_height().max(240.0));
     let (whole, _) = ui.allocate_exact_size(size, Sense::hover());
+    // A pixel short of the page's bottom, so the cards' bottom borders,
+    // drawn on their edges, aren't cut in half there: level with the
+    // sidebar's, drawn inside its own.
+    let whole = Rect::from_min_max(whole.min, whole.max - Vec2::new(0.0, 1.0));
     // The Widgets pane left of the preview, as layers sit beside a canvas.
     let left = split_left_sidebar(whole, state.widgets_width, WIDGETS_LIMITS);
     draw_sidebar_resize_handle(ui, &left, whole.width(), &mut state.widgets_width, WIDGETS_LIMITS, "hud_preview_widgets_resize");
     in_rect(ui, left.sidebar, "hud_preview_widgets_pane", |ui| draw_widgets_pane(ui, state));
     let page = left.main;
-    let split = if state.sidebar_folded {
-        split_sidebar(page, RAIL_WIDTH, FOLDED_LIMITS)
-    } else {
-        let split = split_sidebar(page, state.sidebar_width, SIDEBAR_LIMITS);
+    let split = split_tabbed_sidebar(page, state.sidebar_width, SIDEBAR_LIMITS, state.sidebar_folded);
+    if !state.sidebar_folded {
         draw_sidebar_resize_handle(ui, &split, page.width(), &mut state.sidebar_width, SIDEBAR_LIMITS, "hud_preview_resize");
-        split
-    };
-    let rail = Rect::from_min_size(split.sidebar.min, Vec2::new(RAIL_WIDTH, split.sidebar.height()));
-    draw_sidebar_rail(ui, rail, state);
-    let content = Rect::from_min_max(Pos2::new(rail.right() + RAIL_GAP, split.sidebar.top()), split.sidebar.max);
+    }
+    let tabs: Vec<RailTab<SidebarTab>> = sidebar_tabs(state).map(SidebarTab::rail).collect();
+    // Its border is drawn inside its frame: down to the page's bottom, level
+    // with the cards' borders drawn on their edges.
+    let sidebar = Rect::from_min_max(split.sidebar.min, split.sidebar.max + Vec2::new(0.0, 1.0));
+    let content = draw_tab_rail(ui, sidebar, "hud_preview_rail", &tabs, &mut state.sidebar_tab, &mut state.sidebar_folded);
     in_rect(ui, split.main, "hud_preview_screen_card", |ui| {
         draw_model_preview_section_with_header_wrap(ui, SectionKind::Bitmap, "HUD Preview", None, None, |ui, part| {
             match part {
@@ -1139,12 +1133,16 @@ fn draw_page(ui: &mut Ui, state: &mut HudPreviewState) {
             }
         });
     });
-    if state.sidebar_folded {
+    let Some(content) = content else {
         state.details_slot = None;
         return;
-    }
+    };
+    // Padded inside the sidebar's border, as the Model Preview's is; the
+    // scroll area reaches the border at the right, its floating bar riding
+    // in that padding.
+    let content = Rect::from_min_max(content.min + Vec2::splat(SIDEBAR_PADDING), content.max - Vec2::new(0.0, SIDEBAR_PADDING));
     in_rect(ui, content, "hud_preview_sidebar", |ui| {
-        let gutter = sidebar_scroll_gutter(ui);
+        let gutter = SIDEBAR_PADDING;
         crate::app::ScrollArea::vertical()
             .id_salt("hud_preview_sidebar_body")
             .auto_shrink([false, false])
@@ -2441,7 +2439,9 @@ fn outline(scene: &HudScene, rect: Rect, index: usize) -> [Pos2; 4] {
 /// picked; the zoom at the right.
 fn draw_footer(ui: &mut Ui, state: &mut HudPreviewState, hovered: Option<(usize, usize)>) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0), FOOTER_HEIGHT), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, foundation_section_bar());
+    // Rounded at the bottom, as the card it closes is.
+    let corners = egui::CornerRadius { sw: 5, se: 5, ..Default::default() };
+    ui.painter().rect_filled(rect, corners, foundation_section_bar());
     ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, foundation_group_edge()));
     let text_right = draw_zoom_control(ui, rect, state);
     // About, at the left, as the Model Preview's footer has it.
@@ -2613,62 +2613,6 @@ fn sidebar_tabs(state: &HudPreviewState) -> impl Iterator<Item = SidebarTab> {
     [SidebarTab::Details, SidebarTab::Weapons, SidebarTab::Values, SidebarTab::GameState]
         .into_iter()
         .filter(move |tab| *tab != SidebarTab::Weapons || weapons)
-}
-
-/// The strip down the sidebar's left: a button that folds the sidebar to
-/// the strip (or opens it again), then a tab per section.
-fn draw_sidebar_rail(ui: &mut Ui, rail: Rect, state: &mut HudPreviewState) {
-    ui.painter().rect(
-        rail,
-        FOUNDATION_CONTAINER_RADIUS,
-        foundation_group_bg(),
-        Stroke::new(1.0, foundation_group_edge()),
-        egui::StrokeKind::Inside,
-    );
-    let x = rail.center().x;
-    let mut y = rail.top() + (RAIL_WIDTH - RAIL_BUTTON) * 0.5;
-    let fold_tip = if state.sidebar_folded { "Show the sidebar" } else { "Hide the sidebar" };
-    let at = |y: f32| Rect::from_center_size(Pos2::new(x, y + RAIL_BUTTON * 0.5), Vec2::splat(RAIL_BUTTON));
-    if rail_button(ui, at(y), "hud_preview_rail_fold", RailIcon::Button(ButtonIcon::NavigationPane), fold_tip, false).clicked() {
-        state.sidebar_folded = !state.sidebar_folded;
-    }
-    y += RAIL_BUTTON + 4.0;
-    let line = rail.left() + 6.0..=rail.right() - 6.0;
-    ui.painter().hline(line, y, Stroke::new(1.0, foundation_group_edge()));
-    y += 5.0;
-    let tabs: Vec<SidebarTab> = sidebar_tabs(state).collect();
-    for tab in tabs {
-        let picked = state.sidebar_tab == tab && !state.sidebar_folded;
-        if rail_button(ui, at(y), ("hud_preview_rail", tab.name()), tab.icon(), tab.name(), picked).clicked() {
-            state.sidebar_tab = tab;
-            state.sidebar_folded = false;
-        }
-        y += RAIL_BUTTON + 4.0;
-    }
-}
-
-/// A tab's square button: its icon, filled while `picked` or hovered.
-fn rail_button(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, icon: RailIcon, tip: &str, picked: bool) -> egui::Response {
-    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
-    let visuals = ui.visuals();
-    let fill = if picked {
-        Some(visuals.selection.bg_fill)
-    } else if response.hovered() {
-        Some(visuals.widgets.hovered.weak_bg_fill)
-    } else {
-        None
-    };
-    if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, FOUNDATION_CONTAINER_RADIUS - 1.0, fill);
-    }
-    let glyph = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-    match icon {
-        RailIcon::Button(icon) => crate::app::ui_kit::paint_button_icon_at(ui, icon, glyph, text_dark()),
-        RailIcon::Tag(group) => {
-            crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(u32::from_be_bytes(group)), Some(GameId::HaloReach), glyph)
-        }
-    }
-    response
 }
 
 fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {

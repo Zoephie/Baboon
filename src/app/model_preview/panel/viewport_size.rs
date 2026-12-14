@@ -51,7 +51,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
         Sense::hover(),
     );
     ui.painter()
-        .rect_filled(footer_rect, 0.0, foundation_section_bar());
+        .rect_filled(footer_rect, eframe::egui::CornerRadius { sw: 5, se: 5, ..Default::default() }, foundation_section_bar());
     ui.painter().hline(
         footer_rect.x_range(),
         footer_rect.top(),

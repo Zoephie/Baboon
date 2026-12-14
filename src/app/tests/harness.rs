@@ -383,6 +383,19 @@ impl Harness {
 
     /// Click the chevron of the container titled `title`: its title is a
     /// label, and only the chevron opens and closes it.
+    /// Shows the Model Preview sidebar's `tab` on every preview, as its tab
+    /// strip does, and lets the frames after it settle.
+    pub(super) fn pick_setup_tab(&mut self, tab: crate::app::model_preview::state::SetupTab) {
+        let ids: Vec<_> = self.app.model.kits.iter().map(|kit| kit.id).collect();
+        for id in ids {
+            for state in self.app.views[id].caches.model_previews.values_mut() {
+                state.setup_tab = tab;
+                state.setup_folded = false;
+            }
+        }
+        self.idle(4);
+    }
+
     pub(super) fn toggle(&mut self, title: &str) -> Vec<egui::OutputCommand> {
         let rect = self
             .painted_rects
