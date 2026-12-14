@@ -349,18 +349,25 @@ impl Baboon {
     /// without the other sends an import or a save into a game in a background
     /// tab. A split needs no help — both panes are already visible, and
     /// `make_active` leaves a pane that is not in a tab group alone.
+    ///
+    /// In the window that shows the kit: the active one if it does, else the
+    /// first that does, which becomes the active window.
     pub(in crate::app) fn focus_kit(&mut self, index: usize) {
         self.shell.home_open = false;
         self.model.active = index;
         let kit = self.model.kits[index].id;
-        if let Some(group) = self.windows.active().kit_tree.tiles.iter().find_map(|(id, tile)| {
+        let Some(window) = self.windows.showing(kit) else {
+            return;
+        };
+        self.windows.activate(window);
+        let tree = &mut self.windows.active_mut().kit_tree;
+        if let Some(group) = tree.tiles.iter().find_map(|(id, tile)| {
             matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit)
-                .then(|| self.windows.active().kit_tree.tiles.parent_of(*id)).flatten()
+                .then(|| tree.tiles.parent_of(*id)).flatten()
         }) {
             self.shell.home_groups.remove(&group);
         }
-        self.windows.active_mut().kit_tree
-            .make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(id) if *id == kit));
+        tree.make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(id) if *id == kit));
     }
 
     pub(in crate::app) fn source_mut(&mut self) -> Option<&mut LoadedSourceData> {
@@ -429,17 +436,28 @@ impl Baboon {
         if closing_campaign_evolved {
             self.reset_runtime_poke_source_state();
         }
-        let pane = self.windows.active().kit_tree.tiles.iter().find_map(|(tile, content)|
-            matches!(content, egui_tiles::Tile::Pane(kit) if *kit == id).then_some(*tile));
-        let neighbour = pane.and_then(|pane| {
-            let group = self.windows.active().kit_tree.tiles.parent_of(pane);
-            crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut self.windows.active_mut().kit_tree,
+        // Out of every window that shows it; the neighbour that takes focus is
+        // the one in the window it was acted on in.
+        let acted_in = self.windows.showing(id);
+        let mut neighbour = None;
+        for window in self.windows.iter_mut() {
+            let tree = &mut window.kit_tree;
+            let Some(pane) = tree.tiles.iter().find_map(|(tile, content)|
+                matches!(content, egui_tiles::Tile::Pane(kit) if *kit == id).then_some(*tile))
+            else {
+                continue;
+            };
+            let group = tree.tiles.parent_of(pane);
+            crate::app::shell::tab_selection::with_tab_neighbour_selection(tree,
                 |tree| { tree.remove_recursively(pane); });
-            match self.windows.active().kit_tree.tiles.get_container(group?)? {
-                egui_tiles::Container::Tabs(tabs) => self.windows.active().kit_tree.tiles.get_pane(&tabs.active?).copied(),
+            let next = group.and_then(|group| match tree.tiles.get_container(group)? {
+                egui_tiles::Container::Tabs(tabs) => tree.tiles.get_pane(&tabs.active?).copied(),
                 _ => None,
+            });
+            if Some(window.id) == acted_in {
+                neighbour = next;
             }
-        });
+        }
         // Port Tags belongs to its kit: there is nothing left to port into,
         // and its staged conversion goes with it.
         self.dialogs.close_where::<crate::app::import::TagImportDialog>(|dialog| dialog.kit == id);

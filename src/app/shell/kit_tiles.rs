@@ -602,13 +602,17 @@ pub(in crate::app) fn draw_kit_tiles(
 impl Baboon {
     /// Draw the kits' tiles: fill the caches they read, then draw them from a
     /// [`Ctx`] with the kit tree moved off the application for the walk.
-    pub(in crate::app) fn draw_workspace_tiles(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        self.sync_kit_tree();
-        let inputs = self.prepare_tiles(ctx, self.windows.active_id());
+    pub(in crate::app) fn draw_workspace_tiles(&mut self, ui: &mut Ui, ctx: &egui::Context, window: WindowId) {
+        let inputs = self.prepare_tiles(ctx, window);
         let placeholder = egui_tiles::Tree::empty(egui::Id::unique("kit_tree_placeholder"));
-        let mut tree = std::mem::replace(&mut self.windows.active_mut().kit_tree, placeholder);
+        let Some(open) = self.windows.get_mut(window) else {
+            return;
+        };
+        let mut tree = std::mem::replace(&mut open.kit_tree, placeholder);
         draw_kit_tiles(ui, &cx!(self, ctx), tile_parts!(self), &inputs, &mut tree);
-        self.windows.active_mut().kit_tree = tree;
+        if let Some(open) = self.windows.get_mut(window) {
+            open.kit_tree = tree;
+        }
     }
 
     /// Whether the kit at `kit_index` is showing Chimp's surface rather than
@@ -765,7 +769,7 @@ mod tests {
             time += 0.1;
             let _ = crate::app::run_ui_test(&ctx, input(time, events), |ui| {
                 let ctx = ui.ctx().clone();
-                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx));
+                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx, app.windows.active_id()));
                 app.apply_commands(&ctx);
             });
         };
@@ -829,7 +833,7 @@ mod tests {
             time += 0.1;
             let _ = crate::app::run_ui_test(&ctx, input(time, events), |ui| {
                 let ctx = ui.ctx().clone();
-                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx));
+                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx, app.windows.active_id()));
                 app.apply_commands(&ctx);
             });
         };

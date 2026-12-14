@@ -30,37 +30,33 @@ impl Baboon {
             self.apply_commands(ctx);
             return;
         }
-        self.prepare_root_frame(ctx);
-
-        let menu = self.menu_state(ctx);
-        let active = self.model.kits[self.model.active].id;
-        draw_menu_bar(&cx!(self, ctx), ui, &menu, &mut self.views[active]);
-        draw_status_bar(
-            &cx!(self, ctx),
-            ui,
-            self.export.container_dump_job.as_ref(),
-            self.tag_ops.folder_refactor.as_ref(),
-            self.shell.available_update(),
-        );
-        // Terminal panel — rendered AFTER status so it sits above it.
-        let active = self.model.kits[self.model.active].id;
-        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.views[active]);
-        set_window_work_area(ctx, ui.available_rect_before_wrap());
-
-        // Before the kits draw: their folders can't reach the model to say
-        // whether a drag from another kit can be copied in.
-        crate::app::import::note_kit_drops(&self.model, ctx);
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(chrome_bar()).inner_margin(egui::Margin {
-                top: 6, ..egui::Margin::ZERO
-            }))
-            .show(ui, |ui| {
-                self.draw_workspace_tiles(ui, ctx);
+        self.prepare_app_frame(ctx);
+        // The window drawn in the root viewport, while it is open. Once it
+        // closes with others still open, the root stays hidden and only hosts
+        // them.
+        match self.windows.root_window() {
+            Some(window) => self.draw_window(ui, window),
+            None => {
+                egui::CentralPanel::default().show(ui, |_ui| {});
+            }
+        }
+        // Every other window, each in a viewport of its own, drawn inside this
+        // pass so it can reach the application as the root's does.
+        for window in self.windows.ids() {
+            let Some(viewport) = self.windows.get(window).map(|open| open.viewport) else {
+                continue;
+            };
+            if viewport == egui::ViewportId::ROOT {
+                continue;
+            }
+            let builder = egui::ViewportBuilder::default()
+                .with_title("Baboon")
+                .with_inner_size(crate::app::shell::window_state::DEFAULT_INNER_SIZE)
+                .with_min_inner_size(crate::app::shell::window_state::MIN_INNER_SIZE);
+            ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+                self.draw_window(ui, window);
             });
-        crate::app::browser::drag_move::draw_drag_label(ctx);
-        crate::app::editor::draw_sound_mini_player(&cx!(self, ctx), &self.audio);
-        self.draw_auxiliary_windows(ctx);
-        crate::app::ui_kit::autoscroll::draw_blocker(ui);
+        }
         // The draws' commands land first: some of them queue the very requests
         // processed next (the tag pane sends its sound player's plays this way),
         // and the next frame's draws have to see those requests settled, or
@@ -298,7 +294,10 @@ impl Baboon {
         crate::app::ui_kit::forget_icon_images(ctx);
     }
 
-    fn prepare_root_frame(&mut self, ctx: &egui::Context) {
+    /// What a frame sets up once, for every window: zoom, theme and visuals,
+    /// the preferences free functions read, the entry index, and the kits'
+    /// layout in the windows.
+    fn prepare_app_frame(&mut self, ctx: &egui::Context) {
         ctx.set_zoom_factor(self.model.prefs.ui_scale);
         self.handle_pixels_per_point_change(ctx);
         self.maybe_refresh_entry_index(&ctx.clone());
@@ -312,6 +311,89 @@ impl Baboon {
         set_combo_scroll_cycle_enabled(ctx, self.model.prefs.scroll_to_cycle_dropdowns);
         apply_scroll_speed(ctx, self.model.prefs.scroll_speed);
         set_zoom_speed(ctx, self.model.prefs.zoom_speed);
+        // Kits opened or closed since the last frame, in every window.
+        self.sync_kit_tree();
+    }
+
+    /// One window's frame: it becomes the active window when it has the
+    /// keyboard or is pressed in, takes its own input (each OS window gets
+    /// its own keys, drops and wheel), then draws its menu bar, status bar,
+    /// terminal and kits. The active window also draws the app's dialogs.
+    pub(in crate::app) fn draw_window(&mut self, ui: &mut egui::Ui, window: WindowId) {
+        let ctx = &ui.ctx().clone();
+        let focused = ctx.input(|input| input.viewport().focused) == Some(true);
+        let pressed = ctx.input(|input| input.pointer.any_pressed());
+        if (focused || pressed) && self.windows.active_id() != window {
+            self.activate_window(window);
+        }
+        if window != self.windows.root_window().unwrap_or(window)
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            self.request_window_close(window, ctx);
+        }
+        self.take_window_input(ctx);
+
+        let menu = self.menu_state(ctx);
+        let active = self.model.kits[self.model.active].id;
+        draw_menu_bar(&cx!(self, ctx), ui, &menu, &mut self.views[active]);
+        draw_status_bar(
+            &cx!(self, ctx),
+            ui,
+            self.export.container_dump_job.as_ref(),
+            self.tag_ops.folder_refactor.as_ref(),
+            self.shell.available_update(),
+        );
+        // Terminal panel — rendered AFTER status so it sits above it.
+        let active = self.model.kits[self.model.active].id;
+        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.views[active]);
+        set_window_work_area(ctx, ui.available_rect_before_wrap());
+
+        // Before the kits draw: their folders can't reach the model to say
+        // whether a drag from another kit can be copied in.
+        crate::app::import::note_kit_drops(&self.model, ctx);
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(chrome_bar()).inner_margin(egui::Margin {
+                top: 6, ..egui::Margin::ZERO
+            }))
+            .show(ui, |ui| {
+                self.draw_workspace_tiles(ui, ctx, window);
+            });
+        crate::app::browser::drag_move::draw_drag_label(ctx);
+        if self.windows.active_id() == window {
+            crate::app::editor::draw_sound_mini_player(&cx!(self, ctx), &self.audio);
+            self.draw_auxiliary_windows(ctx);
+        }
+        end_wheel_gesture(ctx);
+        crate::app::ui_kit::autoscroll::draw_blocker(ui);
+    }
+
+    /// Make `window` the one actions land on, and its front kit the active
+    /// kit, so the menus, shortcuts and save prompt act on what it shows.
+    pub(in crate::app) fn activate_window(&mut self, window: WindowId) {
+        self.windows.activate(window);
+        let Some(open) = self.windows.get(window) else {
+            return;
+        };
+        let front = open.kit_tree.active_tiles().into_iter().find_map(|tile| match open.kit_tree.tiles.get(tile) {
+            Some(egui_tiles::Tile::Pane(kit)) => Some(*kit),
+            _ => None,
+        });
+        if let Some(index) = front.and_then(|kit| self.model.kit_index(kit)) {
+            self.focus_kit(index);
+        }
+    }
+
+    /// The app's setup and one window's input, as a frame of the root window
+    /// takes them, for tests that drive a frame's input by hand.
+    #[cfg(test)]
+    pub(in crate::app) fn prepare_root_frame(&mut self, ctx: &egui::Context) {
+        self.prepare_app_frame(ctx);
+        self.take_window_input(ctx);
+    }
+
+    /// One window's input, read in its viewport: the browser's keys, the
+    /// shortcuts, files dropped on it, and a drag ending on Sapien's window.
+    fn take_window_input(&mut self, ctx: &egui::Context) {
         // Opened before any pane draws and settled after the last one, so a
         // dropdown can only claim a gesture on the frame it began.
         begin_wheel_gesture(ctx);
@@ -386,7 +468,6 @@ impl Baboon {
                     ctx.request_repaint_after(PROGRESS_REPAINT);
                 }
             }
-        end_wheel_gesture(ctx);
     }
 
 }

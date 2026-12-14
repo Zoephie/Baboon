@@ -111,4 +111,104 @@ impl Windows {
     pub(in crate::app) fn any_shows(&self, kit: KitId) -> bool {
         self.list.iter().any(|window| window.shows(kit))
     }
+
+    /// The window to act on `kit` in: the active one if it shows the kit,
+    /// else the first that does.
+    pub(in crate::app) fn showing(&self, kit: KitId) -> Option<WindowId> {
+        if self.active().shows(kit) {
+            return Some(self.active_id());
+        }
+        self.list.iter().find(|window| window.shows(kit)).map(|window| window.id)
+    }
+
+    /// Every open window's id, in opening order.
+    pub(in crate::app) fn ids(&self) -> Vec<WindowId> {
+        self.list.iter().map(|window| window.id).collect()
+    }
+
+    /// The window drawn in eframe's root viewport, while it is open. Closing
+    /// it while others stay hides the root, which goes on hosting them.
+    pub(in crate::app) fn root_window(&self) -> Option<WindowId> {
+        self.list.iter().find(|window| window.viewport == egui::ViewportId::ROOT).map(|window| window.id)
+    }
+
+    /// Open a window of its own OS window: a child viewport of the root.
+    pub(in crate::app) fn open_child(&mut self) -> WindowId {
+        let viewport = egui::ViewportId::from_hash_of(("baboon_window", self.next));
+        self.open(viewport)
+    }
+
+    /// Forget a closed window. The active window stays the same one if it is
+    /// still open, else becomes the first. The last window is never removed:
+    /// the app quits instead.
+    pub(in crate::app) fn remove(&mut self, id: WindowId) -> Option<AppWindow> {
+        if self.list.len() <= 1 {
+            return None;
+        }
+        let index = self.list.iter().position(|window| window.id == id)?;
+        let active = self.active_id();
+        let removed = self.list.remove(index);
+        self.active = self.list.iter().position(|window| window.id == active).unwrap_or(0);
+        Some(removed)
+    }
+}
+
+impl Baboon {
+    /// The user asked to close a window other than the root's.
+    ///
+    /// Until the window's save prompt lands (PLAN 1g), a window holding a tag
+    /// with unsaved edits stays open with a warning; any other closes: its
+    /// tabs close, and each kit no other window shows closes with it.
+    pub(in crate::app) fn request_window_close(&mut self, window: WindowId, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        let keys: Vec<(usize, String)> = self.window_tab_keys(window);
+        if keys.iter().any(|(kit, key)| self.model.tag_has_discardable_changes(*kit, key)) {
+            self.model.warning("Save or close this window's modified tags before closing it");
+            return;
+        }
+        self.close_window_now(window);
+    }
+
+    /// Every tab open in `window`, with its kit's index.
+    pub(in crate::app) fn window_tab_keys(&self, window: WindowId) -> Vec<(usize, String)> {
+        let mut keys = Vec::new();
+        for (index, kit) in self.model.kits.iter().enumerate() {
+            if let Some(tree) = self.views[kit.id].tag_trees.get(window) {
+                for (_, tile) in tree.tiles.iter() {
+                    if let egui_tiles::Tile::Pane(key) = tile {
+                        keys.push((index, key.clone()));
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    /// Close `window` with nothing left to ask: its tabs close, each kit no
+    /// other window shows closes, and the window goes. The last window is
+    /// never closed here: the app quits instead.
+    pub(in crate::app) fn close_window_now(&mut self, window: WindowId) {
+        if self.windows.len() <= 1 {
+            return;
+        }
+        for (index, key) in self.window_tab_keys(window) {
+            self.close_tab_in(index, &key);
+        }
+        let kits: Vec<KitId> = self.windows.get(window).map(|open| open.kits().collect()).unwrap_or_default();
+        let was_root = self.windows.root_window() == Some(window);
+        self.windows.remove(window);
+        for kit in kits {
+            self.views[kit].tag_trees.remove(window);
+            self.views[kit].browser.forget_window(window);
+            if !self.windows.any_shows(kit) {
+                self.remove_kit(kit);
+            }
+        }
+        if was_root {
+            // The root goes on hosting the other windows, out of sight.
+            self.egui_ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
+        }
+        let active = self.windows.active_id();
+        self.activate_window(active);
+    }
 }
