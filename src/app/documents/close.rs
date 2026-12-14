@@ -231,6 +231,22 @@ impl Baboon {
                     self.focus_kit(index);
                 }
             }
+            // The window comes to the front, then each of its kits with
+            // unsaved tabs there is asked about in turn: the prompt is about
+            // one kit, and a Save or Don't Save asks again for the next.
+            PendingCloseAction::Window { window, tabs } => {
+                if self.windows.get(*window).is_none() {
+                    return;
+                }
+                self.activate_window(*window);
+                let dirty = tabs.iter().find_map(|(kit, _)| {
+                    let index = self.model.kit_index(*kit)?;
+                    (!self.model.dirty_tags_for_close_action_in(index, &action).is_empty()).then_some(index)
+                });
+                if let Some(index) = dirty {
+                    self.focus_kit(index);
+                }
+            }
         }
         // Upstream skipped the unsaved-changes prompt entirely for a container
         // source, checkpointing the project instead on the grounds that the
@@ -301,6 +317,14 @@ impl Baboon {
         {
             return;
         }
+        // With other windows open, the root's close button closes the window
+        // drawn there, as any other window's does; the app quits with the last.
+        if self.windows.len() > 1
+            && let Some(window) = self.windows.root_window()
+        {
+            self.request_window_close(window, ctx);
+            return;
+        }
         self.defer_file_action(DeferredFileAction::Close(PendingCloseAction::App), ctx);
     }
 
@@ -354,6 +378,7 @@ impl Baboon {
                 self.close_tag_popups(id, |_| true);
                 self.model.info("Closed kit");
             }
+            PendingCloseAction::Window { window, .. } => self.close_window_now(window),
         }
     }
 
@@ -753,10 +778,16 @@ impl Model {
     }
 
     pub(in crate::app) fn dirty_tags_for_close_action(&self, action: &PendingCloseAction) -> Vec<DirtyTagEntry> {
-        self.close_action_tag_keys(action)
+        self.dirty_tags_for_close_action_in(self.active, action)
+    }
+
+    /// [`Self::dirty_tags_for_close_action`] for the kit at `index`, active
+    /// or not.
+    pub(in crate::app) fn dirty_tags_for_close_action_in(&self, index: usize, action: &PendingCloseAction) -> Vec<DirtyTagEntry> {
+        self.close_action_tag_keys_in(index, action)
             .into_iter()
             .filter_map(|key| {
-                let doc = self.kits[self.active].parsed_tags.get(&key)?;
+                let doc = self.kits[index].parsed_tags.get(&key)?;
                 if !doc.dirty.is_set() {
                     return None;
                 }
@@ -765,7 +796,7 @@ impl Model {
                 // them here would offer a Save that always fails, and — for
                 // CloseApp, which re-checks for dirty work after the prompt —
                 // a close that never terminates.
-                if !document_edits_are_saveable(&self.kits[self.active], &key, doc) {
+                if !document_edits_are_saveable(&self.kits[index], &key, doc) {
                     return None;
                 }
                 Some(DirtyTagEntry {
@@ -791,7 +822,12 @@ impl Model {
     /// with a tab or without one: a dirty one left out of the prompt kept
     /// the app from quitting, as `execute_close_action` still found it.
     pub(in crate::app) fn close_action_tag_keys(&self, action: &PendingCloseAction) -> Vec<String> {
-        let kit = &self.kits[self.active];
+        self.close_action_tag_keys_in(self.active, action)
+    }
+
+    /// [`Self::close_action_tag_keys`] for the kit at `index`.
+    fn close_action_tag_keys_in(&self, index: usize, action: &PendingCloseAction) -> Vec<String> {
+        let kit = &self.kits[index];
         let tabless = |held: Vec<String>| held.into_iter().filter(|key| !kit.open_tabs.contains(key)).collect::<Vec<_>>();
         match action {
             // `request_close_action` has already made this kit active, so the
@@ -821,6 +857,14 @@ impl Model {
                 }
                 let held = tabless(kit.documents_held_only_by(|holder| holder == key));
                 ordered_unique_keys(std::iter::once(key).chain(held.iter()))
+            }
+            // This kit's tabs in the window, and what only they hold.
+            PendingCloseAction::Window { tabs, .. } => {
+                let Some((_, keys)) = tabs.iter().find(|(tabs_kit, _)| *tabs_kit == kit.id) else {
+                    return Vec::new();
+                };
+                let held = tabless(kit.documents_held_only_by(|holder| keys.iter().any(|key| key == holder)));
+                ordered_unique_keys(keys.iter().chain(held.iter()))
             }
         }
     }

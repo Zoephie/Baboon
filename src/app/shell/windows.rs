@@ -154,19 +154,36 @@ impl Windows {
 }
 
 impl Baboon {
-    /// The user asked to close a window other than the root's.
+    /// The user asked to close `window`, by its title bar or the root's.
     ///
-    /// Until the window's save prompt lands (PLAN 1g), a window holding a tag
-    /// with unsaved edits stays open with a warning; any other closes: its
-    /// tabs close, and each kit no other window shows closes with it.
+    /// As closing the app does, for one window: once any edit still focused
+    /// has committed, each of its tags with unsaved edits is asked about
+    /// (Save, Don't Save or Cancel), then its tabs close, each kit no other
+    /// window shows closes, and the window goes. Closing the last window is
+    /// closing the app.
     pub(in crate::app) fn request_window_close(&mut self, window: WindowId, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        let keys: Vec<(usize, String)> = self.window_tab_keys(window);
-        if keys.iter().any(|(kit, key)| self.model.tag_has_discardable_changes(*kit, key)) {
-            self.model.warning("Save or close this window's modified tags before closing it");
-            return;
-        }
-        self.close_window_now(window);
+        ctx.send_viewport_cmd_to(
+            self.windows.get(window).map_or(egui::ViewportId::ROOT, |open| open.viewport),
+            egui::ViewportCommand::CancelClose,
+        );
+        let action = if self.windows.len() <= 1 {
+            PendingCloseAction::App
+        } else {
+            PendingCloseAction::Window { window, tabs: self.window_tabs(window) }
+        };
+        self.defer_file_action(crate::app::shell::DeferredFileAction::Close(action), ctx);
+    }
+
+    /// The tabs open in `window`, by kit.
+    pub(in crate::app) fn window_tabs(&self, window: WindowId) -> Vec<(KitId, Vec<String>)> {
+        self.model.kits.iter().filter_map(|kit| {
+            let tree = self.views[kit.id].tag_trees.get(window)?;
+            let keys: Vec<String> = tree.tiles.iter().filter_map(|(_, tile)| match tile {
+                egui_tiles::Tile::Pane(key) => Some(key.clone()),
+                egui_tiles::Tile::Container(_) => None,
+            }).collect();
+            (!keys.is_empty()).then_some((kit.id, keys))
+        }).collect()
     }
 
     /// Every tab open in `window`, with its kit's index.
@@ -364,6 +381,91 @@ mod tests {
 
         assert_eq!(app.windows.len(), 1);
         assert!(app.model.kit_index(new_kit).is_none(), "its workspace closed with it");
+    }
+
+    /// The tags the open save prompt lists.
+    fn prompted(app: &Baboon) -> Vec<String> {
+        app.dialogs
+            .get::<crate::app::documents::SaveChangesPrompt>()
+            .map(|prompt| prompt.dirty_tags.iter().map(|entry| entry.tag_id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// A window holding a tag with unsaved edits asks about it before
+    /// closing: Cancel keeps the window, Don't Save closes it and drops the
+    /// edit, and the kit stays in the window that still shows it.
+    #[test]
+    fn closing_a_window_with_unsaved_edits_asks_first() {
+        use crate::app::documents::{PendingCloseAction, SaveChangesPromptAction};
+        let kit = kit("close-prompt");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        edit_field(&mut app, &model, "disappear distance", "12.5");
+        let kit_id = app.model.kits[app.model.active].id;
+        app.move_tab_to_window(kit_id, &model, None);
+        let second = app.windows.active_id();
+        let ctx = egui::Context::default();
+        let close = |app: &Baboon| PendingCloseAction::Window { window: second, tabs: app.window_tabs(second) };
+
+        app.request_close_action(close(&app), &ctx);
+        assert_eq!(prompted(&app), vec![model.clone()], "the window's unsaved tag is asked about");
+        app.apply_save_changes_prompt_action(SaveChangesPromptAction::Cancel, &ctx);
+        assert_eq!(app.windows.len(), 2, "Cancel keeps the window");
+        assert!(app.model.kits[app.model.kit_index(kit_id).unwrap()].parsed_tags[&model].dirty.is_set());
+
+        app.request_close_action(close(&app), &ctx);
+        app.apply_save_changes_prompt_action(SaveChangesPromptAction::DontSave, &ctx);
+        assert_eq!(app.windows.len(), 1, "Don't Save closes the window");
+        let index = app.model.kit_index(kit_id).expect("the kit stays in the first window");
+        assert!(!app.model.kits[index].open_tabs.contains(&model));
+        assert!(app.model.kits[index].open_tabs.contains(&other));
+        assert!(!app.model.kits[index].parsed_tags.contains_key(&model), "the edit went with the tab");
+    }
+
+    /// A window whose tabs are all saved closes without asking.
+    #[test]
+    fn closing_a_window_with_nothing_unsaved_asks_nothing() {
+        use crate::app::documents::PendingCloseAction;
+        let kit = kit("close-clean");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        app.move_tab_to_window(kit_id, &model, None);
+        let second = app.windows.active_id();
+
+        app.request_close_action(PendingCloseAction::Window { window: second, tabs: app.window_tabs(second) }, &egui::Context::default());
+
+        assert!(prompted(&app).is_empty());
+        assert_eq!(app.windows.len(), 1);
+    }
+
+    /// Close All Tabs closes the tabs of the window it was picked in, not
+    /// the kit's tabs in another window.
+    #[test]
+    fn close_all_tabs_closes_only_the_active_windows_tabs() {
+        use crate::app::documents::PendingCloseAction;
+        let kit = kit("close-all-window");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        app.move_tab_to_window(kit_id, &model, None);
+        let first = app.windows.ids()[0];
+        app.activate_window(first);
+
+        let action = app.scope_close_to_active_window(PendingCloseAction::AllTabs { kit: kit_id });
+        app.request_close_action(action, &egui::Context::default());
+
+        let open = &app.model.kits[app.model.kit_index(kit_id).unwrap()].open_tabs;
+        assert!(!open.contains(&other), "the first window's tab closed");
+        assert!(open.contains(&model), "the other window's tab stays");
     }
 
     /// The last window never closes this way: quitting is the app's.

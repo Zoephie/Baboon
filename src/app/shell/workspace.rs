@@ -221,7 +221,10 @@ impl Baboon {
                 self.begin_extract_all_container_tags(ctx.clone())
             }
             DeferredFileAction::PokeCurrentTag => self.begin_poke_current_tag(&ctx.clone()),
-            DeferredFileAction::Close(action) => self.request_close_action(action, ctx),
+            DeferredFileAction::Close(action) => {
+                let action = self.scope_close_to_active_window(action);
+                self.request_close_action(action, ctx);
+            }
             DeferredFileAction::CloseCurrentTab
                 if self.model.prefs.enable_chimp
                     && self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp =>
@@ -292,6 +295,25 @@ impl Baboon {
             self.model.warning(status);
         }
         crate::app::ui_kit::forget_icon_images(ctx);
+    }
+
+    /// Close All Tabs closes the tabs of the window it was picked in: for a
+    /// kit whose tabs are in more than one window, the tabs in the active one,
+    /// as their group. Any other close is left as it is.
+    pub(in crate::app) fn scope_close_to_active_window(&self, action: PendingCloseAction) -> PendingCloseAction {
+        let PendingCloseAction::AllTabs { kit } = action else {
+            return action;
+        };
+        let trees = &self.views[kit].tag_trees;
+        if trees.iter().filter(|(_, tree)| !tree.is_empty()).count() <= 1 {
+            return action;
+        }
+        let window = self.windows.active_id();
+        let keys = self.window_tabs(window).into_iter()
+            .find(|(tabs_kit, _)| *tabs_kit == kit)
+            .map(|(_, keys)| keys)
+            .unwrap_or_default();
+        PendingCloseAction::TabGroup { kit, keys, keep: None }
     }
 
     /// What a frame sets up once, for every window: zoom, theme and visuals,

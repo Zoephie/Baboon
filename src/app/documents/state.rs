@@ -18,6 +18,9 @@ pub(in crate::app) enum PendingCloseAction {
     TabGroup { kit: KitId, keys: Vec<String>, keep: Option<String> },
     /// Close a whole kit, discarding its documents and caches.
     Kit(KitId),
+    /// Close a window: the tabs it holds, by kit, as they were when the close
+    /// was asked for; each kit no other window shows closes with it.
+    Window { window: crate::app::shell::WindowId, tabs: Vec<(KitId, Vec<String>)> },
 }
 
 pub(in crate::app) struct DirtyTagEntry {
