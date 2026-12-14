@@ -376,7 +376,11 @@ pub fn halo3_shadow_casters(objects: &Halo3LevelObjects, view: &View, settings: 
 //   whose material alpha-tests draws that material's own `shadow_generate`
 //   instead ([`OwnShadowGenerate`]), as the game draws entry 10. A shadow
 //   map is a depth target drawn from the caster's orthographic camera
-//   through `StageDesc::view` into a `side × side` viewport.
+//   through `StageDesc::view` into a `side × side` viewport. A turning
+//   gear's mirror is skinned by its pose each draw ([`PosedShadowGenerate`],
+//   the node matrices the game's lit and shadow passes share), and a mirror
+//   of a moving instance moves with it (`Scene::moving`). The caster's box
+//   and camera stay at its placement's sphere.
 // - **Apply** draws the caster's box (its octagonal prism, back faces, so a
 //   camera inside the box still covers it) over the lit targets: each pixel
 //   rebuilds its world position from the scene depth, keeps to the box,
@@ -611,6 +615,182 @@ impl MaterialPasses for ShadowGenerateMaterial {
             interface: None,
             state: shadow_generate_state(),
         })
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        (id == self.vertex.id()).then(|| self.vertex.clone())
+    }
+}
+
+/// Node slots a [`PosedShadowGenerate`] draw holds (the self shadow's
+/// count); a vertex naming a slot past them rides the last, which stays
+/// still.
+pub const POSED_CASTER_NODES: usize = super::self_shadow::SELF_SHADOW_NODES;
+
+/// The most nodes a posed caster's model may have (below the object
+/// meshes' spare slot, 69 of 70: no node maps).
+pub const POSED_MAX_NODES: usize = 69;
+
+/// The posed caster's source: [`generate_source`]'s pass with each vertex
+/// skinned first by the draw's node rows (object space), as the
+/// self shadow skins it (`skinned_pose`: the weighted rows over the
+/// weights' total; an unweighted vertex stays where it is), then placed by
+/// its record.
+fn posed_generate_source(position: VertexFormat) -> Option<String> {
+    let ty = match position {
+        VertexFormat::Float32x3 => "vec3<f32>",
+        VertexFormat::Float32x4 => "vec4<f32>",
+        _ => return None,
+    };
+    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic);
+    let (position, indices, weights) = (at("POSITION0")?, at("BLENDINDICES0")?, at("BLENDWEIGHT0")?);
+    let rows = POSED_CASTER_NODES * 3;
+    let last = POSED_CASTER_NODES - 1;
+    Some(format!(
+        "struct Draw {{\n{DRAW_HEADER_WGSL}    nodes: array<vec4<f32>, {rows}>,\n}};\n\
+@group(0) @binding(0) var<uniform> draw: Draw;\n{RECORDS_WGSL}\n\
+fn influence(index: f32, weight: f32, p: vec4<f32>) -> vec3<f32> {{\n\
+    let base = min(u32(max(index, 0.0) + 0.5), {last}u) * 3u;\n\
+    let moved = vec3<f32>(dot(draw.nodes[base], p), dot(draw.nodes[base + 1u], p), dot(draw.nodes[base + 2u], p));\n\
+    return select(vec3<f32>(0.0), weight * moved, weight > 0.0);\n}}\n\
+@vertex\nfn vs_generate(@location({position}) position: {ty}, @location({indices}) indices: vec4<f32>, \
+@location({weights}) weights: vec4<f32>, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {{\n\
+    let p = vec4<f32>(position.xyz, 1.0);\n\
+    let total = weights.x + weights.y + weights.z + weights.w;\n\
+    let sum = influence(indices.x, weights.x, p) + influence(indices.y, weights.y, p)\n\
+        + influence(indices.z, weights.z, p) + influence(indices.w, weights.w, p);\n\
+    let posed = select(position.xyz, sum / max(total, 0.0001), total > 0.0001);\n\
+    let w = place(records[i], posed);\n    return to_clip(draw.view_proj * vec4<f32>(w, 1.0));\n}}\n"
+    ))
+}
+
+/// The caster of a turning device (a gear machine: [`DeviceAnimations`]):
+/// the shared depth-only pass on the object's vertices skinned by its pose
+/// at the view's time, the rows its draws take
+/// ([`super::device_animation::device_pose_for`]). The game draws every
+/// caster through `render_object_context_mesh_part`, whose node matrices
+/// (`0x1802B5450` in MCC halo3.dll, copied from the frame's render node
+/// buffer) are the ones the lit passes take, so a turning fan's shadow
+/// turns with it. Each draw is its own (its rows are its object's).
+///
+/// [`DeviceAnimations`]: super::device_animation::DeviceAnimations
+pub struct PosedShadowGenerate {
+    layout: VertexLayoutId,
+    vertex: ShaderStage,
+    devices: super::device_animation::DeviceAnimations,
+}
+
+impl PosedShadowGenerate {
+    /// `None` when the layout has no float position, node indices and
+    /// weights at their semantics' locations.
+    pub fn new(layout: &VertexLayout, devices: super::device_animation::DeviceAnimations) -> Option<Self> {
+        let at = |semantic: &str| {
+            let location = crate::core::hlsl::wgpu::attribute_location(semantic)?;
+            layout.attributes.iter().find(|a| a.location == location).map(|a| a.format)
+        };
+        if at("BLENDINDICES0")? != VertexFormat::Float32x4 || at("BLENDWEIGHT0")? != VertexFormat::Float32x4 {
+            return None;
+        }
+        let source: Arc<str> = Arc::from(posed_generate_source(at("POSITION0")?)?);
+        Some(Self { layout: layout.id(), vertex: wgsl_stage("halo3 posed shadow generate", &source, "vs_generate"), devices })
+    }
+
+    /// The node rows past the header for a draw of object `pick` at scene
+    /// time `time`: its pose's rows up to the last slot, every other slot
+    /// still (identity).
+    pub fn rows_for(&self, pick: Option<PickId>, time: f32) -> Vec<u8> {
+        let pose = super::device_animation::device_pose_for(Some(&self.devices), pick, time);
+        let rows = super::materials::node_rows(POSED_CASTER_NODES * 3, &pose, None);
+        rows.iter().flatten().flat_map(|v| v.to_le_bytes()).collect()
+    }
+}
+
+/// The instance last pushed into `scene`, a caster mirror of `original`,
+/// moves as `original` does ([`Scene::moving`]): a moving caster's shadow
+/// follows it, its placement read through `Scene::instance_now` as every
+/// draw's is.
+pub fn follow_moving(scene: &mut Scene, original: u32) {
+    let Some(mirror) = scene.instances.len().checked_sub(1) else { return };
+    if let Some(motion) = scene.moving.get(&original).cloned() {
+        scene.moving.insert(mirror as u32, motion);
+    }
+}
+
+/// The shared depth-only caster materials of a level's mirrors (Halo 3,
+/// ODST, Reach, Halo 4): one [`ShadowGenerateMaterial`] per vertex layout,
+/// and for the objects a level's turning devices pose, one
+/// [`PosedShadowGenerate`] per layout (a layout it cannot skin falls back to
+/// the still one).
+#[derive(Default)]
+pub struct CasterMaterials {
+    devices: Option<super::device_animation::DeviceAnimations>,
+    made: HashMap<(VertexLayoutId, bool), Option<u32>>,
+}
+
+impl CasterMaterials {
+    /// With `devices` the level's turning devices by object index (none:
+    /// every caster is still).
+    pub fn new(devices: Option<super::device_animation::DeviceAnimations>) -> Self {
+        Self { devices: devices.filter(|d| d.iter().any(Option::is_some)), made: HashMap::new() }
+    }
+
+    /// Whether the instance `pick` names an object that turns. One whose
+    /// model has more nodes than [`POSED_MAX_NODES`] stays still: the object
+    /// meshes may split such a model by node maps (Reach, Halo 4), whose
+    /// slots the caster does not map.
+    pub fn posed(&self, pick: PickId) -> bool {
+        let crate::app::model_preview::next::scene::instance::Picked::Object(object) = pick.decode() else { return false };
+        let animation = self.devices.as_ref().and_then(|d| d.get(object as usize)).and_then(Option::as_ref);
+        animation.is_some_and(|a| a.node_count() <= POSED_MAX_NODES)
+    }
+
+    /// The caster material (an index into `materials`, pushed there when
+    /// first made) for `layout`, posed or still; `None` when the layout's
+    /// position cannot be drawn.
+    pub fn material(&mut self, materials: &mut Vec<MaterialEntry>, layout: &VertexLayout, posed: bool) -> Option<u32> {
+        fn push(materials: &mut Vec<MaterialEntry>, passes: Arc<dyn MaterialPasses>) -> u32 {
+            materials.push(MaterialEntry { passes });
+            (materials.len() - 1) as u32
+        }
+        let id = layout.id();
+        if posed && let Some(devices) = self.devices.clone() {
+            let made = *self.made.entry((id, true)).or_insert_with(|| PosedShadowGenerate::new(layout, devices).map(|m| push(materials, Arc::new(m))));
+            if made.is_some() {
+                return made;
+            }
+        }
+        *self.made.entry((id, false)).or_insert_with(|| ShadowGenerateMaterial::new(layout).map(|m| push(materials, Arc::new(m))))
+    }
+
+    /// Whether `layout`'s still caster was asked for and cannot be made.
+    pub fn refused(&self, layout: &VertexLayout) -> bool {
+        self.made.get(&(layout.id(), false)) == Some(&None)
+    }
+}
+
+impl MaterialPasses for PosedShadowGenerate {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == SHADOW_GENERATE).then(|| PassRef {
+            vertex: self.vertex.id(),
+            fragment: None,
+            layout: self.layout,
+            interface: None,
+            state: shadow_generate_state(),
+        })
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if entry != SHADOW_GENERATE {
+            return Vec::new();
+        }
+        let pick = draw.scene.instances.get(draw.instance as usize).map(|i| i.pick);
+        self.rows_for(pick, draw.scene.constants.view.time)
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -1049,6 +1229,23 @@ impl Halo3LightingRig {
         source: &crate::core::source::TagSource,
         targets: RigTargets,
     ) -> Self {
+        Self::with_devices(scene, objects, None, lights, flares, source, targets)
+    }
+
+    /// [`Self::new`] with the level's turning devices (`devices`, by object
+    /// index): their casters are skinned by their pose each draw
+    /// ([`PosedShadowGenerate`]). A mirror of an instance that moves
+    /// ([`Scene::moving`]) moves with it (the layer's
+    /// [`Halo3Layer::moving`]), so its shadow follows it.
+    pub fn with_devices(
+        scene: &Scene,
+        objects: &Halo3LevelObjects,
+        devices: Option<&super::device_animation::DeviceAnimations>,
+        lights: &super::lights::Halo3Lights,
+        flares: &super::flares::Halo3Flares,
+        source: &crate::core::source::TagSource,
+        targets: RigTargets,
+    ) -> Self {
         let mut layer = Halo3Layer { name: "halo3 placements lighting", ..Halo3Layer::default() };
         let mut stats = RigStats::default();
         // Caster mirrors: one depth material per layout, one mirror mesh
@@ -1059,9 +1256,9 @@ impl Halo3LightingRig {
         // 0x180280054 draw every caster part): those parts go in a second
         // mirror mesh (the original's layout and streams, which their pass
         // reads) over the scene material, shared ([`OwnShadowGenerate`]).
-        let mut layout_materials: HashMap<VertexLayoutId, Option<u32>> = HashMap::new();
         let mut own_materials: HashMap<(u32, VertexKind), u32> = HashMap::new();
-        let mut mirror_meshes: HashMap<(u32, VertexKind), [Option<u32>; 2]> = HashMap::new();
+        let mut casters = CasterMaterials::new(devices.cloned());
+        let mut mirror_meshes: HashMap<(u32, VertexKind, bool), [Option<u32>; 2]> = HashMap::new();
         let mut object_mirrors: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut mirrors = Vec::new();
         let mut mirrored_instances = 0;
@@ -1084,7 +1281,10 @@ impl Halo3LightingRig {
                 let t = instance.transform;
                 println!("shadowgen caster: tags {:?} pick {:?} at ({:.2}, {:.2}, {:.2})", instance.tags, instance.pick.decode(), t[9], t[10], t[11]);
             }
-            let meshes = *mirror_meshes.entry((instance.mesh.0, vertex)).or_insert_with(|| {
+            // A turning device's shared parts cast posed (its own-pass parts
+            // take its pose through their material's draw values).
+            let posed = casters.posed(instance.pick);
+            let meshes = *mirror_meshes.entry((instance.mesh.0, vertex, posed)).or_insert_with(|| {
                 let desc = &mesh.desc;
                 let opaque = || desc.parts.iter().filter(|p| p.kind == PartKind::Opaque);
                 let shared_parts: Vec<&MeshPart> = opaque().filter(|p| !own(p)).collect();
@@ -1092,12 +1292,7 @@ impl Halo3LightingRig {
                 let shared = if shared_parts.is_empty() {
                     None
                 } else {
-                    let material = *layout_materials.entry(desc.layout.id()).or_insert_with(|| {
-                        ShadowGenerateMaterial::new(&desc.layout).map(|m| {
-                            layer.materials.push(MaterialEntry { passes: Arc::new(m) });
-                            (layer.materials.len() - 1) as u32
-                        })
-                    });
+                    let material = casters.material(&mut layer.materials, &desc.layout, posed);
                     material.map(|material| {
                         layer.meshes.push(MeshEntry {
                             desc: MeshDesc {
@@ -1141,7 +1336,7 @@ impl Halo3LightingRig {
             });
             if meshes.iter().all(Option::is_none) {
                 // No opaque part, or none the layout's position can draw.
-                if layout_materials.get(&mesh.desc.layout.id()) == Some(&None) {
+                if casters.refused(&mesh.desc.layout) {
                     stats.unmirrored += 1;
                 }
                 continue;
@@ -1161,6 +1356,9 @@ impl Halo3LightingRig {
                     pick: instance.pick,
                 });
                 mirrors.push((local, sphere));
+                if let Some(motion) = scene.moving.get(&(index as u32)) {
+                    layer.moving.insert(local, Arc::clone(motion));
+                }
                 if instance.tags.intersects(DrawableTags::OBJECT)
                     && let crate::app::model_preview::next::scene::instance::Picked::Object(object) = instance.pick.decode()
                 {
@@ -1493,12 +1691,130 @@ mod tests {
     fn every_rig_shader_validates_in_naga() {
         validate("generate f32x3", &generate_source(VertexFormat::Float32x3).unwrap());
         validate("generate f32x4", &generate_source(VertexFormat::Float32x4).unwrap());
+        validate("posed generate f32x3", &posed_generate_source(VertexFormat::Float32x3).unwrap());
+        validate("posed generate f32x4", &posed_generate_source(VertexFormat::Float32x4).unwrap());
         assert!(generate_source(VertexFormat::Snorm16x4).is_none(), "a packed position has no caster pass");
         validate("apply, one target", &shadow_apply_source(1));
         validate("apply, two targets", &shadow_apply_source(2));
         validate("light", &super::super::lights::light_apply_source());
         validate("flare resolve", &super::super::flares::flare_resolve_source());
         validate("flare draw", &super::super::flares::flare_draw_source());
+    }
+
+    /// GEARPOSE: a two-node fan whose blade (node 1) turns a quarter turn a
+    /// frame over five frames, at one turn a second.
+    fn turning_fan() -> Arc<super::super::device_animation::DeviceAnimation> {
+        use crate::app::model_preview::data::RenderModelPreviewNode;
+        use blam_sim::animations::animation_pose::PreviewNodeTransform;
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let node = |name: &str, parent: i16| RenderModelPreviewNode { name: name.to_owned(), parent, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity };
+        let turn = |k: f32| {
+            let half = k * std::f32::consts::FRAC_PI_4;
+            PreviewNodeTransform { rotation: [0.0, 0.0, half.sin(), half.cos()], translation: [0.0; 3], scale: 1.0 }
+        };
+        let frames: Vec<Vec<PreviewNodeTransform>> = (0..5).map(|f| vec![turn(0.0), turn(f as f32)]).collect();
+        let names = vec!["fan_cage".to_owned(), "fan".to_owned()];
+        Arc::new(super::super::device_animation::DeviceAnimation::new(&[node("fan_cage", -1), node("fan", 0)], &names, &frames, 0.0, 1.0))
+    }
+
+    /// The ground and the cube, the cube's mesh on the objects' skinned
+    /// layout (its bytes unread here), with a second still cube (object 1)
+    /// beside it.
+    fn skinned_scene() -> Scene {
+        let mut scene = scenes::ground_and_cube();
+        let layout = super::super::materials::skinned_layout();
+        let cube = &mut scene.meshes[1].desc;
+        cube.vertices = Arc::from(vec![0u8; 24 * layout.stride as usize]);
+        cube.layout = layout;
+        let beside = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 1.0];
+        let still = Instance { pick: PickId::object(1), transform: beside, ..scene.instances[1].clone() };
+        scene.instances.push(still);
+        scene
+    }
+
+    /// The rig's mirrors over `scene` (`devices`), added to a level scene:
+    /// the scene and each mirror (scene index) by the pick it copies.
+    fn mirrored(scene: Scene, devices: Option<&super::super::device_animation::DeviceAnimations>) -> (Scene, HashMap<PickId, u32>) {
+        let objects = Halo3LevelObjects::default();
+        let (lights, flares) = (Default::default(), Default::default());
+        let mut rig = Halo3LightingRig::with_devices(&scene, &objects, devices, &lights, &flares, &missing_source(), gate_targets());
+        let mut level = super::super::level_frame::Halo3Scene { scene, ..Default::default() };
+        let base = level.scene.instances.len();
+        level.add_layer(rig.take_layer());
+        let mirrors = (base..level.scene.instances.len())
+            .filter(|&i| level.scene.instances[i].tags == SHADOW_CASTER)
+            .map(|i| (level.scene.instances[i].pick, i as u32))
+            .collect();
+        (level.scene, mirrors)
+    }
+
+    /// The generate uniforms of mirror `instance`'s first part at scene
+    /// time `time`.
+    fn generate_uniforms(scene: &mut Scene, instance: u32, time: f32) -> Vec<u8> {
+        scene.constants.view.time = time;
+        let view = gate_view();
+        let mesh = scene.instances[instance as usize].mesh;
+        let material = Arc::clone(&scene.materials[scene.meshes[mesh.0 as usize].desc.parts[0].material.0 as usize].passes);
+        let pass = material.pass(SHADOW_GENERATE, VertexKind::Skinned).expect("a generate pass");
+        let draw = DrawContext { stage: "test", view: &view, scene: &*scene, instance, instances: &[instance], mesh, part: 0, pass: &pass };
+        material.draw_uniforms(SHADOW_GENERATE, &draw)
+    }
+
+    /// GEARPOSE: a turning gear's caster is skinned by its pose at the
+    /// view's time: its generate rows differ between 0 s and 0.3 s, and its
+    /// draws do not merge. Controls: the still object beside it (no
+    /// animation) keeps the shared position-only caster, whose uniforms are
+    /// the same (none) at both times; with no devices the gear's caster is
+    /// the still one too.
+    #[test]
+    fn a_turning_gears_caster_follows_its_pose() {
+        let devices: super::super::device_animation::DeviceAnimations = Arc::from(vec![Some(turning_fan()), None]);
+        let (mut scene, mirrors) = mirrored(skinned_scene(), Some(&devices));
+        let (gear, still) = (mirrors[&PickId::object(0)], mirrors[&PickId::object(1)]);
+        let (early, late) = (generate_uniforms(&mut scene, gear, 0.0), generate_uniforms(&mut scene, gear, 0.3));
+        assert_eq!(early.len(), POSED_CASTER_NODES * 3 * 16, "the node rows");
+        assert_ne!(early, late, "the gear's caster turns");
+        let gear_material = &scene.materials[scene.meshes[scene.instances[gear as usize].mesh.0 as usize].desc.parts[0].material.0 as usize];
+        assert!(!gear_material.passes.merges_instances(SHADOW_GENERATE), "each gear draws its own rows");
+        // Node 1 at 0.3 s: frame 1.2 of 4, about a quarter turn, x onto y.
+        let float = |bytes: &[u8], i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        assert!((float(&early, 12) - 1.0).abs() < 1e-5 && float(&late, 12) < 0.3, "row 3 x: {} → {}", float(&early, 12), float(&late, 12));
+        let (a, b) = (generate_uniforms(&mut scene, still, 0.0), generate_uniforms(&mut scene, still, 0.3));
+        assert!(a.is_empty() && a == b, "control: the still object's caster is unchanged");
+        let (mut plain, plain_mirrors) = mirrored(skinned_scene(), None);
+        let gear = plain_mirrors[&PickId::object(0)];
+        assert!(generate_uniforms(&mut plain, gear, 0.3).is_empty(), "control: no devices, no pose");
+    }
+
+    /// GEARPOSE: a mirror of an instance that moves ([`Scene::moving`])
+    /// moves with it: its placement this frame is the motion's. Control: the
+    /// still object's mirror stays at its own placement.
+    #[test]
+    fn a_moving_casters_mirror_moves_with_it() {
+        struct Rising;
+        impl crate::app::model_preview::next::scene::InstanceMotion for Rising {
+            fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
+                Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0 + time])
+            }
+        }
+        let mut scene = skinned_scene();
+        scene.moving.insert(1, Arc::new(Rising));
+        let (mut scene, mirrors) = mirrored(scene, None);
+        let (moving, still) = (mirrors[&PickId::object(0)], mirrors[&PickId::object(1)]);
+        scene.constants.view.time = 2.0;
+        assert_eq!(scene.instance_now(moving).expect("placed").transform[11], 3.0, "the mirror rose with its caster");
+        assert_eq!(scene.placed(1), scene.placed(moving), "the mirror is where its caster is");
+        assert_eq!(scene.placed(still), Some(scene.instances[2].transform), "control: a still caster's mirror stays");
+        // Reach and Halo 4 push their mirrors into the scene: the same rule.
+        let mut direct = skinned_scene();
+        direct.moving.insert(1, Arc::new(Rising));
+        direct.instances.push(direct.instances[1].clone());
+        follow_moving(&mut direct, 1);
+        direct.instances.push(direct.instances[2].clone());
+        follow_moving(&mut direct, 2);
+        direct.constants.view.time = 2.0;
+        assert_eq!(direct.placed(3).map(|t| t[11]), Some(3.0));
+        assert!(!direct.moving.contains_key(&4), "control: a still caster's mirror does not move");
     }
 
     #[test]

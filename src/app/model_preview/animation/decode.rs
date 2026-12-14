@@ -377,6 +377,73 @@ pub(in crate::app::model_preview) fn decode_overlays_at_rest(
     Ok(DecodedAnimationPose::new(&skeleton, &pose, 0))
 }
 
+/// Frame `frame` of the overlay `animation_index` of `entry` (its index in
+/// the inherited list, `list_model_animations`' order) laid over each of
+/// `frames` (rows in `skeleton_names`' order, reached by node name), as Halo
+/// 3's runtime plays an overlay channel over the channels before it
+/// (`runtime_overlay_frame`: on its animated tracks rotation `base × delta`,
+/// translation `base + delta`, scale `base × delta`). A node the rows do not
+/// name is left alone. `Err` for an animation that is not an overlay (not a
+/// JMO), has no payload, or is not listed.
+pub(in crate::app::model_preview) fn lay_overlay_frame(
+    source: &TagSource,
+    entry: &TagEntry,
+    animation_index: usize,
+    frame: usize,
+    skeleton_names: &[String],
+    frames: &mut [Vec<blam_sim::animations::animation_pose::PreviewNodeTransform>],
+) -> Result<(), String> {
+    use blam_sim::animations::animation_pose::PreviewNodeTransform;
+    use blam_tags::math::{RealPoint3d, RealQuaternion};
+    let model =
+        crate::core::source::read_entry(source, entry).map_err(|error| error.to_string())?;
+    let model = preview_model_tag(source, &model)?.unwrap_or(model);
+    let jmad_ref =
+        tag_ref_path(&model.root(), "animation").ok_or("This model references no animation graph.")?;
+    let chain = load_graph_chain(source, &jmad_ref)?;
+    let animations = chain
+        .iter()
+        .map(|jmad| Animation::new(jmad).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (graph, index) = inherited_animation_order(&animations)
+        .get(animation_index)
+        .copied()
+        .ok_or("The graph no longer lists this animation.")?;
+    let group = animations[graph].get(index).ok_or("The graph no longer lists this animation.")?;
+    let name = group.name.clone().unwrap_or_else(|| format!("animation {index}"));
+    if group.blob.is_empty() {
+        return Err(format!("{name}: no payload"));
+    }
+    if blam_tags::extract::animation::jma_kind_for(group) != JmaKind::Jmo {
+        return Err(format!("{name}: not an overlay"));
+    }
+    let clip = group.decode().map_err(|error| format!("{name}: {error}"))?;
+    let skeleton = Skeleton::from_tag(&chain[graph]);
+    let to_rows: Vec<Option<usize>> =
+        skeleton.nodes.iter().map(|node| skeleton_names.iter().position(|other| *other == node.name)).collect();
+    let frame = frame.min(usize::from(clip.frame_count.max(1)) - 1);
+    for row in frames.iter_mut() {
+        let base: Vec<blam_tags::NodeTransform> = to_rows
+            .iter()
+            .map(|at| match at.and_then(|at| row.get(at)) {
+                Some(t) => blam_tags::NodeTransform {
+                    rotation: RealQuaternion { i: t.rotation[0], j: t.rotation[1], k: t.rotation[2], w: t.rotation[3] },
+                    translation: RealPoint3d { x: t.translation[0], y: t.translation[1], z: t.translation[2] },
+                    scale: t.scale,
+                },
+                None => blam_tags::NodeTransform::IDENTITY,
+            })
+            .collect();
+        let composed = clip.runtime_overlay_frame(&skeleton, &base, frame);
+        for (new, at) in composed.iter().zip(&to_rows) {
+            if let Some(old) = at.and_then(|at| row.get_mut(at)) {
+                *old = PreviewNodeTransform::from_node_transform(new);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod rest_overlay_tests {
     use super::overlay_frame_at;

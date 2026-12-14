@@ -36,7 +36,7 @@
 //! keeps its default pose. A device at rest has its pose built into its
 //! vertices (the stored-pose path: [`super::objects::Halo3LevelObject::pose`]),
 //! so its shadow and picking take it too; a turning gear's pose is set per
-//! draw (its shadow caster keeps the rest pose of frame 0).
+//! draw, its shadow caster's too (`shadows::PosedShadowGenerate`).
 //!
 //! Halo 3 and ODST (one compose path), Reach and Halo 4 (their composes call
 //! [`halo3_device_poses`] and set [`DeviceAnimations`] on their object
@@ -46,10 +46,17 @@
 //! `0x1412D7100` (`cmp word [def+284h], 2` at `0x1412D730E`, position at
 //! `+488h` wrapped at 1).
 //!
-//! Not done: the `power` channel (`device:power`, left at its first frame by
-//! the game at rest: `device_update` sets it only while the power moves;
-//! only `bfg`, `bfg_turret` and `bfg_turret_lake` carry one in the kit);
-//! the tick (a gear's pose follows the clock between ticks).
+//! - **Power.** The `device:power` channel rests at its first frame over
+//!   the position's pose, whatever the power ([`device_clip`]); Halo 3 and
+//!   ODST (their kits' `bfg`, `bfg_turret`, `bfg_turret_lake`,
+//!   `island_test`). Halo 4's is not laid ([`lays_power`]).
+//! - **Function values.** A device exports `position` and `power` as they
+//!   stand (`device_compute_function_value`, MCC `0x1409D7C50`; Halo 4
+//!   `0x1412BBD00`), so a turning gear's `position` runs with it
+//!   ([`device_function_values`]); the gear branch zeroes the position
+//!   velocity, so `change_in_position` stays 0.
+//!
+//! Not done: the tick (a gear's pose follows the clock between ticks).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -64,6 +71,9 @@ use super::objects::Halo3LevelObjects;
 
 /// The animation a device's position plays (`device:position`).
 pub const DEVICE_POSITION_ANIMATION: &str = "device:position";
+
+/// The animation a device's power plays (`device:power`).
+pub const DEVICE_POWER_ANIMATION: &str = "device:power";
 
 /// The magnitude a gear's velocity must pass before it moves
 /// (`k_real_epsilon`, 0.0001 in the MCC update).
@@ -163,6 +173,11 @@ impl DeviceAnimation {
         self
     }
 
+    /// The model's node count (its rows are three a node).
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// The position at scene time `time` ([`gear_position`]).
     pub fn position_at(&self, time: f32) -> f32 {
         gear_position(self.start, self.velocity, time, self.wrap)
@@ -189,6 +204,61 @@ impl DeviceAnimation {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some((key, Arc::clone(&rows)));
         rows
     }
+}
+
+/// What a device's function values are made from: its definition's
+/// functions, its placement's rest inputs (`halo3_rest_inputs`) and its
+/// power, for [`Self::values_at`] a position.
+#[derive(Debug, Clone)]
+pub struct DeviceFunctions {
+    functions: Option<Arc<crate::app::model_preview::functions::ObjectFunctions>>,
+    inputs: crate::app::model_preview::functions::FunctionValues,
+    power: f32,
+    object: u32,
+}
+
+impl DeviceFunctions {
+    /// Device `index` of `objects`, or none for an object that is no device.
+    pub fn of(objects: &Halo3LevelObjects, index: usize) -> Option<Self> {
+        let device = objects.objects.get(index)?.device?;
+        let functions = objects.definition_of(index).and_then(|d| d.functions.clone());
+        Some(Self::new(functions, objects.rest_inputs(index), device.power, index as u32))
+    }
+
+    /// `functions` read from `inputs` (a placement's rest inputs) for a
+    /// device at `power`, object `object`.
+    pub fn new(functions: Option<Arc<crate::app::model_preview::functions::ObjectFunctions>>, inputs: crate::app::model_preview::functions::FunctionValues, power: f32, object: u32) -> Self {
+        Self { functions, inputs, power, object }
+    }
+
+    /// The device's function values with its position at `position`
+    /// ([`device_function_values`]), its functions read at `time`.
+    pub fn values_at(&self, position: f32, time: f32) -> crate::app::model_preview::functions::FunctionValues {
+        device_function_values(self.functions.as_deref(), &self.inputs, position, self.power, time, self.object)
+    }
+}
+
+/// A device's function values with its position at `position` and its power
+/// at `power`: what its definition's `functions` make from `inputs` with
+/// `position` and `loop` (`position <= 0.9`) following the position, and the
+/// device's own exports `position` and `power` as they stand
+/// (`device_compute_function_value`, MCC `0x1409D7C50`: `position` the
+/// device's position, `power` its power; Halo 4 `0x1412BBD00` the same).
+pub fn device_function_values(
+    functions: Option<&crate::app::model_preview::functions::ObjectFunctions>,
+    inputs: &crate::app::model_preview::functions::FunctionValues,
+    position: f32,
+    power: f32,
+    time: f32,
+    object: u32,
+) -> crate::app::model_preview::functions::FunctionValues {
+    let mut inputs = inputs.clone();
+    inputs.insert("position".to_owned(), position.clamp(0.0, 1.0));
+    inputs.insert("loop".to_owned(), f32::from(u8::from(position <= 0.9)));
+    let mut values = functions.map(|f| f.values_at_rest(&inputs, &[], time, object)).unwrap_or_default();
+    values.insert("position".to_owned(), position);
+    values.insert("power".to_owned(), power);
+    values
 }
 
 /// A level's turning devices by object index ([`halo3_device_poses`]), as
@@ -276,15 +346,53 @@ fn device_group_tag(group: &str) -> [u8; 4] {
 /// The decoded `device:position` clip of the device `definition`; `Ok(None)`
 /// when its graph has none (the game sets up no channel then).
 pub(crate) fn position_clip(source: &crate::core::source::TagSource, definition: &TagRef) -> Result<Option<PositionClip>, String> {
-    use crate::app::model_preview::animation::{decode_held_animation, list_model_animations};
+    device_clip(source, definition, false)
+}
+
+/// [`position_clip`], and when `power` the device's [`DEVICE_POWER_ANIMATION`]
+/// laid over each of its frames at the power clip's first frame: the power
+/// channel (set up by `device_place` at playback ratio 0, the channel
+/// settings' default) is applied after the position channel
+/// (`device_preprocess_node_orientations`), and `device_update` moves it only
+/// while the power moves toward its group's value, which at rest it never
+/// does (MCC `halo3_sapien.exe`: `device_place` `0x1409D8A80` sets the power
+/// to its group's value; `device_update` `0x1409D9B20` touches the power
+/// channel only when that value differs or the power velocity is not 0;
+/// `device_preprocess_node_orientations` `0x1409D8C80`; settings constructor
+/// `0x1404BAC30` ratio 0). A device with a power clip and no position clip:
+/// its default pose with the power laid over it, one frame.
+pub(crate) fn device_clip(source: &crate::core::source::TagSource, definition: &TagRef, power: bool) -> Result<Option<PositionClip>, String> {
+    use crate::app::model_preview::animation::{RestOverlay, decode_held_animation, decode_overlays_at_rest, lay_overlay_frame, list_model_animations};
     let entry = super::objects::loose_definition_entry(source, definition, device_group_tag(&definition.group))?;
     let Ok(clips) = list_model_animations(source, &entry) else { return Ok(None) };
-    let Some(index) = clips.iter().position(|clip| clip.playable && clip.name == DEVICE_POSITION_ANIMATION) else { return Ok(None) };
-    let decoded = decode_held_animation(source, &entry, index, &[])?;
+    let find = |name: &str| clips.iter().position(|clip| clip.playable && clip.name == name);
+    let power_index = if power { find(DEVICE_POWER_ANIMATION) } else { None };
+    let decoded = match (find(DEVICE_POSITION_ANIMATION), power_index) {
+        (Some(index), _) => {
+            let mut decoded = decode_held_animation(source, &entry, index, &[])?;
+            if let Some(power) = power_index {
+                lay_overlay_frame(source, &entry, power, 0, &decoded.skeleton_names, &mut decoded.frames)?;
+            }
+            decoded
+        }
+        (None, Some(power)) => decode_overlays_at_rest(source, &entry, &[RestOverlay { animation_index: power, ratio: 0.0 }])?,
+        (None, None) => return Ok(None),
+    };
     if decoded.frames.is_empty() {
         return Err(format!("`{DEVICE_POSITION_ANIMATION}` has no frames"));
     }
     Ok(Some(Arc::new((decoded.skeleton_names, decoded.frames))))
+}
+
+/// Whether `source`'s devices lay their power channel's rest frame
+/// ([`device_clip`]): Halo 3 and ODST, read in their MCC Sapien. Halo 4
+/// applies the two channels in the same order
+/// (`device_preprocess_node_orientations` `0x1412BD250`), but its
+/// `device:power` clips are mostly base animations, whose application over
+/// the position is not yet read; Reach's and Halo 2's kits carry none.
+fn lays_power(source: &crate::core::source::TagSource) -> bool {
+    use crate::core::game::GameId;
+    matches!(source.game(), Some(GameId::Halo3 | GameId::Halo3Odst))
 }
 
 /// Pose `objects`' devices (module doc): each device at rest gets its pose
@@ -296,6 +404,7 @@ pub fn halo3_device_poses(source: &crate::core::source::TagSource, p: &mut dyn T
     let mut rates: HashMap<TagRef, Option<(f32, f32, bool)>> = HashMap::new();
     let mut clips: HashMap<TagRef, Option<PositionClip>> = HashMap::new();
     let mut out = vec![None; objects.objects.len()];
+    let power = lays_power(source);
     for index in 0..objects.objects.len() {
         let object = &objects.objects[index];
         let Some(device) = object.device else { continue };
@@ -305,11 +414,12 @@ pub fn halo3_device_poses(source: &crate::core::source::TagSource, p: &mut dyn T
         let Some(model) = object.model.and_then(|m| objects.models.get(m as usize)) else { continue };
         let Some(definition) = objects.definition_of(index) else { continue };
         let tag = definition.tag.clone();
-        let clip = clips.entry(tag.clone()).or_insert_with(|| match position_clip(source, &tag) {
+        // A power clip that cannot be laid leaves the position's pose.
+        let clip = clips.entry(tag.clone()).or_insert_with(|| match device_clip(source, &tag, power) {
             Ok(clip) => clip,
             Err(why) => {
                 notes.push(format!("device pose: {}: {why}", tag.path));
-                None
+                if power { position_clip(source, &tag).ok().flatten() } else { None }
             }
         });
         let Some(clip) = clip.clone() else { continue };
@@ -570,5 +680,79 @@ mod tests {
     #[test]
     fn ca_zanzibar_center_wheel_turns() {
         a_kit_gear_turns(crate::core::game::GameId::Halo2Amp, "levels\\sway\\ca_zanzibar\\objects\\h2a_center_wheel\\h2a_center_wheel", 25.0);
+    }
+
+    /// A device's values follow the position it is given: `position`,
+    /// `loop` (`position <= 0.9`) and `power` as they stand; an export of
+    /// its own (a constant here) holds. The control: the same makings at
+    /// another position give another `position` and `loop`.
+    #[test]
+    fn device_values_follow_the_position() {
+        use blam_sim::objects::object_functions::halo3::{DeviceRestValues, halo3_rest_inputs, halo3_test_functions};
+        let functions = Arc::new(halo3_test_functions(*b"mach", 0, &[("position", "glow", 0.25), ("loop", "spin", 1.0)]));
+        let inputs = halo3_rest_inputs(3, None, Some(DeviceRestValues { position: 0.0, power: 1.0 }));
+        let device = DeviceFunctions::new(Some(functions), inputs, 1.0, 3);
+        let (early, late) = (device.values_at(0.2, 0.0), device.values_at(0.95, 0.0));
+        assert_eq!((early["position"], early["power"], early["glow"]), (0.2, 1.0, 0.25), "{early:?}");
+        assert_eq!(late["position"], 0.95, "control: another position");
+        assert_ne!(early.get("loop"), late.get("loop"), "`loop` flips past 0.9: {early:?} {late:?}");
+    }
+
+    /// A turning gear's level state reads its function values at the
+    /// clock's position; the control, a gear at rest (no animation), keeps
+    /// its rest values at every time.
+    #[test]
+    fn a_turning_gears_values_follow_the_clock() {
+        use super::super::materials::Halo3LevelObjectState;
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let nodes = vec![RenderModelPreviewNode { name: "wheel".to_owned(), parent: -1, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity }];
+        let rest = PreviewNodeTransform { rotation: [0.0, 0.0, 0.0, 1.0], translation: [0.0; 3], scale: 1.0 };
+        let frames = vec![vec![rest]; 5];
+        let device = Arc::new(DeviceFunctions::new(None, Default::default(), 1.0, 0));
+        let turning = Halo3LevelObjectState {
+            functions: Some(device.values_at(0.0, 0.0)),
+            animation: Some(Arc::new(DeviceAnimation::new(&nodes, &["wheel".to_owned()], &frames, 0.0, 0.5))),
+            device: Some(Arc::clone(&device)),
+            ..Default::default()
+        };
+        let at = |state: &Halo3LevelObjectState, time: f32| state.functions_at(time).expect("values")["position"];
+        assert_eq!(at(&turning, 0.0), 0.0);
+        assert!((at(&turning, 1.0) - 0.5).abs() < 1e-6, "half a turn on at 1 s");
+        assert!((at(&turning, 3.0) - 0.5).abs() < 1e-6, "wrapped");
+        let still = Halo3LevelObjectState { functions: Some(device.values_at(0.0, 0.0)), ..Default::default() };
+        assert_eq!(at(&still, 1.0), 0.0, "control: no animation, the rest value");
+    }
+
+    /// With `BLAM_TEST_H3EK`: the bfg's `device:power` (an overlay whose
+    /// first frame turns a node) is laid at its first frame over the
+    /// position's pose, so its rest rows differ from the position's alone;
+    /// the control: the waste door, with no power clip, rests the same
+    /// either way. The Halo 3 kit lays power ([`lays_power`]).
+    #[test]
+    fn a_bfg_rests_at_its_power_clips_first_frame() {
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let bfg = "objects\\levels\\shared\\bfg\\bfg";
+        let file = tags.join(format!("{}.device_machine", bfg.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        assert!(lays_power(&source), "Halo 3 lays the power channel");
+        let mut rows = |path: &str, power: bool| {
+            let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
+            let mut warnings = Vec::new();
+            let (_, model) = super::super::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("reads");
+            let model = model.expect("a model");
+            let clip = device_clip(&source, &tag, power).expect("decodes").expect("a device clip");
+            DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, 0.0, 0.0).rows_at(0.0)
+        };
+        assert_ne!(rows(bfg, true), rows(bfg, false), "the power clip's first frame moves the bfg");
+        let door = "objects\\levels\\solo\\070_waste\\waste_door_small\\waste_door_small";
+        assert_eq!(rows(door, true), rows(door, false), "control: no power clip, no change");
     }
 }

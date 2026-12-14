@@ -12,7 +12,8 @@
 //!   {shadow_radii, shadow_box, shadow_view}`, and its octagonal prism.
 //! - **The depth pass**: Halo 3's position-only `ShadowGenerateMaterial` on
 //!   mirrors of the caster family's object meshes (bind pose, as the level's
-//!   object draws are); a part whose material alpha-tests draws that
+//!   object draws are; a turning gear's skinned by its pose each draw,
+//!   `PosedShadowGenerate`); a part whose material alpha-tests draws that
 //!   material's own `shadow_generate` on the original mesh instead (MCC
 //!   `c_object_renderer::render_shadows_generate`, pass 3, entry 10).
 //!
@@ -92,7 +93,8 @@ use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, LightmapShadowMode};
-use crate::app::model_preview::next::games::halo3::shadows::{ShadowBox, ShadowGenerateMaterial, box_transform, casts_own_shadow, invert4, prism_mesh, shadow_box, shadow_radii, shadow_view};
+use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
+use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, ShadowBox, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh, shadow_box, shadow_radii, shadow_view};
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, DEPTH_CLEAR, DepthBiasKey, PassState, SamplerState, ShaderId, StencilKey, VertexLayoutId};
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
 use crate::app::model_preview::next::scene::instance::Picked;
@@ -952,11 +954,21 @@ pub struct ReachShadows {
 
 impl ReachShadows {
     /// Add mirrors of every object instance and a prism per casting object
-    /// to `scene` (after the objects are placed).
-    pub fn build(scene: &mut Scene, objects: Halo3LevelObjects, shadow: Vec<ReachShadowObject>, settings: ReachShadowSettings, targets: ShadowTargets) -> Self {
+    /// to `scene` (after the objects are placed). The level's turning
+    /// devices (`devices`, by object index) cast posed each draw
+    /// (`halo3::shadows::PosedShadowGenerate`); a mirror of an instance that
+    /// moves ([`Scene::moving`]) moves with it.
+    pub fn build(
+        scene: &mut Scene,
+        objects: Halo3LevelObjects,
+        devices: Option<DeviceAnimations>,
+        shadow: Vec<ReachShadowObject>,
+        settings: ReachShadowSettings,
+        targets: ShadowTargets,
+    ) -> Self {
         let mut stats = ReachShadowStats::default();
-        let mut layout_materials: HashMap<VertexLayoutId, Option<u32>> = HashMap::new();
-        let mut mirror_meshes: HashMap<u32, u32> = HashMap::new();
+        let mut casters = CasterMaterials::new(devices);
+        let mut mirror_meshes: HashMap<(u32, bool), u32> = HashMap::new();
         let mut mirrors: HashMap<u32, Vec<u32>> = HashMap::new();
         let originals = scene.instances.len();
         for index in 0..originals {
@@ -991,22 +1003,18 @@ impl ReachShadows {
                     pick: instance.pick,
                 });
                 mirrors.entry(object).or_default().push((scene.instances.len() - 1) as u32);
+                follow_moving(scene, index as u32);
             }
             if shared.is_empty() {
                 stats.mirrored_instances += usize::from(own_parts > 0);
                 continue;
             }
-            let material = *layout_materials.entry(desc.layout.id()).or_insert_with(|| {
-                ShadowGenerateMaterial::new(&desc.layout).map(|m| {
-                    scene.materials.push(MaterialEntry { passes: Arc::new(m) });
-                    (scene.materials.len() - 1) as u32
-                })
-            });
-            let Some(material) = material else {
+            let posed = casters.posed(instance.pick);
+            let Some(material) = casters.material(&mut scene.materials, &desc.layout, posed) else {
                 stats.unmirrored += 1;
                 continue;
             };
-            let mesh = *mirror_meshes.entry(instance.mesh.0).or_insert_with(|| {
+            let mesh = *mirror_meshes.entry((instance.mesh.0, posed)).or_insert_with(|| {
                 let parts: Vec<MeshPart> = shared.iter().map(|p| MeshPart { material: MaterialId(material), sort: None, ..p.clone() }).collect();
                 scene.meshes.push(MeshEntry { desc: MeshDesc { layout: desc.layout.clone(), vertices: desc.vertices.clone(), indices: desc.indices.clone(), parts, streams: Vec::new(), bounds: desc.bounds } });
                 (scene.meshes.len() - 1) as u32
@@ -1022,6 +1030,7 @@ impl ReachShadows {
                 pick: instance.pick,
             });
             mirrors.entry(object).or_default().push((scene.instances.len() - 1) as u32);
+            follow_moving(scene, index as u32);
             stats.mirrored_instances += 1;
         }
 
@@ -2353,7 +2362,7 @@ mod tests {
             ..Scene::default()
         };
         let targets = ShadowTargets { depth: TargetRef::Depth, normal: TargetRef::Frame(0), mask: TargetRef::Frame(1), map: TargetRef::Frame(2) };
-        let shadows = ReachShadows::build(&mut scene, Halo3LevelObjects::default(), Vec::new(), ReachShadowSettings::default(), targets);
+        let shadows = ReachShadows::build(&mut scene, Halo3LevelObjects::default(), None, Vec::new(), ReachShadowSettings::default(), targets);
         assert_eq!((shadows.stats.mirrored_instances, shadows.stats.own_shadow_parts), (2, 1), "two mirrored, one clipped");
         // Each object's mirror parts as the generate stage gathers them.
         let cast = |object: u32| -> Vec<(bool, bool)> {

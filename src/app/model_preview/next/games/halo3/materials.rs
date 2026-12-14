@@ -1217,6 +1217,9 @@ pub struct Halo3LevelObjectState {
     /// A turning gear machine's pose on the scene clock
     /// (`device_animation`); none draws the default pose.
     pub animation: Option<Arc<super::device_animation::DeviceAnimation>>,
+    /// A turning gear's function makings, for its values at its position
+    /// on the scene clock ([`Self::functions_at`]).
+    pub device: Option<Arc<super::device_animation::DeviceFunctions>>,
 }
 
 impl Halo3LevelObjectState {
@@ -1235,19 +1238,18 @@ impl Halo3LevelObjectState {
             .map(|(index, o)| {
                 let c = o.sphere.center;
                 let own = objects.definition_of(index).is_some_and(|d| d.functions.is_some());
-                let functions = (own || o.device.is_some()).then(|| {
-                    let mut values = objects.function_values_at_rest(index, &[], super::lights::OBJECT_FUNCTION_TIME);
-                    if let Some(d) = o.device {
-                        values.insert("position".to_owned(), d.position);
-                        values.insert("power".to_owned(), d.power);
-                    }
-                    values
-                });
+                let device = super::device_animation::DeviceFunctions::of(objects, index);
+                let functions = match (&device, o.device) {
+                    (Some(device), Some(d)) => Some(device.values_at(d.position, super::lights::OBJECT_FUNCTION_TIME)),
+                    _ => own.then(|| objects.function_values_at_rest(index, &[], super::lights::OBJECT_FUNCTION_TIME)),
+                };
+                let animation = animations.get(index).cloned().flatten();
                 Self {
                     change_colors: o.change_colors,
                     bound_sphere: [c[0], c[1], c[2], o.sphere.radius],
                     functions,
-                    animation: animations.get(index).cloned().flatten(),
+                    device: device.filter(|_| animation.is_some()).map(Arc::new),
+                    animation,
                 }
             })
             .collect()
@@ -1255,6 +1257,16 @@ impl Halo3LevelObjectState {
 }
 
 impl Halo3LevelObjectState {
+    /// The object's function values at scene time `time`: a turning gear's
+    /// at its position then ([`super::device_animation::DeviceFunctions`]),
+    /// else the rest values.
+    pub fn functions_at(&self, time: f32) -> Option<FunctionValues> {
+        match (&self.device, &self.animation) {
+            (Some(device), Some(animation)) => Some(device.values_at(animation.position_at(time), super::lights::OBJECT_FUNCTION_TIME)),
+            _ => self.functions.clone(),
+        }
+    }
+
     /// The values of the object `pick` names, else the default (a draw
     /// that is no object's, or past the table).
     pub fn for_pick(objects: &[Self], pick: Option<crate::app::model_preview::next::scene::PickId>) -> Self {
@@ -1269,7 +1281,7 @@ impl Default for Halo3LevelObjectState {
     /// White change colours, a unit sphere at the origin, no functions
     /// (what a draw with no object takes).
     fn default() -> Self {
-        Self { change_colors: [[1.0; 3]; 4], bound_sphere: [0.0, 0.0, 0.0, 1.0], functions: None, animation: None }
+        Self { change_colors: [[1.0; 3]; 4], bound_sphere: [0.0, 0.0, 0.0, 1.0], functions: None, animation: None, device: None }
     }
 }
 
@@ -1970,7 +1982,7 @@ impl Halo3Material {
             bound_sphere: own.bound_sphere,
             time: draw.scene.constants.view.time,
             owner: 0,
-            functions: own.functions,
+            functions: own.functions_at(draw.scene.constants.view.time),
             lights: Arc::from([]),
             self_shadow: None,
             behind: None,

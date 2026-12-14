@@ -42,7 +42,8 @@
 //!    through that pass on its own mesh
 //!    ([`super::materials::H4Material::with_shadow_generate`]), the rest
 //!    through Halo 3's depth-only mirror material (`games::halo3::shadows`),
-//!    which draws the depth their depth-only technique would. The camera is
+//!    which draws the depth their depth-only technique would (a turning
+//!    gear's posed each draw, `PosedShadowGenerate`). The camera is
 //!    the sphere's width across, from the light plane at the sphere's near
 //!    side to the game's reach past the centre ([`shadow_reach`]: 3 radii,
 //!    a biped's from its height along the light, `object_shadow_visible` X
@@ -81,9 +82,10 @@ use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, MAT4_IDENTITY, Mat4, look_along};
 use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, LightmapShadowMode};
-use crate::app::model_preview::next::games::halo3::shadows::{SHADOW_GENERATE, SHADOW_MAP_FORMAT, ShadowBox, ShadowGenerateMaterial, box_transform, invert4};
+use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
+use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, SHADOW_GENERATE, SHADOW_MAP_FORMAT, ShadowBox, box_transform, follow_moving, invert4};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, SamplerState, ShaderId, VertexLayoutId};
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, BoundingSphere, SphereTest, sphere_test};
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
@@ -761,8 +763,16 @@ fn own_material(materials: &[MaterialEntry], part: &MeshPart) -> bool {
 
 /// Every casting root object of `objects` (module doc) with its mirrors and
 /// apply box appended to `scene` (the caller names them). `lights` is H4-A's
-/// per `Level::objects` index (`assembly.object_lights`).
-pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, lights: &[Halo4ObjectLight]) -> (H4ObjectShadows, H4ShadowsBuilt) {
+/// per `Level::objects` index (`assembly.object_lights`). The level's turning
+/// devices (`devices`, by object index) cast posed each draw
+/// (`halo3::shadows::PosedShadowGenerate`); a mirror of an instance that
+/// moves ([`Scene::moving`]) moves with it.
+pub fn h4_object_shadows_layer(
+    scene: &mut Scene,
+    objects: &Halo3LevelObjects,
+    devices: Option<DeviceAnimations>,
+    lights: &[Halo4ObjectLight],
+) -> (H4ObjectShadows, H4ShadowsBuilt) {
     let mut built = H4ShadowsBuilt::default();
     let source: Arc<str> = Arc::from(apply_source());
     let across: Arc<str> = Arc::from(across_source());
@@ -780,8 +790,8 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
             by_object.entry(object).or_default().push(i as u32);
         }
     }
-    let mut layout_materials: std::collections::HashMap<VertexLayoutId, Option<MaterialId>> = std::collections::HashMap::new();
-    let mut mirror_meshes: std::collections::HashMap<u32, MeshId> = std::collections::HashMap::new();
+    let mut caster_materials = CasterMaterials::new(devices);
+    let mut mirror_meshes: std::collections::HashMap<(u32, bool), MeshId> = std::collections::HashMap::new();
     let mut casters = Vec::new();
     for (index, object) in objects.objects.iter().enumerate() {
         if object.parent.is_some() {
@@ -832,18 +842,14 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
                         tags: MIRROR_TAGS,
                         pick: original.pick,
                     });
+                    follow_moving(scene, source_index);
                 }
                 if shared_parts == 0 {
                     continue;
                 }
-                let material = *layout_materials.entry(layout.id()).or_insert_with(|| {
-                    ShadowGenerateMaterial::new(&layout).map(|m| {
-                        scene.materials.push(MaterialEntry { passes: Arc::new(m) });
-                        MaterialId(scene.materials.len() as u32 - 1)
-                    })
-                });
-                let Some(material) = material else { continue };
-                let mirror_mesh = *mirror_meshes.entry(original.mesh.0).or_insert_with(|| {
+                let posed = caster_materials.posed(original.pick);
+                let Some(material) = caster_materials.material(&mut scene.materials, &layout, posed).map(MaterialId) else { continue };
+                let mirror_mesh = *mirror_meshes.entry((original.mesh.0, posed)).or_insert_with(|| {
                     let desc = &scene.meshes[original.mesh.0 as usize].desc;
                     let copy = MeshDesc {
                         layout: desc.layout.clone(),
@@ -867,6 +873,7 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
                     tags: MIRROR_TAGS,
                     pick: original.pick,
                 });
+                follow_moving(scene, source_index);
             }
         }
         if mirrors.is_empty() {
@@ -1091,7 +1098,7 @@ mod tests {
                 pick: PickId::object(k),
             });
         }
-        let (shadows, built) = h4_object_shadows_layer(&mut scene, &objects, &[]);
+        let (shadows, built) = h4_object_shadows_layer(&mut scene, &objects, None, &[]);
         assert_eq!((built.casters, built.drawn, built.blob, built.mirrors), (1, 1, 1, 1), "{built:?}");
         let caster = &shadows.casters[0];
         assert!(scene.instances[caster.mirrors[0] as usize].tags.intersects(MIRROR_SELECT));

@@ -821,7 +821,10 @@ pub fn compose_halo3_layers(
     out.notes.extend(flares.warnings.iter().cloned());
     let targets = RigTargets::halo3();
     let base_targets = targets.base;
-    let mut rig = Halo3LightingRig::new(&scene.scene, &objects, &lights, &flares, &tag_source, targets);
+    // The turning gears' casters turn with them (`PosedShadowGenerate`).
+    let devices: Option<crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations> =
+        device_animations.iter().any(Option::is_some).then(|| device_animations.into());
+    let mut rig = Halo3LightingRig::with_devices(&scene.scene, &objects, devices.as_ref(), &lights, &flares, &tag_source, targets);
     let base = scene.scene.instances.len() as u32;
     scene.add_layer(rig.take_layer());
     hang_moving_flares(&mut scene.scene, base, moving_flares);

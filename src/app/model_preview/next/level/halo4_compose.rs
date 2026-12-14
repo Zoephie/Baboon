@@ -915,7 +915,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         // 17. Object shadows (W1c, `games::halo4::shadows`): stage 9, each
         // casting root's depth mirrors and apply box.
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
-        let (made, built) = h4_object_shadows_layer(&mut scene.scene, &objects, &assembly.object_lights);
+        let (made, built) = h4_object_shadows_layer(&mut scene.scene, &objects, Some(Arc::clone(&device_animations)), &assembly.object_lights);
         name_layer(scene, SHADOW_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
         notes.extend(built.notes.iter().cloned());
         (stats.shadow_casters, stats.shadow_casters_drawn, stats.shadow_mirrors) = (built.casters, built.drawn, built.mirrors);

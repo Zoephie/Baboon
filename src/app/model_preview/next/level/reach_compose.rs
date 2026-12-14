@@ -1676,7 +1676,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             None
         }
     };
-    let shadows = ReachShadows::build(&mut out.scene, objects, shadow_objects, settings, shadow_targets).with_ssao(ssao).with_single_pass_apply();
+    let shadows = ReachShadows::build(&mut out.scene, objects, Some(Arc::clone(&device_animations)), shadow_objects, settings, shadow_targets).with_ssao(ssao).with_single_pass_apply();
     layer_shaders.push(single_pass_mask_apply_shader());
     name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
     layers.push("reach shadows");

@@ -208,6 +208,11 @@ pub struct Halo3Layer {
     pub stages: Vec<(Halo3Slot, StageDesc)>,
     /// Stages the layer's full-screen stages name.
     pub shaders: Vec<ShaderStage>,
+    /// The layer's instances that move with the clock (layer-local
+    /// indices; the scene's [`Scene::moving`] once added).
+    ///
+    /// [`Scene::moving`]: crate::app::model_preview::next::scene::Scene::moving
+    pub moving: std::collections::HashMap<u32, std::sync::Arc<dyn crate::app::model_preview::next::scene::InstanceMotion>>,
 }
 
 /// A scene and the stages layers added to it.
@@ -262,6 +267,7 @@ impl Halo3Scene {
             instance.mesh.0 += mesh_base;
             self.scene.instances.push(instance);
         }
+        self.scene.moving.extend(layer.moving.into_iter().map(|(local, motion)| (instance_base + local, motion)));
         self.scene.objects.extend(layer.objects);
         self.stages.extend(layer.stages);
         self.shaders.extend(layer.shaders);
@@ -289,6 +295,7 @@ impl From<super::transparents::Layer> for Halo3Layer {
             objects: layer.scene.objects,
             stages: layer.stages.into_iter().map(|s| (slot(s.slot), s.stage)).collect(),
             shaders: layer.shaders,
+            moving: layer.scene.moving,
         }
     }
 }
