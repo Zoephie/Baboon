@@ -249,6 +249,11 @@ pub struct Halo3ObjectDefinition {
     pub does_not_cast_shadow: bool,
     /// Per change colour, its initial permutations.
     pub change_colors: Vec<Vec<InitialPermutation>>,
+    /// Whether a placement picks among [`Self::change_colors`] by its
+    /// position, as Halo 3's `object_set_initial_change_colors` does
+    /// ([`seeded_change_color`]; Halo 3 and ODST). Else each colour's first
+    /// fitting permutation's lower bound.
+    pub seeded_change_colors: bool,
     pub attachments: Vec<ObjectAttachment>,
     /// The model's `variants`, in tag order: each name and its `objects`.
     pub variant_objects: Vec<(String, Vec<VariantObject>)>,
@@ -551,6 +556,7 @@ impl Tables {
             bounding_offset: offset.to_array(),
             default_variant: object.read_string_id("default model variant").unwrap_or_default(),
             unknown_variant_takes_default: matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4 | blam_tags::game::GameId::Halo2Amp),
+            seeded_change_colors: matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst),
             lightmap_shadow_mode: LightmapShadowMode::read(&object),
             does_not_cast_shadow: has_flag(&object, "flags", "does not cast shadow"),
             ..Halo3ObjectDefinition::default()
@@ -977,30 +983,65 @@ fn ultimate_parent(objects: &[Halo3LevelObject], index: usize) -> usize {
     root
 }
 
-/// The colours of `active change colors`, else per change colour the first
-/// initial permutation that fits `variant` (empty name, or the variant's),
-/// its lower bound; white without one. The engine picks among the fitting
-/// permutations by weight with a generator seeded by position, and between
-/// the bounds (Ares `objects.cpp:5989–6030`); that pick is not ported.
+/// The colours of `active change colors`, else the definition's
+/// ([`definition_change_colors`]) picked by the placement's position (its
+/// relative position: a placement's stored position, in its parent's space
+/// when it has one).
 pub fn object_change_colors(p: &Placement, definition: Option<&Halo3ObjectDefinition>, variant: &str) -> [[f32; 3]; 4] {
     if let Some(colors) = &p.change_colors {
         return colors.map(|c| [c.red, c.green, c.blue]);
     }
-    definition_change_colors(definition, variant)
+    definition_change_colors(definition, variant, Some(p.position.to_array()))
 }
 
-/// [`object_change_colors`] for an object no placement gives colours (a
-/// model variant's child).
-pub fn definition_change_colors(definition: Option<&Halo3ObjectDefinition>, variant: &str) -> [[f32; 3]; 4] {
+/// Per change colour of `definition`, the initial permutation that fits
+/// `variant` (an empty name, or the variant's): with a
+/// [`Halo3ObjectDefinition::seeded_change_colors`] definition and a
+/// `position`, as the game picks ([`seeded_change_color`]); else the first
+/// fitting one's lower bound. White without one.
+pub fn definition_change_colors(definition: Option<&Halo3ObjectDefinition>, variant: &str, position: Option<[f32; 3]>) -> [[f32; 3]; 4] {
     let mut out = [[1.0; 3]; 4];
     if let Some(definition) = definition {
-        for (slot, permutations) in out.iter_mut().zip(&definition.change_colors) {
-            if let Some(fit) = permutations.iter().find(|e| e.variant.is_empty() || e.variant == variant) {
+        for (channel, (slot, permutations)) in out.iter_mut().zip(&definition.change_colors).enumerate() {
+            let seeded = position.filter(|_| definition.seeded_change_colors);
+            if let Some(position) = seeded {
+                *slot = seeded_change_color(permutations, variant, position, channel);
+            } else if let Some(fit) = permutations.iter().find(|e| e.variant.is_empty() || e.variant == variant) {
                 *slot = fit.lower;
             }
         }
     }
     out
+}
+
+/// Halo 3's `object_set_initial_change_colors` for change colour `channel`
+/// (MCC halo3_sapien `0x140954B90`, Ares `objects.cpp:5989`): two values
+/// from the object's relative position, `fract(|x·315.89313 + y·587.12946 +
+/// z·744.12415 + channel·431.12894|)` and `fract(|channel·0.71211 + y|)`;
+/// the first, times the fitting permutations' weight sum, picks the first
+/// whose running weight reaches it (else the last that fits); the second
+/// places the colour between its bounds in HSV (`rgb_colors_interpolate`
+/// with flags 1, `0x1403E89E0`). Clamped to [0, 1]; white when nothing fits
+/// or the weights sum to zero.
+pub fn seeded_change_color(permutations: &[InitialPermutation], variant: &str, [x, y, z]: [f32; 3], channel: usize) -> [f32; 3] {
+    let index = channel as f32;
+    let pick = (x * 315.893_13 + y * 587.129_46 + z * 744.124_15 + index * 431.128_94).abs() % 1.0;
+    let between = (index * 0.712_11 + y).abs() % 1.0;
+    let fits = |e: &&InitialPermutation| e.variant.is_empty() || e.variant == variant;
+    let total: f32 = permutations.iter().filter(fits).map(|e| e.weight).sum();
+    let last = permutations.iter().filter(fits).count();
+    if last == 0 || total <= 0.0 {
+        return [1.0; 3];
+    }
+    let target = pick * total;
+    let mut running = 0.0;
+    let chosen = permutations.iter().filter(fits).enumerate().find(|(at, e)| {
+        running += e.weight;
+        *at + 1 == last || running >= target
+    });
+    let Some((_, chosen)) = chosen else { return [1.0; 3] };
+    let color = blam_sim::objects::object_change_colors_halo2::rgb_colors_interpolate(chosen.lower, chosen.upper, between, true, false);
+    color.map(|c| c.clamp(0.0, 1.0))
 }
 
 /// The device's rest values (2-h3-placed §12, G `0x180394554`).
@@ -1138,7 +1179,28 @@ pub fn mcc_object_fade(begin: f32, disappear: f32, m: f32) -> FadeRange {
 
 /// Every object Sapien creates in `level`, as the renderer draws it.
 pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagProvider) -> Halo3LevelObjects {
-    build_objects(level, inputs, p, Tables::default(), None)
+    build_objects(ObjectsLevel::of(level), inputs, p, Tables::default(), None)
+}
+
+/// The level the object pass reads: a loaded level as it loaded, or its
+/// placements and creation as an edited document gives them (the editor's
+/// single-object rebuild, [`halo3_single_object`]), over the loaded BSPs,
+/// collision, skies and selection, which a placement edit leaves alone.
+#[derive(Clone, Copy)]
+pub struct ObjectsLevel<'a> {
+    pub level: &'a Level,
+    /// `level.scenario`, or the edited one (the same scenario: its skies,
+    /// names and device groups are the loaded ones).
+    pub scenario: &'a ScenarioModel,
+    /// `level.objects`, or the creation over the edited scenario.
+    pub objects: &'a [blam_sim::objects::object_placement::CreatedObject],
+}
+
+impl<'a> ObjectsLevel<'a> {
+    /// `level` as it loaded.
+    pub fn of(level: &'a Level) -> Self {
+        Self { level, scenario: &level.scenario, objects: &level.objects }
+    }
 }
 
 /// The placement pass of [`halo3_level_objects`], with `tables` as the
@@ -1146,14 +1208,14 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
 /// marks (by `Level::objects` index; `None`: every one). The single-object
 /// build ([`halo3_single_object`]) runs this same pass over its subset, so
 /// the two cannot drift.
-fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagProvider, mut tables: Tables, keep: Option<&[bool]>) -> Halo3LevelObjects {
-    let m = &level.scenario;
+fn build_objects(edited: ObjectsLevel<'_>, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagProvider, mut tables: Tables, keep: Option<&[bool]>) -> Halo3LevelObjects {
+    let (level, m) = (edited.level, edited.scenario);
     let mut objects: Vec<Halo3LevelObject> = Vec::new();
     // Placement name → object index, for parents.
     let mut named: HashMap<u16, u32> = HashMap::new();
     let mut parents: Vec<Option<(u16, String, String)>> = Vec::new();
 
-    for (created_index, created) in level.objects.iter().enumerate() {
+    for (created_index, created) in edited.objects.iter().enumerate() {
         if keep.is_some_and(|keep| !keep.get(created_index).copied().unwrap_or(false)) {
             continue;
         }
@@ -1287,7 +1349,7 @@ fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagP
             if d.reach_fade {
                 reach_object_fade(d.fade.0, d.fade.1, REACH_OBJECT_FADE_MODIFIER, &root_spheres[index])
             } else {
-                mcc_object_fade(d.fade.0, d.fade.1, object_fade_modifier(level.scenario.game))
+                mcc_object_fade(d.fade.0, d.fade.1, object_fade_modifier(m.game))
             }
         });
         let center = object.sphere.center;
@@ -1885,7 +1947,9 @@ fn create_variant_children(objects: &mut Vec<Halo3LevelObject>, tables: &mut Tab
                 definition,
                 model,
                 name: None,
-                change_colors: definition_change_colors(def, &def.map(|d| d.variant_name(&variant_name)).unwrap_or_default()),
+                // A variant child's relative position (at its parent's marker)
+                // is not kept here: its colours take the unseeded pick.
+                change_colors: definition_change_colors(def, &def.map(|d| d.variant_name(&variant_name)).unwrap_or_default(), None),
                 variant: variant_name,
                 regions,
                 transform,
@@ -2696,8 +2760,8 @@ mod tests {
         assert_eq!(m.region_mask(None).permutations, vec![Some(0), Some(0)], "without a variant: each region's first (hull_front major)");
         assert_eq!(m.region_mask(variant).permutations, vec![Some(0), Some(1)], "the variant's: hull_front default");
         // The change colour fits the chosen variant's name, not the empty one.
-        assert_eq!(definition_change_colors(Some(&def), &def.variant_name("")), [[0.5, 0.25, 0.125], [1.0; 3], [1.0; 3], [1.0; 3]]);
-        assert_eq!(definition_change_colors(Some(&def), ""), [[1.0; 3]; 4]);
+        assert_eq!(definition_change_colors(Some(&def), &def.variant_name(""), None), [[0.5, 0.25, 0.125], [1.0; 3], [1.0; 3], [1.0; 3]]);
+        assert_eq!(definition_change_colors(Some(&def), "", None), [[1.0; 3]; 4]);
         // A name the model lacks is none (Halo 3), and a model with no
         // variants has none to take.
         assert!(def.variant("missing").is_none());
@@ -2779,6 +2843,42 @@ mod tests {
         let white = blam_tags::math::RealRgbColor { red: 0.1, green: 0.2, blue: 0.3 };
         p.change_colors = Some([white; 4]);
         assert_eq!(object_change_colors(&p, Some(&def), "red")[0], [0.1, 0.2, 0.3], "the placement's colours win");
+    }
+
+    /// zanzibar's container (`crate_tech_semi_short_closed`, `crates[48]`,
+    /// no active change colours): its primary colour has three permutations
+    /// of weight 0.33, red, green and blue. At its position the game's seed
+    /// (`object_set_initial_change_colors`) reaches 0.518 of the weights,
+    /// the second, green (Sapien's olive container), placed 0.075 of the
+    /// way between its bounds; we took the first's lower bound, red.
+    /// Controls: at the origin the seed is 0, the first; a definition that
+    /// does not seed (another game) keeps the first fitting lower bound.
+    #[test]
+    fn change_colors_are_picked_by_the_placements_position() {
+        let flat = |c: [f32; 3]| InitialPermutation { weight: 0.33, lower: c, upper: c, variant: String::new() };
+        let red = [0.525_49, 0.266_667, 0.266_667];
+        let green = InitialPermutation { lower: [0.329_412, 0.474_51, 0.262_745], upper: [0.341_176, 0.482_353, 0.278_431], ..flat([0.0; 3]) };
+        let blue = [0.262_745, 0.325_49, 0.447_059];
+        let mut def = Halo3ObjectDefinition { change_colors: vec![vec![flat(red), green.clone(), flat(blue)]], seeded_change_colors: true, ..Default::default() };
+        let at = [-3.392_881_6, -25.074_514, 2.119_607];
+        let picked = definition_change_colors(Some(&def), "", Some(at))[0];
+        let expected = blam_sim::objects::object_change_colors_halo2::rgb_colors_interpolate(green.lower, green.upper, 0.074_514_39, true, false);
+        assert!(picked.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-4), "green: {picked:?} vs {expected:?}");
+        assert!(picked[1] > picked[0] && picked[1] > picked[2], "olive: {picked:?}");
+        // The pick goes through HSV and back, so a picked red comes back
+        // within float rounding, not bit for bit.
+        let zero_seed = definition_change_colors(Some(&def), "", Some([0.0; 3]))[0];
+        assert!(zero_seed.iter().zip(red).all(|(a, b)| (a - b).abs() < 1e-5), "control: a zero seed takes the first: {zero_seed:?}");
+        assert_eq!(definition_change_colors(Some(&def), "", Some(at))[1], [1.0; 3], "no second colour: white");
+        def.seeded_change_colors = false;
+        assert_eq!(definition_change_colors(Some(&def), "", Some(at))[0], red, "control: an unseeded definition");
+        // Only the permutations that fit count: one for another variant is
+        // skipped, and the last that fits is taken when the seed passes it.
+        let mut other = flat(blue);
+        other.variant = "other".into();
+        let only_red = Halo3ObjectDefinition { change_colors: vec![vec![flat(red), other]], seeded_change_colors: true, ..Default::default() };
+        let picked = definition_change_colors(Some(&only_red), "", Some(at))[0];
+        assert!(picked.iter().zip(red).all(|(a, b)| (a - b).abs() < 1e-5), "only red fits: {picked:?}");
     }
 
     #[test]

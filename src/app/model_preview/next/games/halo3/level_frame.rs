@@ -361,6 +361,22 @@ fn draw_stage(name: &'static str, color: Vec<TargetRef>, pass: PassFilter, entry
     }
 }
 
+/// The name of [`object_albedo_decals_stage`].
+pub const OBJECT_ALBEDO_DECALS_STAGE: &str = "halo3 object albedo decals";
+
+/// `render_albedo_decals`' objects (`c_player_view::render_albedo`, MCC
+/// halo3_sapien `0x1407EB7E0` → `c_object_renderer::render_albedo_decals`
+/// `0x14085D870`: entry `default`, mesh parts flagged decal; Ares
+/// `render_player_view.cpp:1229`): after the objects', structure's and
+/// sky's albedo and before the structure's post-albedo decals, depth read,
+/// over the albedo and normal targets, each part's pre-lighting decal pass
+/// ([`super::materials::DECAL`], its own blend and write mask).
+fn object_albedo_decals_stage() -> StageDesc {
+    let mut stage = draw_stage(OBJECT_ALBEDO_DECALS_STAGE, vec![ALBEDO_TARGET, NORMAL_TARGET], PassFilter::All, super::materials::DECAL, DrawOrder::StateSorted);
+    stage.select.tags = DrawableTags::OBJECT;
+    StageDesc { depth_read_only: true, ..stage }
+}
+
 /// A post stage ([`PostShader`]): full screen, with its constants.
 fn post_screen(name: &'static str, shader: &PostShader, color: TargetRef, inputs: Vec<TargetRef>) -> StageDesc {
     StageDesc { kind: shader.kind(), ..full_screen(name, shader.id(), color, inputs) }
@@ -442,6 +458,7 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
     }];
     stages.extend(at(Halo3Slot::AlbedoFirst));
     stages.push(draw_stage("halo3 albedo", vec![ALBEDO_TARGET, NORMAL_TARGET], PassFilter::Opaque, ALBEDO, DrawOrder::FrontToBack));
+    stages.push(object_albedo_decals_stage());
     stages.extend(at(Halo3Slot::Albedo));
     // `render_ssao`, right after `render_albedo` (`c_player_view::render`):
     // into the bloom source, blurred into bloom b, blurred again multiplied
@@ -3365,6 +3382,11 @@ mod tests {
         let copy = names.iter().position(|n| *n == ALBEDO_COPY).unwrap_or_else(|| panic!("{names:?}"));
         let albedo = names.iter().position(|n| *n == "halo3 albedo").unwrap();
         assert!(albedo < copy && copy + 1 == lit && copy < water, "{names:?}");
+        // `render_albedo_decals`: the objects' decals right after the
+        // albedo, ahead of every albedo layer (the structure's decals).
+        assert_eq!(names.get(albedo + 1), Some(&OBJECT_ALBEDO_DECALS_STAGE), "{names:?}");
+        let decals = &frame.stages[albedo + 1];
+        assert!(decals.depth_read_only && decals.select.tags == DrawableTags::OBJECT && decals.entry == super::super::materials::DECAL);
         assert_eq!(frame.stages[copy].targets.color, vec![TargetRef::Hdr]);
         assert_eq!(frame.stages[copy].targets.inputs, vec![ALBEDO_TARGET]);
         // No two targets share a name; targets of one format and size are

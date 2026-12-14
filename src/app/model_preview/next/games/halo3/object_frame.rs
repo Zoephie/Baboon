@@ -996,7 +996,10 @@ impl<'a> Halo3ObjectMeshes<'a> {
         let reader = TagReader::new(self.source);
         for ((material, resolved), &(_, colored)) in subset.iter().zip(&textures).zip(&fresh) {
             let (shaders, depth) = (&mut *self.shaders, self.depth);
-            let extras = Halo3MaterialExtras { vertex_color: colored, ..Halo3MaterialExtras::default() };
+            // A decal part draws: its pre-lighting pass in the level's
+            // object albedo decals (`level_frame::OBJECT_ALBEDO_DECALS_STAGE`),
+            // a post-lighting one as its lit pass.
+            let extras = Halo3MaterialExtras { vertex_color: colored, decals: true, ..Halo3MaterialExtras::default() };
             let made = resolved
                 .gen3
                 .clone()
@@ -1244,6 +1247,41 @@ mod tests {
         let none = RegionMask { permutations: vec![None; model.regions.len()] };
         assert!(meshes.build(&mut scene, &model, &none).is_empty(), "a mask drawing no region draws nothing");
         assert_eq!(meshes.stats.models_loaded, 1);
+    }
+
+    /// zanzibar's container (`crate_tech_semi_short_closed`): its TRAXUS logo
+    /// is a part drawn with `panel_logo_decal`, a pre-lighting decal. A
+    /// level object's materials build decals, so the logo answers the decal
+    /// pass the level's object albedo decals stage draws
+    /// (`c_object_renderer::render_albedo_decals`); before, the method was
+    /// refused and the logo never drew. Control: the body's `panel_crate`
+    /// draws its albedo pass and no decal pass.
+    #[test]
+    fn a_level_object_draws_its_decal_parts() {
+        use super::super::materials::{ALBEDO, DECAL};
+        use crate::app::model_preview::harness::kit::kit_source;
+        let Some(source) = kit_source(crate::core::game::GameId::Halo3) else {
+            eprintln!("a_level_object_draws_its_decal_parts: kit skipped");
+            return;
+        };
+        let render_model = "objects\\gear\\human\\industrial\\crate_tech_semi_short_closed\\crate_tech_semi_short_closed".to_owned();
+        let regions = vec![("default".to_owned(), vec!["default".to_owned()])];
+        let model = Halo3ObjectModel { render_model, lod_render_model: None, regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
+        let mut shaders = Halo3Shaders::new(&source);
+        let mut meshes = Halo3ObjectMeshes::new(&source, &mut shaders, DepthConvention::Direct, None);
+        let mut scene = Scene::default();
+        assert_eq!(meshes.build(&mut scene, &model, &RegionMask::default()).len(), 1, "{:?}", meshes.notes);
+        assert!(!meshes.notes.iter().any(|note| note.contains("panel_logo_decal")), "the logo is refused: {:?}", meshes.notes);
+        let method = |name: &str| {
+            let at = meshes.materials.iter().find(|((path, _), _)| path.rsplit('\\').next().and_then(|last| last.split('.').next()) == Some(name)).and_then(|(_, made)| *made).map(|(id, _)| id);
+            let at = at.unwrap_or_else(|| panic!("{name} built: {:?}", meshes.notes));
+            meshes.built.iter().find(|(id, _)| *id == at).map(|(_, m)| Arc::clone(m)).expect("kept")
+        };
+        let logo = method("panel_logo_decal");
+        assert!(logo.decal(), "the logo draws as a pre-lighting decal");
+        let body = method("panel_crate");
+        assert!(!body.decal() && body.entries().iter().any(|(entry, _)| *entry == ALBEDO), "control: the body is opaque");
+        assert!(!body.entries().iter().any(|(entry, _)| *entry == DECAL));
     }
 
     /// salvation's sky (`levels\multi\salvation\sky\sky`): its mesh 1,

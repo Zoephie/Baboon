@@ -682,7 +682,7 @@ mod tests {
         let reference = blam_sim::tag_files::TagRef { group: "scenery".into(), path: "objects\\multi\\spawning\\initial_spawn_point".into() };
         let (definition, _) = halo3_object_definition(&mut provider, &reference, &mut Vec::new()).expect("the spawn point reads");
         assert_eq!(definition.change_colors.len(), 1);
-        let colors = definition_change_colors(Some(&definition), "");
+        let colors = definition_change_colors(Some(&definition), "", None);
         let blue = [0.095_307_47, 0.215_860_5, 0.527_115_1];
         assert!(colors[0].iter().zip(blue).all(|(a, b)| (a - b).abs() < 1e-4), "primary {:?}", colors[0]);
         let parameters = object_parameters(colors, definition.change_colors.len() as u8);
