@@ -1302,7 +1302,7 @@ impl Baboon {
         let label_game = label_source.and_then(|source| source.game);
         let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game, grids: true };
         while let Some(tag_key) = run.tags.get(run.tag).cloned() {
-            let entry = self.model.entry_for_key(&tag_key).cloned();
+            let entry = self.model.entry_for_key(&tag_key).filter(|entry| findable_page(entry, &groups)).cloned();
             let grid_page = entry.as_ref().is_some_and(|entry| crate::app::editor::uses_shader_grid(entry, &groups));
             let docs = entry
                 .as_ref()
@@ -1323,11 +1323,10 @@ impl Baboon {
                 ),
                 _ => true,
             };
-            if let Some(limit) = run.limit.filter(|&limit| run.occurrences.len() > limit) {
+            if run.limit.is_some_and(|limit| cap_find_occurrences(&mut run.occurrences, limit)) {
                 // Enough for now, and at least one more exists; the rest are
                 // searched for on request.
                 capped = true;
-                run.occurrences.truncate(limit);
                 break;
             }
             if !finished {
@@ -1350,7 +1349,10 @@ impl Baboon {
         // A search that needed more than one frame's slice, here or on a
         // worker, waits for a pause in typing next time.
         self.search.find.progress.slow_search = run.slices > 1 || run.worker.is_some();
-        let occurrences = std::sync::Arc::new(self.search_find_grids(run.occurrences));
+        let mut occurrences = self.search_find_grids(run.occurrences);
+        // Grids add their matches only now, so the cap is checked again.
+        let capped = capped || run.limit.is_some_and(|limit| cap_find_occurrences(&mut occurrences, limit));
+        let occurrences = std::sync::Arc::new(occurrences);
         remember_find_results(&mut self.search.find, &run.key, &occurrences, !capped);
         self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
         self.search.find.progress.capped = capped;
@@ -1371,7 +1373,7 @@ impl Baboon {
     ) {
         let mut tags = Vec::new();
         for tag_key in run.tags.iter().skip(run.tag) {
-            let entry = self.model.entry_for_key(tag_key).cloned();
+            let entry = self.model.entry_for_key(tag_key).filter(|entry| findable_page(entry, groups)).cloned();
             // A shader page is searched as its grid, back on this thread.
             if entry.as_ref().is_some_and(|entry| crate::app::editor::uses_shader_grid(entry, groups)) {
                 tags.push((tag_key.clone(), None, true));
@@ -1431,9 +1433,8 @@ impl Baboon {
                                 Some(std::time::Instant::now() + FIND_SLICE),
                                 &mut occurrences,
                             );
-                            if let Some(limit) = limit.filter(|&limit| occurrences.len() > limit) {
+                            if limit.is_some_and(|limit| cap_find_occurrences(&mut occurrences, limit)) {
                                 capped = true;
-                                occurrences.truncate(limit);
                                 break 'tags;
                             }
                             if finished {
@@ -1942,10 +1943,54 @@ fn order_find_occurrences(
         .collect()
 }
 
+/// Cut `occurrences` to `limit` matches when it holds more, and say whether it did. A
+/// grid placeholder is no match yet (it becomes its grid's matches once the run
+/// finishes), so it neither counts toward the limit nor is cut ahead of a match kept.
+fn cap_find_occurrences(occurrences: &mut Vec<FindOccurrence>, limit: usize) -> bool {
+    if occurrences.len() <= limit {
+        return false;
+    }
+    let mut matches = 0;
+    let cut = occurrences.iter().position(|hit| {
+        if hit.kind != FindTargetKind::GridPlaceholder {
+            matches += 1;
+        }
+        matches > limit
+    });
+    cut.inspect(|&cut| occurrences.truncate(cut)).is_some()
+}
+
+/// Whether Find searches `entry`'s page: one drawn as fields, or as a shader
+/// grid. A `material_shader` page is neither, and stays unsearched.
+fn findable_page(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
+    supports_field_search(entry, groups) || crate::app::editor::uses_shader_grid(entry, groups)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::core::format::TagNameIndexExt as _;
     use super::*;
+
+    /// Grid placeholders are not matches: they don't count toward the cap, and one
+    /// before the last match kept stays, to become its grid's matches.
+    #[test]
+    fn grid_placeholders_do_not_count_toward_the_find_cap() {
+        let hit = |key: &str| FindOccurrence {
+            tag_key: key.to_owned(),
+            field_path: String::new(),
+            kind: FindTargetKind::Value,
+            text: "x".into(),
+            range: 0..1,
+        };
+        let mut occurrences = vec![hit("a"), grid_page_placeholder("b"), hit("c"), grid_page_placeholder("d")];
+        assert!(!cap_find_occurrences(&mut occurrences, 2), "two matches fit a cap of 2");
+        assert_eq!(occurrences.len(), 4);
+
+        occurrences.push(hit("e"));
+        assert!(cap_find_occurrences(&mut occurrences, 2));
+        let keys: Vec<_> = occurrences.iter().map(|hit| hit.tag_key.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "c", "d"]);
+    }
 
     #[test]
     fn widgets_outside_a_row_see_no_marked_cell_once_it_is_cleared() {

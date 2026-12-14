@@ -21,9 +21,12 @@ impl Baboon {
             return occurrences;
         }
         let mut out = Vec::with_capacity(occurrences.len());
+        // The field walk of the last tag a grid fell back to: a tag's placeholders
+        // come together, and each failing grid needs only its part of one walk.
+        let mut walked = None;
         for hit in occurrences {
             if hit.kind == FindTargetKind::GridPlaceholder {
-                self.search_find_grid(&hit, &mut out);
+                self.search_find_grid(&hit, &mut walked, &mut out);
             } else {
                 out.push(hit);
             }
@@ -31,8 +34,15 @@ impl Baboon {
         out
     }
 
-    /// The matches in the grid `placeholder` stands for, appended to `out`.
-    fn search_find_grid(&mut self, placeholder: &FindOccurrence, out: &mut Vec<FindOccurrence>) {
+    /// The matches in the grid `placeholder` stands for, appended to `out`. Where the
+    /// grid doesn't build, the fields under it are searched, from `walked` when it holds
+    /// this tag's walk.
+    fn search_find_grid(
+        &mut self,
+        placeholder: &FindOccurrence,
+        walked: &mut Option<(String, Vec<FindOccurrence>)>,
+        out: &mut Vec<FindOccurrence>,
+    ) {
         let path = placeholder.field_path.as_str();
         let which = match &*placeholder.text {
             GridPlaceholder::PAGE => GridAt::Page,
@@ -51,6 +61,10 @@ impl Baboon {
                 (&self.search.find.query, expert_mode),
                 out,
             ),
+            None if walked.as_ref().is_some_and(|(key, _)| *key == placeholder.tag_key) => {
+                let found = walked.as_ref().map_or(&[][..], |(_, found)| found.as_slice());
+                out.extend(found.iter().filter(|hit| under_path(hit, path)).cloned());
+            }
             None => {
                 // The page shows the fields: search them, those at or under the placeholder.
                 let kit_index = self.model.active;
@@ -83,10 +97,8 @@ impl Baboon {
                     },
                     &search,
                 );
-                out.extend(found.into_iter().filter(|hit| {
-                    path.is_empty()
-                        || hit.field_path.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                }));
+                out.extend(found.iter().filter(|hit| under_path(hit, path)).cloned());
+                *walked = Some((placeholder.tag_key.clone(), found));
             }
         }
     }
@@ -192,6 +204,12 @@ enum GridAt {
     Struct,
     /// A Halo 2 particle's template and parameters.
     H2Particle,
+}
+
+/// Whether `hit` is at or under the field `path` (the whole tag for an empty path).
+fn under_path(hit: &FindOccurrence, path: &str) -> bool {
+    path.is_empty()
+        || hit.field_path.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The matches for `query` in the texts `model`'s grid paints, its texts found under
