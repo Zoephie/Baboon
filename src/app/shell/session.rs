@@ -585,8 +585,8 @@ impl Baboon {
                 .active
                 .as_ref()
                 .is_some_and(|project| !project.overlays.is_empty()),
-            browser_mode: Some(view.browser.mode),
-            browser_sort: Some(view.browser.sort),
+            browser_mode: Some(view.browser.home_view().mode),
+            browser_sort: Some(view.browser.home_view().sort),
             tags,
             folders,
             chimp_packages,
@@ -702,10 +702,10 @@ impl Baboon {
             // carries it across the load rather than resetting it, so each
             // workspace comes back in the view it was left in.
             if let Some(mode) = browser_mode {
-                self.views[self.model.kits[self.model.active].id].browser.mode = mode;
+                self.views[self.model.kits[self.model.active].id].browser.home_view_mut().mode = mode;
             }
             if let Some(sort) = browser_sort {
-                self.views[self.model.kits[self.model.active].id].browser.sort = sort;
+                self.views[self.model.kits[self.model.active].id].browser.home_view_mut().sort = sort;
             }
             // The project file it had open is queued the same way, and is
             // attached as this workspace's save target once the source has

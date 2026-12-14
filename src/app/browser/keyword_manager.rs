@@ -519,8 +519,8 @@ impl Baboon {
         let new_key = new.map(keyword_key);
         for view in self.views.all_mut() {
             let browser = &mut view.browser;
-            for pills in std::iter::once(&mut browser.keyword_terms)
-                .chain(browser.folder_browsers.values_mut().map(|pane| &mut pane.keyword_terms))
+            let views = browser.views.values_mut().map(|view| &mut view.keyword_terms);
+            for pills in views.chain(browser.folder_browsers.values_mut().map(|pane| &mut pane.keyword_terms))
             {
                 if let Some(at) = pills.iter().position(|pill| *pill == old_key) {
                     match &new_key {

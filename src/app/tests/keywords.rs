@@ -460,8 +460,8 @@ fn a_search_box_walks_keywords_only_while_it_can_suggest() {
     };
 
     let browser = &mut h.app.views[kit].browser;
-    browser.search_scope.keywords = true;
-    browser.filter = "field".to_owned();
+    browser.home_view_mut().search_scope.keywords = true;
+    browser.home_view_mut().filter = "field".to_owned();
     h.idle(4);
     assert!(
         h.painted_contains("field"),
@@ -608,9 +608,9 @@ fn manage_keywords_searches_merges_and_asks_before_deleting() {
 fn typing_a_keyword_in_the_search_box_makes_a_pill() {
     let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-pills");
     add_keyword(&mut h, kit, &alpha, "Sp Ready");
-    h.app.views[kit].browser.search_scope.keywords = true;
+    h.app.views[kit].browser.home_view_mut().search_scope.keywords = true;
     h.idle(2);
-    let hint = h.app.views[kit].browser.search_scope.hint();
+    let hint = h.app.views[kit].browser.home_view().search_scope.hint();
     h.click(&hint, 0);
     h.frame(vec![egui::Event::Text("sp re".to_owned())]);
     h.idle(2);
@@ -618,12 +618,12 @@ fn typing_a_keyword_in_the_search_box_makes_a_pill() {
     press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
     h.idle(2);
     let browser = &h.app.views[kit].browser;
-    assert_eq!(browser.keyword_terms, ["sp ready"]);
-    assert_eq!(browser.filter, "");
+    assert_eq!(browser.home_view().keyword_terms, ["sp ready"]);
+    assert_eq!(browser.home_view().filter, "");
     assert!(h.painted_contains("Sp Ready"), "the pill: {:?}", h.painted);
     press_key(&mut h, egui::Key::Backspace, egui::Modifiers::NONE);
     h.idle(2);
-    assert!(h.app.views[kit].browser.keyword_terms.is_empty());
+    assert!(h.app.views[kit].browser.home_view().keyword_terms.is_empty());
 }
 
 /// Tab makes a pill of a keyword typed out in full, exactly as it is
@@ -633,9 +633,9 @@ fn typing_a_keyword_in_the_search_box_makes_a_pill() {
 fn tab_makes_a_pill_of_a_keyword_typed_in_full() {
     let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-exact");
     add_keyword(&mut h, kit, &alpha, "Sp Ready");
-    h.app.views[kit].browser.search_scope.keywords = true;
+    h.app.views[kit].browser.home_view_mut().search_scope.keywords = true;
     h.idle(2);
-    let hint = h.app.views[kit].browser.search_scope.hint();
+    let hint = h.app.views[kit].browser.home_view().search_scope.hint();
     h.click(&hint, 0);
     h.frame(vec![egui::Event::Text("sp ready".to_owned())]);
     h.idle(2);
@@ -643,8 +643,8 @@ fn tab_makes_a_pill_of_a_keyword_typed_in_full() {
     press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
     h.idle(2);
     let browser = &h.app.views[kit].browser;
-    assert_eq!(browser.keyword_terms, ["sp ready"]);
-    assert_eq!(browser.filter, "");
+    assert_eq!(browser.home_view().keyword_terms, ["sp ready"]);
+    assert_eq!(browser.home_view().filter, "");
 }
 
 /// A pill picked with Tab after some free text leaves the caret at the end
@@ -654,19 +654,19 @@ fn tab_makes_a_pill_of_a_keyword_typed_in_full() {
 fn a_pill_picked_after_free_text_leaves_the_caret_at_the_end() {
     let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-caret");
     add_keyword(&mut h, kit, &alpha, "Sp Ready");
-    h.app.views[kit].browser.search_scope.keywords = true;
+    h.app.views[kit].browser.home_view_mut().search_scope.keywords = true;
     h.idle(2);
-    let hint = h.app.views[kit].browser.search_scope.hint();
+    let hint = h.app.views[kit].browser.home_view().search_scope.hint();
     h.click(&hint, 0);
     h.frame(vec![egui::Event::Text("the quick brown sp re".to_owned())]);
     h.idle(2);
     assert!(h.painted_contains("Sp Ready"), "the suggestion: {:?}", h.painted);
     press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
     h.idle(2);
-    assert_eq!(h.app.views[kit].browser.keyword_terms, ["sp ready"]);
+    assert_eq!(h.app.views[kit].browser.home_view().keyword_terms, ["sp ready"]);
     h.frame(vec![egui::Event::Text("x".to_owned())]);
     h.idle(2);
-    assert_eq!(h.app.views[kit].browser.filter, "the quick brownx");
+    assert_eq!(h.app.views[kit].browser.home_view().filter, "the quick brownx");
 }
 
 /// Once a Tab pick has made a pill, the next Tab leaves the search box.
@@ -675,15 +675,15 @@ fn a_pill_picked_after_free_text_leaves_the_caret_at_the_end() {
 fn tab_leaves_the_search_box_after_a_pick() {
     let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-tab-out");
     add_keyword(&mut h, kit, &alpha, "Sp Ready");
-    h.app.views[kit].browser.search_scope.keywords = true;
+    h.app.views[kit].browser.home_view_mut().search_scope.keywords = true;
     h.idle(2);
-    let hint = h.app.views[kit].browser.search_scope.hint();
+    let hint = h.app.views[kit].browser.home_view().search_scope.hint();
     h.click(&hint, 0);
     h.frame(vec![egui::Event::Text("sp re".to_owned())]);
     h.idle(2);
     press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
     h.idle(2);
-    assert_eq!(h.app.views[kit].browser.keyword_terms, ["sp ready"]);
+    assert_eq!(h.app.views[kit].browser.home_view().keyword_terms, ["sp ready"]);
     let field = h.ctx.memory(|memory| memory.focused());
     assert!(field.is_some(), "the box keeps the keyboard after the pick");
     press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
@@ -698,9 +698,9 @@ fn tab_leaves_the_search_box_after_a_pick() {
 fn enter_or_a_click_on_a_suggestion_in_the_search_box_makes_a_pill() {
     let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-pick");
     add_keyword(&mut h, kit, &alpha, "Sp Ready");
-    h.app.views[kit].browser.search_scope.keywords = true;
+    h.app.views[kit].browser.home_view_mut().search_scope.keywords = true;
     h.idle(2);
-    let hint = h.app.views[kit].browser.search_scope.hint();
+    let hint = h.app.views[kit].browser.home_view().search_scope.hint();
     let type_word = |h: &mut Harness| {
         h.click(&hint, 0);
         h.frame(vec![egui::Event::Text("sp re".to_owned())]);
@@ -713,15 +713,15 @@ fn enter_or_a_click_on_a_suggestion_in_the_search_box_makes_a_pill() {
     press_key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
     h.idle(2);
     let browser = &h.app.views[kit].browser;
-    assert_eq!(browser.keyword_terms, ["sp ready"], "Enter on the highlighted suggestion");
-    assert_eq!(browser.filter, "");
+    assert_eq!(browser.home_view().keyword_terms, ["sp ready"], "Enter on the highlighted suggestion");
+    assert_eq!(browser.home_view().filter, "");
 
-    h.app.views[kit].browser.keyword_terms.clear();
+    h.app.views[kit].browser.home_view_mut().keyword_terms.clear();
     h.idle(2);
     type_word(&mut h);
     h.click("Sp Ready", 0);
     h.idle(2);
     let browser = &h.app.views[kit].browser;
-    assert_eq!(browser.keyword_terms, ["sp ready"], "a click on the suggestion");
-    assert_eq!(browser.filter, "");
+    assert_eq!(browser.home_view().keyword_terms, ["sp ready"], "a click on the suggestion");
+    assert_eq!(browser.home_view().filter, "");
 }

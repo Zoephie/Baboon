@@ -1182,7 +1182,7 @@ impl Baboon {
                     kit.source.as_ref().is_some_and(|source| source.all_entries.iter().any(|entry| crate::core::tag_key::same_entry_key(&entry.key, key)))
                 }
             };
-            if browser.selected_tag.as_ref().is_some_and(|key| !valid_selection(key))
+            if browser.views().any(|view| view.selected_tag.as_ref().is_some_and(|key| !valid_selection(key)))
                 || browser.folder_browsers.values().any(|pane| pane.selected_tag.as_ref().is_some_and(|key| !valid_selection(key))) {
                 let kit_id = kit.id;
                 self.clear_browser_selection_for(kit_id, ctx);
@@ -2446,7 +2446,7 @@ mod tests {
             }
         }
         let selected = app.model.kits[0].source.as_ref().unwrap().entries[0].key.clone();
-        app.views[kit_id].browser.selected_tag = Some(selected.clone());
+        app.views[kit_id].browser.home_view_mut().selected_tag = Some(selected.clone());
         // F5 during an existing index job joins that job instead of clearing
         // the browser or starting a second worker.
         app.model.kits[0].index_jobs.refreshing = true;
@@ -2458,7 +2458,7 @@ mod tests {
             }], ..Default::default()
         }, |_| app.handle_browser_selection_input(&ctx));
         assert_eq!(app.model.kits[0].source.as_ref().unwrap().entries.len(), before);
-        assert_eq!(app.views[kit_id].browser.selected_tag.as_deref(), Some(selected.as_str()));
+        assert_eq!(app.views[kit_id].browser.home_view().selected_tag.as_deref(), Some(selected.as_str()));
         assert!(app.model.kits[0].index_jobs.refresh_browser);
         std::fs::create_dir_all(root.join("empty_new_folder")).unwrap();
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
@@ -2468,7 +2468,7 @@ mod tests {
         assert!(source.tree.children.iter().any(|node| node.label == "empty_new_folder"));
         let node = find_tree_node_mut(&mut source.tree.children, &extraction_scope_key(Path::new("objects/characters/brute"))).unwrap();
         assert!(node.entries_loaded && node.children_loaded);
-        assert_eq!(app.views[kit_id].browser.selected_tag.as_deref(), Some(selected.as_str()));
+        assert_eq!(app.views[kit_id].browser.home_view().selected_tag.as_deref(), Some(selected.as_str()));
         std::fs::write(root.join("objects/characters/brute/external.shader"), tag.write_to_bytes().unwrap()).unwrap();
         std::fs::write(root.join("external_root.shader"), tag.write_to_bytes().unwrap()).unwrap();
         app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
@@ -2479,7 +2479,7 @@ mod tests {
         let TagEntryLocation::LooseFile(path) = removed_path else { panic!("expected loose file") };
         std::fs::remove_file(path).unwrap();
         app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
-        assert!(app.views[kit_id].browser.selected_tag.is_none());
+        assert!(app.views[kit_id].browser.home_view().selected_tag.is_none());
     }
 
     /// A refresh that finds files gone rebuilds the favourites it lists, so

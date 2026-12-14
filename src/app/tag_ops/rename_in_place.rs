@@ -1078,8 +1078,10 @@ impl Baboon {
         }
         self.refresh_favorite_entries_for(kit_index);
         let browser = &mut self.views[self.model.kits[kit_index].id].browser;
-        if browser.reveal_target.as_ref().is_some_and(|target| target.key == result.old_key) {
-            browser.reveal_target = None;
+        for view in browser.views_mut() {
+            if view.reveal_target.as_ref().is_some_and(|target| target.key == result.old_key) {
+                view.reveal_target = None;
+            }
         }
 
         self.model.set_status(match ledger_error {
@@ -1575,19 +1577,26 @@ mod tests {
         } = RestorePlan::default();
         let KitBrowser {
             recent_entries: _,
-            // Carried by `rekey_tag_in_kit`, including each folder browser.
-            selected_tag: _,
+            // Each window's view, checked below.
+            views: _,
+            // A window, not a tag key.
+            home: _,
             // Holds the generation `rekey_tag_in_kit` moves, so it misses.
             modified_signature: _,
-            // Rebuilt from the generation the moment it moves.
-            filter_cache: _,
-            // A view preference, not addressed by a tag key.
-            search_scope: _,
             modified_tags: _,
             deletable_keys: _,
             deletable_keys_generation: _,
             deletable_provenance: _,
             folder_browsers: _,
+        } = KitBrowser::default();
+        let crate::app::browser::BrowserView {
+            // Carried by `rekey_tag_in_kit` in every window's view, including
+            // each folder browser.
+            selected_tag: _,
+            // Rebuilt from the generation the moment it moves.
+            filter_cache: _,
+            // A view preference, not addressed by a tag key.
+            search_scope: _,
             // A renamed current tag is followed to its new row.
             followed_item: _,
             // Not addressed by a tag key at all.
@@ -1598,10 +1607,11 @@ mod tests {
             keyword_terms: _,
             search_folders: _,
             collapse_all: _,
-            // A reveal waiting on the old key is dropped by the rename's
-            // finish (`reveal_target` cleared when it names `old_key`).
+            // A reveal waiting on the old key is dropped, in every window's
+            // view, by the rename's finish (`reveal_target` cleared when it
+            // names `old_key`).
             reveal_target: _,
-        } = KitBrowser::default();
+        } = crate::app::browser::BrowserView::default();
         let EditorCaches {
             // Carried by `rekey_tag_in_kit`.
             bitmap_previews: _,

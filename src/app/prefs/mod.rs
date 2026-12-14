@@ -1198,8 +1198,8 @@ impl Baboon {
         GuiPrefs {
             // The focused workspace's view is what a new one is seeded with,
             // so a single-workspace session remembers its choice as before.
-            browser_mode: self.views[self.model.kits[self.model.active].id].browser.mode,
-            browser_sort: self.views[self.model.kits[self.model.active].id].browser.sort,
+            browser_mode: self.views[self.model.kits[self.model.active].id].browser.home_view().mode,
+            browser_sort: self.views[self.model.kits[self.model.active].id].browser.home_view().sort,
             ..self.model.prefs.clone()
         }
     }
@@ -2709,7 +2709,7 @@ mod tests {
             folders: false,
             keywords: true,
         };
-        app.views[app.model.kits[0].id].browser.mode = BrowserMode::Groups;
+        app.views[app.model.kits[0].id].browser.home_view_mut().mode = BrowserMode::Groups;
         let written = app.current_prefs();
         assert!(written.expert_mode);
         assert_eq!(written.browser_search_scope, app.model.prefs.browser_search_scope);
@@ -2733,9 +2733,9 @@ mod tests {
             browser_search_scope: scope,
             ..GuiPrefs::default()
         });
-        assert_eq!(app.views[app.model.kits[0].id].browser.search_scope, scope);
+        assert_eq!(app.views[app.model.kits[0].id].browser.home_view().search_scope, scope);
         let kit = app.add_kit();
-        assert_eq!(app.views[kit].browser.search_scope, scope);
+        assert_eq!(app.views[kit].browser.home_view().search_scope, scope);
         app.model.active = app.model.kit_index(kit).expect("the new kit");
         app.handle_browser_action(
             BrowserAction::OpenFolderBrowser {

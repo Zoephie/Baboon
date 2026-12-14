@@ -1924,8 +1924,8 @@ mod tests {
         let kit = kit("session");
         let mut app = app();
         kit.install(&mut app);
-        app.views[app.model.kits[0].id].browser.mode = BrowserMode::Groups;
-        app.views[app.model.kits[0].id].browser.sort = BrowserSort::Type;
+        app.views[app.model.kits[0].id].browser.home_view_mut().mode = BrowserMode::Groups;
+        app.views[app.model.kits[0].id].browser.home_view_mut().sort = BrowserSort::Type;
         let other = kit.open(&mut app, OTHER);
         let key = kit.open(&mut app, MODEL);
         app.handle_browser_action(
@@ -1990,8 +1990,8 @@ mod tests {
                 .values()
                 .any(|folder| folder.rel_path == Path::new("objects/props"))
         );
-        assert_eq!(restored_view.browser.mode, BrowserMode::Groups);
-        assert_eq!(restored_view.browser.sort, BrowserSort::Type);
+        assert_eq!(restored_view.browser.home_view().mode, BrowserMode::Groups);
+        assert_eq!(restored_view.browser.home_view().sort, BrowserSort::Type);
         // The session records the pane in front, here the folder opened last,
         // and a folder pane in front selects no tag, as it did before quitting.
         assert_eq!(restored.current_pane, front_pane);

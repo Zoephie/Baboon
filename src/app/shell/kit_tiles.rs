@@ -177,7 +177,8 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         // Each workspace carries its own browser, so two games side by side can
         // be browsed independently rather than sharing one panel that
         // retargets as focus moves.
-        let browser_salt = ("kit_browser_panel", kit_id.0);
+        // Per window too: each window's browser of the kit is its own.
+        let browser_salt = ("kit_browser_panel", kit_id.0, self.inputs.window.0);
         let browser_id = ui.scope_id().with(browser_salt);
         let has_tabs = parts.views[kit_id].tag_trees.get(self.inputs.window).is_some_and(|tree| !tree.is_empty());
         let mut navigation_visible = !parts.views[kit_id].navigation_hidden || !has_tabs;
@@ -214,6 +215,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                     cx,
                     ui,
                     kit_index,
+                    self.inputs.window,
                     &mut parts.views[kit_id],
                     banner.as_ref(),
                     parts.audio.language.as_deref(),

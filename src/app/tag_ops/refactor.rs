@@ -2068,7 +2068,9 @@ impl Baboon {
         view.find_filter_applied.clear();
         kit.generation = kit.generation.wrapping_add(1);
         // Every tree and search result names paths that just moved.
-        view.browser.filter_cache = FilterCache::default();
+        for browser_view in view.browser.views_mut() {
+            browser_view.filter_cache = FilterCache::default();
+        }
         for pane in view.browser.folder_browsers.values_mut() {
             pane.cached_generation = u64::MAX;
             pane.cached_source_len = usize::MAX;

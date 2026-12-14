@@ -2,6 +2,7 @@
 //! It owns browser presentation and request collection for a single kit; layout of the panels belongs to the shell.
 
 use super::*;
+use crate::app::shell::WindowId;
 use crate::app::shell::frame::pane_header::pane_header_breadcrumbs;
 use crate::app::shell::frame::pane_header::PANE_HEADER_ICON_TEXT_GAP;
 use crate::app::shell::frame::pane_header::PANE_HEADER_ICON_SIZE;
@@ -873,11 +874,14 @@ pub(in crate::app) fn draw_kit_browser(
     cx: &Ctx,
     ui: &mut Ui,
     kit_index: usize,
+    window: WindowId,
     view: &mut KitView,
     banner: Option<&egui::TextureHandle>,
     sound_language: Option<&str>,
 ) {
-    let salt = cx.model.kits[kit_index].id.0;
+    // Per window too: two windows' browsers of one kit keep apart folds and
+    // scroll.
+    let salt = (cx.model.kits[kit_index].id.0, window.0);
     let rect = ui.max_rect();
     let kit = cx.model.kits[kit_index].id;
     // Its folder rows take dropped Flat view items.
@@ -887,6 +891,7 @@ pub(in crate::app) fn draw_kit_browser(
             cx,
             ui,
             kit_index,
+            window,
             view,
             banner,
             sound_language,
@@ -897,7 +902,7 @@ pub(in crate::app) fn draw_kit_browser(
         cx.send(BrowserCommand::Action { kit, action });
     }
     // Anywhere but a folder row says where to drop instead.
-    let reason = if view.browser.mode == BrowserMode::Groups {
+    let reason = if view.browser.view(window).mode == BrowserMode::Groups {
         super::drag_move::SWITCH_NAVIGATION_TO_FOLDERS
     } else {
         super::drag_move::DROP_ONTO_A_FOLDER
@@ -909,6 +914,7 @@ fn draw_kit_browser_inner(
     cx: &Ctx,
     ui: &mut Ui,
     kit_index: usize,
+    window: WindowId,
     view: &mut KitView,
     banner: Option<&egui::TextureHandle>,
     sound_language: Option<&str>,
@@ -961,7 +967,7 @@ fn draw_kit_browser_inner(
     // draw one after another, so what is in memory during this tree's draw
     // is this kit's own set.
     set_browser_modified_tags(ui, std::sync::Arc::clone(&view.browser.modified_tags));
-    set_browser_selected_tag(ui, view.browser.selected_tag.clone());
+    set_browser_selected_tag(ui, view.browser.view(window).selected_tag.clone());
     begin_browser_navigation(ui, egui::Id::unique(("sidebar_navigation", kit_id)));
     set_browser_favorite_folders(
         ui,
@@ -1003,19 +1009,20 @@ fn draw_kit_browser_inner(
         let mut need_scan = false;
         let mut show_prefixes = cx.model.prefs.show_browser_prefixes;
         let mut folders_before_tags = cx.model.prefs.folders_before_tags;
+        let browser_view = view.browser.view_mut(window);
         browser_search_field_with_keywords(
             ui,
             ("sidebar_search", kit_id),
-            &mut view.browser.filter,
-            &mut view.browser.keyword_terms,
-            &view.browser.search_scope.hint(),
+            &mut browser_view.filter,
+            &mut browser_view.keyword_terms,
+            &browser_view.search_scope.hint(),
             Some(crate::app::ui_kit::search_field::KeywordReads {
                 store: &cx.model.kits[kit_index].keywords,
                 catalog: &cx.model.keyword_catalog,
             }),
-            view.browser.search_scope.keywords,
+            browser_view.search_scope.keywords,
         );
-        if let Some(warning) = browser::browser_filter_warning(&view.browser.filter) {
+        if let Some(warning) = browser::browser_filter_warning(&view.browser.view(window).filter) {
             ui.label(
                 RichText::new(warning)
                     .small()
@@ -1025,29 +1032,30 @@ fn draw_kit_browser_inner(
         ui.add_space(6.0);
         // Keep the controls on one row as the sidebar narrows. The scroll
         // viewport, rather than the toolbar's contents, determines its width.
-        let previous_search_scope = view.browser.search_scope;
+        let previous_search_scope = view.browser.view(window).search_scope;
         ScrollArea::horizontal().id_salt("browser_toolbar_scroll")
             .auto_shrink([false, true]).show(ui, |ui| { ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            let browser_view = view.browser.view_mut(window);
             browser_toolbar_controls(ui, BrowserToolbar {
-                mode: &mut view.browser.mode,
-                sort: &mut view.browser.sort,
+                mode: &mut browser_view.mode,
+                sort: &mut browser_view.sort,
                 show_prefixes: &mut show_prefixes,
                 folders_before_tags: &mut folders_before_tags,
-                search_scope: &mut view.browser.search_scope,
+                search_scope: &mut browser_view.search_scope,
                 table_layout: None,
-                collapse_all: &mut view.browser.collapse_all,
+                collapse_all: &mut browser_view.collapse_all,
             });
         }); });
-        if view.browser.search_scope != previous_search_scope {
+        if view.browser.view(window).search_scope != previous_search_scope {
             // The last choice seeds new browsers, in this session and the next.
-            let scope = view.browser.search_scope;
+            let scope = view.browser.view(window).search_scope;
             cx.edit_prefs(move |prefs| prefs.browser_search_scope = scope);
         }
         ui.add_space(4.0);
         let selected = current_browser_item(kit, view);
-        let filter = keyword_query(&view.browser.filter, &view.browser.keyword_terms);
-        let mode = view.browser.mode;
+        let filter = keyword_query(&view.browser.view(window).filter, &view.browser.view(window).keyword_terms);
+        let mode = view.browser.view(window).mode;
         edit_browser_prefs(cx, show_prefixes, folders_before_tags);
         let double_click_to_open = cx.model.prefs.double_click_to_open_tags;
         let mut load_requests = Vec::new();
@@ -1085,12 +1093,12 @@ fn draw_kit_browser_inner(
         // Following the active tab is opt-in. An explicit reveal already
         // waiting always takes precedence over automatic navigation.
         if !cx.model.prefs.reveal_active_tab_in_browser {
-            view.browser.followed_item = None;
-        } else if selected != view.browser.followed_item && view.browser.reveal_target.is_none() {
-            view.browser.followed_item.clone_from(&selected);
-            view.browser.reveal_target = selected.as_deref().and_then(|item| follow_reveal(kit, item));
+            view.browser.view_mut(window).followed_item = None;
+        } else if selected != view.browser.view(window).followed_item && view.browser.view(window).reveal_target.is_none() {
+            view.browser.view_mut(window).followed_item.clone_from(&selected);
+            view.browser.view_mut(window).reveal_target = selected.as_deref().and_then(|item| follow_reveal(kit, item));
         }
-        let reveal_owned = view.browser.reveal_target.take();
+        let reveal_owned = view.browser.view_mut(window).reveal_target.take();
         set_reveal_align(
             ui.ctx(),
             reveal_owned.as_ref().map_or(Some(egui::Align::Center), |request| request.align),
@@ -1100,7 +1108,7 @@ fn draw_kit_browser_inner(
             remaining: request.ancestors.as_slice(),
             folder: request.folder,
         });
-        let sort = view.browser.sort;
+        let sort = view.browser.view(window).sort;
         let section_key = crate::app::shell::shortcuts::shortcut_kit_key(cx.model, kit_index);
         let saved_sections = cx.model.prefs.browser_section_states.get(&section_key).copied().unwrap_or_default();
         let mut sections = saved_sections;
@@ -1126,7 +1134,7 @@ fn draw_kit_browser_inner(
                     show_prefixes,
                     double_click_to_open,
                     favorite_keys: &favorite_keys,
-                    search_scope: view.browser.search_scope,
+                    search_scope: view.browser.view(window).search_scope,
                     keywords: &search_keywords,
                     game,
                 });
@@ -1240,12 +1248,12 @@ fn draw_kit_browser_inner(
                     is_container: false,
                     groups_mode: false,
                 };
-                let recent_action = draw_recents(ui, recents, &filter, view.browser.search_scope, &search_keywords);
+                let recent_action = draw_recents(ui, recents, &filter, view.browser.view(window).search_scope, &search_keywords);
                 browser_favorites_divider(ui, true);
 
-                let collapse_all = std::mem::take(&mut view.browser.collapse_all);
+                let collapse_all = std::mem::take(&mut view.browser.view_mut(window).collapse_all);
                 if filter.is_empty() {
-                    view.browser.search_folders.clear();
+                    view.browser.view_mut(window).search_folders.clear();
                 }
                 let tree_action = if !filter.is_empty() {
                     // Active search renders a memoized, pruned tree. A loose
@@ -1256,7 +1264,9 @@ fn draw_kit_browser_inner(
                         ui.label(RichText::new("Indexing tags…").color(subtle_dark()).small());
                         None
                     } else {
-                        view.browser.filter_cache.refresh_scoped_async(
+                        let browser_view = view.browser.view_mut(window);
+                        let scope = browser_view.search_scope;
+                        browser_view.filter_cache.refresh_scoped_async(
                             kit.generation,
                             &entries,
                             ScopedSearch {
@@ -1264,13 +1274,13 @@ fn draw_kit_browser_inner(
                                 groups: groups_mode,
                                 folder: Path::new(""),
                                 root: source.source.loose_root(),
-                                scope: view.browser.search_scope,
+                                scope,
                             },
                             &search_keywords,
                             ui.ctx(),
                         );
-                        view.browser.search_folders.sync(&view.browser.filter_cache, groups_mode, collapse_all);
-                        let cache = &view.browser.filter_cache;
+                        browser_view.search_folders.sync(&browser_view.filter_cache, groups_mode, collapse_all);
+                        let cache = &view.browser.view(window).filter_cache;
                         if cache.waiting_for_results() {
                             reloading = true;
                             ui.horizontal(|ui| {
@@ -1296,7 +1306,7 @@ fn draw_kit_browser_inner(
                                 is_container: is_container_source,
                                 groups_mode,
                             };
-                            draw_tree(ui, &cache.tree, cx, FolderOpening::Search(&view.browser.search_folders), reveal)
+                            draw_tree(ui, &cache.tree, cx, FolderOpening::Search(&view.browser.view(window).search_folders), reveal)
                         }
                     }
                 } else {
@@ -1379,8 +1389,8 @@ fn draw_kit_browser_inner(
             });
             // A reveal opens one unloaded folder a frame, each loading
             // before the next can open, so it stays until it gets there.
-            if reveal_owned.is_some() && view.browser.reveal_target.is_none() {
-                view.browser.reveal_target = reveal_owned;
+            if reveal_owned.is_some() && view.browser.view(window).reveal_target.is_none() {
+                view.browser.view_mut(window).reveal_target = reveal_owned;
             }
         }
         // Browser actions and the scan resolve against the active kit, and
@@ -1414,7 +1424,7 @@ fn draw_kit_browser_inner(
         None => {}
     }
     finish_browser_navigation(ui);
-    view.browser.selected_tag = browser_selected_tag(ui);
+    view.browser.view_mut(window).selected_tag = browser_selected_tag(ui);
     queue_bitmap_hover_thumbnails(cx, kit_index, &mut view.bitmap_browser, &bitmap_hover_requests);
 }
 

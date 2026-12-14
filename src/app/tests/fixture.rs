@@ -77,7 +77,7 @@ pub(in crate::app) fn install_kit_for_game(
     ));
     let kit = &mut app.model.kits[app.model.active];
     let view = &mut app.views[kit.id];
-    view.browser.mode = BrowserMode::Folders;
+    view.browser.home_view_mut().mode = BrowserMode::Folders;
 }
 
 /// Open `tag` in a tab, as if it had just finished loading. Its entry
@@ -106,7 +106,7 @@ pub(in crate::app) fn expand_all(app: &mut Baboon, key: &str) {
 
 /// The browser search box's contents, as if typed.
 pub(in crate::app) fn set_filter(app: &mut Baboon, text: &str) {
-    app.views[app.model.kits[app.model.active].id].browser.filter = text.to_owned();
+    app.views[app.model.kits[app.model.active].id].browser.home_view_mut().filter = text.to_owned();
 }
 
 /// "Reveal in browser": opens the tag's folders and scrolls to it.

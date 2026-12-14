@@ -431,7 +431,7 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
     h.click("Reveal in Browser", 0);
     assert!(!h.app.views[kit].navigation_hidden);
     h.idle(4);
-    assert_eq!(h.app.views[kit].browser.mode, BrowserMode::Folders);
+    assert_eq!(h.app.views[kit].browser.home_view().mode, BrowserMode::Folders);
     assert!(h.painted.iter().any(|text| text == "folder_01"));
 }
 
@@ -538,7 +538,7 @@ fn switching_and_closing_tabs_preserve_browser_place_unless_explicitly_revealed(
     press_key(&mut h, egui::Key::W, CTRL);
     h.idle(4);
     assert_eq!(count(&h), 1, "closing the tab must preserve browser expansion");
-    assert!(h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none());
+    assert!(h.app.views[h.app.model.active_kit_id()].browser.home_view().reveal_target.is_none());
     h.app.reveal_in_browser(&first);
     h.idle(4);
     assert_eq!(count(&h), 2, "explicit reveal still opens the requested folder");

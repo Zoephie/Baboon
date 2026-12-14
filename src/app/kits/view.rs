@@ -305,6 +305,7 @@ impl Baboon {
         };
         if let Some(home) = home {
             view.tag_trees.set_home(home);
+            view.browser.set_home(home);
         }
         KitMut::new(kit, view)
     }
@@ -654,8 +655,8 @@ mod tests {
         app.model.prefs.browser_mode = BrowserMode::Groups;
         app.model.prefs.browser_sort = BrowserSort::Type;
         let id = app.add_kit();
-        assert_eq!(app.views[id].browser.mode, BrowserMode::Groups);
-        assert_eq!(app.views[id].browser.sort, BrowserSort::Type);
+        assert_eq!(app.views[id].browser.home_view().mode, BrowserMode::Groups);
+        assert_eq!(app.views[id].browser.home_view().sort, BrowserSort::Type);
     }
 
     /// Closing the focused kit keeps the browser view it was left in: the
@@ -667,16 +668,16 @@ mod tests {
         app.model.prefs.browser_mode = BrowserMode::Groups;
         app.model.prefs.browser_sort = BrowserSort::Natural;
         let first = app.model.kits[0].id;
-        app.views[first].browser.mode = BrowserMode::Folders;
-        app.views[first].browser.sort = BrowserSort::Type;
+        app.views[first].browser.home_view_mut().mode = BrowserMode::Folders;
+        app.views[first].browser.home_view_mut().sort = BrowserSort::Type;
         app.remove_kit(first);
         let fresh = app.model.kits[0].id;
-        assert_eq!(app.views[fresh].browser.mode, BrowserMode::Folders);
-        assert_eq!(app.views[fresh].browser.sort, BrowserSort::Type);
+        assert_eq!(app.views[fresh].browser.home_view().mode, BrowserMode::Folders);
+        assert_eq!(app.views[fresh].browser.home_view().sort, BrowserSort::Type);
         assert_eq!(app.current_prefs().browser_mode, BrowserMode::Folders);
         // A kit closed in the background leaves the focused one's choice.
         let second = app.add_kit();
-        app.views[second].browser.mode = BrowserMode::Groups;
+        app.views[second].browser.home_view_mut().mode = BrowserMode::Groups;
         app.focus_kit(app.model.kit_index(fresh).unwrap());
         app.remove_kit(second);
         assert_eq!(app.model.prefs.browser_mode, BrowserMode::Folders);
@@ -688,13 +689,13 @@ mod tests {
     fn a_reload_starts_the_view_over_but_keeps_the_browser_mode() {
         let mut app = Baboon::for_test();
         let id = app.model.kits[0].id;
-        app.views[id].browser.mode = BrowserMode::Groups;
-        app.views[id].browser.filter = "warthog".to_owned();
+        app.views[id].browser.home_view_mut().mode = BrowserMode::Groups;
+        app.views[id].browser.home_view_mut().filter = "warthog".to_owned();
         app.views[id].pending_expand.insert("tag".to_owned(), PendingExpand { open: true, pane: "pane".to_owned() });
         app.install_loaded_source(empty_source());
         assert_in_step(&app);
-        assert_eq!(app.views[id].browser.mode, BrowserMode::Groups);
-        assert!(app.views[id].browser.filter.is_empty());
+        assert_eq!(app.views[id].browser.home_view().mode, BrowserMode::Groups);
+        assert!(app.views[id].browser.home_view().filter.is_empty());
         assert!(app.views[id].pending_expand.is_empty());
     }
 

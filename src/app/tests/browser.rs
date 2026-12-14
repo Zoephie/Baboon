@@ -28,7 +28,7 @@ fn a_reveal_through_unloaded_folders_reaches_its_tag() {
     for _ in 0..60 {
         h.frame(Vec::new());
         if h.painted.iter().any(|text| text.contains("assault_rifle"))
-            && h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none()
+            && h.app.views[h.app.model.active_kit_id()].browser.home_view().reveal_target.is_none()
         {
             break;
         }
@@ -38,7 +38,7 @@ fn a_reveal_through_unloaded_folders_reaches_its_tag() {
         "the revealed tag is drawn: {:?}",
         h.painted.iter().filter(|text| text.contains("rifle")).collect::<Vec<_>>()
     );
-    assert!(h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none(), "and the reveal is spent");
+    assert!(h.app.views[h.app.model.active_kit_id()].browser.home_view().reveal_target.is_none(), "and the reveal is spent");
 }
 
 /// Clicking a group's arrow opens it, as a folder's does: the row's own
@@ -64,7 +64,7 @@ fn clicking_a_group_opens_it() {
     h.idle(20);
     chevron(&mut h, "objects");
     assert!(h.painted.iter().any(|text| text == "b"), "{:?}", h.painted);
-    h.app.views[id].browser.mode = BrowserMode::Groups;
+    h.app.views[id].browser.home_view_mut().mode = BrowserMode::Groups;
     for _ in 0..40 { h.frame(Vec::new()); std::thread::sleep(Duration::from_millis(5)); }
     chevron(&mut h, "scenery");
     assert!(h.painted_contains("two.scenery"), "{:?}", h.painted);
@@ -89,11 +89,11 @@ fn search_results_open_folder_by_folder() {
     kit.install(&mut h.app);
     h.idle(2);
     let id = h.app.model.kits[h.app.model.active].id;
-    h.app.views[id].browser.filter = "zz".into();
+    h.app.views[id].browser.home_view_mut().filter = "zz".into();
     let started = Instant::now();
     h.frame(Vec::new());
-    while h.app.views[id].browser.filter_cache.tree.children.is_empty()
-        || h.app.views[id].browser.filter_cache.is_searching()
+    while h.app.views[id].browser.home_view().filter_cache.tree.children.is_empty()
+        || h.app.views[id].browser.home_view().filter_cache.is_searching()
     {
         assert!(started.elapsed().as_secs() < 20, "{:?}", h.painted);
         h.frame(Vec::new());
@@ -115,19 +115,19 @@ fn search_results_open_folder_by_folder() {
     assert!(!h.painted_contains("zz_one"), "{:?}", h.painted);
 
     // Refining keeps what was opened.
-    h.app.views[id].browser.filter = "zz_".into();
+    h.app.views[id].browser.home_view_mut().filter = "zz_".into();
     let started = Instant::now();
-    while !shown(&h, "brute") || h.app.views[id].browser.filter_cache.waiting_for_results() {
+    while !shown(&h, "brute") || h.app.views[id].browser.home_view().filter_cache.waiting_for_results() {
         assert!(started.elapsed().as_secs() < 20, "{:?}", h.painted);
         h.frame(Vec::new());
         std::thread::sleep(Duration::from_millis(10));
     }
 
     // Collapse All closes everything; clearing shows the plain tree.
-    h.app.views[id].browser.collapse_all = true;
+    h.app.views[id].browser.home_view_mut().collapse_all = true;
     h.idle(3);
     assert!(!shown(&h, "characters"), "{:?}", h.painted);
-    h.app.views[id].browser.filter.clear();
+    h.app.views[id].browser.home_view_mut().filter.clear();
     h.idle(3);
     assert!(shown(&h, "objects") && !shown(&h, "characters"), "{:?}", h.painted);
     assert!(!shown(&h, "3"), "no counts outside a search: {:?}", h.painted);

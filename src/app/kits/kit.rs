@@ -456,8 +456,8 @@ impl Baboon {
         // the kit: without this a fresh workspace reopens in the view the app
         // started with, and the next prefs write records that instead.
         if closing_active {
-            self.model.prefs.browser_mode = self.views[id].browser.mode;
-            self.model.prefs.browser_sort = self.views[id].browser.sort;
+            self.model.prefs.browser_mode = self.views[id].browser.home_view().mode;
+            self.model.prefs.browser_sort = self.views[id].browser.home_view().sort;
         }
         self.model.kits.remove(index);
         // A running command's output and its finish go to its own kit's
@@ -554,7 +554,7 @@ impl Baboon {
         // before the load lands — must not snap it back to the default.
         // The rest of the view starts over with the source.
         let browser = &self.views[id].browser;
-        let browser = KitBrowser::new(browser.mode, browser.sort, browser.search_scope);
+        let browser = KitBrowser::new(browser.home_view().mode, browser.home_view().sort, browser.home_view().search_scope);
         self.views.insert(id, KitView::new(id, browser));
         // Carried, then moved on, never reset: a job stamped by the source
         // being replaced must not resolve against the new one. Rebuilding
@@ -938,13 +938,13 @@ mod tests {
         let mut app = Baboon::for_test();
         let first = app.model.kits[0].id;
         let second = app.add_kit();
-        app.views[second].browser.reveal_target = Some(crate::app::browser::RevealRequest {
+        app.views[second].browser.home_view_mut().reveal_target = Some(crate::app::browser::RevealRequest {
             key: "file:a.model".to_owned(),
             ancestors: Vec::new(),
             folder: false,
             align: None,
         });
-        assert!(app.views[first].browser.reveal_target.is_none());
+        assert!(app.views[first].browser.home_view().reveal_target.is_none());
         app.remove_kit(second);
         assert!(app.views.remove(second).is_none(), "the reveal went with its kit's view");
     }
