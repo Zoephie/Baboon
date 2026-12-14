@@ -132,6 +132,28 @@ impl TagPaneBehavior<'_, '_, '_> {
 }
 
 impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
+    /// egui_tiles' preview of where a dragged tab will dock, except while the
+    /// pointer is off the window: released there, the tab goes to another
+    /// window or a new one, and a dock zone shown here would say otherwise.
+    fn paint_drag_preview(
+        &self,
+        visuals: &egui::Visuals,
+        painter: &egui::Painter,
+        parent_rect: Option<egui::Rect>,
+        preview_rect: egui::Rect,
+    ) {
+        if pointer_outside_window(painter.ctx()) {
+            return;
+        }
+        let preview_stroke = self.drag_preview_stroke(visuals);
+        let preview_color = self.drag_preview_color(visuals);
+        if let Some(parent_rect) = parent_rect {
+            // Which group the tab will be dropped into.
+            painter.rect_stroke(parent_rect, 1.0, preview_stroke, egui::StrokeKind::Inside);
+        }
+        painter.rect(preview_rect, 1.0, preview_color, preview_stroke, egui::StrokeKind::Inside);
+    }
+
     fn tab_bar_left_ui(
         &mut self, tiles: &egui_tiles::Tiles<String>, ui: &mut Ui,
         tile_id: egui_tiles::TileId, tabs: &egui_tiles::Tabs,
@@ -827,15 +849,17 @@ fn note_tab_dropped_outside(ctx: &egui::Context, cx: &Ctx, tree: &egui_tiles::Tr
     let (released, pointer, inner) = ctx.input(|input| {
         (input.pointer.any_released(), input.pointer.latest_pos(), input.viewport().inner_rect)
     });
-    if !released {
-        return;
-    }
-    let outside = pointer.is_none_or(|pos| !ctx.content_rect().contains(pos));
-    if !outside {
+    if !released || !pointer_outside_window(ctx) {
         return;
     }
     let at = pointer.zip(inner).map(|(pos, inner)| inner.min + pos.to_vec2());
     cx.send(AppAction::DropTabOutside { kit, key: key.clone(), from: window, at });
+}
+
+/// Whether the pointer is off this window's content: a tab dragged there
+/// leaves the window when released (see [`note_tab_dropped_outside`]).
+fn pointer_outside_window(ctx: &egui::Context) -> bool {
+    ctx.input(|input| input.pointer.latest_pos()).is_none_or(|pos| !ctx.content_rect().contains(pos))
 }
 
 /// Draw one kit's open tags as a tiled layout.
