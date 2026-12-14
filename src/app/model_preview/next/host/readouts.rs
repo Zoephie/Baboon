@@ -79,7 +79,14 @@ pub struct StripValues<'a> {
     pub selected: Option<usize>,
     /// The pick description (`panel::describe_pick`) or the hint.
     pub note: Option<&'a str>,
+    /// What went wrong drawing the view, if anything: shown first, in the
+    /// warning colour, as [`PROBLEM_TEXT`] with the reason on hover.
+    pub problem: Option<&'a str>,
 }
+
+/// The strip's warning when the view is not fully drawn; its reason is the
+/// hover text (and the tab's log).
+pub const PROBLEM_TEXT: &str = "Not fully drawn — hover for why";
 
 /// The strip's readouts in order, from the state and `values`.
 pub fn strip_texts(state: &ViewportState, values: &StripValues<'_>) -> Vec<String> {
@@ -127,6 +134,15 @@ pub fn draw_status_strip(ui: &mut egui::Ui, rect: egui::Rect, tab_key: &str, val
     let weak = ui.visuals().weak_text_color();
     let mut x = rect.min.x + 6.0;
     let limit = slider_rect.min.x - 6.0;
+    if let Some(problem) = values.problem {
+        let galley = painter.layout_no_wrap(PROBLEM_TEXT.to_owned(), font.clone(), ui.visuals().warn_fg_color);
+        let at = egui::pos2(x, rect.center().y - galley.size().y * 0.5);
+        let hover = egui::Rect::from_min_size(at, galley.size());
+        let width = galley.size().x;
+        painter.galley(at, galley, ui.visuals().warn_fg_color);
+        ui.interact(hover, ui.scope_id().with((tab_key, "not fully drawn")), egui::Sense::hover()).on_hover_text(problem);
+        x += width + 18.0;
+    }
     let texts = strip_texts(&state, values);
     let last = texts.len().saturating_sub(1);
     for (i, text) in texts.into_iter().enumerate() {
@@ -169,7 +185,7 @@ mod tests {
     #[test]
     fn the_pointer_readout_shows_only_after_a_hit() {
         let camera = FreeCamera::default();
-        let values = StripValues { game: Some(GameId::Halo3), camera: &camera, size: [800, 600], camera_bsp: None, selected: Some(0), note: None };
+        let values = StripValues { game: Some(GameId::Halo3), camera: &camera, size: [800, 600], camera_bsp: None, selected: Some(0), note: None, problem: None };
         let mut state = ViewportState::default();
         let texts = strip_texts(&state, &values);
         assert!(!texts.iter().any(|t| t.starts_with("Pointer")));

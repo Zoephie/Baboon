@@ -120,6 +120,10 @@ pub struct LevelFrame {
     /// Where the view's gate is written for the panel's loading card
     /// (`present::GateReport`).
     pub gate: Option<Arc<std::sync::Mutex<super::present::GateReport>>>,
+    /// Where the paint callback writes what went wrong drawing the level
+    /// (a frame that failed, failed pipelines, the executor's errors), for
+    /// the panel's status strip and log; `None` once a frame drew cleanly.
+    pub problems: Option<Arc<std::sync::Mutex<Option<String>>>>,
 }
 
 /// The scene `level` draws at its moment: the level's own while its time is
@@ -831,7 +835,13 @@ impl ViewportResources {
         self.gpu.queue.write_buffer(&view.uniforms, 0, &call.uniforms.bytes());
         // A level: B-2's executor draws the frame, its last stage the LDR.
         if let Some(level) = &call.level {
-            if self.level_failures.contains_key(&call.view) {
+            let report = |problem: Option<String>| {
+                if let Some(problems) = &level.problems {
+                    *problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = problem;
+                }
+            };
+            if let Some(failure) = self.level_failures.get(&call.view) {
+                report(Some(format!("the level could not be drawn: {failure}")));
                 return;
             }
             let Some(view) = self.views.get_mut(&call.view) else {
@@ -954,10 +964,12 @@ impl ViewportResources {
             match drawn {
                 Ok(stats) => {
                     caches.end_frame();
+                    report(super::object_view::frame_problems(&stats));
                     self.last_stats = Some(stats);
                     self.last_level_time = Some(drawn_at);
                 }
                 Err(error) => {
+                    report(Some(format!("the level could not be drawn: {error}")));
                     self.level_failures.insert(call.view, error.to_string());
                 }
             }
@@ -1210,6 +1222,7 @@ mod tests {
             label_probe: None,
             warm: None,
             gate: None,
+            problems: None,
         }
     }
 
@@ -1426,6 +1439,7 @@ mod panel_clock {
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: definitions.clone(),
             scenario: SCENARIO.to_owned(),
@@ -1442,6 +1456,7 @@ mod panel_clock {
             game: Some(GameId::Halo3),
             tag: &document,
             tags_root: Some(tags.as_path()),
+            kit_root: None,
             definitions_root: Some(definitions.as_path()),
         };
         // Cameras over the first water instances, as the level clock's own
@@ -1596,6 +1611,7 @@ mod panel_clock {
         let load = || {
             load_level(LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game: GameId::Halo3,
                 definitions_root: definitions.clone(),
                 scenario: GUARDIAN.to_owned(),
@@ -1613,6 +1629,7 @@ mod panel_clock {
             game: Some(GameId::Halo3),
             tag: &document,
             tags_root: Some(tags.as_path()),
+            kit_root: None,
             definitions_root: Some(definitions.as_path()),
         };
         let (tag_a, tag_b) = (tag(A), tag(B));

@@ -394,6 +394,13 @@ pub(in crate::app::model_preview) struct ObjectViewReport {
     pub shown: bool,
 }
 
+/// What a frame's stats say went wrong, if anything: failed pipelines and
+/// the executor's errors (the object and level views both report them).
+pub(in crate::app::model_preview) fn frame_problems(stats: &FrameStats) -> Option<String> {
+    (stats.pipelines_failed > 0 || !stats.errors.is_empty())
+        .then(|| format!("{} pipelines failed; {}", stats.pipelines_failed, stats.errors.join("; ")))
+}
+
 impl ObjectViewReport {
     /// What the viewport says went wrong, if anything: a validation error,
     /// a build that failed with nothing to draw, failed pipelines or the
@@ -407,9 +414,7 @@ impl ObjectViewReport {
         {
             return Some(error.clone());
         }
-        let stats = self.stats.as_ref()?;
-        (stats.pipelines_failed > 0 || !stats.errors.is_empty())
-            .then(|| format!("{} pipelines failed; {}", stats.pipelines_failed, stats.errors.join("; ")))
+        frame_problems(self.stats.as_ref()?)
     }
 
     /// Whether the picture may still change by itself: a build running,

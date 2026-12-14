@@ -453,7 +453,7 @@ pub fn frame_overlay(
 pub fn compose(frame: &FrameOverlay, selection: &OverlayInput) -> OverlayInput {
     let mut lines = frame.out.lines.clone();
     lines.extend(&selection.lines);
-    OverlayInput { lines, see_through: frame.see_through }
+    OverlayInput { lines, see_through: frame.see_through, ..OverlayInput::default() }
 }
 
 // ---------------------------------------------------------------------------

@@ -71,7 +71,7 @@ pub fn selection_overlay(
     if let Some(b) = hover.and_then(|h| subject_box(index, scene, markers, &h)) {
         lines.aabb(&grown(b, HOVER_GROWTH), HOVER_COLOUR);
     }
-    OverlayInput { lines, see_through: true }
+    OverlayInput { lines, see_through: true, ..OverlayInput::default() }
 }
 
 #[cfg(test)]

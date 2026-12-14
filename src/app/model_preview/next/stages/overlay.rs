@@ -1,7 +1,9 @@
 //! The editor's overlay: lines drawn over a finished frame (selection
 //! boxes, the hover highlight; P2's markers and volumes later), depth
 //! tested against the frame's depth, with an optional see-through pass that
-//! draws the hidden parts faint. Owned by P1-C.
+//! draws the hidden parts faint; then the gizmo's handles
+//! ([`OverlayInput::on_top`]) with no depth test, so they stay visible and
+//! reachable inside the object they move. Owned by P1-C.
 //!
 //! It is its own render pass after `run_frame`, not a [`FrameDesc`](super::FrameDesc)
 //! stage: every `DrawableTags` bit is taken, so no stage could select only
@@ -144,11 +146,15 @@ pub struct OverlayInput {
     pub lines: OverlayLines,
     /// Draw the hidden parts too, at [`SEE_THROUGH_ALPHA`].
     pub see_through: bool,
+    /// Lines drawn last with no depth test, whatever stands in front: the
+    /// gizmo's handles, which must stay reachable inside the object they
+    /// move. Their triangles are drawn too.
+    pub on_top: OverlayLines,
 }
 
 impl Default for OverlayInput {
     fn default() -> Self {
-        Self { lines: OverlayLines::default(), see_through: true }
+        Self { lines: OverlayLines::default(), see_through: true, on_top: OverlayLines::default() }
     }
 }
 
@@ -209,6 +215,9 @@ pub struct OverlayRenderer {
     hidden_triangles: wgpu::RenderPipeline,
     /// `visible` writing depth ([`OverlayLines::write_depth`]).
     visible_writing: wgpu::RenderPipeline,
+    /// [`OverlayInput::on_top`]'s lines and triangles: no depth test.
+    on_top: wgpu::RenderPipeline,
+    on_top_triangles: wgpu::RenderPipeline,
 }
 
 impl OverlayRenderer {
@@ -265,14 +274,16 @@ impl OverlayRenderer {
         let visible_triangles = pipeline("editor overlay triangles", "fs_visible", wgpu::CompareFunction::GreaterEqual, triangles, false);
         let hidden_triangles = pipeline("editor overlay see-through triangles", "fs_hidden", wgpu::CompareFunction::Less, triangles, false);
         let visible_writing = pipeline("editor overlay depth-writing lines", "fs_visible", wgpu::CompareFunction::GreaterEqual, lines, true);
-        Self { depth_format, layout, visible, hidden, visible_triangles, hidden_triangles, visible_writing }
+        let on_top = pipeline("editor overlay on top", "fs_visible", wgpu::CompareFunction::Always, lines, false);
+        let on_top_triangles = pipeline("editor overlay on top triangles", "fs_visible", wgpu::CompareFunction::Always, triangles, false);
+        Self { depth_format, layout, visible, hidden, visible_triangles, hidden_triangles, visible_writing, on_top, on_top_triangles }
     }
 
     /// Record `input`'s lines over `targets` (after the frame, on the same
     /// encoder), seen from `view`. Nothing for no lines or a depth target of
     /// another format.
     pub fn draw(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, targets: &SceneTargets, view: &View, input: &OverlayInput) {
-        if input.lines.is_empty() || targets.depth.format != self.depth_format {
+        if (input.lines.is_empty() && input.on_top.is_empty()) || targets.depth.format != self.depth_format {
             return;
         }
         let device = &gpu.device;
@@ -291,6 +302,8 @@ impl OverlayRenderer {
         let buffer = |label, bytes: Vec<u8>| (!bytes.is_empty()).then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &bytes, usage: wgpu::BufferUsages::VERTEX }));
         let vertices = buffer("editor overlay lines", input.lines.bytes());
         let triangles = buffer("editor overlay triangles", vertex_bytes(&input.lines.triangles));
+        let top_vertices = buffer("editor overlay on-top lines", input.on_top.bytes());
+        let top_triangles = buffer("editor overlay on-top triangles", vertex_bytes(&input.on_top.triangles));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("editor overlay"),
             layout: &self.layout,
@@ -335,6 +348,15 @@ impl OverlayRenderer {
             }
             pass.set_pipeline(visible);
             pass.draw(0..count, 0..1);
+        }
+        // The on-top lists last, over everything the frame and the lists
+        // above drew.
+        let on_top = [(top_vertices.as_ref(), input.on_top.vertices.len(), &self.on_top), (top_triangles.as_ref(), input.on_top.triangles.len(), &self.on_top_triangles)];
+        for (buffer, count, pipeline) in on_top {
+            let Some(buffer) = buffer else { continue };
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.set_pipeline(pipeline);
+            pass.draw(0..count as u32, 0..1);
         }
     }
 }
@@ -427,19 +449,46 @@ mod tests {
             gpu.queue.submit([encoder.finish()]);
             read_back_rgba8(gpu, &targets.ldr)
         };
-        let shown = shoot(0.0, &OverlayInput { lines: lines.clone(), see_through: true });
+        let shown = shoot(0.0, &OverlayInput { lines: lines.clone(), see_through: true, ..OverlayInput::default() });
         assert!(red_near(&shown, gl) > 200, "the box's corner at {gl:?}");
         let none = shoot(0.0, &OverlayInput::default());
         assert_eq!(red_near(&none, gl), 0, "control: no lines, no colour");
         assert!(none.as_chunks::<4>().0.iter().all(|p| p[0] == 0));
-        let hidden = shoot(1.0, &OverlayInput { lines: lines.clone(), see_through: true });
+        let hidden = shoot(1.0, &OverlayInput { lines: lines.clone(), see_through: true, ..OverlayInput::default() });
         let faint = red_near(&hidden, gl);
         // The see-through alpha blended once per edge over the corner pixel
         // (two or three of the box's edges meet there): 1 - (1 - a)^k.
         let blended = |k: i32| 255.0 * (1.0 - (1.0 - SEE_THROUGH_ALPHA).powi(k));
         assert!((1..=3).any(|k| (f32::from(faint) - blended(k)).abs() <= 3.0), "behind the depth: faint ({faint}), the alpha over 1 to 3 edges");
-        let off = shoot(1.0, &OverlayInput { lines, see_through: false });
+        let off = shoot(1.0, &OverlayInput { lines, see_through: false, ..OverlayInput::default() });
         assert_eq!(red_near(&off, gl), 0, "control: see-through off hides it");
+    }
+
+    /// The gizmo's on-top lines show at full colour behind a near depth,
+    /// see-through off; the same lines in the depth-tested list are hidden
+    /// there (the control).
+    #[test]
+    fn on_top_lines_show_through_what_stands_in_front() {
+        let Some(gpu) = device::gpu_for("overlay on top") else { return };
+        let targets = SceneTargets::new(gpu, SIZE);
+        let renderer = OverlayRenderer::new(gpu, targets.depth.format);
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let view = camera.view(SIZE);
+        let mut lines = OverlayLines::default();
+        lines.aabb(&Aabb { min: [10.0, -2.0, -1.5], max: [12.0, 2.0, 1.5] }, [255, 0, 0, 255]);
+        let corner = crate::app::model_preview::next::editor::selection::project_to_screen(&view, [10.0, 2.0, 1.5]).expect("ahead");
+        let gl = [corner[0], SIZE[1] as f32 - corner[1]];
+        let shoot = |input: &OverlayInput| {
+            clear(gpu, &targets, 1.0);
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("overlay on-top test") });
+            renderer.draw(gpu, &mut encoder, &targets, &view, input);
+            gpu.queue.submit([encoder.finish()]);
+            read_back_rgba8(gpu, &targets.ldr)
+        };
+        let on_top = shoot(&OverlayInput { see_through: false, on_top: lines.clone(), ..OverlayInput::default() });
+        assert!(red_near(&on_top, gl) > 200, "on top: full colour behind the near depth");
+        let tested = shoot(&OverlayInput { lines, see_through: false, ..OverlayInput::default() });
+        assert_eq!(red_near(&tested, gl), 0, "control: the depth-tested list is hidden there");
     }
 
     /// Halo 2's debug lines write depth: a translucent triangle drawn after
@@ -459,7 +508,7 @@ mod tests {
         lines.triangle([12.0, -3.0, -3.0], [12.0, 3.0, -3.0], [12.0, 0.0, 3.0], [255, 0, 0, 64]);
         let shoot = |write_depth: bool| {
             clear(gpu, &targets, 0.0);
-            let input = OverlayInput { lines: OverlayLines { write_depth, ..lines.clone() }, see_through: false };
+            let input = OverlayInput { lines: OverlayLines { write_depth, ..lines.clone() }, see_through: false, ..OverlayInput::default() };
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("overlay depth-writing test") });
             renderer.draw(gpu, &mut encoder, &targets, &view, &input);
             gpu.queue.submit([encoder.finish()]);

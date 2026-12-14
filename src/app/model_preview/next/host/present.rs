@@ -567,6 +567,7 @@ mod card_on_screen {
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: definitions.clone(),
             scenario: SCENARIO.to_owned(),
@@ -583,6 +584,7 @@ mod card_on_screen {
             game: Some(GameId::Halo3),
             tag: &document,
             tags_root: Some(tags.as_path()),
+            kit_root: None,
             definitions_root: Some(definitions.as_path()),
         };
         let mut harness = Harness::new(gpu);

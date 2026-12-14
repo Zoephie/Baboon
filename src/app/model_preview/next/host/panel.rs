@@ -93,6 +93,9 @@ pub struct PanelTag<'a> {
     /// The editor's copy, unsaved edits and all.
     pub tag: &'a TagFile,
     pub tags_root: Option<&'a Path>,
+    /// The kit's root folder as the kit names it (`KitLayout::root`); `None`:
+    /// the tags folder's parent, as a kit is laid out by default.
+    pub kit_root: Option<&'a Path>,
     pub definitions_root: Option<&'a Path>,
 }
 
@@ -155,6 +158,11 @@ pub struct LevelViewInner {
     warm: Option<((u64, LevelLayers), Arc<crate::app::model_preview::next::scene::VisibleSet>)>,
     /// The view's gate as its last frame left it, by level (`present`).
     gate: (u64, Arc<Mutex<super::present::GateReport>>),
+    /// What went wrong drawing the level, as the paint callback last wrote
+    /// it, by level ([`LevelFrame::problems`](super::egui::LevelFrame::problems)),
+    /// and the last problem logged, so each is logged once.
+    problems: (u64, Arc<Mutex<Option<String>>>),
+    logged_problem: Option<String>,
 }
 
 impl LevelViewInner {
@@ -266,6 +274,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     let request = |selection: Option<BspSelection>| -> Option<LevelRequest> {
         Some(LevelRequest {
             tags_root: tag.tags_root?.to_path_buf(),
+            kit_root: tag.kit_root.map(Path::to_path_buf),
             game: tag.game?,
             definitions_root: tag.definitions_root?.to_path_buf(),
             scenario: scenario_path(tag.display_path),
@@ -522,7 +531,18 @@ pub fn draw_status_strip(
         .map(|structure| structure.path.rsplit('\\').next().unwrap_or(&structure.path).to_owned());
     let size = size_px(ui, view_rect(ui.ctx(), key, view));
     let selected = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.selection.len());
-    let values = StripValues { game, camera: &camera, size, camera_bsp: bsp.as_deref(), selected: Some(selected), note: note.as_deref() };
+    let problem = (inner.problems.0 == loaded.map_or(0, |loaded| loaded.id))
+        .then(|| inner.problems.1.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        .flatten();
+    let values = StripValues {
+        game,
+        camera: &camera,
+        size,
+        camera_bsp: bsp.as_deref(),
+        selected: Some(selected),
+        note: note.as_deref(),
+        problem: problem.as_deref(),
+    };
     draw_readouts(ui, rect.shrink2(egui::vec2(0.0, 1.0)), key, &values);
 }
 
@@ -765,7 +785,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         &frame_overlay,
         &selection_overlay(&index, scene, &editor.selection, editor.hover, &frame_overlay.out.markers, false),
     );
-    overlay.lines.extend(&gizmo_lines);
+    overlay.on_top.extend(&gizmo_lines);
     let overlay = Arc::new(overlay);
     // The placement types the hierarchy hides (P1-D): a toggle re-walks.
     let hidden = super::sidebar::hierarchy::hidden_types(ui.ctx(), key, loaded.level.scenario.game);
@@ -778,6 +798,19 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     }
     let gate = Arc::clone(&inner.gate.1);
     let report = *gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if inner.problems.0 != loaded.id {
+        inner.problems = (loaded.id, Arc::default());
+        inner.logged_problem = None;
+    }
+    let problems = Arc::clone(&inner.problems.1);
+    // A new problem goes to the tab's log once; the strip shows the latest.
+    let problem = problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    if problem.is_some() && problem != inner.logged_problem {
+        if let Some(text) = &problem {
+            sidebar::log::push(ui.ctx(), key, LogLevel::Error, format!("the level is not fully drawn: {text}"));
+        }
+        inner.logged_problem = problem;
+    }
     let warm = if report.shown {
         inner.warm = None;
         None
@@ -841,6 +874,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         label_probe,
         warm,
         gate: Some(gate),
+        problems: Some(problems),
     };
     add_level_callback(ui, rect, response.id.value(), Some(super::state::tab_owner(ui.ctx(), tab_key)), level);
     // The view's own memory (its labels' occlusion answers) goes when the tab closes.
@@ -949,6 +983,7 @@ mod tests {
                 game: Some(GameId::Halo3),
                 tag: &self.tag,
                 tags_root: None,
+                kit_root: None,
                 definitions_root: None,
             };
             let (mut offset, mut header_top) = (0.0, 0.0);

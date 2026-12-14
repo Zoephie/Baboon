@@ -570,7 +570,7 @@ mod tests {
                     multiview_mask: None,
                 });
             }
-            renderer.draw(gpu, &mut encoder, &targets, view, &OverlayInput { lines: out.lines.clone(), see_through: false });
+            renderer.draw(gpu, &mut encoder, &targets, view, &OverlayInput { lines: out.lines.clone(), see_through: false, ..OverlayInput::default() });
             gpu.queue.submit([encoder.finish()]);
             read_back_rgba8(gpu, &targets.ldr)
         };
