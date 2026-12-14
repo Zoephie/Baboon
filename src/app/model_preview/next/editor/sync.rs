@@ -34,7 +34,11 @@
 //! **Drag preview.** [`LiveSync::set_override`] holds a pose per subject
 //! while a gizmo drag is in flight; [`LiveSync::frame_scene`] draws them on
 //! a copy and [`LiveSync::fix_visible`] keeps them in the visible set. They
-//! clear when the document stamp next moves (the release's edit landing).
+//! stay until the gizmo drops them (Esc, or its commit settled:
+//! [`LiveSync::settle_overrides`]), not when the stamp moves: the stamp also
+//! moves when a resource tag the commit waits for opens, a frame or more
+//! before the commit lands, and dropping the preview then drew the object
+//! back at its old place until the commit's patch came (round 16).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -376,10 +380,12 @@ impl LiveSync {
     /// the reload was asked for, so it is not asked again every frame.
     pub fn load_failed(&mut self, level: Option<u64>) {
         let stamp = self.loading.take();
-        if self.reloading.take().is_some()
-            && let (Some(level), Some(stamp)) = (level, stamp)
-        {
-            self.reflected = Some((level, stamp));
+        if self.reloading.take().is_some() {
+            // A settled preview kept for the reload ([`Self::settle_overrides`]) goes with it.
+            self.clear_overrides();
+            if let (Some(level), Some(stamp)) = (level, stamp) {
+                self.reflected = Some((level, stamp));
+            }
         }
         self.carry = None;
     }
@@ -419,9 +425,10 @@ impl LiveSync {
         if self.reflected == Some((loaded.id, stamp)) {
             return SyncResponse::Unchanged;
         }
-        // The stamp moved: a drag's release landed (or something else
-        // changed the document under it).
-        self.clear_overrides();
+        // The stamp moved: a drag's release landed, or something else
+        // changed (a merged tag opened). The preview stays (module doc); its
+        // copy is made again over what this sync draws.
+        self.drag = None;
         self.notes.clear();
         self.reflected = Some((loaded.id, stamp));
         let Some(mut provider) = provider() else {
@@ -506,8 +513,8 @@ impl LiveSync {
         placements.get(placement).map(PlacementPose::of)
     }
 
-    /// Show `subject` at `pose` until the document stamp next moves (a
-    /// gizmo drag in flight).
+    /// Show `subject` at `pose` until the gizmo drops it (a drag in flight,
+    /// or its commit not yet drawn).
     pub fn set_override(&mut self, subject: SubjectRef, pose: PlacementPose) {
         if self.overrides.get(&subject) != Some(&pose) {
             self.overrides.insert(subject, pose);
@@ -522,6 +529,17 @@ impl LiveSync {
             self.generation = self.generation.wrapping_add(1);
         }
         self.drag = None;
+    }
+
+    /// A gizmo commit settled (the session ran or refused it): drop the
+    /// preview, unless a fallback reload is bringing the document, whose
+    /// level drops it when it comes ([`Self::adopt`]; a failed one,
+    /// [`Self::load_failed`]); until then the old level draws, and without
+    /// the preview the object would show at its old place.
+    pub fn settle_overrides(&mut self) {
+        if self.reloading.is_none() {
+            self.clear_overrides();
+        }
     }
 
     pub fn has_overrides(&self) -> bool {

@@ -2519,5 +2519,231 @@ mod tests {
         fn warhouse_drag_commits() {
             commit(GameId::Halo4, "BLAM_TEST_H4EK", "levels\\multi\\ca_warhouse\\ca_warhouse");
         }
+
+        /// How one run of [`release_frames`] went: the moved object's root
+        /// instance's drawn position each frame, and whether a preview was
+        /// left at the end.
+        struct Release {
+            drawn: Vec<[f32; 3]>,
+            preview_left: bool,
+        }
+
+        /// Round 16 (the user's report, Halo 3 cyberdyne, a weapon moved
+        /// with the Move gizmo): on release the object "briefly snaps back to
+        /// its original position before snapping back to the moved position".
+        /// The weapon lives in the level's weapons resource tag, which the
+        /// commit waits for (`run_or_wait`); the tag opening joins the view's
+        /// stamp (`level_stamp`) a frame before the commit lands, and the
+        /// sync dropped the preview on any stamp move, so the view drew the
+        /// unmoved level for the frames between. Frame by frame as the panel
+        /// runs them (the sync, the toolbar's flush, the view's
+        /// `frame_scene`, the gizmo's own `finish` and `frame`, and as the
+        /// frame ends the app's apply and the held tag's load): the weapon
+        /// is drawn moved on every frame, whenever its tag opens, and no
+        /// preview is left. Controls: the old order (a stamp move drops the
+        /// preview) draws it back at its old place for a frame; a refused
+        /// commit drops the preview and draws the old place.
+        fn release_frames(game: GameId, var: &str, scenario: &'static str) {
+            use blam_sim::scenario::scenario::PlacementSource;
+
+            let tags = crate::core::test_kits::kit_tags(game);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing(var, &file);
+                return;
+            }
+            let definitions = locate_definitions_root();
+            let read = |group: &str, path: &str| {
+                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+            };
+            let original = read("scenario", scenario);
+            let request = LevelRequest {
+                tags_root: tags.clone(),
+                kit_root: None,
+                game,
+                definitions_root: definitions.clone(),
+                scenario: scenario.to_owned(),
+                document: Some(original.clone()),
+                selection: None,
+            };
+            let loaded = load_level(request).unwrap_or_else(|e| panic!("{scenario} loads: {e}"));
+            let level = &loaded.level;
+            let base = &loaded.scene.scene;
+            let index = PlacementIndex::build(level, &loaded.scene);
+            let placements = &level.scenario.placements;
+            let root_of = |placement: &Placement| {
+                index.instances_of(&SubjectRef::of_placement(placement)).iter().copied().find(|&i| near(&base.instances[i as usize].transform, &placement_transform_of(game, placement)))
+            };
+            // A root weapon a resource tag holds, drawn at its placement.
+            let chosen = level
+                .objects
+                .iter()
+                .map(|o| &placements[o.placement as usize])
+                .find(|p| {
+                    p.kind == ObjectType::Weapon
+                        && matches!(p.source, PlacementSource::Merged(_))
+                        && p.parent.is_none()
+                        && target(level, game, *p).is_some()
+                        && root_of(*p).is_some()
+                })
+                .unwrap_or_else(|| panic!("{scenario}: no weapon of a resource tag to move"));
+            let subject = SubjectRef::of_placement(chosen);
+            let root = root_of(chosen).expect("a root instance") as usize;
+            let (EditTag::Merged { group, path }, Some(SubjectSource::Merged(m))) = (target(level, game, chosen).expect("a target").0, subject.source()) else {
+                panic!("{scenario}: {} is not held by a resource tag", subject.label())
+            };
+            let resource = read(&group, &path);
+            println!("{scenario}: moving {} in {path}.{group}", subject.label());
+            let merged_names: Vec<String> = level.scenario.merges.sources.iter().map(|s| format!("{}.{}", s.path, s.group)).collect();
+            let creation = CreationOptions::default();
+            let family = level.scenario.family;
+            let camera = loaded.start_camera();
+            const AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+            // `opens_at`: the frame whose start first finds the resource tag
+            // open; `lands`: the session runs the commit (else refuses it);
+            // `old_order`: a stamp move drops the preview, as the sync did.
+            let run = |opens_at: usize, lands: bool, old_order: bool| -> (Release, [f32; 3], [f32; 3]) {
+                let open = || Some((m, group.clone(), path.clone(), TagDocument::clean(resource.clone())));
+                let mut docs = Documents { scenario: TagDocument::clean(original.clone()), resource: None };
+                if opens_at == 0 {
+                    docs.resource = open();
+                }
+                let mut live = LiveSync::default();
+                live.load_started(Some(docs.stamp()));
+                live.adopt(loaded.id);
+                let ctx = egui::Context::default();
+                let key = "release";
+                let before = gizmo::pose_transform(family, live.pose_of(&loaded, &subject).expect("a pose"));
+                let mut after = before;
+                after.position[0] += 2.0;
+                let drag = gizmo::Drag {
+                    level: loaded.id,
+                    handle: gizmo::Handle::Axis(0),
+                    lock: None,
+                    origin_px: [0.0; 2],
+                    pointer_px: [0.0; 2],
+                    origin: before.position,
+                    world_axes: AXES,
+                    local_axes: AXES,
+                    start: vec![(subject, before)],
+                    free_start: None,
+                    last: vec![gizmo::TransformEdit { subject, before, after }],
+                };
+                // The drag's last frame showed it moved.
+                live.set_override(subject, gizmo::pose(&after).expect("a pose"));
+                let mut seen = None;
+                let mut drawn = Vec::new();
+                for frame in 0..12 {
+                    let mut ops = None;
+                    crate::app::run_ui_test(&ctx, egui::RawInput::default(), |_| {
+                        // The sync.
+                        let stamp = docs.stamp();
+                        if old_order && seen.is_some_and(|seen| seen != stamp) {
+                            live.clear_overrides();
+                        }
+                        seen = Some(stamp);
+                        let response = live.sync(&loaded, stamp, &creation, || Some(docs.provider(&tags, game, &definitions, scenario)), None);
+                        assert!(!matches!(response, SyncResponse::Reload { .. } | SyncResponse::Failed(_)), "{scenario}: frame {frame}: {response:?}");
+                        // The toolbar's flush: the commit waits for its tag, then runs or is refused.
+                        if docs.resource.is_some() && has_pending(&ctx, key) {
+                            let [action] = <[_; 1]>::try_from(take_queued_actions(&ctx, key)).expect("one commit");
+                            if lands {
+                                let merged = docs.merged();
+                                let env = EditEnv {
+                                    tag: docs.scenario.tag(),
+                                    game,
+                                    structure_locked: None,
+                                    merged: &merged_names,
+                                    document_id: docs.scenario.id,
+                                    clipboard: None,
+                                    copied: None,
+                                    markers: &[],
+                                    scenario_path: scenario,
+                                    merged_docs: &merged,
+                                };
+                                let batch = build(&env, &action).unwrap_or_else(|why| panic!("{scenario}: {why}"));
+                                let [(_, _, step)] = <[_; 1]>::try_from(batch.elsewhere).unwrap_or_else(|e| panic!("{scenario}: one step elsewhere, not {}", e.len()));
+                                ops = Some(step);
+                            }
+                        }
+                        // The view draws.
+                        let scene = live.frame_scene(&loaded);
+                        let t = scene.as_deref().unwrap_or(base).instances[root].transform;
+                        drawn.push([t[9], t[10], t[11]]);
+                        // The gizmo: the release, then its settling.
+                        let selection = Selection::new();
+                        let snap = gizmo::SnapTargets::default();
+                        let transform_of = |_: &SubjectRef| -> Option<gizmo::SubjectTransform> { None };
+                        let collision = |_: [f32; 3], _: [f32; 3], _: gizmo::Faces| -> Option<gizmo::SurfaceHit> { None };
+                        let mut pick = |_: [f32; 3], _: [f32; 3]| -> Option<(Option<SubjectRef>, [f32; 3])> { None };
+                        let mut cx = gizmo::GizmoCx {
+                            ctx: &ctx,
+                            tab_key: key,
+                            game: Some(game),
+                            family,
+                            level: loaded.id,
+                            camera: &camera,
+                            size: [800, 600],
+                            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
+                            selection: &selection,
+                            lock_selection: false,
+                            transform_of: &transform_of,
+                            collision: &collision,
+                            pick: &mut pick,
+                            snap: &snap,
+                            keyboard: false,
+                        };
+                        let mut out = Vec::new();
+                        if frame == 0 {
+                            gizmo::finish(&cx, &drag, &mut out);
+                        } else {
+                            gizmo::frame(&mut cx, &mut out);
+                        }
+                        for out in out {
+                            match out {
+                                gizmo::GizmoOutput::Preview(_) => panic!("no drag is in flight"),
+                                gizmo::GizmoOutput::Cancel => live.clear_overrides(),
+                                gizmo::GizmoOutput::Settled => live.settle_overrides(),
+                            }
+                        }
+                    });
+                    // As the frame ends: the app applies the step, and the held tag's load finishes.
+                    if let Some(ops) = ops {
+                        let applied = apply_deferred_ops(docs.target(), ops, "Move objects", Some(game));
+                        assert!(applied.outcomes.iter().all(|o| o.result.is_ok()), "{scenario}: {:?}", applied.status);
+                    }
+                    if frame + 1 == opens_at {
+                        docs.resource = open();
+                    }
+                }
+                (Release { drawn, preview_left: live.has_overrides() }, before.position, after.position)
+            };
+            let at = |p: [f32; 3], q: [f32; 3]| p.iter().zip(q).all(|(a, b)| (a - b).abs() <= 1e-3);
+
+            for opens_at in [0, 2, 3, 5] {
+                let (release, _, moved) = run(opens_at, true, false);
+                for (frame, p) in release.drawn.iter().enumerate() {
+                    assert!(at(*p, moved), "{scenario}: tag open from frame {opens_at}: frame {frame} draws {p:?}, not the move {moved:?}: {:?}", release.drawn);
+                }
+                assert!(!release.preview_left, "{scenario}: tag open from frame {opens_at}: the preview went once the move was drawn");
+            }
+
+            // Control: the old order draws it back for a frame.
+            let (old, unmoved, moved) = run(3, true, true);
+            assert!(old.drawn.iter().any(|p| at(*p, unmoved)), "{scenario}: the old order draws the old place: {:?}", old.drawn);
+            assert!(old.drawn.last().is_some_and(|p| at(*p, moved)), "{scenario}: and then the move");
+
+            // Control: a refused commit drops its preview.
+            let (refused, unmoved, moved) = run(3, false, false);
+            assert!(!refused.preview_left, "{scenario}: a refused commit leaves no preview");
+            assert!(refused.drawn[..3].iter().all(|p| at(*p, moved)), "{scenario}: the preview shows till the refusal: {:?}", refused.drawn);
+            assert!(refused.drawn.last().is_some_and(|p| at(*p, unmoved)), "{scenario}: then the old place: {:?}", refused.drawn);
+        }
+
+        #[test]
+        fn cyberdyne_weapon_release_never_draws_the_old_place() {
+            release_frames(GameId::Halo3, "BLAM_TEST_H3EK", "levels\\multi\\cyberdyne\\cyberdyne");
+        }
     }
 }

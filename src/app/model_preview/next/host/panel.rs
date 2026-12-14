@@ -756,6 +756,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
                 gizmo_ctx.request_repaint();
             }
             crate::app::model_preview::next::host::gizmo::GizmoOutput::Cancel => inner.live.clear_overrides(),
+            crate::app::model_preview::next::host::gizmo::GizmoOutput::Settled => inner.live.settle_overrides(),
         }
     }
     // The executor's pipelines build on workers and nothing on this thread

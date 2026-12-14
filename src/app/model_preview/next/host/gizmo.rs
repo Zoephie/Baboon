@@ -99,10 +99,11 @@ pub const FREE_REACH: f32 = 4096.0;
 pub const DECAL_SNAP_WINDOW: f32 = 0.1;
 /// Below this, a ray is taken as parallel to a plane or a line.
 const PARALLEL: f32 = 1e-4;
-/// Frames after a drag's commit before its preview is dropped: by then
-/// P3-C's sync has followed the document (the session applies the step on
-/// the next frame, the sync sees it on the one after), and if the session
-/// refused the step the preview must not stay.
+/// Frames after a drag's commit before it settles ([`GizmoOutput::Settled`]):
+/// the session runs the step on the next frame (unless it waits for a
+/// resource tag to open: it settles once it ran), the app applies it as that
+/// frame ends, and the sync, which runs before the view draws, follows it on
+/// the one after; a refused step must not leave the preview.
 const SETTLE_FRAMES: u64 = 3;
 
 /// The gizmo's colours (sRGB): the axes, the centre, the handle being
@@ -140,9 +141,11 @@ pub enum GizmoOutput {
     /// A drag in flight: show these transforms (`LiveSync::set_override`
     /// per placement, [`pose`]).
     Preview(Vec<TransformEdit>),
-    /// The drag was cancelled, or its commit has settled: drop the preview
-    /// (`LiveSync::clear_overrides`).
+    /// The drag was cancelled: drop the preview (`LiveSync::clear_overrides`).
     Cancel,
+    /// The drag's commit settled (the session ran or refused it): drop the
+    /// preview once the view draws the document (`LiveSync::settle_overrides`).
+    Settled,
 }
 
 /// Which surfaces a cast reports: those entered from open space (front),
@@ -1427,7 +1430,7 @@ fn commit(cx: &GizmoCx<'_>, label: &'static str, edits: &[TransformEdit]) -> boo
 
 /// A finished drag's commit; its preview stays until the commit settles
 /// ([`SETTLE_FRAMES`]), or goes now when nothing moved.
-fn finish(cx: &GizmoCx<'_>, drag: &Drag, out: &mut Vec<GizmoOutput>) {
+pub fn finish(cx: &GizmoCx<'_>, drag: &Drag, out: &mut Vec<GizmoOutput>) {
     let label = match drag.constraint() {
         Constraint::Ring(_) => "Rotate objects",
         Constraint::Scale => "Scale objects",
@@ -1504,13 +1507,17 @@ pub fn frame(cx: &mut GizmoCx<'_>, out: &mut Vec<GizmoOutput>) {
     // A committed drag's preview goes once the sync has followed (or the
     // session refused). It stays while the commit waits in the queue (for
     // the resource tag it writes into to be read): dropped then, the object
-    // jumped back until the edit landed.
+    // jumped back until the edit landed. Once the queue runs it, the sync
+    // follows it on the next frame; the preview goes the frame after.
     let frame_nr = cx.ctx.cumulative_frame_nr();
     match cx.state(|state| state.settle) {
-        Some(at) if frame_nr >= at && edit::has_pending(cx.ctx, cx.tab_key) => cx.ctx.request_repaint(),
+        Some(at) if frame_nr >= at && edit::has_pending(cx.ctx, cx.tab_key) => {
+            cx.state(|state| state.settle = Some(frame_nr + 2));
+            cx.ctx.request_repaint();
+        }
         Some(at) if frame_nr >= at => {
             cx.state(|state| state.settle = None);
-            out.push(GizmoOutput::Cancel);
+            out.push(GizmoOutput::Settled);
         }
         Some(_) => cx.ctx.request_repaint(),
         None => {}
