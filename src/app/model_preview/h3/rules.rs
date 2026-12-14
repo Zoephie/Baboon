@@ -4,7 +4,7 @@ use crate::app::model_preview::load::SimRules;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::gen3::shaders::Gen3Clock;
 use crate::app::model_preview::load::GameRules;
-use crate::app::model_preview::particles::ParticleRules;
+use crate::app::model_preview::particles::{LodScaling, ParticleRules};
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,
@@ -29,6 +29,10 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
             // 0x140645E30) works every emitter's bounding radius out again
             // (`calc_bounding_radius`, 0x1406CC880; ODST's 0x1407538A0).
             recomputes_emitter_radius: true,
+            // `calc_lod_amount` keeps `LOD in` and divides only the band above
+            // it by `x_distance_lod_scale` (halo3.dll 0x180225298, halo3_sapien
+            // 0x1406CC9F0).
+            lod_scaling: LodScaling::Band,
             ..ParticleRules::DEFAULT
         },
         root_flare_on_node_zero: true,
@@ -53,6 +57,9 @@ pub(in crate::app::model_preview) const ODST_RULES: GameRules = GameRules {
     sim: SimRules {
         particles: ParticleRules {
             only_facing_still_particles_move: true,
+            // Not traced in ODST (its Sapien database is unreadable): kept on
+            // the distance rule it had, not Halo 3's band.
+            lod_scaling: LodScaling::Distance,
             ..RULES.sim.particles
         },
         screen_object_falloff: true,
