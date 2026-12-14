@@ -43,7 +43,10 @@ use blam_sim::tag_files::{TagProvider, TagRef};
 use blam_tags::TagStruct;
 use blam_tags::tag_function::transition_function_evaluate;
 
+use super::level_volumes::LevelFlights;
 use super::lights::{Halo3Lights, OBJECT_FUNCTION_TIME};
+use crate::app::model_preview::next::scene::InstanceMotion;
+use std::sync::Arc;
 use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_definition, has_flag, normalize3, tag_ref};
 use crate::app::model_preview::common::flares::{OcclusionOffset, occlusion_inner_scale};
 use crate::app::model_preview::next::camera::View;
@@ -162,6 +165,10 @@ pub enum FlareOwner {
     Sky { sky: u32, attachment: u32 },
     /// A lens flare part of the effect an object's attachment starts.
     Effect { object: u32, attachment: u32, part: u32 },
+    /// A lens flare part of a projectile's own effect, the projectile fired
+    /// by an effect part of an object's (PROJ): one slot of its flights
+    /// ([`ProjectileFlare`]).
+    Projectile { object: u32, part: u32, slot: u32 },
 }
 
 /// One flare in the level.
@@ -467,6 +474,109 @@ fn flare_sources_with(
     sky_flare_sources(level, &mut table, &mut out, p);
     out.tags = table.tags;
     out
+}
+
+/// A `lens_flare` part of a projectile's own effect (PROJ): its projectiles
+/// are fired by an effect part of placed object `object`
+/// ([`LevelFlights`]), and the flare rides each one while its effect runs.
+pub struct ProjectileFlare {
+    pub object: u32,
+    pub part: u32,
+    pub flare: String,
+    pub flights: Arc<LevelFlights>,
+    /// The projectile's effect's events, and the flare part's.
+    pub times: Arc<blam_sim::effects::effects::EffectTimes>,
+    pub event: usize,
+}
+
+/// Where a projectile's flare is each frame ([`InstanceMotion`]): on the
+/// flight its slot shows (every `slots`-th from `slot`), at the scale
+/// `effect_generate_lens_flares` gives an effect flare each frame (MCC
+/// halo3.dll 0x1801536D8, Ares `effects.cpp:5894-5944`): every event not
+/// stopped (event flags bit 1) draws its flares, scaled `1 − falloff(age)`
+/// with `age = event->time / event->duration`. `effect_start_event`
+/// (0x180152D54) runs an event's delay as a phase of its own, `time` from 0
+/// over `duration` = the delay, so a flare draws through the delay too,
+/// falling off over it, then again over the event's duration. Nowhere
+/// while no flight of its slot flies.
+struct ProjectileFlareMotion {
+    flights: Arc<LevelFlights>,
+    slot: usize,
+    slots: usize,
+    times: Arc<blam_sim::effects::effects::EffectTimes>,
+    event: usize,
+    falloff: u8,
+}
+
+impl InstanceMotion for ProjectileFlareMotion {
+    fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
+        // The scene's view time is the moment's; the level's clock is the
+        // still's plus it (`advance_level`).
+        let clock = blam_sim::game::game_time::STILL_TIME + time;
+        let (fired, place) = self.flights.slot_at(clock, self.slot, self.slots)?;
+        let since = clock - fired;
+        let scale = match self.times.delay_progress(self.event, since) {
+            Some(age) => 1.0 - transition_function_evaluate(self.falloff, age),
+            None => {
+                let age = self.times.age(self.event, since)?;
+                if self.times.duration(self.event).is_some_and(|duration| duration > 0.0) {
+                    1.0 - transition_function_evaluate(self.falloff, age)
+                } else {
+                    1.0
+                }
+            }
+        };
+        if scale <= 0.0 {
+            return None;
+        }
+        let mut transform = place;
+        transform[..9].iter_mut().for_each(|axis| *axis *= scale);
+        Some(transform)
+    }
+}
+
+/// Each slot of each of `parts` as a flare source of `flares` (owner
+/// [`FlareOwner::Projectile`], placed where its projectiles are fired), and
+/// the motion that carries its quad: the source's index and its
+/// [`InstanceMotion`], for the compose to hang on the quad's instance.
+pub fn add_projectile_flares(flares: &mut Halo3Flares, parts: &[ProjectileFlare], p: &mut dyn TagProvider) -> Vec<(u32, Arc<dyn InstanceMotion>)> {
+    let mut moving = Vec::new();
+    for flare in parts {
+        let tag = match flares.tags.iter().position(|tag| tag.path.eq_ignore_ascii_case(&flare.flare)) {
+            Some(known) => known as u32,
+            None => match p.read_tag("lens_flare", &flare.flare) {
+                Ok(file) => {
+                    flares.tags.push(Halo3FlareTag::read(&flare.flare, &file.root()));
+                    (flares.tags.len() - 1) as u32
+                }
+                Err(error) => {
+                    flares.warnings.push(format!("lens flare {}: {error:?}", flare.flare));
+                    continue;
+                }
+            },
+        };
+        let falloff = flares.tags[tag as usize].falloff;
+        let slots = crate::app::model_preview::next::effects::systems::SetFlight::slots_for(&flare.flights.part);
+        for slot in 0..slots {
+            moving.push((flares.sources.len() as u32, Arc::new(ProjectileFlareMotion {
+                flights: Arc::clone(&flare.flights),
+                slot,
+                slots,
+                times: Arc::clone(&flare.times),
+                event: flare.event,
+                falloff,
+            }) as Arc<dyn InstanceMotion>));
+            flares.sources.push(FlareSource {
+                owner: FlareOwner::Projectile { object: flare.object, part: flare.part, slot: slot as u32 },
+                tag,
+                position: flare.flights.origin(),
+                forward: [0.0, 0.0, 1.0],
+                tint: [1.0; 3],
+                scale: 1.0,
+            });
+        }
+    }
+    moving
 }
 
 /// The skies' `lens_flare` attachments at their markers, a sky object at

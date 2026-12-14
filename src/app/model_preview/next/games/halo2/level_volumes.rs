@@ -338,7 +338,7 @@ mod tests {
         let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("ascension loads");
         let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         println!("ascension: {} effect instances, expensive {:?}", part.effects.len(), part.expensive_effects);
@@ -375,7 +375,7 @@ mod tests {
         let options = CreationOptions { not_automatically: true, ..CreationOptions::default() };
         let level = level_load(&mut provider, scenario, None, &options).expect("06a loads");
         let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         let sprites = part.sprites.as_ref().expect("06a's objects bring light volumes");

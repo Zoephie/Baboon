@@ -392,6 +392,7 @@ mod tests {
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("ca_sanctuary_imposters_draw_their_own_colours") else { return };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\sway\\ca_sanctuary\\ca_sanctuary".to_owned(),

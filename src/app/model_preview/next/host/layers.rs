@@ -1127,6 +1127,7 @@ mod kit {
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_sky_and_objects_toggle_off") else { return };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: SCENARIO.to_owned(),

@@ -151,6 +151,7 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
                 materials: built.materials.iter().map(|(_, material)| crate::app::model_preview::next::scene::MaterialEntry { passes: material.clone() }).collect(),
                 constants: Default::default(),
                 bounds: built.scene.bounds,
+                moving: Default::default(),
             };
             (scene, built.visible())
         }

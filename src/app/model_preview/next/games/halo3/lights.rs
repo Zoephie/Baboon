@@ -1336,6 +1336,49 @@ mod tests {
         assert!(every, "control: without reuse, a light at a level-sized time");
     }
 
+    /// PROJ: riverworld's tower pulses (`tower_pulse.effect`, events in
+    /// parallel, parts reused) make their `tower_pulse.light` (a 0.2 s
+    /// sphere) at the effect's first firing only: `event_generate_part`
+    /// makes a light only while its event is not `_event_running_already`
+    /// (MCC halo3.dll 0x180154288, event flags bit 2), which
+    /// `effect_start_event` (0x180152D54) sets after the first start. So
+    /// it is lit just after the level's clock starts (2 s before the still)
+    /// and never at a later firing. Control: lit at the first firing.
+    #[test]
+    fn riverworld_tower_pulse_lights_once() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::render::render_objects_static_lighting::stored_object_probe;
+        use blam_sim::geometry::geometry_sampling::Sh9Light;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        use super::super::objects::{Halo3ObjectInputs, halo3_level_objects};
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
+        let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
+        let objects = halo3_level_objects(&level, &inputs, &mut provider);
+        let lights = halo3_level_lights(&level, &[], Some(&objects), &mut provider);
+        let towers: Vec<&Halo3Light> = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Effect { .. }) && lights.tags[l.tag as usize].path.ends_with("tower_pulse")).collect();
+        println!("riverworld: {} tower pulse lights", towers.len());
+        assert_eq!(towers.len(), 2, "both towers' effects make their light");
+        for tower in towers {
+            let clock = tower.effect.as_ref().expect("an effect light runs on its effect's clock");
+            assert!(clock.first_only, "a parallel effect reusing its parts lights once");
+            // The level's time 0 is the still's moment, 2 s after the clock starts.
+            let first = -OBJECT_FUNCTION_TIME + 0.1;
+            println!("  at the first firing {:?}, at the second {:?}", lights.color(tower, first), lights.color(tower, 49.0 - OBJECT_FUNCTION_TIME + 0.1));
+            assert_ne!(lights.color(tower, first), [0.0; 3], "control: lit at the first firing");
+            assert_eq!(lights.color(tower, 49.0 - OBJECT_FUNCTION_TIME + 0.1), [0.0; 3], "not made again at the next firing");
+        }
+    }
+
     /// s3d_turf's `sparks_large` effect scenery makes its `hangar_light`
     /// (part 0 of its event) at its marker; the level's lights list it as an
     /// effect light there. Its effect runs in parallel and reuses its parts,

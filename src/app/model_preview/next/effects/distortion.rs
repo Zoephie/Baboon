@@ -563,6 +563,7 @@ mod tests {
         for scenario in levels {
             let request = LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game: GameId::Halo3,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.to_owned(),

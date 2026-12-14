@@ -471,7 +471,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
             return;
         }
-        let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let reader = TagReader::new(&source.tag_source());
         let mut warnings = Vec::new();

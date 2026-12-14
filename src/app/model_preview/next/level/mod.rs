@@ -11,6 +11,7 @@ pub mod halo2_compose;
 pub mod halo3_compose;
 pub mod halo4_compose;
 pub mod load;
+pub mod object_location;
 pub mod object_patch;
 pub mod picking;
 mod pop_in;

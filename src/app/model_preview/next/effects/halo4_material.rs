@@ -2159,6 +2159,7 @@ mod gate {
             materials: scene.materials.iter().map(|entry| MaterialEntry { passes: entry.passes.clone() }).collect(),
             constants: Default::default(),
             bounds: scene.bounds,
+            moving: Default::default(),
         }
     }
 
@@ -2214,6 +2215,7 @@ mod gate {
                     materials: built.scene.materials.iter().map(|entry| MaterialEntry { passes: entry.passes.clone() }).collect(),
                     constants: Default::default(),
                     bounds: built.scene.bounds,
+                    moving: Default::default(),
                 };
                 (scene, built.visible())
             }

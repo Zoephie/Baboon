@@ -33,6 +33,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\riverworld\\riverworld".to_owned(),

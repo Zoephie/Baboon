@@ -575,6 +575,7 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
         materials: own.into_iter().chain(prt_own).chain(camo_sorted.iter().map(|sorted| MaterialEntry { passes: sorted.part.clone() })).collect(),
         constants: Default::default(),
         bounds,
+        moving: Default::default(),
     };
     Ok(Halo3ObjectScene { scene, materials, notes, node_slots: slots, prt_parts, camo_sorted, cloth })
 }
@@ -1443,6 +1444,7 @@ mod gate {
             materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
             constants: Default::default(),
             bounds: built.scene.bounds,
+            moving: Default::default(),
         }
     }
 

@@ -292,7 +292,10 @@ struct Item {
 
 fn push_record(records: &mut Vec<u8>, scene: &Scene, item: &Item) {
     let instance = &scene.instances[item.instance as usize];
-    let t = &instance.transform;
+    // A moving instance's transform this frame (`Scene::moving`); `gather`
+    // keeps none that is nowhere.
+    let placed = scene.placed(item.instance).unwrap_or(instance.transform);
+    let t = &placed;
     for r in 0..3 {
         for value in [t[r], t[3 + r], t[6 + r], t[9 + r]] {
             records.extend_from_slice(&value.to_le_bytes());
@@ -319,6 +322,10 @@ fn gather(stage: &StageDesc, scene: &Scene, vis: &VisibleSet, target: TargetSetI
     for &(index, fade) in &vis.instances {
         let Some(instance) = scene.instances.get(index as usize) else { continue };
         if !instance.tags.intersects(stage.select.tags) {
+            continue;
+        }
+        // A moving instance that is nowhere this frame draws nothing.
+        if scene.moving.contains_key(&index) && scene.placed(index).is_none() {
             continue;
         }
         let Some(mesh) = scene.meshes.get(instance.mesh.0 as usize) else { continue };
@@ -1796,6 +1803,38 @@ pub(crate) mod tests {
         assert_ne!(pipeline_key(&a, targets, None), pipeline_key(&cluster, targets, None), "another fragment stage");
         let culled = PassState { cull: CullKey::BACK, ..a.state };
         assert_ne!(pipeline_key(&a, targets, Some(&culled)), pipeline_key(&a, targets, None), "one state bit differs");
+    }
+
+    /// PROJ: an instance that moves with the clock (`Scene::moving`, a
+    /// projectile's lens flare) is recorded where its motion has it at the
+    /// scene's view time, and not drawn while its motion has it nowhere.
+    /// Control: with no motion the record is the instance's own transform.
+    #[test]
+    fn a_moving_instance_is_recorded_where_its_motion_puts_it() {
+        struct Rising;
+        impl crate::app::model_preview::next::scene::InstanceMotion for Rising {
+            fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
+                (time < 5.0).then(|| scale_translation(1.0, [10.0, 0.0, time]))
+            }
+        }
+        let mut scene = Scene {
+            materials: vec![material([1.0; 4])],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 1.0)],
+            instances: vec![place(0, scale_translation(1.0, [10.0, 0.0, -1.0]), 0)],
+            ..Scene::default()
+        };
+        let frame = plain_frame(PlainColour::Material, false);
+        // Row 2's w, the record's z translation (`push_record`'s rows).
+        let recorded_z = |scene: &Scene| {
+            let plan = plan_frame(&frame, scene, &all_visible(scene), &view_down_x(0.0), &formats());
+            (plan.record_count() > 0).then(|| f32::from_le_bytes(plan.records[44..48].try_into().expect("four bytes")))
+        };
+        assert_eq!(recorded_z(&scene), Some(-1.0), "control: its own transform");
+        scene.moving.insert(0, Arc::new(Rising));
+        scene.constants.view.time = 2.0;
+        assert_eq!(recorded_z(&scene), Some(2.0), "where its motion has it now");
+        scene.constants.view.time = 6.0;
+        assert_eq!(recorded_z(&scene), None, "nowhere: not drawn");
     }
 
     #[test]

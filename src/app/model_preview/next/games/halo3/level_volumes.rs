@@ -41,7 +41,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, Gen3StripField};
+use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, Gen3StripField, StripKind};
+use crate::app::model_preview::next::games::halo3::objects::{compose, frame};
+use blam_sim::effects::effects::projectiles::{Flight, ProjectilePartAt, contrail_along};
+use blam_sim::effects::particles::PRE_ROLL;
 use crate::app::model_preview::next::effects::systems::fog_corner;
 use crate::app::model_preview::next::scene::bounds::{normalize, transform_vector};
 use crate::app::model_preview::particles::{ParticleDraw, particle_exposure};
@@ -77,12 +80,19 @@ pub struct LevelVolume {
     pub values: Option<Arc<FunctionValues>>,
     /// The level's clock, which the volume's functions and event read.
     pub time: f32,
+    /// On a projectile the object's effect fires: the volume is the
+    /// projectile's own effect's, drawn on each live flight ([`LevelFlights`]).
+    pub flights: Option<Arc<LevelFlights>>,
 }
 
 impl LevelVolume {
-    /// Its place in the world, which it sorts from.
+    /// Its place in the world, which it sorts from: on a projectile, where
+    /// the part fires it.
     pub fn origin(&self) -> [f32; 3] {
-        transform_point(&self.to_world, self.at.origin(None))
+        match &self.flights {
+            Some(flights) => flights.origin(),
+            None => transform_point(&self.to_world, self.at.origin(None)),
+        }
     }
 
     /// Its quads seen from `view` (world space): the object view's,
@@ -90,10 +100,21 @@ impl LevelVolume {
     /// (`v_exposure.x`, `V_ILLUM_EXPOSURE`) and fogged through `atmosphere`
     /// where its `fog` is on (module doc).
     pub(in crate::app::model_preview) fn corners(&self, view: &View, atmosphere: Option<&AtmosphereConstants>, exposure: [f32; 2], time: f32) -> Vec<ParticleCorner> {
+        let Some(flights) = &self.flights else {
+            return self.corners_on(&self.to_world, 0.0, view, atmosphere, exposure, time);
+        };
+        // Its effect is made with the projectile, so its events run from
+        // the flight's start.
+        let alive = flights.alive_at(time);
+        alive.iter().flat_map(|(fired, to_world)| self.corners_on(to_world, *fired, view, atmosphere, exposure, time)).collect()
+    }
+
+    /// [`Self::corners`] placed by `to_world`, its effect begun at `onset`.
+    fn corners_on(&self, to_world: &[f32; 12], onset: f32, view: &View, atmosphere: Option<&AtmosphereConstants>, exposure: [f32; 2], time: f32) -> Vec<ParticleCorner> {
         let world = view_frame_of(view);
-        let local = local_frame(&self.to_world, &world);
+        let local = local_frame(to_world, &world);
         let values = self.values.as_deref();
-        let quads = self.at.quads(values, None, &local, time, 0.0, 0.0);
+        let quads = self.at.quads(values, None, &local, time, onset, 0.0);
         let rescale = volume_exposure_scale(self.at.blend(), exposure);
         let fog = atmosphere.filter(|_| self.at.definition.fog);
         let mut corners = Vec::with_capacity(quads.len() * 6);
@@ -103,13 +124,13 @@ impl LevelVolume {
             let mut add = [0.0; 3];
             if let Some(atmosphere) = fog {
                 let centre: [f32; 3] = std::array::from_fn(|k| quad.corners.iter().map(|corner| corner[k]).sum::<f32>() * 0.25);
-                let (extinction, inscatter) = compute_scattering(atmosphere, world.eye, transform_point(&self.to_world, centre));
+                let (extinction, inscatter) = compute_scattering(atmosphere, world.eye, transform_point(to_world, centre));
                 for k in 0..3 {
                     color[k] *= extinction[k];
                     add[k] = if self.at.blend() == Gen3Blend::Multiply { 0.0 } else { inscatter[k] * exposure[0] };
                 }
             }
-            for mut corner in ce_world_corners(quad.corners, color, &self.to_world, [0.0, 0.0, 1.0]) {
+            for mut corner in ce_world_corners(quad.corners, color, to_world, [0.0, 0.0, 1.0]) {
                 corner.add = add;
                 corners.push(corner);
             }
@@ -162,6 +183,100 @@ impl LevelBeam {
     }
 }
 
+/// The projectiles an effect part of a placed object fires
+/// (`event_generate_part`'s object case, MCC halo3.dll 0x180154288; blam-sim
+/// [`ProjectilePartAt`]), whose own effect's volumes and contrails draw on
+/// each one while it flies.
+pub struct LevelFlights {
+    pub(in crate::app::model_preview) part: Arc<ProjectilePartAt>,
+    /// The object's space to the world.
+    pub to_world: [f32; 12],
+}
+
+impl LevelFlights {
+    /// Where the part fires them, in the world.
+    pub fn origin(&self) -> [f32; 3] {
+        transform_point(&self.to_world, self.part.frame.position)
+    }
+
+    /// Every projectile fired by `time`, oldest first, counted from the
+    /// pre-roll a looping effect's run steps from (`EffectTimes::since_offset`).
+    pub fn flights(&self, time: f32) -> Vec<Flight> {
+        self.part.flights(-PRE_ROLL, time)
+    }
+
+    /// The projectile slot `slot` of `slots` shows at `time` (the last of
+    /// every `slots`-th flight fired by then, from `slot`), while it is
+    /// alive: when it was fired, and its space to the world.
+    pub fn slot_at(&self, time: f32, slot: usize, slots: usize) -> Option<(f32, [f32; 12])> {
+        let (_, flight) = self.flights(time).into_iter().enumerate().filter(|(index, _)| index % slots.max(1) == slot).last()?;
+        let at = flight.frame_at(time)?;
+        Some((flight.fired, compose(&self.to_world, &frame(at.axes, at.position, 1.0))))
+    }
+
+    /// Each projectile alive at `time`: when it was fired, and its space to
+    /// the world.
+    pub fn alive_at(&self, time: f32) -> Vec<(f32, [f32; 12])> {
+        self.flights(time)
+            .iter()
+            .filter_map(|flight| {
+                let at = flight.frame_at(time)?;
+                Some((flight.fired, compose(&self.to_world, &frame(at.axes, at.position, 1.0))))
+            })
+            .collect()
+    }
+}
+
+/// A contrail of a projectile's own effect, laid along each of its flights
+/// ([`contrail_along`]): a contrail on a still object draws nothing, one on a
+/// projectile trails it, and its profiles outlive it.
+pub struct LevelContrail {
+    pub(in crate::app::model_preview) strip: Arc<Gen3StripAt>,
+    pub flights: Arc<LevelFlights>,
+    /// Its object's lighting constants, as a beam's.
+    pub lighting: [[f32; 4]; 10],
+    /// The still's moment on the level's clock, until the clock runs.
+    pub time: f32,
+}
+
+impl LevelContrail {
+    /// Where it sorts from: where its projectiles are fired.
+    pub fn origin(&self) -> [f32; 3] {
+        self.flights.origin()
+    }
+
+    /// Its triangles seen from `view`, as a beam's are made and lit.
+    pub(in crate::app::model_preview) fn corners(&self, view: &View, atmosphere: Option<&AtmosphereConstants>, exposure: [f32; 2], time: f32) -> Vec<ParticleCorner> {
+        let StripKind::Contrail(contrail) = &*self.strip.kind else {
+            return Vec::new();
+        };
+        let to_world = &self.flights.to_world;
+        let world = view_frame_of(view);
+        let local = local_frame(to_world, &world);
+        let look = self.strip.shader();
+        let rescale = strip_exposure_scale(look.blend, exposure);
+        let fog = atmosphere.filter(|_| look.fog);
+        let mut corners = Vec::new();
+        for flight in self.flights.flights(time) {
+            let running = contrail_along(&self.strip, contrail, &flight, time);
+            let draw = ParticleDraw { values: None, bones: None, view: &local, lighting: &self.lighting, time, onset: flight.fired, stops: 0.0, diffuse: [0.0; 3] };
+            corners.extend(self.strip.contrail_vertices(contrail, &running, draw));
+        }
+        for corner in &mut corners {
+            corner.place = transform_point(to_world, corner.place);
+            corner.normal = normalize(transform_vector(to_world, corner.normal));
+            corner.lean = corner.lean.map(|side| transform_vector(to_world, side));
+            for k in 0..3 {
+                corner.color[k] *= rescale;
+            }
+            if let Some(atmosphere) = fog {
+                fog_corner(atmosphere, world.eye, exposure[0], corner);
+            }
+        }
+        corners
+    }
+}
+
 /// What a Halo 3 beam's colour, built at the particles' fixed exposure
 /// (`particle_exposure`), is scaled by to stand at the view's: `beam_fx`'s
 /// `V_ILLUM_EXPOSURE` for additive and `add_src_times_srcalpha`
@@ -179,6 +294,7 @@ pub(in crate::app::model_preview) fn strip_exposure_scale(blend: Gen3Blend, [exp
 pub enum LevelPart {
     Volume(LevelVolume),
     Beam(LevelBeam),
+    Contrail(LevelContrail),
 }
 
 impl LevelPart {
@@ -186,6 +302,7 @@ impl LevelPart {
         match self {
             Self::Volume(volume) => volume.origin(),
             Self::Beam(beam) => beam.origin(),
+            Self::Contrail(contrail) => contrail.origin(),
         }
     }
 
@@ -193,6 +310,7 @@ impl LevelPart {
         match self {
             Self::Volume(volume) => volume.corners(view, atmosphere, exposure, time.unwrap_or(volume.time)),
             Self::Beam(beam) => beam.corners(view, atmosphere, exposure, time.unwrap_or(beam.time)),
+            Self::Contrail(contrail) => contrail.corners(view, atmosphere, exposure, time.unwrap_or(contrail.time)),
         }
     }
 }
@@ -298,6 +416,12 @@ impl Halo3LevelVolumes {
                     kept.push(LevelPart::Beam(beam));
                     continue;
                 }
+                LevelPart::Contrail(contrail) => {
+                    offsets.push(-contrail.strip.sort_bias());
+                    looks.push(Arc::clone(contrail.strip.shader_shared()));
+                    kept.push(LevelPart::Contrail(contrail));
+                    continue;
+                }
                 LevelPart::Volume(volume) => volume,
             };
             if volume.at.circular().is_some() || volume.at.depth_fade().is_some() {
@@ -322,11 +446,12 @@ impl Halo3LevelVolumes {
         let origins: Vec<[f32; 3]> = kept.iter().map(LevelPart::origin).collect();
         let lighting: Vec<[[f32; 4]; 10]> = kept.iter().map(|part| match part {
             LevelPart::Beam(beam) => beam.lighting,
+            LevelPart::Contrail(contrail) => contrail.lighting,
             LevelPart::Volume(_) => [[0.0; 4]; 10],
         }).collect();
         // A beam's strips hold as many as the object view's strip parts.
         let capacities: Vec<u32> = kept.iter().map(|part| match part {
-            LevelPart::Beam(_) => super::object_strips::STRIP_CORNERS,
+            LevelPart::Beam(_) | LevelPart::Contrail(_) => super::object_strips::STRIP_CORNERS,
             LevelPart::Volume(_) => CORNERS,
         }).collect();
         let feed = Arc::new(LevelVolumeFeed { parts: kept, state: Mutex::new(FeedState::default()) });

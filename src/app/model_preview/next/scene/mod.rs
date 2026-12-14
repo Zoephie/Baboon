@@ -26,4 +26,29 @@ pub struct Scene {
     pub materials: Vec<MaterialEntry>,
     pub constants: ConstantSets,
     pub bounds: Aabb,
+    /// The instances that move with the clock, by index: each frame's
+    /// record takes the motion's transform at the view's time in place of
+    /// the instance's own, and an instance whose motion has none then is not
+    /// drawn (PROJ: a projectile's lens flare). Empty for most scenes.
+    pub moving: std::collections::HashMap<u32, std::sync::Arc<dyn InstanceMotion>>,
+}
+
+/// Where an instance that moves with the clock is ([`Scene::moving`]).
+pub trait InstanceMotion: Send + Sync {
+    /// Its transform at `time` (the scene's view time), or none while it
+    /// is not there.
+    fn transform_at(&self, time: f32) -> Option<[f32; 12]>;
+}
+
+impl Scene {
+    /// Instance `index`'s transform this frame: its motion's at the view's
+    /// time where it moves ([`Self::moving`]), else its own; none for one
+    /// missing, or whose motion has it nowhere now.
+    pub fn placed(&self, index: u32) -> Option<[f32; 12]> {
+        let instance = self.instances.get(index as usize)?;
+        match self.moving.get(&index) {
+            Some(motion) => motion.transform_at(self.constants.view.time),
+            None => Some(instance.transform),
+        }
+    }
 }

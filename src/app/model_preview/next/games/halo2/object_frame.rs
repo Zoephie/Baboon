@@ -978,7 +978,7 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
         instances.push(screen_instance(MeshId(1)));
         screen = Some(1);
     }
-    let mut scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds };
+    let mut scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds, moving: Default::default() };
     // The sprites' slots after the model and the screen quad.
     let sprites = has_object_sprites(frame).then(|| add_h2_sprite_slots(&mut scene));
     // The particle systems after them (SW-H2CE), sorted from the frame's
@@ -1775,6 +1775,7 @@ pub(super) mod tests {
                         materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: Arc::new(material.retied(rule)) as Arc<dyn MaterialPasses> }).chain(extra_entries(built)).collect(),
                         constants: Default::default(),
                         bounds: built.scene.bounds,
+                        moving: Default::default(),
                     };
                     let (retied, _) = draw_in(gpu, caches, desc, &scene, &built.visible(), view);
                     let (union, matched) = drawn_match(gl, &retied, background);
@@ -1828,6 +1829,7 @@ pub(super) mod tests {
                         materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() as Arc<dyn MaterialPasses> }).chain(extra_entries(built)).collect(),
                         constants: Default::default(),
                         bounds: built.scene.bounds,
+                        moving: Default::default(),
                     };
                     let (missing, _) = draw_in(gpu, caches, desc, &scene, &built.visible(), view);
                     let mut owned = 0;
@@ -1863,6 +1865,7 @@ pub(super) mod tests {
                         materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() as Arc<dyn MaterialPasses> }).chain(extra_entries(built)).collect(),
                         constants: Default::default(),
                         bounds: built.scene.bounds,
+                        moving: Default::default(),
                     };
                     let (missing, _) = draw_in(gpu, caches, desc, &scene, &built.visible(), view);
                     let (mut touched, mut wrong, mut sum) = (0usize, 0usize, [0i64; 3]);
@@ -2031,6 +2034,7 @@ pub(super) mod tests {
                     materials: built.scene.materials.iter().map(|entry| MaterialEntry { passes: Arc::clone(&entry.passes) }).collect(),
                     constants: Default::default(),
                     bounds: built.scene.bounds,
+                    moving: Default::default(),
                 };
                 let mut visible = built.visible();
                 plain.merge_into(&mut scene, &mut visible);

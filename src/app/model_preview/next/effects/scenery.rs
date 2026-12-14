@@ -76,7 +76,7 @@ use blam_tags::math::RealPoint3d;
 
 use super::layer::{add_part, corner_capacity, placeholder_mesh};
 use super::material::CornerFeed;
-use super::systems::{ParticleSet, affine_inverse, view_frame_of};
+use super::systems::{ParticleSet, SetFlight, affine_inverse, view_frame_of};
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEffectDef, CeEventPlays, CeObjectInputs, CeParticleField, CeParticleLight, def_key, reachable_defs};
 use blam_sim::render::render_objects_static_lighting_halo1::light_particle;
@@ -85,7 +85,9 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use crate::app::model_preview::ce::particle_systems::CeParticleSystemField;
 use crate::app::model_preview::common::attached::attachment_refs;
 use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::common::view::{PlacementTurn, ViewFrame};
+use crate::app::model_preview::gen3::effects::strips::Gen3StripAt;
+use blam_sim::effects::effects::projectiles::ProjectilePartAt;
 use crate::app::model_preview::data::RenderModelPreview;
 use crate::app::model_preview::next::camera::{FreeCamera, View};
 use crate::app::model_preview::next::games::halo3::objects::placement_transform;
@@ -169,6 +171,14 @@ pub fn placement_transform_of(game: GameId, placement: &Placement) -> [f32; 12] 
     }
 }
 
+/// `parts` on an object placed with `turn`: each that kept the world's axes
+/// when its effect was made taken back through the turn by `place` (the
+/// part's `placed_by`, [`PartFollow::placed_by`](crate::app::model_preview::common::view::PartFollow::placed_by)), so `to_world` lands it
+/// where the game makes it; the rest shared as they are.
+fn placed_by<T>(parts: &[Arc<T>], turn: &PlacementTurn, place: impl Fn(&T, &PlacementTurn) -> Option<T>) -> Vec<Arc<T>> {
+    parts.iter().map(|part| place(part, turn).map_or_else(|| Arc::clone(part), Arc::new)).collect()
+}
+
 /// Whether a created object's attachments run in the level at rest. Halo
 /// CE: not for a placement flagged `not placed / automatically`. The game
 /// does not create it at load (`object_new_from_scenario` MCC `0x804AE0`
@@ -240,6 +250,26 @@ struct LoadedScenery {
     /// Halo 3, ODST: its started attachments' area screen effects (`sefc`
     /// parts, H3-SCREENFX), the same attachments as `systems`.
     screens: Vec<crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt>,
+    /// Halo 3, ODST: its started attachments' parts that fire projectiles
+    /// (`event_generate_part`'s object case, PROJ), the same attachments as
+    /// `systems`.
+    projectiles: Vec<Arc<blam_sim::effects::effects::projectiles::ProjectilePartAt>>,
+}
+
+/// What a projectile's own attachments draw as it flies (PROJ): their
+/// effects' particle systems, light volumes and contrails, at its origin. A projectile has no
+/// model (riverworld's `tower_pulse.projectile`), so it is not loaded as an
+/// object preview: its attachments are read alone, and every location lands
+/// on its origin (`part_markers`: no marker answers, the effect's own point).
+/// Only the attachments `attachments_new` starts at rest: an unset primary
+/// scale (one read from a function of the projectile is not traced).
+#[derive(Default)]
+struct ProjectileFeatures {
+    systems: Vec<Arc<ParticleSystem>>,
+    volumes: Vec<crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt>,
+    contrails: Vec<Arc<crate::app::model_preview::gen3::effects::strips::Gen3StripAt>>,
+    /// Its lens flare parts: the flare, its effect's events and the part's.
+    flares: Vec<(String, Arc<blam_sim::effects::effects::EffectTimes>, usize)>,
 }
 
 /// A gen3 definition's object functions and what of it one placement's
@@ -365,6 +395,8 @@ pub struct EffectSceneryLoader<'a> {
     objects: SceneryObjects,
     names: Option<Rc<crate::core::format::TagNameIndex>>,
     loaded: HashMap<(String, String), Option<Rc<LoadedScenery>>>,
+    /// The projectiles effect parts fire, read once each (PROJ).
+    projectiles: HashMap<String, Rc<ProjectileFeatures>>,
     /// The level's collision, once read ([`Self::level_collision`]).
     collision: Option<Arc<blam_sim::physics::collisions::LevelCollision>>,
     /// Halo CE: the decal definitions the last [`Self::ce_sets`]' effects
@@ -387,6 +419,8 @@ pub struct EffectSceneryLoader<'a> {
     /// Reach and Halo 4: the level view's collision heap
     /// ([`Self::with_collision_heap`]).
     heap: Option<Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>>,
+    /// The kit's root folder as the kit names it ([`Self::with_kit_root`]).
+    kit_root: Option<std::path::PathBuf>,
     /// What did not load, and why.
     pub notes: Vec<String>,
 }
@@ -395,7 +429,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// A loader reading `source` (a loose kit) of `game`, its objects
     /// [`SceneryObjects::of_game`].
     pub(in crate::app::model_preview) fn new(source: &'a TagSource, game: GameId) -> Self {
-        Self { source, game, objects: SceneryObjects::of_game(game), names: None, loaded: HashMap::new(), collision: None, decal_inputs: None, decal_cache: None, every_object: false, water: None, h2_media: None, h2_wind: None, object_colliders: None, heap: None, notes: Vec::new() }
+        Self { source, game, objects: SceneryObjects::of_game(game), names: None, loaded: HashMap::new(), projectiles: HashMap::new(), collision: None, decal_inputs: None, decal_cache: None, every_object: false, water: None, h2_media: None, h2_wind: None, object_colliders: None, heap: None, kit_root: None, notes: Vec::new() }
     }
 
     /// The level surface a set placed by `to_world` meets (as the loader's
@@ -419,6 +453,14 @@ impl<'a> EffectSceneryLoader<'a> {
     /// run together ([`advance_sets_lockstep`](super::systems::advance_sets_lockstep)).
     pub(in crate::app::model_preview) fn with_collision_heap(mut self, heap: Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>) -> Self {
         self.heap = Some(heap);
+        self
+    }
+
+    /// The same loader for a kit whose root folder is `kit_root` (`None`: the
+    /// tags folder's parent), where Halo CE's Game Shaders find the kit's
+    /// shader source.
+    pub(in crate::app::model_preview) fn with_kit_root(mut self, kit_root: Option<std::path::PathBuf>) -> Self {
+        self.kit_root = kit_root;
         self
     }
 
@@ -519,7 +561,7 @@ impl<'a> EffectSceneryLoader<'a> {
             location: crate::core::source::TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
             key,
         };
-        let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
+        let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, kit_root: self.kit_root.clone(), ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
         let features = &data.preview.ce;
         let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty() || !features.contrails.is_empty()).then(|| Arc::clone(&data.preview));
@@ -555,7 +597,67 @@ impl<'a> EffectSceneryLoader<'a> {
         if let Some(functions) = &functions {
             screens.retain(|screen| functions.scales.iter().any(|scale| scale == screen.scale_name()));
         }
-        Ok(LoadedScenery { systems, volumes, beams, tracers, ce, ground: particle_ground(&data.preview), functions, ripples, screens })
+        // PROJ: the parts that fire projectiles, at the object's own markers.
+        let mut projectiles = Vec::new();
+        if matches!(self.game, GameId::Halo3 | GameId::Halo3Odst) {
+            let reader = crate::app::model_preview::load::TagReader::new(self.source);
+            // On the object's own markers with their nodes' binds, as its
+            // other parts (`read_h3_object_features`).
+            let nodes = &data.preview.nodes;
+            let own = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+                crate::app::model_preview::common::marker::own_marker_frame_on(marker, nodes)
+            };
+            projectiles = blam_sim::effects::effects::projectiles::read_projectile_parts(&reader, &tag, 0, &data.preview.markers, own);
+            if let Some(functions) = &functions {
+                projectiles.retain(|part| functions.scales.iter().any(|scale| *scale == part.scale_by));
+            }
+        }
+        let projectiles = projectiles.into_iter().map(Arc::new).collect();
+        Ok(LoadedScenery { systems, volumes, beams, tracers, ce, ground: particle_ground(&data.preview), functions, ripples, screens, projectiles })
+    }
+
+    /// A projectile's [`ProjectileFeatures`], read once.
+    fn projectile(&mut self, path: &str) -> Rc<ProjectileFeatures> {
+        let key = path.to_ascii_lowercase();
+        if let Some(known) = self.projectiles.get(&key) {
+            return Rc::clone(known);
+        }
+        let read = match crate::app::export::load_referenced_tag_from_source(self.source, path, "projectile", *b"proj") {
+            Ok(tag) => {
+                let reader = crate::app::model_preview::load::TagReader::with_game_shaders(self.source, true);
+                let own = crate::app::model_preview::common::marker::own_marker_frame;
+                let unscaled = |name: &str| name.is_empty();
+                let mut volumes = crate::app::model_preview::gen3::effects::light_volumes::read_h3_light_volumes(&reader, &tag, 0, &[], own);
+                volumes.retain(|volume| unscaled(volume.scale_name()));
+                let strips = crate::app::model_preview::gen3::effects::strips::read_h3_strips(&reader, &tag, 0, &[], own);
+                let contrails = strips.into_iter().filter(|strip| !strip.is_beam() && unscaled(strip.scale_name())).map(Arc::new).collect();
+                // A child system goes with the system before it that starts it.
+                let mut kept = true;
+                let mut systems = crate::app::model_preview::particles::read_particles(&reader, &tag, 0, &[], own);
+                systems.retain(|system| {
+                    if !system.is_child() {
+                        kept = unscaled(system.scale_name());
+                    }
+                    kept
+                });
+                let systems = systems.into_iter().map(Arc::new).collect();
+                let mut flares = Vec::new();
+                let flare_group = u32::from_be_bytes(*b"lens");
+                blam_sim::effects::effects::for_each_attached_part(&reader, &tag, |part| {
+                    if part.group == flare_group && unscaled(&part.effect.scale_by) {
+                        flares.push((part.path.clone(), Arc::clone(&part.times), part.event));
+                    }
+                });
+                ProjectileFeatures { systems, volumes, contrails, flares }
+            }
+            Err(error) => {
+                self.notes.push(format!("projectile {path}: {error}"));
+                ProjectileFeatures::default()
+            }
+        };
+        let read = Rc::new(read);
+        self.projectiles.insert(key, Rc::clone(&read));
+        read
     }
 
     /// Every created object of `level` this loader reads, with its
@@ -611,56 +713,83 @@ impl<'a> EffectSceneryLoader<'a> {
         let game = self.game;
         let mut sets = Vec::new();
         for Placed { index, placement, path, loaded, values } in self.placed(level, time, only) {
-            if loaded.systems.is_empty() {
-                continue;
-            }
-            let mut set = ParticleSet::new(format!("{path} (object {index})"), loaded.systems.clone(), placement_transform_of(game, placement));
-            set.object = Some(index as u32);
-            set.ground = loaded.ground;
-            if let Some(collision) = self.level_collision(level) {
-                let mut surface = if game == GameId::Halo2 {
-                    let mut surface = LevelSurface::halo2(collision, level.active, set.transform);
-                    if let Some(media) = &self.h2_media {
-                        surface = surface.with_h2_media(Arc::clone(media));
-                    }
-                    if let Some(wind) = &self.h2_wind {
-                        surface = surface.with_h2_wind(Arc::clone(wind));
-                    }
-                    if let Some(objects) = &self.object_colliders {
-                        surface = surface.with_object_collision(Arc::clone(objects));
-                    }
-                    surface
-                } else {
-                    let mut surface = LevelSurface::new(collision, level.active, set.transform);
-                    // Reach's and Halo 4's colliders meet placed objects too
-                    // (REACH-FX-AUDIT).
-                    if let Some(objects) = &self.object_colliders {
-                        surface = surface.with_object_collision(Arc::clone(objects));
-                    }
-                    surface
-                };
-                if let Some(water) = &self.water {
-                    surface = surface.with_water(Arc::clone(water));
+            let to_world = placement_transform_of(game, placement);
+            let turn = PlacementTurn::of(&to_world);
+            // PROJ: each projectile part's own effect's systems, a set per
+            // slot of its flights ([`SetFlight`]), on the object's space.
+            let mut made = Vec::new();
+            for part in &placed_by(&loaded.projectiles, &turn, ProjectilePartAt::placed_by) {
+                let projectile = self.projectile(&part.path);
+                if projectile.systems.is_empty() {
+                    continue;
                 }
-                if let Some(heap) = &self.heap {
-                    surface = surface.with_budget(Arc::clone(heap), index as u64);
+                let slots = SetFlight::slots_for(part);
+                for slot in 0..slots {
+                    let name = format!("{path} (object {index}) projectile {} slot {slot}", part.path);
+                    let set = ParticleSet::new(name, projectile.systems.clone(), to_world).with_flight(SetFlight::new(Arc::clone(part), slot, slots));
+                    made.push((set, None));
                 }
-                set.surface = Some(Arc::new(surface));
             }
-            set.load = index as u64;
-            if let Some(values) = values {
-                // The object's own systems are owner 0.
-                set.values.insert(0, values);
+            if !loaded.systems.is_empty() {
+                let systems = placed_by(&loaded.systems, &turn, ParticleSystem::placed_by);
+                let mut set = ParticleSet::new(format!("{path} (object {index})"), systems, to_world);
+                set.ground = loaded.ground;
+                made.insert(0, (set, values));
             }
-            match (eye, &self.heap) {
-                // Run together by the caller.
-                (_, Some(_)) => {}
-                (Some(eye), None) => set.advance_to(time, eye),
-                (None, None) => set.advance_still(time),
+            for (number, (mut set, values)) in made.into_iter().enumerate() {
+                set.object = Some(index as u32);
+                set.surface = self.set_surface(level, set.transform, index);
+                set.load = index as u64 ^ ((number as u64) << 32);
+                if let Some(values) = values {
+                    // The object's own systems are owner 0.
+                    set.values.insert(0, values);
+                }
+                match (eye, &self.heap) {
+                    // Run together by the caller.
+                    (_, Some(_)) => {}
+                    (Some(eye), None) => set.advance_to(time, eye),
+                    (None, None) => set.advance_still(time),
+                }
+                sets.push(set);
             }
-            sets.push(set);
         }
         sets
+    }
+
+    /// The level surface a set of object `index` placed by `to_world` meets
+    /// (FX-AUDIT): the structure, Halo 2's media and winds, the placed
+    /// objects, Halo 3's water and Reach's and Halo 4's heap, as each game's
+    /// colliders meet them; none where the game's meet no level.
+    fn set_surface(&mut self, level: &Level, to_world: [f32; 12], index: usize) -> Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>> {
+        let collision = self.level_collision(level)?;
+        let mut surface = if self.game == GameId::Halo2 {
+            let mut surface = LevelSurface::halo2(collision, level.active, to_world);
+            if let Some(media) = &self.h2_media {
+                surface = surface.with_h2_media(Arc::clone(media));
+            }
+            if let Some(wind) = &self.h2_wind {
+                surface = surface.with_h2_wind(Arc::clone(wind));
+            }
+            if let Some(objects) = &self.object_colliders {
+                surface = surface.with_object_collision(Arc::clone(objects));
+            }
+            surface
+        } else {
+            let mut surface = LevelSurface::new(collision, level.active, to_world);
+            // Reach's and Halo 4's colliders meet placed objects too
+            // (REACH-FX-AUDIT).
+            if let Some(objects) = &self.object_colliders {
+                surface = surface.with_object_collision(Arc::clone(objects));
+            }
+            surface
+        };
+        if let Some(water) = &self.water {
+            surface = surface.with_water(Arc::clone(water));
+        }
+        if let Some(heap) = &self.heap {
+            surface = surface.with_budget(Arc::clone(heap), index as u64);
+        }
+        Some(Arc::new(surface))
     }
 
     /// The light volumes and beams of every read object of `level` that
@@ -668,18 +797,55 @@ impl<'a> EffectSceneryLoader<'a> {
     /// `time`, each with its `Level::objects` index: function values for the
     /// object's own (owner 0).
     pub fn effect_parts(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::next::games::halo3::level_volumes::LevelPart)> {
-        use crate::app::model_preview::next::games::halo3::level_volumes::{LevelBeam, LevelPart, LevelVolume};
+        use crate::app::model_preview::next::games::halo3::level_volumes::{LevelBeam, LevelContrail, LevelFlights, LevelPart, LevelVolume};
         let game = self.game;
         let mut out = Vec::new();
         for Placed { index, placement, loaded, values, .. } in self.placed(level, time, None) {
             let to_world = placement_transform_of(game, placement);
             let values = values.map(Arc::new);
             let own = |object: u8| values.clone().filter(|_| object == 0);
+            let turn = PlacementTurn::of(&to_world);
             for at in &loaded.volumes {
-                out.push((index, LevelPart::Volume(LevelVolume { at: at.clone(), to_world, values: own(at.object), time })));
+                let at = at.placed_by(&turn).unwrap_or_else(|| at.clone());
+                let values = own(at.object);
+                out.push((index, LevelPart::Volume(LevelVolume { at, to_world, values, time, flights: None })));
             }
-            for strip in &loaded.beams {
+            for strip in &placed_by(&loaded.beams, &turn, Gen3StripAt::placed_by) {
                 out.push((index, LevelPart::Beam(LevelBeam { strip: Arc::clone(strip), to_world, values: own(strip.object), time, lighting: [[0.0; 4]; 10] })));
+            }
+            // PROJ: each projectile part's own effect's volumes and
+            // contrails, drawn on its flights.
+            for part in &placed_by(&loaded.projectiles, &turn, ProjectilePartAt::placed_by) {
+                let projectile = self.projectile(&part.path);
+                let flights = Arc::new(LevelFlights { part: Arc::clone(part), to_world });
+                for at in &projectile.volumes {
+                    out.push((index, LevelPart::Volume(LevelVolume { at: at.clone(), to_world, values: None, time, flights: Some(Arc::clone(&flights)) })));
+                }
+                for strip in &projectile.contrails {
+                    let flights = Arc::clone(&flights);
+                    out.push((index, LevelPart::Contrail(LevelContrail { strip: Arc::clone(strip), flights, lighting: [[0.0; 4]; 10], time })));
+                }
+            }
+        }
+        out
+    }
+
+    /// The lens flares of every read object's projectiles' own effects
+    /// (PROJ): each projectile part's flare parts, riding its flights.
+    pub fn projectile_flares(&mut self, level: &Level, time: f32) -> Vec<crate::app::model_preview::next::games::halo3::flares::ProjectileFlare> {
+        use crate::app::model_preview::next::games::halo3::flares::ProjectileFlare;
+        use crate::app::model_preview::next::games::halo3::level_volumes::LevelFlights;
+        let game = self.game;
+        let mut out = Vec::new();
+        for Placed { index, placement, loaded, .. } in self.placed(level, time, None) {
+            let to_world = placement_transform_of(game, placement);
+            let parts = placed_by(&loaded.projectiles, &PlacementTurn::of(&to_world), ProjectilePartAt::placed_by);
+            for (number, part) in parts.iter().enumerate() {
+                let projectile = self.projectile(&part.path);
+                let flights = Arc::new(LevelFlights { part: Arc::clone(part), to_world });
+                for (flare, times, event) in &projectile.flares {
+                    out.push(ProjectileFlare { object: index as u32, part: number as u32, flare: flare.clone(), flights: Arc::clone(&flights), times: Arc::clone(times), event: *event });
+                }
             }
         }
         out
@@ -711,8 +877,11 @@ impl<'a> EffectSceneryLoader<'a> {
         let mut out = Vec::new();
         for Placed { index, placement, loaded, .. } in self.placed(level, time, None) {
             let to_world = placement_transform_of(game, placement);
+            let turn = PlacementTurn::of(&to_world);
             for ripple in &loaded.ripples {
-                out.push((index, ripple.clone(), transform_point(&to_world, ripple.origin())));
+                let ripple = ripple.placed_by(&turn).unwrap_or_else(|| ripple.clone());
+                let origin = transform_point(&to_world, ripple.origin());
+                out.push((index, ripple, origin));
             }
         }
         out
@@ -2929,6 +3098,114 @@ mod tests {
         assert!(best >= 50, "no camera saw the Halo CE particles change the picture (best {best} px)");
     }
 
+    /// With `BLAM_TEST_H3EK` (PROJ, issue 9): riverworld's tower pulses
+    /// (`tower_pulse.scenery`, its looping effect's `firing` event makes
+    /// `tower_pulse.projectile` at 30 world units a second up from the null
+    /// model's `marker`) fire projectiles whose own effect's contrails and
+    /// light volume fly with them: two seconds in, each is 60 up; past the
+    /// 300 range (ten seconds) it is gone. Control: the same parts draw at
+    /// two seconds and not at eleven, and the old compose made no contrail
+    /// part at all.
+    #[test]
+    fn halo3_riverworld_tower_pulses_fire_to_the_sky() {
+        use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
+        use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
+        use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+        let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+        let parts = loader.effect_parts(&level, STILL_TIME);
+        let contrails: Vec<_> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Contrail(contrail) => Some(contrail), _ => None }).collect();
+        let flying: Vec<_> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Volume(volume) if volume.flights.is_some() => Some(volume), _ => None }).collect();
+        println!("riverworld: {} contrails and {} volumes on projectiles", contrails.len(), flying.len());
+        for note in loader.notes.iter().filter(|note| note.contains("projectile") || note.contains("tower_pulse")) {
+            println!("  note: {note}");
+        }
+        assert!(contrails.len() >= 2 && flying.len() >= 2, "both towers' projectiles carry contrails and a volume");
+        let exposure = [H3_RENDER_EXPOSURE; 2];
+        for contrail in &contrails {
+            let start = contrail.flights.origin();
+            let alive = contrail.flights.alive_at(2.0);
+            assert_eq!(alive.len(), 1, "one projectile in flight two seconds in");
+            let place = [alive[0].1[9], alive[0].1[10], alive[0].1[11]];
+            println!("  fired from {start:?}, at 2 s {place:?}");
+            assert!((place[0] - start[0]).abs() < 1e-2 && (place[1] - start[1]).abs() < 1e-2, "straight up");
+            assert!((place[2] - start[2] - 60.0).abs() < 1.0, "30 a second for two seconds");
+            assert!(contrail.flights.alive_at(11.0).is_empty(), "detonated at its 300 range");
+            let view = behind([start[0], start[1], start[2] + 55.0]).view([640, 360]);
+            let drawn = contrail.corners(&view, None, exposure, 2.0);
+            println!("  contrail corners at 2 s: {}, z {:?}", drawn.len(), drawn.iter().map(|c| c.place[2]).fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z))));
+            assert!(!drawn.is_empty(), "the contrail draws two seconds in");
+            // Its profiles live 1.25 s (1.5 s for the second) behind a
+            // projectile 60 up: from some 20 up to the projectile.
+            assert!(drawn.iter().all(|corner| (start[2] + 15.0..start[2] + 65.0).contains(&corner.place[2])), "it trails the projectile, high up");
+            // Its last profiles outlive it by their lifespan (1.25 s, 1.5 s):
+            // gone by 12 s.
+            assert!(contrail.corners(&view, None, exposure, 12.0).is_empty(), "control: nothing once its profiles are gone");
+        }
+        // The smoke (`projectile.effect`'s world particle system, 60 a
+        // second, living a quarter to a whole second) rides the flight: at
+        // 4 s, the projectile 120 up, it trails within some 30 below it;
+        // control: at 15 s, five seconds after it is gone, none is left.
+        let mut sets: Vec<_> = loader.sets(&level, STILL_TIME, None).into_iter().filter(|set| set.name.contains("projectile")).collect();
+        println!("  {} projectile particle sets", sets.len());
+        assert!(sets.len() >= 2, "each tower's projectile part has its smoke");
+        let mut smoked = 0;
+        for set in &mut sets {
+            let start = set.origin();
+            let frame = view_frame_of(&behind([start[0], start[1], start[2] + 110.0]).view([640, 360]));
+            set.advance_still(4.0);
+            let corners: Vec<_> = set.quads(&frame).into_iter().flat_map(|quads| quads.corners).collect();
+            let low = corners.iter().map(|corner| corner.place[2]).fold(f32::MAX, f32::min);
+            println!("  {}: {} corners at 4 s, lowest {low}", set.name, corners.len());
+            if !corners.is_empty() {
+                smoked += 1;
+                assert!(low > start[2] + 80.0, "the smoke rides the projectile, high up");
+            }
+            set.advance_still(15.0);
+            assert!(set.quads(&frame).iter().all(|quads| quads.corners.is_empty()), "control: none after it is gone");
+        }
+        assert!(smoked >= 2, "both towers' projectiles smoke");
+        // The flare (`projectile.lens_flare`) rides each projectile: at
+        // moment 47.8 (the level clock is the still's 2 s plus the moment:
+        // 49.8, 0.8 s after the second firing) its quad's motion puts it 24
+        // up, scaled by its effect's falloff; past the range it is nowhere.
+        // Control: the source's own place is the tower's, where the static
+        // rig would have drawn it.
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let parts = loader.projectile_flares(&level, STILL_TIME);
+        let mut flares = crate::app::model_preview::next::games::halo3::flares::Halo3Flares::default();
+        let moving = crate::app::model_preview::next::games::halo3::flares::add_projectile_flares(&mut flares, &parts, &mut provider);
+        println!("  {} projectile flare parts, {} moving flares", parts.len(), moving.len());
+        assert!(parts.len() >= 2 && !moving.is_empty(), "both towers' projectiles carry their flare");
+        let mut placed = 0;
+        for (source, motion) in &moving {
+            let start = flares.sources[*source as usize].position;
+            if let Some(at) = motion.transform_at(47.8) {
+                placed += 1;
+                println!("  flare {source} at moment 47.8: {:?}", [at[9], at[10], at[11]]);
+                assert!((at[11] - start[2] - 24.0).abs() < 1.0, "24 up with its projectile");
+            }
+            assert!(motion.transform_at(58.5).is_none(), "nowhere once its projectile is gone");
+        }
+        assert!(placed >= 2, "each tower's second projectile shows its flare");
+        // The volume's `length` reads `light volume lifespan`, a state
+        // tool.exe's enum no longer has: the layout's enum fixup (MCC tool.exe
+        // 0x140B1C2A0) maps it by name to 0, `profile position`, which
+        // `c_light_volume_definition::postprocess` (0x140A80410) forbids for
+        // `length` and sets invalid (0), where its curve is 0. So it draws no
+        // profile; it is checked only to be where its projectile is.
+        for volume in &flying {
+            let start = volume.origin();
+            let view = behind([start[0], start[1], start[2] + 60.0]).view([640, 360]);
+            let corners = volume.corners(&view, None, exposure, 2.0);
+            println!("  volume corners at 2 s: {}", corners.len());
+            assert!(corners.iter().all(|corner| corner.place[2] > start[2] + 40.0), "the volume flies with it");
+            assert!(volume.corners(&view, None, exposure, 11.0).is_empty(), "control: no volume once it is gone");
+        }
+    }
+
     /// With `BLAM_TEST_H3EK` (FX-AUDIT): guardian's started attachments carry
     /// light volumes (the man cannons', holy light's and minilift's `ltvl`
     /// parts, which `event_generate_part` makes and the compose once left
@@ -2943,7 +3220,7 @@ mod tests {
         let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\guardian\\guardian") else { return };
         let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
         let parts = loader.effect_parts(&level, STILL_TIME);
-        let volumes: Vec<_> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Volume(volume) => Some(volume), LevelPart::Beam(_) => None }).collect();
+        let volumes: Vec<_> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Volume(volume) => Some(volume), _ => None }).collect();
         println!("guardian: {} effect parts, {} light volumes", parts.len(), volumes.len());
         assert!(!volumes.is_empty(), "guardian's lifts and man cannons start light volumes");
         let mut drawn = 0;
@@ -2963,6 +3240,106 @@ mod tests {
             }
         }
         assert!(drawn > 0, "some volume draws from behind it");
+    }
+
+    /// Avalanche's man cannon effect scenery (`av_mancannon`, every one
+    /// placed rolled about π, yawed each its own way): its effect's one
+    /// location is `up`, which `effect_new_looping` (halo3.dll 0x18014D0B8)
+    /// makes a world vector, (0, 0, 1) at the object's origin, so the frame
+    /// is the world's: forward up, up `perpendicular3d` of it (+y). Each light
+    /// volume (its part pitched 65°) points the same way in the world,
+    /// (0, sin 65°, cos 65°), from its placement's position. Control: the
+    /// volumes as loaded, carried by their placements' turn, point elsewhere.
+    #[test]
+    fn halo3_avalanche_man_cannon_volumes_keep_the_worlds_axes() {
+        use crate::app::model_preview::next::effects::systems::view_frame_of;
+        use crate::app::model_preview::next::games::halo3::level_volumes::{LevelPart, LevelVolume};
+        use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+        let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\s3d_avalanche\\s3d_avalanche") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+        let path = "levels\\multi\\s3d_avalanche\\fx\\mancannon\\av_mancannon";
+        let pitch = 65f32.to_radians();
+        let expected = [0.0, pitch.sin(), pitch.cos()];
+        let direction = |volume: &LevelVolume| {
+            let view = behind(volume.origin()).view([640, 360]);
+            let local = local_frame(&volume.to_world, &view_frame_of(&view));
+            let layout = volume.at.layout(volume.values.as_deref(), None, &local, STILL_TIME, 0.0).expect("the volume draws");
+            normalize(transform_vector(&volume.to_world, layout.direction))
+        };
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let loaded = loader.definition(path, "effect_scenery").expect("av_mancannon loads");
+        let parts = loader.effect_parts(&level, STILL_TIME);
+        let mut cannons = 0;
+        for (index, part) in &parts {
+            let LevelPart::Volume(volume) = part else { continue };
+            let placement = &level.scenario.placements[level.objects[*index].placement as usize];
+            if !placement.definition.as_ref().is_some_and(|definition| definition.path.eq_ignore_ascii_case(path)) {
+                continue;
+            }
+            cannons += 1;
+            let p = placement.position;
+            let origin = volume.origin();
+            assert!((0..3).all(|k| (origin[k] - [p.x, p.y, p.z][k]).abs() < 1e-3), "at the object's origin: {origin:?}");
+            let along = direction(volume);
+            assert!(dot(along, expected) > 0.999, "object {index}: {along:?}, not the world's {expected:?}");
+            let at = loaded.volumes[0].clone();
+            let turned = LevelVolume { at, to_world: volume.to_world, values: volume.values.clone(), time: STILL_TIME, flights: None };
+            let as_loaded = direction(&turned);
+            assert!(dot(as_loaded, expected) < 0.9, "the control: object {index} turned by its placement points {as_loaded:?}");
+        }
+        assert_eq!(cannons, 8, "the eight man cannon effects");
+        // Its particle systems sit on the same location: forward is the
+        // world's up. Control: as loaded, carried by the placement's roll,
+        // it would face down.
+        let sets = loader.sets(&level, STILL_TIME, None);
+        let mut systems = 0;
+        for set in sets.iter().filter(|set| set.name.starts_with(path) && !set.name.contains("projectile")) {
+            for (system, as_loaded) in set.systems().iter().zip(&loaded.systems) {
+                systems += 1;
+                let forward = normalize(transform_vector(&set.transform, system.axes[0]));
+                assert!(dot(forward, [0.0, 0.0, 1.0]) > 0.999, "{}: forward {forward:?}", set.name);
+                let turned = normalize(transform_vector(&set.transform, as_loaded.axes[0]));
+                assert!(dot(turned, [0.0, 0.0, 1.0]) < -0.99, "the control: {} as loaded faces {turned:?}", set.name);
+            }
+        }
+        assert_eq!(systems, 8 * loaded.systems.len(), "every cannon's systems");
+    }
+
+    /// The one rule for a part that kept the world's axes when its effect was
+    /// made (`PartFollow::placed_by`), checked where the placement then lands
+    /// it, on a placement yawed a quarter turn, rolled half a turn, at
+    /// (10, 20, 30) and scale 2:
+    /// - at a world vector (`effect_new_looping`'s `up`): the layout keeps the
+    ///   world's axes about the object's origin, scaled by the object;
+    /// - `use parent position but world orientation` with an anchor
+    ///   (`effect_get_node_matrix`: the node's origin, no turn, scale 1): the
+    ///   anchor goes with the placement, the offset from it stays as laid out;
+    /// - one without an anchor keeps the placed marker's place, its
+    ///   directions the world's.
+    /// Control: a part at a marker turns with its object (`None`), and the
+    /// world-vector layout carried as loaded would land elsewhere.
+    #[test]
+    fn parts_that_keep_the_worlds_axes_land_where_the_game_makes_them() {
+        use crate::app::model_preview::common::view::PartFollow;
+        let rotation = blam_tags::math::RealEulerAngles3d { yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, roll: std::f32::consts::PI };
+        let axes = blam_sim::render::render_objects_static_lighting::euler_basis(rotation);
+        let to_world = crate::app::model_preview::next::games::halo3::objects::frame(axes, [10.0, 20.0, 30.0], 2.0);
+        let turn = PlacementTurn::of(&to_world);
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
+        let laid_out = [0.0, 0.906, 0.423];
+        let vector = PartFollow::Vector.placed_by(&turn, laid_out).expect("a vector part keeps the world's axes");
+        let landed = transform_point(&to_world, vector);
+        assert!(near(landed, [10.0, 21.812, 30.846]), "{landed:?}");
+        assert!(near(normalize(transform_vector(&to_world, turn.unturn([0.0, 0.0, 1.0]))), [0.0, 0.0, 1.0]), "up stays up");
+        let anchor = [1.0, 0.0, 0.0];
+        let anchored = PartFollow::World { anchor: Some(anchor) }.placed_by(&turn, [1.0, 3.0, 0.0]).expect("world-oriented");
+        let origin = transform_point(&to_world, anchor);
+        let landed = transform_point(&to_world, anchored);
+        assert!(near(landed, [origin[0], origin[1] + 3.0, origin[2]]), "the anchor's world place plus the unturned, unscaled offset: {landed:?}");
+        assert_eq!(PartFollow::World { anchor: None }.placed_by(&turn, [1.0, 3.0, 0.0]), Some([1.0, 3.0, 0.0]));
+        assert_eq!(PartFollow::Turned.placed_by(&turn, laid_out), None, "the control: a marker's part turns with its object");
+        let as_loaded = transform_point(&to_world, laid_out);
+        assert!(!near(as_loaded, [10.0, 21.812, 30.846]), "the control: carried as loaded it lands at {as_loaded:?}");
     }
 
 
@@ -3003,7 +3380,7 @@ mod tests {
             }
         }
         assert_eq!(cannon_volumes, 7, "the census's seven cannon volumes");
-        let origins: Vec<[f32; 3]> = parts.iter().map(|(_, part)| match part { LevelPart::Volume(volume) => volume.origin(), LevelPart::Beam(beam) => beam.origin() }).collect();
+        let origins: Vec<[f32; 3]> = parts.iter().map(|(_, part)| match part { LevelPart::Volume(volume) => volume.origin(), LevelPart::Beam(beam) => beam.origin(), LevelPart::Contrail(contrail) => contrail.origin() }).collect();
         let attached = ReachLevelParts::attach(parts, &mut Scene::default(), 0.0, TargetRef::Frame(0)).expect("the volumes draw");
         assert_eq!(attached.volumes, volumes);
         let ratio = stops_alt_exposure(1.0)[1] / stops_alt_exposure(0.0)[1];
@@ -3030,7 +3407,7 @@ mod tests {
         let Some((level, source)) = kit_level(GameId::HaloReach, "levels\\dlc\\cex_beaver_creek\\cex_beaver_creek") else { return };
         let mut loader = EffectSceneryLoader::new(&source, GameId::HaloReach);
         let parts = loader.effect_parts(&level, STILL_TIME);
-        let beams: Vec<[f32; 3]> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Beam(beam) => Some(beam.origin()), LevelPart::Volume(_) => None }).collect();
+        let beams: Vec<[f32; 3]> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Beam(beam) => Some(beam.origin()), _ => None }).collect();
         println!("cex_beaver_creek: {} effect parts, {} beams", parts.len(), beams.len());
         assert!(!beams.is_empty(), "the skyward lasers start beams");
         let first_beam = parts.iter().position(|(_, part)| matches!(part, LevelPart::Beam(_))).unwrap();
@@ -3128,7 +3505,7 @@ mod tests {
             .into_iter()
             .filter_map(|(_, part)| match part {
                 LevelPart::Volume(volume) => Some(volume),
-                LevelPart::Beam(_) => None,
+                _ => None,
             })
             .collect();
         println!("ff87_chopperbowl: {} light volumes", volumes.len());

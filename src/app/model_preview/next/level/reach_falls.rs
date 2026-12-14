@@ -20,6 +20,7 @@ mod tests {
         let game = GameId::HaloReach;
         let request = LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(game),
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\forge_halo\\forge_halo".to_owned(),

@@ -329,6 +329,8 @@ impl ReachPartFeed {
                     let corners = beam_corners(beam, view, stops, time.unwrap_or(beam.time));
                     (pack_corners(&corners), corners.len())
                 }
+                // Halo 3's and ODST's projectile contrails only: `attach` keeps none.
+                LevelPart::Contrail(_) => (Vec::new(), 0),
             })
             .collect();
         state.drawn = built.iter().map(|(_, count)| *count).collect();
@@ -488,6 +490,8 @@ impl ReachLevelParts {
                     draws && volume.at.h4_material().is_none()
                 }
                 LevelPart::Beam(_) => true,
+                // The loader reads projectile parts for Halo 3 and ODST only.
+                LevelPart::Contrail(_) => false,
             })
             .unzip();
         if kept.is_empty() {
@@ -524,6 +528,7 @@ impl ReachLevelParts {
                     made.push((Arc::new(material), STRIP_CORNERS, beam.origin()));
                     beams += 1;
                 }
+                LevelPart::Contrail(_) => {}
             }
         }
         let mut instances = Vec::with_capacity(made.len());

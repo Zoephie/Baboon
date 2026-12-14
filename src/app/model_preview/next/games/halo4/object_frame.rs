@@ -913,7 +913,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
         H4ObjectBloom { base, chain, curve }
     });
 
-    let mut scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds };
+    let mut scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds, moving: Default::default() };
 
     // The shield: its own mesh of the parts that take it.
     let shield = if features.shield { H4ObjectShield::new(source, frame, shaders, depth, MaterialId(scene.materials.len() as u32), &mut notes) } else { None };
@@ -1488,6 +1488,7 @@ mod gate {
                 materials,
                 constants: Default::default(),
                 bounds: built.scene.bounds,
+                moving: Default::default(),
             };
             let (missing, _) = draw_scene(gpu, caches, desc, &scene, &built.visible(), view);
             let mut owned_differing = 0;
@@ -1665,6 +1666,7 @@ mod gate {
             materials: built.scene.materials.iter().map(|entry| MaterialEntry { passes: Arc::clone(&entry.passes) }).collect(),
             constants: Default::default(),
             bounds: built.scene.bounds,
+            moving: Default::default(),
         };
         let mut visible = built.visible();
         if frame.show_grid {

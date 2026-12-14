@@ -4,6 +4,7 @@
 use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use super::load::{Gen3LightVolumeAt, MOST_PROFILES};
 use super::lod::lod_amount;
+use crate::app::model_preview::common::view::PlacementTurn;
 use super::property::{Gen3VolumeInput, Gen3VolumeState};
 use super::{
     AntennaQuad, FunctionValues, Gen3Bitmap, Gen3Blend, Sampler, ViewFrame, attached, clamped_unit,
@@ -54,6 +55,16 @@ pub(super) fn overdraw(profiles: f32, profile_length: f32, spacing: f32) -> f32 
 }
 
 impl Gen3LightVolumeAt {
+    /// Itself on an object placed with `turn`, if it kept the world's axes
+    /// when its effect was made ([`placed_by`]); none if it turns with its
+    /// object.
+    ///
+    /// [`placed_by`]: crate::app::model_preview::common::view::PartFollow::placed_by
+    pub(crate) fn placed_by(&self, turn: &PlacementTurn) -> Option<Self> {
+        let position = self.follow.placed_by(turn, self.position)?;
+        Some(Self { position, forward: turn.unturn(self.forward), ..self.clone() })
+    }
+
     /// The functions it reads off its object.
     pub(crate) fn scale_names(&self) -> [&str; 2] {
         [&self.scale_by, &self.secondary_by]

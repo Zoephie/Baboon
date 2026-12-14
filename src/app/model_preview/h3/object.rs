@@ -1,6 +1,7 @@
 //! A Halo 3 or ODST object's own features, read when it opens.
 
-use crate::app::model_preview::common::marker::own_marker_frame;
+use crate::app::model_preview::common::marker::own_marker_frame_on;
+use crate::app::model_preview::data::RenderModelPreviewMarker;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::TagFile;
@@ -16,7 +17,12 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     model: &TagFile,
     preview: &mut RenderModelPreview,
 ) {
-    let frame = own_marker_frame;
+    // Its own markers carry their nodes' binds, which a `use parent position
+    // but world orientation` effect part is laid out by: Halo 3's
+    // `effect_get_node_matrix` (Ares `effects.cpp:6588`) puts the location's
+    // node-local frame on the node's origin with no turn and scale 1.
+    let nodes = preview.nodes.clone();
+    let frame = |marker: &RenderModelPreviewMarker| own_marker_frame_on(marker, &nodes);
     let markers = preview.markers.clone();
     let cx = crate::app::model_preview::load::LoadCx::own(reader, model_tag, &markers, &frame);
     // Kept first: the shared reader turns VISR on with it, as do the

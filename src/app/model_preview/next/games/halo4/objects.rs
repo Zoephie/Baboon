@@ -697,7 +697,7 @@ mod tests {
     fn objects_bind_their_bsps_cubemap() {
         use crate::app::model_preview::next::games::halo3::cubemaps::BspCubemaps;
         use blam_sim::tag_files::TagRef;
-        let source = LevelSource { tags_root: "/h2a/tags".into(), game: blam_tags::game::GameId::Halo2Amp, definitions_root: "/defs".into() };
+        let source = LevelSource { tags_root: "/h2a/tags".into(), game: blam_tags::game::GameId::Halo2Amp, definitions_root: "/defs".into(), kit_root: None };
         let cube = TagRef { group: "bitmap".into(), path: "levels\\sway\\ca_relic\\textures\\ca_relic_cubemap".into() };
         let cubemaps = H4DynamicCubemaps {
             cubemaps: Halo3Cubemaps { bsps: vec![BspCubemaps { bsp: 0, bitmap: Some(cube.clone()), images: Some(1) }, BspCubemaps { bsp: 1, bitmap: None, images: None }] },
@@ -742,6 +742,7 @@ mod tests {
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("h2amp_relic_scorpion_is_lit_like_sapien") else { return };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\sway\\ca_relic\\ca_relic".to_owned(),

@@ -660,6 +660,7 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
         materials: own,
         constants: Default::default(),
         bounds,
+        moving: Default::default(),
     };
     let shield = if shows_reach_shield(frame) { ObjectShield::build(frame, shaders, depth, &mut scene, &mut notes) } else { None };
     Ok(ReachObjectScene { scene, materials, notes, prt_parts, shield, cloth })
@@ -929,6 +930,7 @@ mod gate {
                 materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
                 constants: Default::default(),
                 bounds: built.scene.bounds,
+                moving: Default::default(),
             };
             let (missing, _) = draw_scene(gpu, caches, desc, &scene, view);
             let mut owned_differing = 0;

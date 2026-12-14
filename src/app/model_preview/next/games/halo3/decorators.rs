@@ -702,6 +702,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\riverworld\\riverworld".to_owned(),
@@ -911,6 +912,7 @@ mod tests {
         DECORATOR_SUN_AS_STORED.set(sun_as_stored);
         let loaded = load_level(LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo3Odst),
+            kit_root: None,
             game: GameId::Halo3Odst,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\atlas\\sc110\\sc110".to_owned(),
@@ -1026,6 +1028,7 @@ mod tests {
         }
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3Odst,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\atlas\\sc110\\sc110".to_owned(),

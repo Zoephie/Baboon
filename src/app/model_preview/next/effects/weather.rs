@@ -1141,6 +1141,7 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: definitions.clone(),
             scenario: "levels\\multi\\snowbound\\snowbound".to_owned(),

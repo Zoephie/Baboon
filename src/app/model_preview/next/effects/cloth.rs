@@ -560,7 +560,7 @@ mod level_tests {
                 crate::core::test_kits::skip_missing(kit, &file);
                 continue;
             }
-            let request = || LevelRequest { tags_root: tags.clone(), game, definitions_root: crate::core::bundled::locate_definitions_root(), scenario: scenario.to_owned(), document: None, selection: None };
+            let request = || LevelRequest { tags_root: tags.clone(), kit_root: None, game, definitions_root: crate::core::bundled::locate_definitions_root(), scenario: scenario.to_owned(), document: None, selection: None };
             // The control: as the game loads the menu, the script's flag is
             // not there, nor its cloth.
             match load_level(request()) {

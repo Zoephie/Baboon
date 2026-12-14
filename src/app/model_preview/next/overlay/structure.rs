@@ -402,6 +402,7 @@ pub fn colouring_scene(scene: &Scene, key: impl Fn(ClusterReference) -> Option<(
         materials: scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
         constants: scene.constants.clone(),
         bounds: scene.bounds,
+        moving: Default::default(),
     }
 }
 
@@ -1205,6 +1206,7 @@ mod tests {
             }
             let request = LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.to_owned(),

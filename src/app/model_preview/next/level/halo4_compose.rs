@@ -2498,6 +2498,7 @@ mod tests {
         }
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -2540,6 +2541,7 @@ mod tests {
         let definitions_root = crate::core::bundled::locate_definitions_root();
         let loaded = load_level(LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: definitions_root.clone(),
             scenario: scenario.to_owned(),
@@ -2572,7 +2574,7 @@ mod tests {
         for bsp in &mut level.bsps {
             bsp.lightmap = None;
         }
-        let source = LevelSource { tags_root: tags, game: GameId::Halo2Amp, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo2Amp, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let unlit = dress_halo4(&level, &mut scene, &source, None);
         println!("ca_relic without lightmaps: {:?}", unlit.stats);
@@ -2650,6 +2652,7 @@ mod tests {
         }
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -2685,6 +2688,7 @@ mod tests {
         }
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\sway\\ca_zanzibar\\ca_zanzibar".to_owned(),
@@ -2787,6 +2791,7 @@ mod tests {
         }
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\sway\\ca_zanzibar\\ca_zanzibar".to_owned(),
@@ -2830,6 +2835,7 @@ mod tests {
         }
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -2877,7 +2883,7 @@ mod tests {
         let definitions_root = crate::core::bundled::locate_definitions_root();
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let mut level = level_load(&mut provider, "levels\\multi\\ca_blood_crash\\ca_blood_crash", None, &CreationOptions::default()).expect("ca_blood_crash loads");
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let dress = |level: &Level| {
             let mut scene = super::super::scene_build::build_level_scene(level);
             let part = dress_halo4(level, &mut scene, &source, None);
@@ -2925,7 +2931,7 @@ mod tests {
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
         let assembly = halo4_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         println!("ca_gore_valley: {:?}, timings {:?}", part.stats, part.timings);
@@ -2967,7 +2973,7 @@ mod tests {
         let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
         let mut assembly = halo4_level_assembly(&level, &mut provider);
         let placed: usize = assembly.decorators.bsps.iter().map(|b| b.placed).sum();
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         println!("ca_gore_valley decorators: {placed} placed by H4-A; {:?}", part.stats);
@@ -3268,6 +3274,7 @@ mod tests {
         }
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -3438,6 +3445,7 @@ mod tests {
         device::gpu_for(test)?;
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\sway\\ca_relic\\ca_relic".to_owned(),
@@ -3485,6 +3493,7 @@ mod tests {
         device::gpu_for(test)?;
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo4,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -3526,7 +3535,7 @@ mod tests {
             if crate::app::model_preview::next::harness::device::gpu_for("level_camera_paths_pop_only_where_the_game_cuts").is_none() {
                 return;
             }
-            let request = LevelRequest { tags_root: tags, game, definitions_root: crate::core::bundled::locate_definitions_root(), scenario: scenario.to_owned(), document: None, selection: None };
+            let request = LevelRequest { tags_root: tags, kit_root: None, game, definitions_root: crate::core::bundled::locate_definitions_root(), scenario: scenario.to_owned(), document: None, selection: None };
             let loaded = load_level(request).expect("the level loads");
             let scene = &loaded.scene.scene;
             let bounds = scene
@@ -3887,7 +3896,7 @@ mod tests {
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
         let assembly = halo4_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         let fx = part.camera_fx.as_ref().expect("an assembled level has its camera fx");
@@ -3938,7 +3947,7 @@ mod tests {
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let level = level_load(&mut provider, "levels\\multi\\z05_cliffside\\z05_cliffside", None, &CreationOptions::default()).expect("z05_cliffside loads");
         let mut assembly = halo4_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         println!("z05_cliffside: {} instances with an analytic light; stli for {} BSPs", part.stats.analytic_lights, assembly.lighting_info.len());
@@ -3975,7 +3984,7 @@ mod tests {
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
         let assembly = halo4_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         let bloom = part.bloom.as_ref().expect("an assembled level blooms");
@@ -4160,7 +4169,7 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo4, definitions_root: definitions_root.clone() };
+        let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo4, definitions_root: definitions_root.clone(), kit_root: None };
         let dress = |scenario: &str| {
             let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("loads");
@@ -5416,7 +5425,7 @@ mod tests {
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
         let assembly = halo4_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         println!("ca_gore_valley object shadows: {} casters, {} drawn, {} mirrors", part.stats.shadow_casters, part.stats.shadow_casters_drawn, part.stats.shadow_mirrors);
@@ -5635,7 +5644,7 @@ mod tests {
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let level = level_load(&mut provider, "levels\\multi\\ca_warhouse\\ca_warhouse", None, &CreationOptions::default()).expect("ca_warhouse loads");
         let assembly = halo4_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         println!("ca_warhouse imposters: {} placed; composite {}", part.stats.imposters, part.stats.single_pass_composite);
@@ -5730,7 +5739,7 @@ mod tests {
         let forward_count = lights.iter().filter(|l| draws_forward(l)).count();
         let drawn_count = lights.iter().filter(|l| H4ForwardSpot::of(l).is_some()).count();
         println!("ca_rattler: {} Dynamic lights, {forward_count} forward, {drawn_count} with light and reach", lights.len());
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         println!("ca_rattler forward: {} spots drawn, {} duplicates; {} screen-space lights", part.stats.forward_spots, part.stats.forward_duplicates, part.stats.lights);
@@ -6645,7 +6654,7 @@ mod tests {
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
         let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
         let assembly = halo4_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
         let curve = part.frame.stages.iter().find(|s| s.name == "halo4 bloom curve").expect("the bloom curve");
@@ -6754,6 +6763,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("zanzibar_auto_exposure_settles_by_the_light") else { return };
         let loaded = load_level(LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\sway\\ca_zanzibar\\ca_zanzibar".to_owned(),

@@ -2472,6 +2472,7 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: definitions.clone(),
             scenario: "levels\\multi\\riverworld\\riverworld".to_owned(),
@@ -3245,6 +3246,7 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: definitions.clone(),
             scenario: "levels\\multi\\riverworld\\riverworld".to_owned(),
@@ -3512,6 +3514,7 @@ pub(crate) mod level_tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),

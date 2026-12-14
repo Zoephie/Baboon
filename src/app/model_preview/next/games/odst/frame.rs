@@ -218,6 +218,7 @@ mod tests {
         let run = |moving: bool| -> Vec<(f32, Vec<[f32; 4]>, f32)> {
             let loaded = load_level(LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.to_owned(),

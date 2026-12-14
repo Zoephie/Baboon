@@ -1062,7 +1062,7 @@ fn plain_object_scene_tied(frame: &ModelGpuFrame, ties: SlotTies) -> PlainObject
             instances.push(placed(meshes.len() - 1, PLAIN_GRID));
         }
     }
-    let scene = Scene { meshes, instances, objects: Vec::new(), materials: builder.materials, constants: Default::default(), bounds };
+    let scene = Scene { meshes, instances, objects: Vec::new(), materials: builder.materials, constants: Default::default(), bounds, moving: Default::default() };
     PlainObjectScene { scene, notes, live }
 }
 

@@ -33,6 +33,7 @@ mod tests {
     fn load(game: GameId, scenario: &str, selection: Option<blam_sim::scenario::scenario_zone_sets::BspSelection>) -> std::sync::Arc<LoadedLevel> {
         load_level(LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(game),
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),

@@ -441,6 +441,8 @@ pub fn h4_effects_layer(
                 }
                 LevelPart::Volume(_) => notes.push("light volume without a Halo 4 material: not drawn".to_owned()),
                 LevelPart::Beam(_) => notes.push("beam (Halo 4 draws tracers): not drawn".to_owned()),
+                // The loader reads projectile parts for Halo 3 and ODST only.
+                LevelPart::Contrail(_) => {}
             }
         }
         for (_, at, to_world, values) in loader.effect_tracers(level, STILL_TIME) {
@@ -701,7 +703,7 @@ mod tests {
         let level = level_load(&mut provider, "levels\\multi\\z11_valhalla\\z11_valhalla", None, &CreationOptions::default()).expect("z11_valhalla loads");
         let options = Halo4AssemblyOptions { object_lighting: false, decorators: false, light_decorators: false };
         let assembly = halo4_level_assembly_with(&level, &mut provider, &options);
-        Some((assembly, LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root: definitions }))
+        Some((assembly, LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root: definitions, kit_root: None }))
     }
 
     /// The launch pads' flagged effects, in spawn order.
@@ -973,6 +975,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("valhalla_launch_pad_streaks_lie_along_the_launch_line") else { return };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo4,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\z11_valhalla\\z11_valhalla".to_owned(),
@@ -1122,6 +1125,7 @@ mod tests {
         let stray = |look_away: bool| -> (usize, usize) {
             let request = LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game: GameId::Halo4,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: "levels\\multi\\z11_valhalla\\z11_valhalla".to_owned(),
@@ -1239,6 +1243,7 @@ mod tests {
         let streams = |camera: FreeCamera| -> Vec<f32> {
             let request = LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game: GameId::Halo4,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: "levels\\multi\\z11_valhalla\\z11_valhalla".to_owned(),
@@ -1475,7 +1480,7 @@ mod tests {
         println!("ca_warhouse: {} flagged effects, {} spawned", assembly.effects.len(), spawned.len());
         assert!(!spawned.is_empty(), "ca_warhouse starts no flagged effect");
         assert_eq!(spawned_flag_effects(&doubled).len(), spawned.len(), "the doubled list starts no more");
-        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root: definitions.clone() };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root: definitions.clone(), kit_root: None };
         let tag_source = source.tag_source();
         let mut reader = FlagEffectReader::new(&tag_source, &definitions, GameId::Halo4);
         let (mut read, mut own, mut live, mut failures) = (0usize, 0usize, 0usize, Vec::new());
@@ -1532,6 +1537,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("warhouse_particles_change_the_level_picture") else { return };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo4,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\ca_warhouse\\ca_warhouse".to_owned(),

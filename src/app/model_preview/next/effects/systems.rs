@@ -233,6 +233,49 @@ pub struct ParticleSet {
     /// Which systems draw, by index ([`Self::set_shown`]); empty draws all.
     shown: Vec<bool>,
     time: f32,
+    /// A projectile's own effect's systems (PROJ): which flights it shows
+    /// and the one it last ran ([`SetFlight`]).
+    flight: Option<SetFlight>,
+}
+
+/// What a set of a projectile's own effect's systems follows: one of
+/// `slots` sets of a projectile part, it shows every `slots`-th flight from
+/// `slot`, on a clock started when that flight was fired, its systems on
+/// the flight's pose ([`FlightPose`]). The slots let the last flight's
+/// particles live on while the next flies.
+#[derive(Debug, Clone)]
+pub struct SetFlight {
+    pub part: Arc<blam_sim::effects::effects::projectiles::ProjectilePartAt>,
+    pub slot: usize,
+    pub slots: usize,
+    /// The flight it shows at its time, by its index among the part's.
+    current: Option<(usize, blam_sim::effects::effects::projectiles::Flight)>,
+}
+
+impl SetFlight {
+    pub fn new(part: Arc<blam_sim::effects::effects::projectiles::ProjectilePartAt>, slot: usize, slots: usize) -> Self {
+        Self { part, slot, slots, current: None }
+    }
+
+    /// The slots a part needs for no flight's particles to be cut short by
+    /// the next one's in the same slot while that one flies: one per flight
+    /// in the air at once, and one more, so a flight's particles last a
+    /// whole period after it.
+    pub fn slots_for(part: &blam_sim::effects::effects::projectiles::ProjectilePartAt) -> usize {
+        use blam_sim::effects::particles::PRE_ROLL;
+        let flights = part.flights(-PRE_ROLL, 600.0);
+        let lifetime = flights.first().map_or(0.0, |flight| flight.lifetime());
+        match flights.get(..2) {
+            Some([first, second]) if second.fired > first.fired => (lifetime / (second.fired - first.fired)).ceil() as usize + 1,
+            _ => 1,
+        }
+    }
+
+    /// The flight this slot shows at `time` (the last of its own fired by then).
+    fn at(&self, time: f32) -> Option<(usize, blam_sim::effects::effects::projectiles::Flight)> {
+        use blam_sim::effects::particles::PRE_ROLL;
+        self.part.flights(-PRE_ROLL, time).into_iter().enumerate().filter(|(index, _)| index % self.slots == self.slot).last()
+    }
 }
 
 /// The render camera a view's collision heap scores by
@@ -324,6 +367,7 @@ impl ParticleSet {
             h2_fog: None,
             shown: Vec::new(),
             time: 0.0,
+            flight: None,
         }
     }
 
@@ -469,6 +513,10 @@ impl ParticleSet {
     /// a time before the last starts afresh.
     pub fn advance_to(&mut self, time: f32, eye: [f32; 3]) {
         let local = if self.transform == IDENTITY_TRANSFORM { eye } else { transform_point(&affine_inverse(&self.transform), eye) };
+        if self.flight.is_some() {
+            self.advance_flight(time, local);
+            return;
+        }
         // The systems run in the placement's space; a world system's gravity
         // and self-acceleration are the world's (`FieldWorld`).
         self.field.world = field_world_of(&self.transform);
@@ -477,6 +525,41 @@ impl ParticleSet {
         let bones = self.bones.as_deref().map(Vec::as_slice);
         self.field.advance(&self.systems, |object| values.get(&object), &mut self.onsets, SimFrame { bones, eye: local, time, load: self.load }, self.ground);
         self.time = time;
+    }
+
+    /// A projectile's set ([`SetFlight`]) to `time`: the flight its slot
+    /// shows then, run on the flight's own clock from when it was fired,
+    /// its systems on the flight's pose; a new flight starts the field again.
+    fn advance_flight(&mut self, time: f32, eye: [f32; 3]) {
+        use blam_sim::effects::effects::projectiles::FlightPose;
+        let Some(flight) = self.flight.as_mut() else { return };
+        flight.current = flight.at(time);
+        self.time = time;
+        let Some((index, shown)) = flight.current.clone() else { return };
+        self.field.world = field_world_of(&self.transform);
+        self.field.surface = self.surface.clone();
+        self.field.mover = Some(Arc::new(FlightPose(shown.clone())));
+        let values = &self.values;
+        let load = self.load ^ ((index as u64 + 1) << 40);
+        self.field.advance(&self.systems, |object| values.get(&object), &mut self.onsets, SimFrame { bones: None, eye, time: time - shown.fired, load }, self.ground);
+    }
+
+    /// The clock its systems run and draw on, and their pose now: the
+    /// level's and its bones, or a projectile's own from its firing.
+    fn clock(&self) -> (f32, Option<Arc<Vec<[f32; 4]>>>) {
+        match &self.flight {
+            Some(flight) => match &flight.current {
+                Some((_, shown)) => (self.time - shown.fired, shown.bones_at(self.time).map(Arc::new)),
+                None => (self.time, None),
+            },
+            None => (self.time, self.bones.clone()),
+        }
+    }
+
+    /// The same set following `flight` ([`SetFlight`]).
+    pub(in crate::app::model_preview) fn with_flight(mut self, flight: SetFlight) -> Self {
+        self.flight = Some(flight);
+        self
     }
 
     /// The view just drawn (world space, `View::frustum`'s outward planes),
@@ -522,7 +605,8 @@ impl ParticleSet {
         let Some(system) = self.systems.get(index) else {
             return (self.origin(), 0.0);
         };
-        let bones = self.bones.as_deref().map(Vec::as_slice);
+        let (_, posed) = self.clock();
+        let bones = posed.as_deref().map(Vec::as_slice);
         let along = |axis: usize, sign: f32| {
             let mut forward = [0.0; 3];
             forward[axis] = sign;
@@ -546,7 +630,8 @@ impl ParticleSet {
         let local = self.local_view(view);
         let identity = self.transform == IDENTITY_TRANSFORM;
         let scale = max_axis_scale(&self.transform);
-        let bones = self.bones.as_deref().map(Vec::as_slice);
+        let (clock, posed) = self.clock();
+        let bones = posed.as_deref().map(Vec::as_slice);
         let mut out = Vec::with_capacity(self.systems.len());
         for (index, system) in self.systems.iter().enumerate() {
             if system.look.material.is_some() || !self.shown.get(index).copied().unwrap_or(true) {
@@ -554,8 +639,8 @@ impl ParticleSet {
                 continue;
             }
             let values = self.values.get(&system.object);
-            let onset = self.onsets.of(system.object, system.scale_name(), values, self.time);
-            let draw = ParticleDraw { values, bones, view: &local, lighting: &self.lighting, time: self.time, onset, stops: self.stops, diffuse: self.diffuse };
+            let onset = self.onsets.of(system.object, system.scale_name(), values, clock);
+            let draw = ParticleDraw { values, bones, view: &local, lighting: &self.lighting, time: clock, onset, stops: self.stops, diffuse: self.diffuse };
             let mut corners = self.field.vertices(index, system, draw);
             // Halo 2's lit particles (`add_particle`): twice the system's
             // colour, clamped.
@@ -608,9 +693,10 @@ impl ParticleSet {
         let Some(system) = self.systems.get(index).filter(|_| self.drawn(index)) else { return Vec::new() };
         let local = self.local_view(view);
         let values = self.values.get(&system.object);
-        let onset = self.onsets.of(system.object, system.scale_name(), values, self.time);
-        let bones = self.bones.as_deref().map(Vec::as_slice);
-        let at = crate::app::model_preview::particles::LiveFrame { values, bones, view: &local, time: self.time, onset };
+        let (clock, posed) = self.clock();
+        let onset = self.onsets.of(system.object, system.scale_name(), values, clock);
+        let bones = posed.as_deref().map(Vec::as_slice);
+        let at = crate::app::model_preview::particles::LiveFrame { values, bones, view: &local, time: clock, onset };
         self.field.live_emitters(index, system, at)
     }
 }
