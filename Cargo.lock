@@ -354,7 +354,7 @@ dependencies = [
 [[package]]
 name = "blam-sim"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=b82d067bb15731358200105b480042a07f3974cc#b82d067bb15731358200105b480042a07f3974cc"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798#bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798"
 dependencies = [
  "anyhow",
  "blam-tags",
@@ -365,7 +365,7 @@ dependencies = [
 [[package]]
 name = "blam-tags"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=b82d067bb15731358200105b480042a07f3974cc#b82d067bb15731358200105b480042a07f3974cc"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798#bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -393,7 +393,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-definitions"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=b82d067bb15731358200105b480042a07f3974cc#b82d067bb15731358200105b480042a07f3974cc"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798#bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798"
 dependencies = [
  "blam-tags",
  "blam-tags-derive",
@@ -404,7 +404,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-derive"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=b82d067bb15731358200105b480042a07f3974cc#b82d067bb15731358200105b480042a07f3974cc"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798#bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798"
 dependencies = [
  "blam-tags-model",
  "proc-macro2",
@@ -416,7 +416,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-model"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=b82d067bb15731358200105b480042a07f3974cc#b82d067bb15731358200105b480042a07f3974cc"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798#bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798"
 dependencies = [
  "serde",
  "serde_json",
