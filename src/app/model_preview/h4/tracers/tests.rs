@@ -397,7 +397,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
         object: 0,
         start: (usize::MAX, [0.0; 3]),
         path: TracerPath::PointToPoint {
-            end: (usize::MAX, [0.0, 0.0, 4.0]),
+            end: (usize::MAX, [0.0, 0.0, 4.0], PartFollow::Turned),
         },
         only_under: None,
         scale_by: String::new(),
@@ -407,8 +407,21 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
         event: 0,
         lod: TracerLod::read(tag.root()),
         definition: Arc::new(tracer),
-        world_oriented: false,
+        follow: PartFollow::Turned,
     };
+    // The shared placement rule (`PartFollow::placed_by`) on a placement
+    // turned to (−y, −x, −z): a tracer whose ends turn with their object is
+    // left as it is (the control); one whose far end is at a world vector,
+    // Halo 4's (`build_gravity_effect_vectors`, MCC sapien 0x140645570: the
+    // frame set in the world), has that end taken back through the turn, so
+    // the placement lands it 4 above, not below.
+    let turn = PlacementTurn::of(&[0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0, 20.0, 30.0]);
+    assert!(at.placed_by(&turn).is_none(), "the control: both ends turn with the object");
+    let up = PartFollow::Vector { direction: [0.0, 0.0, 1.0], up_in_world: true };
+    let on_vector = H4TracerAt { path: TracerPath::PointToPoint { end: (usize::MAX, [0.0, 0.0, 4.0], up) }, ..at.clone() };
+    let placed = on_vector.placed_by(&turn).expect("its far end is placed");
+    assert_eq!(placed.path, TracerPath::PointToPoint { end: (usize::MAX, [0.0, 0.0, -4.0], up) });
+    assert_eq!(placed.start, at.start, "its start turns with the object");
     let draw = at
         .draw(None, None, [10.0, 0.0, 0.0], 1.0, 0.0)
         .expect("it draws");

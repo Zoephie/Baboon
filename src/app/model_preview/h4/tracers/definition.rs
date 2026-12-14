@@ -257,8 +257,9 @@ impl TracerLod {
 /// Where a tracer runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum TracerPath {
-    /// From its location to the part's secondary location.
-    PointToPoint { end: (usize, [f32; 3]) },
+    /// From its location to the part's secondary location: its node, place
+    /// and how it follows ([`PartFollow`](super::PartFollow)).
+    PointToPoint { end: (usize, [f32; 3], super::PartFollow) },
     /// Behind its location as it moves, its forward the marker's.
     Trailing { forward: [f32; 3] },
 }

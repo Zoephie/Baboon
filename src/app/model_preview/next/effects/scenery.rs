@@ -862,8 +862,10 @@ impl<'a> EffectSceneryLoader<'a> {
         for Placed { index, placement, loaded, values, .. } in self.placed(level, time, None) {
             let to_world = placement_transform_of(game, placement);
             let values = values.map(Arc::new);
+            let turn = PlacementTurn::of(&to_world);
             for tracer in &loaded.tracers {
-                out.push((index, tracer.clone(), to_world, values.clone().filter(|_| tracer.object == 0)));
+                let placed = tracer.placed_by(&turn).unwrap_or_else(|| tracer.clone());
+                out.push((index, placed, to_world, values.clone().filter(|_| tracer.object == 0)));
             }
         }
         out
@@ -3243,15 +3245,19 @@ mod tests {
     }
 
     /// Avalanche's man cannon effect scenery (`av_mancannon`, every one
-    /// placed rolled about π, yawed each its own way): its effect's one
-    /// location is `up`, which `effect_new_looping` (halo3.dll 0x18014D0B8)
-    /// makes a world vector, (0, 0, 1) at the object's origin, so the frame
-    /// is the world's: forward up, up `perpendicular3d` of it (+y). Each light
-    /// volume (its part pitched 65°) points the same way in the world,
-    /// (0, sin 65°, cos 65°), from its placement's position. Control: the
-    /// volumes as loaded, carried by their placements' turn, point elsewhere.
+    /// placed rolled about π and yawed along its cannon): its effect's one
+    /// location is `up`, a world vector at the object's origin
+    /// (`effect_new_looping`, halo3.dll 0x18014D0B8), whose frame
+    /// `effect_marker_list_get_marker` (0x18014FE30) builds in the object's
+    /// space: forward the world's up, up `perpendicular3d` of it there, which
+    /// the roll and yaw make horizontal along the cannon. Each light volume
+    /// (its part pitched 65°) starts at its placement and runs out of its
+    /// cannon's mouth: 0.42 up, the rest away from the nearest man cannon
+    /// machine (the barrel). Its systems face the world's up. Controls: the
+    /// volumes as loaded, carried by their placements' turn, run elsewhere,
+    /// and the systems as loaded face down.
     #[test]
-    fn halo3_avalanche_man_cannon_volumes_keep_the_worlds_axes() {
+    fn halo3_avalanche_man_cannon_effects_run_out_of_their_cannons() {
         use crate::app::model_preview::next::effects::systems::view_frame_of;
         use crate::app::model_preview::next::games::halo3::level_volumes::{LevelPart, LevelVolume};
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
@@ -3259,7 +3265,11 @@ mod tests {
         let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
         let path = "levels\\multi\\s3d_avalanche\\fx\\mancannon\\av_mancannon";
         let pitch = 65f32.to_radians();
-        let expected = [0.0, pitch.sin(), pitch.cos()];
+        let machines: Vec<[f32; 3]> = level.scenario.placements.iter()
+            .filter(|placement| placement.definition.as_ref().is_some_and(|d| d.path.contains("avalanche_man_cannon_0")))
+            .map(|placement| [placement.position.x, placement.position.y, placement.position.z])
+            .collect();
+        assert_eq!(machines.len(), 8, "the eight man cannon machines (the crates named for other levels' cannons are not)");
         let direction = |volume: &LevelVolume| {
             let view = behind(volume.origin()).view([640, 360]);
             let local = local_frame(&volume.to_world, &view_frame_of(&view));
@@ -3280,8 +3290,12 @@ mod tests {
             let p = placement.position;
             let origin = volume.origin();
             assert!((0..3).all(|k| (origin[k] - [p.x, p.y, p.z][k]).abs() < 1e-3), "at the object's origin: {origin:?}");
+            let distance = |m: &[f32; 3]| (m[0] - p.x).powi(2) + (m[1] - p.y).powi(2);
+            let barrel = machines.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))).expect("a machine");
+            let out = normalize([p.x - barrel[0], p.y - barrel[1], 0.0]);
+            let expected = [out[0] * pitch.sin(), out[1] * pitch.sin(), pitch.cos()];
             let along = direction(volume);
-            assert!(dot(along, expected) > 0.999, "object {index}: {along:?}, not the world's {expected:?}");
+            assert!(dot(along, expected) > 0.99, "object {index}: {along:?}, not out of the mouth {expected:?}");
             let at = loaded.volumes[0].clone();
             let turned = LevelVolume { at, to_world: volume.to_world, values: volume.values.clone(), time: STILL_TIME, flights: None };
             let as_loaded = direction(&turned);
@@ -3307,41 +3321,55 @@ mod tests {
 
     /// The one rule for a part that kept the world's axes when its effect was
     /// made (`PartFollow::placed_by`), checked where the placement then lands
-    /// it, on a placement yawed a quarter turn, rolled half a turn, at
-    /// (10, 20, 30) and scale 2:
-    /// - at a world vector (`effect_new_looping`'s `up`): the layout keeps the
-    ///   world's axes about the object's origin, scaled by the object;
+    /// it, on a placement turned half a turn about (1, −1, 0), at (10, 20, 30)
+    /// and scale 2: its x, y, z go to −y, −x, −z, exactly (a yaw of a
+    /// quarter turn and a roll of half, but `euler_basis`'s float sines
+    /// leave components of 1e-8 to 1e-15 that `perpendicular3d`, as in the
+    /// game, would pick its branch by):
+    /// - at the world vector `up`: `effect_marker_list_get_marker` turns it
+    ///   into the object's space (−z) and builds up there, `perpendicular3d`
+    ///   (0, −1, 0), which the placement takes to the world's +x; a point
+    ///   laid out 0.906 along up and 0.423 along forward lands
+    ///   (1.812, 0, 0.846) off the origin, scaled;
     /// - `use parent position but world orientation` with an anchor
     ///   (`effect_get_node_matrix`: the node's origin, no turn, scale 1): the
     ///   anchor goes with the placement, the offset from it stays as laid out;
-    /// - one without an anchor keeps the placed marker's place, its
-    ///   directions the world's.
-    /// Control: a part at a marker turns with its object (`None`), and the
-    /// world-vector layout carried as loaded would land elsewhere.
+    /// - one without an anchor keeps its place, its directions the world's.
+    /// Controls: a part at a marker turns with its object (none); the vector
+    /// frame built on the world's axes (up the world's +y) would land the
+    /// point at (0, 1.812, 0.846) off; carried as loaded, elsewhere again.
     #[test]
     fn parts_that_keep_the_worlds_axes_land_where_the_game_makes_them() {
         use crate::app::model_preview::common::view::PartFollow;
-        let rotation = blam_tags::math::RealEulerAngles3d { yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, roll: std::f32::consts::PI };
-        let axes = blam_sim::render::render_objects_static_lighting::euler_basis(rotation);
+        let axes = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
         let to_world = crate::app::model_preview::next::games::halo3::objects::frame(axes, [10.0, 20.0, 30.0], 2.0);
         let turn = PlacementTurn::of(&to_world);
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
         let laid_out = [0.0, 0.906, 0.423];
-        let vector = PartFollow::Vector.placed_by(&turn, laid_out).expect("a vector part keeps the world's axes");
-        let landed = transform_point(&to_world, vector);
-        assert!(near(landed, [10.0, 21.812, 30.846]), "{landed:?}");
-        assert!(near(normalize(transform_vector(&to_world, turn.unturn([0.0, 0.0, 1.0]))), [0.0, 0.0, 1.0]), "up stays up");
-        let anchor = [1.0, 0.0, 0.0];
-        let anchored = PartFollow::World { anchor: Some(anchor) }.placed_by(&turn, [1.0, 3.0, 0.0]).expect("world-oriented");
-        let origin = transform_point(&to_world, anchor);
-        let landed = transform_point(&to_world, anchored);
-        assert!(near(landed, [origin[0], origin[1] + 3.0, origin[2]]), "the anchor's world place plus the unturned, unscaled offset: {landed:?}");
-        assert_eq!(PartFollow::World { anchor: None }.placed_by(&turn, [1.0, 3.0, 0.0]), Some([1.0, 3.0, 0.0]));
-        assert_eq!(PartFollow::Turned.placed_by(&turn, laid_out), None, "the control: a marker's part turns with its object");
+        let up = PartFollow::Vector { direction: [0.0, 0.0, 1.0], up_in_world: false }.placed_by(&turn).expect("a vector part is placed");
+        let landed = transform_point(&to_world, up.point(laid_out));
+        assert!(near(landed, [11.812, 20.0, 30.846]), "{landed:?}");
+        assert!(near(normalize(transform_vector(&to_world, up.direction([0.0, 0.0, 1.0]))), [0.0, 0.0, 1.0]), "forward stays up");
+        assert!(near(normalize(transform_vector(&to_world, up.direction([0.0, 1.0, 0.0]))), [1.0, 0.0, 0.0]), "up is the object's");
+        assert!(!near(landed, [10.0, 21.812, 30.846]), "the control: a frame on the world's axes lands elsewhere");
+        // Halo 4's vectors carry their up from the world (MCC sapien
+        // 0x140645570): the frame stays the world's, up +y.
+        let world = PartFollow::Vector { direction: [0.0, 0.0, 1.0], up_in_world: true }.placed_by(&turn).expect("placed");
+        let landed_h4 = transform_point(&to_world, world.point(laid_out));
+        assert!(near(landed_h4, [10.0, 21.812, 30.846]), "{landed_h4:?}");
         let as_loaded = transform_point(&to_world, laid_out);
-        assert!(!near(as_loaded, [10.0, 21.812, 30.846]), "the control: carried as loaded it lands at {as_loaded:?}");
+        assert!(!near(as_loaded, landed), "the control: carried as loaded it lands at {as_loaded:?}");
+        let anchor = [1.0, 0.0, 0.0];
+        let anchored = PartFollow::World { anchor: Some(anchor) }.placed_by(&turn).expect("world-oriented");
+        let origin = transform_point(&to_world, anchor);
+        let landed = transform_point(&to_world, anchored.point([1.0, 3.0, 0.0]));
+        let offset = [origin[0], origin[1] + 3.0, origin[2]];
+        assert!(near(landed, offset), "the anchor's place plus the unturned, unscaled offset: {landed:?}");
+        assert!(near(normalize(transform_vector(&to_world, anchored.direction([1.0, 0.0, 0.0]))), [1.0, 0.0, 0.0]), "world axes");
+        let loose = PartFollow::World { anchor: None }.placed_by(&turn).expect("world-oriented");
+        assert_eq!(loose.point([1.0, 3.0, 0.0]), [1.0, 3.0, 0.0]);
+        assert_eq!(PartFollow::Turned.placed_by(&turn), None, "the control: a marker's part turns with its object");
     }
-
 
     /// With `BLAM_TEST_HREK` (RH-FX): 45_aftship's man cannons start light
     /// volumes, every one fogging (`fog` `on`), which Reach's level parts

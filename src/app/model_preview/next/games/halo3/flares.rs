@@ -305,6 +305,64 @@ pub struct EffectFlarePart {
     /// scale` (`_effect_part_type_scale_bit`): the flare's scale is the
     /// effect's `scale_a` / times its `scale_b`.
     pub scales: [bool; 2],
+    /// Its `relative offset` and `relative orientation (yaw, pitch)` on its
+    /// location (`effect_get_part_to_node`).
+    pub placement: ([f32; 3], f32, f32),
+    /// Its effect's `use parent position but world orientation`.
+    pub world_oriented: bool,
+}
+
+impl EffectFlarePart {
+    /// Its place and forward in the world on object `index` of `objects`,
+    /// its effect attached at `attachment_marker`, by `rules` (the game's):
+    /// laid out as every effect part is in the object's space (its location a
+    /// marker, or one of the effect's world vectors, `effect_new_looping`,
+    /// halo3.dll 0x18014D0B8; on world axes when world-oriented,
+    /// `effect_get_node_matrix` 0x180154CE0; then its own offset and turn),
+    /// then put in the world through the object's placement by the shared
+    /// rule ([`PartFollow::placed_by`](crate::app::model_preview::common::view::PartFollow::placed_by)).
+    /// None when its location finds no marker.
+    pub fn world_place(&self, objects: &Halo3LevelObjects, index: usize, attachment_marker: &str, rules: &blam_sim::game::game_rules::SimRules) -> Option<([f32; 3], [f32; 3])> {
+        use blam_sim::effects::effects::{ObjectEffect, REPLACE, WORLD_AXES, part_frame, vector_axes};
+        use crate::app::model_preview::common::marker::MarkerFrame;
+        use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
+        use crate::app::model_preview::next::scene::bounds::{transform_point, transform_vector};
+        let effect = ObjectEffect {
+            path: String::new(),
+            marker: attachment_marker.to_owned(),
+            scale_by: String::new(),
+            secondary_by: String::new(),
+            change_color: None,
+            once: false,
+            vectors: rules.effect_vectors,
+            vectors_at_origin: rules.effect_vectors_at_origin,
+            vector_up_in_world: rules.effect_vector_up_in_world,
+            offset: 0.0,
+        };
+        let name = if self.marker.is_empty() || self.marker.eq_ignore_ascii_case(REPLACE) { attachment_marker } else { self.marker.as_str() };
+        let to_world = objects.transform(index)?;
+        let location = match effect.vector(name) {
+            Some(direction) => MarkerFrame { axes: vector_axes(direction), ..MarkerFrame::ORIGIN },
+            None => {
+                let m = objects.marker_local(index, name)?;
+                MarkerFrame { axes: [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]], position: [m[9], m[10], m[11]], ..MarkerFrame::ORIGIN }
+            }
+        };
+        // The level's markers carry no node binds: a world-oriented part keeps
+        // its place and the world's axes (`EffectPart::placed`'s unanchored form).
+        let (location, follow) = if self.world_oriented {
+            (MarkerFrame { axes: WORLD_AXES, ..location }, PartFollow::World { anchor: None })
+        } else {
+            (location, effect.location_follow(name))
+        };
+        let (offset, yaw, pitch) = self.placement;
+        let part = part_frame(&location, offset, yaw, pitch);
+        let (position, forward) = match follow.placed_by(&PlacementTurn::of(&to_world)) {
+            Some(placed) => (placed.point(part.position), placed.direction(part.axes[0])),
+            None => (part.position, part.axes[0]),
+        };
+        Some((transform_point(&to_world, position), normalize3(transform_vector(&to_world, forward))))
+    }
 }
 
 /// The lens flare parts `effect_generate_lens_flares` (Ares
@@ -315,6 +373,7 @@ pub struct EffectFlarePart {
 /// mode `effect_location_get_next_instance` filters by).
 pub fn read_effect_flare_parts(root: &TagStruct<'_>) -> Vec<EffectFlarePart> {
     let locations: Vec<String> = elements(root, "locations").iter().map(|l| l.read_string_id("marker name").unwrap_or_default()).collect();
+    let world_oriented = blam_sim::effects::effects::ObjectEffect::world_oriented(*root);
     let Some(event) = elements(root, "events").into_iter().next() else { return Vec::new() };
     let lasts = event.read_real_bounds("duration bounds").upper != 0.0;
     elements(&event, "parts")
@@ -327,7 +386,8 @@ pub fn read_effect_flare_parts(root: &TagStruct<'_>) -> Vec<EffectFlarePart> {
             let location = usize::try_from(part.read_int_any("location")?).ok()?;
             let marker = locations.get(location)?.clone();
             let scales = ["A scales values:", "B scales values:"].map(|field| has_flag(part, field, "type-specific scale"));
-            Some(EffectFlarePart { flare, marker, lasts, scales })
+            let placement = blam_sim::effects::effects::read_part_placement(*part);
+            Some(EffectFlarePart { flare, marker, lasts, scales, placement, world_oriented })
         })
         .collect()
 }
@@ -393,6 +453,7 @@ fn flare_sources_with(
 ) -> Halo3Flares {
     let mut table = FlareTable::default();
     let mut out = Halo3Flares::default();
+    let sim = &crate::app::model_preview::load::rules(Some(p.game())).sim;
     for (index, light) in lights.lights.iter().enumerate() {
         let Some(flare) = &lights.tags[light.tag as usize].lens_flare else { continue };
         let Some(tag) = table.get(p, &flare.path, &mut out.warnings) else { continue };
@@ -451,8 +512,7 @@ fn flare_sources_with(
                 let effect_scales = if scaled { scales_of.effect_scales(at_rest) } else { [1.0; 2] };
                 let parts = effects.entry(attachment.kind.path.to_ascii_lowercase()).or_insert_with(|| effect_flare_parts(p, &attachment.kind, &mut out.warnings)).clone();
                 for (part_index, part) in parts.iter().enumerate() {
-                    let at = if part.marker.is_empty() { objects.marker_frame(object_index, &attachment.marker) } else { objects.marker_frame(object_index, &part.marker) };
-                    let Some(at) = at else { continue };
+                    let Some((position, forward)) = part.world_place(objects, object_index, &attachment.marker, sim) else { continue };
                     let Some(tag) = table.get(p, &part.flare.path, &mut out.warnings) else { continue };
                     let falloff = table.tags[tag as usize].falloff;
                     let scale = effect_part_scale(part, effect_scales) * effect_flare_scale(falloff, part.lasts);
@@ -462,8 +522,8 @@ fn flare_sources_with(
                     out.sources.push(FlareSource {
                         owner: FlareOwner::Effect { object: object_index as u32, attachment: attachment_index as u32, part: part_index as u32 },
                         tag,
-                        position: [at[9], at[10], at[11]],
-                        forward: normalize3([at[0], at[1], at[2]]),
+                        position,
+                        forward,
                         tint: [1.0; 3],
                         scale,
                     });
@@ -1355,7 +1415,14 @@ mod tests {
         assert_eq!(scales("power", "").effect_scales(functions), [0.5, 1.0]);
         assert_eq!(scales("", "dim").effect_scales(functions), [1.0, 0.25]);
 
-        let part = |scales: [bool; 2]| EffectFlarePart { flare: TagRef { group: "lens_flare".into(), path: "f".into() }, marker: String::new(), lasts: false, scales };
+        let part = |scales: [bool; 2]| EffectFlarePart {
+            flare: TagRef { group: "lens_flare".into(), path: "f".into() },
+            marker: String::new(),
+            lasts: false,
+            scales,
+            placement: ([0.0; 3], 0.0, 0.0),
+            world_oriented: false,
+        };
         assert_eq!(effect_part_scale(&part([false, false]), [0.5, 0.25]), 1.0, "the part takes neither");
         assert_eq!(effect_part_scale(&part([true, false]), [0.5, 0.25]), 0.5);
         assert_eq!(effect_part_scale(&part([false, true]), [0.5, 0.25]), 0.25);

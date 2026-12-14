@@ -10,7 +10,7 @@
 #[allow(unused_imports)]
 use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use crate::app::model_preview::common::fields::{elements, has_flag};
-use crate::app::model_preview::common::view::{posed_on, posed_part};
+use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
 use crate::app::model_preview::effects::{
     EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };

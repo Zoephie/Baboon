@@ -6,7 +6,7 @@ use super::definition::TracerPath;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step, profile_count};
 use super::properties::{RANDOM_U_OFFSET, RANDOM_V_OFFSET, TracerState};
 use super::read::H4TracerAt;
-use super::{FunctionValues, length, posed_on, posed_part};
+use super::{FunctionValues, length};
 
 /// The per-tracer part of a frame: its states, and the seconds its system
 /// has run.
@@ -41,7 +41,7 @@ impl H4TracerAt {
             TracerPath::Trailing { forward } => forward,
             TracerPath::PointToPoint { .. } => [1.0, 0.0, 0.0],
         };
-        posed_part(self.start.0, self.start.1, forward, bones, self.world_oriented)
+        self.follow.pose(self.start.0, self.start.1, forward, bones)
     }
 
     /// Its sort position: `Tracer::Submit` hands over its location's.
@@ -170,7 +170,7 @@ impl H4TracerAt {
         if !live {
             return None;
         }
-        let end = posed_on(end.0, end.1, [1.0, 0.0, 0.0], bones).0;
+        let end = end.2.place(end.0, end.1, bones);
         // `SetStatelessPositionAndLength`: a beam of no length runs forward.
         let span: [f32; 3] = std::array::from_fn(|axis| end[axis] - start[axis]);
         let cap = length(span);

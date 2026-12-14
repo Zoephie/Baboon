@@ -61,8 +61,8 @@ impl Gen3LightVolumeAt {
     ///
     /// [`placed_by`]: crate::app::model_preview::common::view::PartFollow::placed_by
     pub(crate) fn placed_by(&self, turn: &PlacementTurn) -> Option<Self> {
-        let position = self.follow.placed_by(turn, self.position)?;
-        Some(Self { position, forward: turn.unturn(self.forward), ..self.clone() })
+        let placed = self.follow.placed_by(turn)?;
+        Some(Self { position: placed.point(self.position), forward: placed.direction(self.forward), ..self.clone() })
     }
 
     /// The functions it reads off its object.

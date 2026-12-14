@@ -28,6 +28,9 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         // looked up before markers (`effect_build_locations` 0x82F0F9D0).
         effect_vectors: true,
         effect_vectors_at_origin: true,
+        // Their up set in the world (`build_gravity_effect_vectors`, MCC
+        // sapien 0x140645570; `effect_marker_list_get_marker` 0x14064E210).
+        effect_vector_up_in_world: true,
         ..SimRules::DEFAULT
     },
     gen3: Gen3Rules {

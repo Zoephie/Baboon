@@ -39,9 +39,10 @@
 //! - Halo 3 and ODST: its type's chocolate mountain minimum
 //!   ([`Halo3ObjectLight::constants_at`]).
 //!
-//! Not done (named): corpse and stored poses, device animations (the
-//! values are kept in [`DeviceRest`]), the change-colour random pick, a
-//! weapon's `initially at rest` lift.
+//! Not done (named): corpse and stored poses, device animations other than
+//! a turning gear's (`device_animation`; the rest values are kept in
+//! [`DeviceRest`]), the change-colour random pick, a weapon's `initially at
+//! rest` lift.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -935,16 +936,32 @@ impl Halo3LevelObjects {
     pub fn marker_frame(&self, index: usize, name: &str) -> Option<[f32; 12]> {
         marker_world(&self.objects, &self.models, index, name)
     }
+
+    /// Object `index`'s space to the world's.
+    pub fn transform(&self, index: usize) -> Option<[f32; 12]> {
+        self.objects.get(index).map(|object| object.transform)
+    }
+
+    /// Marker `name` of object `index` in the object's own space, as
+    /// [`Self::marker_frame`] finds it.
+    pub fn marker_local(&self, index: usize, name: &str) -> Option<[f32; 12]> {
+        marker_local(&self.objects, &self.models, index, name)
+    }
 }
 
 fn marker_world(objects: &[Halo3LevelObject], models: &[Halo3ObjectModel], index: usize, name: &str) -> Option<[f32; 12]> {
+    let local = marker_local(objects, models, index, name)?;
+    Some(compose(&objects.get(index)?.transform, &local))
+}
+
+/// Marker `name` of object `index` in its own space: the model's, or with no
+/// model the origin for an empty name.
+fn marker_local(objects: &[Halo3LevelObject], models: &[Halo3ObjectModel], index: usize, name: &str) -> Option<[f32; 12]> {
     let object = objects.get(index)?;
-    let local = match object.model.and_then(|m| models.get(m as usize)) {
-        Some(model) => model.marker(name, &object.regions)?,
-        None if name.is_empty() => IDENTITY_TRANSFORM,
-        None => return None,
-    };
-    Some(compose(&object.transform, &local))
+    match object.model.and_then(|m| models.get(m as usize)) {
+        Some(model) => model.marker(name, &object.regions),
+        None => name.is_empty().then_some(IDENTITY_TRANSFORM),
+    }
 }
 
 /// The ultimate parent of object `index` (at most 16 links, as a cycle
@@ -1780,6 +1797,21 @@ pub fn halo3_dead_rest_poses(source: &crate::core::source::TagSource, game: blam
     }
 }
 
+/// The object preview's entry for the definition `definition` (group tag
+/// `group_tag`) in `source`'s loose kit.
+pub(crate) fn loose_definition_entry(source: &crate::core::source::TagSource, definition: &TagRef, group_tag: [u8; 4]) -> Result<crate::core::source::TagEntry, String> {
+    use crate::core::source::{TagEntry, TagEntryLocation, intern_group_name};
+    let root = source.loose_root().ok_or("not a loose kit")?;
+    let key = format!("{}.{}", definition.path, definition.group);
+    Ok(TagEntry {
+        display_path: key.clone(),
+        group_tag: u32::from_be_bytes(group_tag),
+        group_name: Some(intern_group_name(&definition.group)),
+        location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
+        key,
+    })
+}
+
 /// The skinning rows (object space, three a render-model node) of the biped
 /// `definition` in `rest`, through the object preview's player.
 pub(crate) fn dead_rest_rows(
@@ -1791,17 +1823,8 @@ pub(crate) fn dead_rest_rows(
     use crate::app::model_preview::load::{PreviewLoadSettings, load_model_preview};
     use crate::app::model_preview::selection::{default_variant_index, reset_model_preview_selection};
     use crate::app::model_preview::state::ModelPreviewState;
-    use crate::core::source::{TagEntry, TagEntryLocation, intern_group_name};
-    let root = source.loose_root().ok_or("not a loose kit")?;
     let tag = crate::app::export::load_referenced_tag_from_source(source, &definition.path, &definition.group, *b"bipd").map_err(|e| format!("{e:#}"))?;
-    let key = format!("{}.{}", definition.path, definition.group);
-    let entry = TagEntry {
-        display_path: key.clone(),
-        group_tag: u32::from_be_bytes(*b"bipd"),
-        group_name: Some(intern_group_name(&definition.group)),
-        location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
-        key,
-    };
+    let entry = loose_definition_entry(source, definition, *b"bipd")?;
     let data = load_model_preview(&tag, &entry, names, Some(source), &PreviewLoadSettings::default())?;
     let mut state = ModelPreviewState::default();
     reset_model_preview_selection(&mut state, &data, default_variant_index(&data));
@@ -2497,6 +2520,55 @@ mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
+    }
+
+    /// Where a lens flare part of an effect attached at marker `fx` lands
+    /// (`EffectFlarePart::world_place`), on an object turned to (−y, −x, −z)
+    /// at (10, 20, 30), the part pitched 65° on its location:
+    /// - at `up` in Halo 3: the frame `effect_marker_list_get_marker`
+    ///   (halo3.dll 0x18014FE30) builds in the object's space, up its −y,
+    ///   which the placement makes the world's +x: forward (0.91, 0, 0.42),
+    ///   at the object's origin;
+    /// - at `up` in Halo 4: the world's frame (MCC sapien 0x140645570), up
+    ///   +y: forward (0, 0.91, 0.42);
+    /// - world-oriented at `fx`: the marker's place, the world's axes:
+    ///   forward (0.42, 0, 0.91);
+    /// - `replace` is the attachment's marker.
+    /// Control: at `fx` it turns with the object: forward (−0.42, 0, −0.91),
+    /// at the marker's world place (8, 19, 27).
+    #[test]
+    fn effect_flare_parts_land_where_the_game_makes_them() {
+        use super::super::flares::EffectFlarePart;
+        use blam_tags::game::GameId;
+        let to_world = [0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0, 20.0, 30.0];
+        // Forward along the object's +y, up its +z, at (1, 2, 3).
+        let marker = ModelMarker { group: "fx".into(), region: None, permutation: None, frame: [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0] };
+        let objects = Halo3LevelObjects {
+            objects: vec![placed_object(0, "", to_world)],
+            models: vec![Halo3ObjectModel { markers: vec![marker], ..Default::default() }],
+            ..Default::default()
+        };
+        let pitch = 65f32.to_radians();
+        let (s, c) = pitch.sin_cos();
+        let part = |marker: &str, world_oriented: bool| EffectFlarePart {
+            flare: blam_sim::tag_files::TagRef { group: "lens_flare".into(), path: "f".into() },
+            marker: marker.into(),
+            lasts: false,
+            scales: [false; 2],
+            placement: ([0.0; 3], 0.0, pitch),
+            world_oriented,
+        };
+        let sim = |game| crate::app::model_preview::load::rules(Some(game)).sim;
+        let place = |marker: &str, world_oriented: bool, game| part(marker, world_oriented).world_place(&objects, 0, "fx", &sim(game)).expect("placed");
+        let (at, forward) = place("up", false, GameId::Halo3);
+        assert!(close(at, [10.0, 20.0, 30.0]) && close(forward, [s, 0.0, c]), "{at:?} {forward:?}");
+        let (at, forward) = place("up", false, GameId::Halo4);
+        assert!(close(at, [10.0, 20.0, 30.0]) && close(forward, [0.0, s, c]), "{at:?} {forward:?}");
+        let (at, forward) = place("fx", true, GameId::Halo3);
+        assert!(close(at, [8.0, 19.0, 27.0]) && close(forward, [c, 0.0, s]), "{at:?} {forward:?}");
+        let (at, forward) = place("fx", false, GameId::Halo3);
+        assert!(close(at, [8.0, 19.0, 27.0]) && close(forward, [-c, 0.0, -s]), "the control: {at:?} {forward:?}");
+        assert_eq!(place("replace", false, GameId::Halo3), (at, forward), "replace is the attachment's marker");
     }
 
     #[test]

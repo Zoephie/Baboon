@@ -339,6 +339,7 @@ fn attachment(vectors: bool) -> ObjectEffect {
         once: false,
         vectors,
         vectors_at_origin: false,
+        vector_up_in_world: false,
         offset: 0.0,
     }
 }
@@ -688,6 +689,7 @@ fn kit_halo3_effect_parts_naming_effects_play_nothing() {
         once: true,
         vectors: false,
         vectors_at_origin: false,
+        vector_up_in_world: false,
         offset: 0.0,
     };
     let nested = |game: GameId| {
