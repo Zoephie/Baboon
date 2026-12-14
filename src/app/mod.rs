@@ -264,6 +264,8 @@ impl Baboon {
         // default); under glow (`BABOON_RENDERER=glow`) there is no render
         // state and nothing is installed.
         crate::app::model_preview::next::host::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
+        // macOS's own Quit (Cmd+Q, the Dock, logout) asks before losing work.
+        crate::app::shell::macos_quit::install(&cc.egui_ctx);
         let StoredPrefs {
             prefs,
             notice: prefs_notice,

@@ -80,6 +80,15 @@ impl Baboon {
             // Defers the close, so the UI commits a focused edit before the
             // next frame decides whether there is anything to save.
             self.handle_app_close_request(ctx);
+            // macOS asked to quit and was told to wait: quit the way closing
+            // the last window does. And tell it, for next time, whether a quit
+            // now would lose work (unsaved edits, or a folder being rewritten).
+            if crate::app::shell::macos_quit::take_quit_request() {
+                self.request_app_quit(ctx);
+            }
+            crate::app::shell::macos_quit::set_would_lose_work(
+                self.model.any_kit_dirty() || self.tag_ops.folder_refactor.is_some(),
+            );
             self.persist_prefs_throttled(ctx.input(|input| input.time));
         }
         // A container write whose workspace closed while it was in flight left

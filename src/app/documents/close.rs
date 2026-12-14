@@ -305,6 +305,22 @@ impl Baboon {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // With other windows open, the root's close button closes the window
+        // drawn there, as any other window's does; the app quits with the last.
+        if self.windows.len() > 1
+            && let Some(window) = self.windows.root_window()
+        {
+            self.request_window_close(window, ctx);
+            return;
+        }
+        self.request_app_quit(ctx);
+    }
+
+    /// Quit the app, as closing the last window does: once any edit still
+    /// focused has committed, the save prompt asks about every window's
+    /// unsaved work. macOS's own Quit comes here too (see
+    /// [`crate::app::shell::macos_quit`]).
+    pub(in crate::app) fn request_app_quit(&mut self, ctx: &egui::Context) {
         // Quitting would kill the worker partway through rewriting references,
         // leaving some tags pointing at a path that no longer exists.
         if self.tag_ops.folder_refactor.is_some() {
