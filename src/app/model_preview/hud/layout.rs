@@ -834,6 +834,7 @@ mod tests {
             scale: [0.0, 0.0],
             index: 0,
             templated: false,
+            write: None,
         }
     }
 

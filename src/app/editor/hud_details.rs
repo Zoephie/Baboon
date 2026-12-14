@@ -16,7 +16,15 @@ use crate::app::model_preview::hud::{HudDetailsTarget, HudPlacementEdit};
 use crate::core::document::{apply::{DeferredOps, UndoStep}, ops::PendingFieldEdit};
 use crate::app::shell::AppAction;
 
-const CHUD: u32 = u32::from_be_bytes(*b"chdt");
+/// The HUD groups the card edits: Reach's and Halo 3's `chud_definition`,
+/// Halo 2's `new_hud_definition`, and CE's unit, weapon and grenade HUDs.
+pub(in crate::app) const HUD_GROUPS: [u32; 5] = [
+    u32::from_be_bytes(*b"chdt"),
+    u32::from_be_bytes(*b"nhdt"),
+    u32::from_be_bytes(*b"unhi"),
+    u32::from_be_bytes(*b"wphi"),
+    u32::from_be_bytes(*b"grhi"),
+];
 
 /// What the Details card asks the app for.
 pub(in crate::app) enum HudDetailsCommand {
@@ -41,7 +49,14 @@ impl Baboon {
         match command {
             HudDetailsCommand::Hold { kit, preview, path } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
-                let result = self.reference_entry_key(index, CHUD, &path);
+                // The first of the HUD groups a tag at the path is in.
+                let mut result = Err(format!("No HUD definition at {path}"));
+                for group in HUD_GROUPS {
+                    result = self.reference_entry_key(index, group, &path);
+                    if result.is_ok() {
+                        break;
+                    }
+                }
                 if let Ok(key) = &result
                     && *key != preview
                 {
@@ -112,7 +127,7 @@ impl Baboon {
             .iter()
             .filter(|(held, holders)| {
                 holders.contains(preview)
-                    && (Some(held.as_str()) == keep || kit.entry_for_key(held).is_none_or(|entry| entry.group_tag != CHUD))
+                    && (Some(held.as_str()) == keep || kit.entry_for_key(held).is_none_or(|entry| !HUD_GROUPS.contains(&entry.group_tag)))
             })
             .map(|(held, _)| held.clone())
             .collect();
@@ -327,7 +342,7 @@ pub(in crate::app) fn draw_hud_details_section(
 fn target_released(kit: &crate::app::kits::Kit, page: &str) -> bool {
     kit.held_documents.iter().any(|(key, holders)| {
         holders.iter().any(|holder| holder == page)
-            && kit.entry_for_key(key).is_some_and(|entry| entry.group_tag == CHUD)
+            && kit.entry_for_key(key).is_some_and(|entry| HUD_GROUPS.contains(&entry.group_tag))
             && !kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
     })
 }
@@ -425,6 +440,10 @@ pub(in crate::app) fn draw_hud_details_fields(
     target: &HudDetailsTarget,
     edit: &mut FieldEditContext<'_>,
 ) {
+    if let Some(at) = &target.at {
+        draw_element_details(ui, tag, at, edit);
+        return;
+    }
     let Some((holder, holder_path)) = holder_of(tag, target) else {
         ui.label(RichText::new("This widget is no longer in the HUD definition.").color(subtle_dark()));
         return;
@@ -476,6 +495,9 @@ pub(in crate::app) fn draw_hud_details_fields(
 /// The field edits that write `edit` into its placement in `tag`: its
 /// anchor first, when it changed, then its offset and origin.
 fn placement_field_edits(tag: &TagFile, edit: &HudPlacementEdit) -> Vec<PendingFieldEdit> {
+    if let (Some(write), Some(at)) = (&edit.write, &edit.target.at) {
+        return element_field_edits(tag, at, write, edit);
+    }
     let Some((element, path)) = holder_of(tag, &edit.target)
         .and_then(|(holder, path)| struct_field(holder, &path, "base"))
         .and_then(|(base, path)| placement_holder(base, &path))
@@ -496,6 +518,152 @@ fn placement_field_edits(tag: &TagFile, edit: &HudPlacementEdit) -> Vec<PendingF
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Halo 2's and CE's: the field edits that write `edit` into the widget's
+/// own offset (and registration point) fields, found by `at`.
+fn element_field_edits(
+    tag: &TagFile,
+    at: &crate::app::model_preview::hud::FieldsAt,
+    write: &crate::app::model_preview::hud::PlacementWrite,
+    edit: &HudPlacementEdit,
+) -> Vec<PendingFieldEdit> {
+    let Some((element, path)) = element_of(tag, at) else {
+        return Vec::new();
+    };
+    let fields = element_fields(element, &path, at.run);
+    let field = |name: &str, input: String| {
+        let (_, holder_path, field) = fields.iter().find(|(_, _, field)| field.name() == name)?;
+        Some(PendingFieldEdit { path: crate::core::document::value::append_field_path_for(holder_path, field), input })
+    };
+    let [x, y] = write.stored(edit.offset);
+    // A registration point is a share of the sprite, where the preview's
+    // origin runs -1 to 1.
+    let origin = edit.origin.zip(write.origin.as_deref()).and_then(|([u, v], name)| {
+        field(name, format!("{}, {}", (u + 1.0) * 0.5, (v + 1.0) * 0.5))
+    });
+    [field(&write.offset, format!("{x}, {y}")), origin].into_iter().flatten().collect()
+}
+
+/// The fields the Details card shows first for a Halo 2 or CE widget, in
+/// a Position group: where it hangs and how it's sized.
+const ELEMENT_POSITION: [&str; 11] = [
+    "anchor",
+    "anchor offset",
+    "width scale",
+    "height scale",
+    "scaling flags",
+    "fullscreen offset",
+    "fullscreen registration point",
+    "halfscreen offset",
+    "halfscreen registration point",
+    "quarterscreen offset",
+    "quarterscreen registration point",
+];
+
+/// A Halo 2 or CE widget's fields: its name, a Position group, then the
+/// rest of its element (or of its run of a CE HUD's fixed fields), its
+/// effects and flags among them, in a group closed at first.
+fn draw_element_details(
+    ui: &mut Ui,
+    tag: &TagFile,
+    at: &crate::app::model_preview::hud::FieldsAt,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let Some((element, path)) = element_of(tag, at) else {
+        ui.label(RichText::new("This widget is no longer in the HUD definition.").color(subtle_dark()));
+        return;
+    };
+    let fields = element_fields(element, &path, at.run);
+    // Consecutive fields of one struct draw together.
+    let draw = |ui: &mut Ui, edit: &mut FieldEditContext<'_>, depth: usize, keep: &dyn Fn(&str) -> bool| {
+        let mut index = 0;
+        while index < fields.len() {
+            let (holder, holder_path, _) = &fields[index];
+            let mut ordinals = Vec::new();
+            while index < fields.len() && fields[index].1 == *holder_path {
+                if keep(fields[index].2.name()) {
+                    ordinals.push(fields[index].2.ordinal());
+                }
+                index += 1;
+            }
+            if !ordinals.is_empty() {
+                draw_selected_fields(ui, holder, FieldScope { depth, path_prefix: holder_path }, edit, &ordinals);
+            }
+        }
+    };
+    draw(ui, edit, 1, &|name| name == "name");
+    let id = format!("{path}/{:?}", at.run);
+    draw_foundation_group(ui, "Position", ("hud_details_position", &id), 1, true, None, |ui| {
+        draw(ui, edit, 2, &|name| ELEMENT_POSITION.contains(&name));
+    });
+    draw_foundation_group(ui, "All Fields", ("hud_details_all", &id), 1, false, None, |ui| {
+        draw(ui, edit, 2, &|name| name != "name" && !ELEMENT_POSITION.contains(&name));
+    });
+}
+
+/// The element `at` names in `tag`, and its editor path: its blocks
+/// followed from the root, each found through unnamed structs too.
+fn element_of<'a>(tag: &'a TagFile, at: &crate::app::model_preview::hud::FieldsAt) -> Option<(TagStruct<'a>, String)> {
+    let mut holder = (tag.root(), String::new());
+    for (name, index) in &at.steps {
+        let (field, path) = find_field(holder.0, &holder.1, name)?;
+        let element = field.as_block()?.element(*index)?;
+        holder = (element, format!("{path}[{index}]"));
+    }
+    Some(holder)
+}
+
+/// The field `name` of `holder` (at `path`), looked for through its
+/// unnamed structs too, and its path.
+fn find_field<'a>(holder: TagStruct<'a>, path: &str, name: &str) -> Option<(blam_tags::TagField<'a>, String)> {
+    for field in holder.fields() {
+        let field_path = crate::core::document::value::append_field_path_for(path, &field);
+        if field.name() == name {
+            return Some((field, field_path));
+        }
+        if field.as_block().is_none()
+            && let Some(inner) = field.as_struct()
+            && let Some(found) = find_field(inner, &field_path, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// A field of an element, with the struct it's in and that struct's path.
+type ElementField<'a> = (TagStruct<'a>, String, blam_tags::TagField<'a>);
+
+/// The fields of `holder` (at `path`), its structs' fields in their place,
+/// or only those of its `run`th run: CE's fixed elements, each from one
+/// `anchor offset` to the next.
+fn element_fields<'a>(holder: TagStruct<'a>, path: &str, run: Option<usize>) -> Vec<ElementField<'a>> {
+    fn gather<'a>(holder: TagStruct<'a>, path: &str, fields: &mut Vec<ElementField<'a>>) {
+        for field in holder.fields() {
+            match field.as_struct() {
+                Some(inner) if field.as_block().is_none() => {
+                    gather(inner, &crate::core::document::value::append_field_path_for(path, &field), fields)
+                }
+                _ => fields.push((holder, path.to_owned(), field)),
+            }
+        }
+    }
+    let mut fields = Vec::new();
+    gather(holder, path, &mut fields);
+    let Some(run) = run else {
+        return fields;
+    };
+    let mut runs: Vec<Vec<ElementField<'a>>> = Vec::new();
+    for field in fields {
+        if field.2.name() == "anchor offset" {
+            runs.push(Vec::new());
+        }
+        if let Some(current) = runs.last_mut() {
+            current.push(field);
+        }
+    }
+    runs.into_iter().nth(run).unwrap_or_default()
 }
 
 /// What holds a widget's `placement data` block: Reach's struct of that

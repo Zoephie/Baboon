@@ -448,3 +448,45 @@ fn halo_2s_widget_effects_scale_turn_and_move() {
     pointer.apply(&mut pose, &values, f32::INFINITY);
     assert!((pose.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{pose:?}");
 }
+
+/// With `BLAM_TEST_H2EK` and `BLAM_TEST_HCEEK`: Halo 2's and CE's widgets
+/// say where Edit mode writes a move, as their own fields rather than a
+/// `placement data` element.
+#[test]
+fn halo_2_and_ce_widgets_name_the_fields_a_move_writes() {
+    use crate::app::model_preview::load::TagReader;
+    let find = |hud: &super::read::HudDefinition, name: &str| {
+        hud.collections.iter().flat_map(|collection| &collection.widgets).find(|widget| widget.base.name == name).cloned().unwrap()
+    };
+    if let Some(source) = kit_source(GameId::Halo2) {
+        let reader = TagReader::new(&source);
+        let tag = reader.load(r"objects\weapons\rifle\battle_rifle\battle_rifle", "new_hud_definition", *b"nhdt").unwrap();
+        let hud = super::read_h2::read_h2_hud_definition(&tag);
+        let meter = find(&hud, "ammo_meter_single");
+        // Each screen mode's offset and registration point, of the widget.
+        let fullscreen = &meter.base.placements[0];
+        let write = fullscreen.write.as_deref().expect("a write");
+        assert_eq!((write.offset.as_str(), write.origin.as_deref()), ("fullscreen offset", Some("fullscreen registration point")));
+        assert_eq!(write.stored(fullscreen.offset), fullscreen.offset);
+        let at = meter.base.fields_at.as_deref().expect("its fields");
+        assert_eq!((at.hud.as_deref(), at.steps.as_slice(), at.run), (None, &[("bitmap widgets", meter.source.1)][..], None));
+    }
+    if let Some(source) = kit_source(GameId::HaloCe) {
+        let reader = TagReader::new(&source);
+        let unit = super::read_ce::load_ce_hud(&reader, r"ui\hud\cyborg").unwrap();
+        // The shield meter, a fixed run of the unit HUD's fields: its
+        // anchor offset counts inward from the right edge.
+        let shield = find(&unit, "shield meter");
+        let placement = &shield.base.placements[0];
+        assert_eq!(placement.write.as_deref().unwrap().stored(placement.offset), [14.0, 0.0]);
+        assert!(shield.base.fields_at.as_deref().is_some_and(|at| at.steps.is_empty() && at.run.is_some()));
+        // The rifle's ammo count is its child HUD's, a digit cell left of
+        // its anchor offset of 58.
+        let weapon = super::read_ce::load_ce_hud(&reader, r"weapons\assault rifle\assault rifle").unwrap();
+        let count = find(&weapon, "number 0");
+        let placement = &count.base.placements[0];
+        assert_eq!(placement.write.as_deref().unwrap().stored(placement.offset), [58.0, 6.0]);
+        let at = count.base.fields_at.as_deref().unwrap();
+        assert_eq!((at.hud.as_deref(), at.steps.as_slice()), (Some(r"ui\hud\master rounds"), &[("number elements", 0)][..]));
+    }
+}

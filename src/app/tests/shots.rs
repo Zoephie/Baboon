@@ -1374,6 +1374,14 @@ fn app_shots_of_a_hud_preview() {
         h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.settle_clock_for_shot();
         h.idle(2);
     }
+    // `BABOON_SHOT_WAIT` (milliseconds) lets what's loading finish first.
+    if let Some(wait) = std::env::var("BABOON_SHOT_WAIT").ok().and_then(|wait| wait.parse::<u64>().ok()) {
+        for _ in 0..wait / 20 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.idle(1);
+        }
+        h.idle(5);
+    }
     let name = std::env::var("BABOON_SHOT_NAME").unwrap_or_else(|_| "app_hud_ar.png".to_owned());
     h.shoot(&dir.join(name));
 }

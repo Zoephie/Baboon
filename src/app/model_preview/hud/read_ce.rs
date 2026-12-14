@@ -14,7 +14,8 @@ use std::sync::{Arc, LazyLock};
 use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
 use super::read::{
-    Base, Collection, Curvature, HudDefinition, HudGlobals, Layer, Placement, ScreenMode, TextFormat, Widget, WidgetKind,
+    Base, Collection, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode, TextFormat,
+    Widget, WidgetKind,
 };
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::load::TagReader;
@@ -150,6 +151,7 @@ pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDe
                 let Some(path) = child.take() else { break };
                 let Ok(tag) = reader.load(&path, "weapon_hud_interface", *b"wphi") else { break };
                 let fields = Fields::of(tag.root());
+                hud.child = Some(path);
                 hud.weapon(&fields);
                 child = fields.reference("child hud");
             }
@@ -304,6 +306,8 @@ struct Hud {
     /// edge of its first digit's cell (measured on an MCC capture: the ammo
     /// and grenade counts sit a cell left of their offsets).
     digit_cell: f32,
+    /// The child HUD being read, whose path its widgets' fields carry.
+    child: Option<String>,
 }
 
 impl Hud {
@@ -328,6 +332,18 @@ impl Hud {
     fn shift_number(&self, mut widget: Option<Widget>) -> Option<Widget> {
         if let Some(placement) = widget.as_mut().and_then(|widget| widget.base.placements.first_mut()) {
             placement.offset[0] -= self.digit_cell;
+            if let Some(write) = &mut placement.write {
+                Arc::make_mut(write).shift[0] += self.digit_cell;
+            }
+        }
+        widget
+    }
+
+    /// `widget`, its fields found by `steps` (and `run`) in the tag being
+    /// read.
+    fn at(&self, mut widget: Option<Widget>, steps: &[(&'static str, usize)], run: Option<usize>) -> Option<Widget> {
+        if let Some(widget) = &mut widget {
+            widget.base.fields_at = Some(Arc::new(FieldsAt { hud: self.child.clone(), steps: steps.to_vec(), run }));
         }
         widget
     }
@@ -348,12 +364,14 @@ impl Hud {
         for (index, (fields, (name, group))) in root.elements().iter().zip(named).enumerate() {
             let anchor = if group == "motion sensor" { "bottom left" } else { anchor.as_str() };
             let input = if group == "shield" { "unit shield" } else { "unit health" };
-            self.add(group, element(fields, name, anchor, ("elements", index), input));
+            let widget = element(fields, name, anchor, ("elements", index), input);
+            self.add(group, self.at(widget, &[], Some(index)));
         }
         let overlay_anchor = root.option("anchor", 1);
         for (index, overlay) in root.block("overlays").iter().enumerate() {
             let name = format!("overlay {index}");
-            self.add("overlays", element(overlay, &name, &overlay_anchor, ("overlays", index), ""));
+            let widget = element(overlay, &name, &overlay_anchor, ("overlays", index), "");
+            self.add("overlays", self.at(widget, &[("overlays", index)], None));
         }
         for (index, meter) in root.block("meters").iter().enumerate() {
             // Shown only while in use, as the integrated light is.
@@ -362,7 +380,8 @@ impl Hud {
             }
             let name = meter.option("type", 0);
             for (part, fields) in meter.elements().iter().enumerate() {
-                self.add("meters", element(fields, &name, &anchor, ("meters", index * 2 + part), "unit health"));
+                let widget = element(fields, &name, &anchor, ("meters", index * 2 + part), "unit health");
+                self.add("meters", self.at(widget, &[("meters", index)], Some(part)));
             }
         }
     }
@@ -377,11 +396,13 @@ impl Hud {
         };
         let fullscreen = |item: &Fields<'_>| item.option("can use on map type", 0) != "splitscreen";
         for (index, item) in root.block("static elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
-            self.add("weapon", element(item, &format!("static {index}"), &anchor_of(item), ("static elements", index), ""));
+            let widget = element(item, &format!("static {index}"), &anchor_of(item), ("static elements", index), "");
+            self.add("weapon", self.at(widget, &[("static elements", index)], None));
         }
         for (index, item) in root.block("meter elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
             let input = format!("weapon {}", item.option("state attached to", 0));
-            self.add("weapon", element(item, &format!("meter {index}"), &anchor_of(item), ("meter elements", index), &input));
+            let widget = element(item, &format!("meter {index}"), &anchor_of(item), ("meter elements", index), &input);
+            self.add("weapon", self.at(widget, &[("meter elements", index)], None));
         }
         for (index, item) in root.block("number elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
             // Divided by the clip size, a count of magazines.
@@ -391,6 +412,7 @@ impl Hud {
                 format!("weapon {}", item.option("state attached to", 0))
             };
             let widget = number(item, &format!("number {index}"), &anchor_of(item), &input, ("number elements", index));
+            let widget = self.at(widget, &[("number elements", index)], None);
             self.add("weapon", self.shift_number(widget));
         }
         for (index, item) in root.block("overlay elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
@@ -398,7 +420,8 @@ impl Hud {
             let anchor = anchor_of(item);
             for (part, overlay) in item.block("Overlays").iter().enumerate().filter(|(_, overlay)| shown_at_rest(overlay)) {
                 let name = format!("overlay {index}.{part}");
-                self.add("weapon", sprite(overlay, &name, &anchor, bitmap.clone(), ("overlay elements", index)));
+                let widget = sprite(overlay, &name, &anchor, bitmap.clone(), ("overlay elements", index));
+                self.add("weapon", self.at(widget, &[("overlay elements", index), ("Overlays", part)], None));
             }
         }
         for (index, crosshair) in root.block("crosshairs").iter().enumerate() {
@@ -419,7 +442,7 @@ impl Hud {
                 {
                     tint[3] = 1.0;
                 }
-                self.add("crosshair", widget);
+                self.add("crosshair", self.at(widget, &[("crosshairs", index), ("Crosshair overlays", part)], None));
             }
         }
     }
@@ -430,16 +453,19 @@ impl Hud {
         let anchor = root.option("anchor", 0);
         for (index, fields) in root.elements().iter().take(2).enumerate() {
             let name = if index == 0 { "background" } else { "total background" };
-            self.add("grenades", element(fields, name, &anchor, ("elements", index), ""));
+            let widget = element(fields, name, &anchor, ("elements", index), "");
+            self.add("grenades", self.at(widget, &[], Some(index)));
         }
         // Then the total's number, the run with no bitmap.
         if let Some(fields) = root.elements().get(2) {
             let widget = number(fields, "count", &anchor, "unit grenade count", ("elements", 2));
+            let widget = self.at(widget, &[], Some(2));
             self.add("grenades", self.shift_number(widget));
         }
         let bitmap = root.reference("Overlay bitmap");
         for (index, overlay) in root.block("Overlays").iter().enumerate().filter(|(_, overlay)| shown_at_rest(overlay)) {
-            self.add("grenades", sprite(overlay, &format!("overlay {index}"), &anchor, bitmap.clone(), ("Overlays", index)));
+            let widget = sprite(overlay, &format!("overlay {index}"), &anchor, bitmap.clone(), ("Overlays", index));
+            self.add("grenades", self.at(widget, &[("Overlays", index)], None));
         }
     }
 }
@@ -563,7 +589,13 @@ fn place(anchor: &str, fields: &Fields<'_>) -> Placement {
         offset: [inward(x, offset[0]), offset[1]],
         scale: [fields.real("width scale"), fields.real("height scale")],
         index: 0,
-        templated: true,
+        templated: false,
+        write: Some(Arc::new(PlacementWrite {
+            offset: "anchor offset".to_owned(),
+            origin: None,
+            sign: [if x > 0.0 { -1.0 } else { 1.0 }, 1.0],
+            shift: [0.0, 0.0],
+        })),
     }
 }
 

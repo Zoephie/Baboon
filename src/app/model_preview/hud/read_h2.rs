@@ -16,8 +16,8 @@ use std::sync::Arc;
 use blam_tags::{TagFieldData, TagFile, TagFunction, TagStruct};
 
 use super::read::{
-    Base, Collection, Condition, Curvature, HudDefinition, HudGlobals, Layer, Placement, ScreenMode, States, TextFormat,
-    Widget, WidgetKind, enum_name, has_flag, plain,
+    Base, Collection, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode,
+    States, TextFormat, Widget, WidgetKind, enum_name, has_flag, plain,
 };
 use crate::app::model_preview::common::fields::{elements, ref_path};
 use crate::app::model_preview::common::named_function::tag_function_at;
@@ -71,7 +71,7 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
             enum_name(widget, "anchor"),
             Widget {
                 source: ("bitmap widgets", index),
-                base: read_base(widget, true),
+                base: read_base(widget, true, ("bitmap widgets", index)),
                 kind: WidgetKind::Bitmap {
                     bitmap: ref_path(widget, "bitmap"),
                     sequence: widget
@@ -93,7 +93,7 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
             enum_name(widget, "anchor"),
             Widget {
                 source: ("text widgets", index),
-                base: read_base(widget, false),
+                base: read_base(widget, false, ("text widgets", index)),
                 kind: WidgetKind::Text {
                     // The engine's font slot, a line of `font_table.txt`:
                     // `default` is the full screen HUD message font (6),
@@ -110,7 +110,7 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
 
 /// A widget's name, placements and states. Text widgets have no
 /// registration point: their offset is where their string starts.
-fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
+fn read_base(widget: TagStruct<'_>, registered: bool, at: (&'static str, usize)) -> Base {
     let anchor = enum_name(widget, "anchor");
     // A text widget's justification is where its offset holds it: its
     // top left, top middle or top right.
@@ -137,9 +137,15 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
                 offset: point(widget, &format!("{mode} offset")),
                 scale: [0.0, 0.0],
                 index,
-                // The placements are fields of the widget, not a block the
-                // preview's Edit mode can write: left be for now.
-                templated: true,
+                templated: false,
+                // Each mode's offset and registration point, fields of the
+                // widget's own.
+                write: Some(Arc::new(PlacementWrite {
+                    offset: format!("{mode} offset"),
+                    origin: registered.then(|| format!("{mode} registration point")),
+                    sign: [1.0, 1.0],
+                    shift: [0.0, 0.0],
+                })),
             }
         })
         .collect();
@@ -162,6 +168,7 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
     Base {
         name: widget.read_string_id("name").unwrap_or_default(),
         h2_effect,
+        fields_at: Some(Arc::new(FieldsAt { hud: None, steps: vec![at], run: None })),
         external_inputs,
         flat: true,
         h2_shader: ref_path(widget, "shader"),

@@ -392,6 +392,9 @@ pub(in crate::app) struct HudDetailsTarget {
     /// The widget's block and element in that collection; `None` for the
     /// group itself.
     pub(in crate::app) widget: Option<(&'static str, usize)>,
+    /// Halo 2's and CE's: where the widget's own fields are, in place of
+    /// `collection` and `widget`.
+    pub(in crate::app) at: Option<Arc<super::read::FieldsAt>>,
 }
 
 /// A placement Edit mode moved, for the Details card's side to write into
@@ -408,6 +411,8 @@ pub(in crate::app) struct HudPlacementEdit {
     pub(in crate::app) origin: Option<[f32; 2]>,
     /// The widget's or group's name, to say what moved.
     pub(in crate::app) name: String,
+    /// Halo 2's and CE's: how the move is written into its fields.
+    pub(in crate::app) write: Option<Arc<super::read::PlacementWrite>>,
 }
 
 /// Where widget `widget` of collection `collection` (or the group itself)
@@ -418,18 +423,22 @@ fn target_of(built: &Built, collection: usize, widget: Option<usize>) -> Option<
         Some(slot) => Some(built.weapon_huds[slot].clone()?),
         None => built.hud_path.clone(),
     };
-    let widget = match widget {
-        Some(widget) => Some(group.widgets.get(widget)?.source),
-        None => None,
+    let Some(widget) = widget else {
+        // Halo 2's and CE's groups are the preview's own, by anchor.
+        return (built.kind == HudKind::Chud).then_some(HudDetailsTarget { hud, collection: group.source, widget: None, at: None });
     };
-    Some(HudDetailsTarget { hud, collection: group.source, widget })
+    let widget = group.widgets.get(widget)?;
+    let at = widget.base.fields_at.clone();
+    // A CE weapon HUD's child's widgets are that tag's.
+    let hud = at.as_ref().and_then(|at| at.hud.clone()).or(hud);
+    Some(HudDetailsTarget { hud, collection: group.source, widget: Some(widget.source), at })
 }
 
 impl HudPreviewState {
     /// What the Details card shows: the widget picked, or the group, in the
     /// HUD definition it comes from.
     pub(in crate::app) fn details_target(&self) -> Option<HudDetailsTarget> {
-        let built = self.built.as_ref().filter(|built| built.kind == HudKind::Chud)?;
+        let built = self.built.as_ref()?;
         match (self.selected, self.group_picked) {
             (Some((collection, widget)), _) => target_of(built, collection, Some(widget)),
             (None, Some(collection)) => target_of(built, collection, None),
@@ -1904,6 +1913,12 @@ fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer
                 Some(placement) if placement.templated => {
                     Err(notice("This widget is placed by its placement template, which other widgets may share: edit that, or clear its template in Details."))
                 }
+                // Halo 2's text and CE's elements keep no origin in their tag.
+                Some(placement)
+                    if kind == DragKind::Origin && placement.write.as_ref().is_some_and(|write| write.origin.is_none()) =>
+                {
+                    Err(notice("This widget has no origin of its own to move: drag the widget instead."))
+                }
                 Some(placement) => {
                     let group_hang = Hang::group(group_placement, curvature);
                     let hang =
@@ -2040,9 +2055,10 @@ fn nudge(ui: &Ui, state: &mut HudPreviewState) {
     };
     placement.offset = [placement.offset[0] + by[0], placement.offset[1] + by[1]];
     let offset = placement.offset;
+    let write = placement.write.clone();
     if let Some(target) = target_of(built, collection, widget) {
         state.notice = None;
-        state.edits.push(HudPlacementEdit { target, index: index.0, anchor: None, offset, origin: None, name });
+        state.edits.push(HudPlacementEdit { target, index: index.0, anchor: None, offset, origin: None, name, write });
     }
 }
 
@@ -2107,7 +2123,8 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
         let (at, guides) = drag.align(at, catch, keep);
         state.guides = guides;
         drag.snap = None;
-        if drag.kind != DragKind::Origin && !drag.free && !drag.lock {
+        // Halo 2's and CE's anchors are fields of their own, left as they are.
+        if drag.kind != DragKind::Origin && !drag.free && !drag.lock && drag.start.write.is_none() {
             let page = |point: [f32; 2]| {
                 let [x, y] = scene.project(point, screen, drag.flat);
                 Pos2::new(x, y)
@@ -2167,6 +2184,7 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
             anchor: (now.anchor != drag.start.anchor).then(|| now.anchor.clone()),
             offset: now.offset,
             origin: (drag.kind == DragKind::Origin).then_some(now.origin),
+            write: now.write,
         });
     }
 }

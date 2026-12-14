@@ -135,6 +135,46 @@ pub(crate) struct Placement {
     /// It comes from a placement template another tag holds, which other
     /// widgets may share: the preview's Edit mode leaves it be.
     pub(crate) templated: bool,
+    /// Halo 2's and CE's: the fields of its widget Edit mode writes a move
+    /// into, which aren't a `placement data` element.
+    pub(crate) write: Option<Arc<PlacementWrite>>,
+}
+
+/// How a move of a Halo 2 or CE placement is written: its offset (and
+/// registration point, Halo 2's) fields of the widget's own, found as
+/// [`FieldsAt`] says. The preview's offset is `sign` times the stored one,
+/// less `shift` (CE counts inward from a right anchor, and starts a number
+/// a digit cell left of its offset).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlacementWrite {
+    pub(crate) offset: String,
+    /// A registration point: a share of the sprite, 0 to 1, where the
+    /// preview's origin runs -1 to 1.
+    pub(crate) origin: Option<String>,
+    pub(crate) sign: [f32; 2],
+    pub(crate) shift: [f32; 2],
+}
+
+impl PlacementWrite {
+    /// The stored offset for the preview's `offset`, whole units.
+    pub(crate) fn stored(&self, offset: [f32; 2]) -> [f32; 2] {
+        std::array::from_fn(|axis| (self.sign[axis] * (offset[axis] + self.shift[axis])).round())
+    }
+}
+
+/// Where a Halo 2 or CE widget's fields sit in its tag, which groups them
+/// by anchor rather than in blocks of its own: the Details card draws them
+/// and Edit mode writes into them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct FieldsAt {
+    /// The tag they're in, where it isn't the HUD read (a CE weapon HUD's
+    /// child).
+    pub(crate) hud: Option<String>,
+    /// The blocks from the tag's root to its element, and the element.
+    pub(crate) steps: Vec<(&'static str, usize)>,
+    /// CE's fixed elements: the run of the element's fields from its
+    /// `n`th `anchor offset` to the next; `None` for the whole element.
+    pub(crate) run: Option<usize>,
 }
 
 /// How a widget is shaded: its shader type and what feeds its inputs.
@@ -257,6 +297,8 @@ pub(crate) struct Base {
     pub(crate) ce: Option<super::read_ce::CeLook>,
     /// Halo 2's `effect`: functions that scale, turn and move it.
     pub(crate) h2_effect: Option<Arc<super::read_h2::H2Effect>>,
+    /// Halo 2's and CE's: where its fields sit in its tag.
+    pub(crate) fields_at: Option<Arc<FieldsAt>>,
     pub(crate) states: States,
     pub(crate) placements: Vec<Placement>,
     pub(crate) render: Option<Render>,
@@ -740,6 +782,7 @@ fn read_placement(element: TagStruct<'_>, index: usize, templated: bool) -> Plac
         scale: point(element, "widget scale"),
         index,
         templated,
+        write: None,
     }
 }
 
@@ -926,6 +969,7 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
         h2_shader: None,
         ce: None,
         h2_effect: None,
+        fields_at: None,
         states: first_of(reader, base, "state", "chud_widget_state_data_template", *b"wsdt", read_states_element)
             .unwrap_or_default(),
         placements,

@@ -264,10 +264,13 @@ impl Baboon {
             .collect();
         // A HUD Preview's Details card holds its HUD definitions for the same
         // page: those are its own to let go.
-        let chud = u32::from_be_bytes(*b"chdt");
         let huds: Vec<&str> = held
             .iter()
-            .filter(|key| self.model.kits[index].entry_for_key(key).is_some_and(|entry| entry.group_tag == chud))
+            .filter(|key| {
+                self.model.kits[index]
+                    .entry_for_key(key)
+                    .is_some_and(|entry| super::hud_details::HUD_GROUPS.contains(&entry.group_tag))
+            })
             .map(String::as_str)
             .collect();
         let keep: Vec<&str> = keep.iter().copied().chain(huds).collect();
