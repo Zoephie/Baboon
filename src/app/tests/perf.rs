@@ -226,7 +226,7 @@ fn cancelling_the_disk_save_window_keeps_the_banner() {
     loose_kit(&mut h);
     let path = loose_path(&h, r"objects\weapons\rifle\rifle.biped");
     let key = file_entry_key(&path);
-    let now = DiskStamp::of_file(&path).unwrap();
+    let now = TagFileStamp::of_file(&path).unwrap();
     let kit = active_id(&h);
     h.app.model.kits[h.app.model.active]
         .disk
@@ -273,7 +273,7 @@ fn the_disk_banner_keeps_the_fields_scrolled_where_they_were() {
 
     let file = temp_dir("disk-banner").join("perf.scenario");
     std::fs::write(&file, b"changed").unwrap();
-    let now = DiskStamp::of_file(&file).unwrap();
+    let now = TagFileStamp::of_file(&file).unwrap();
     h.app.model.kits[h.app.model.active].disk.notices.insert(key.clone(), crate::app::documents::DiskNotice::Changed(now));
     h.idle(3);
     assert!(h.painted_contains("perf.scenario changed on disk. You have unsaved edits."));

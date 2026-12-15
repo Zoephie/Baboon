@@ -264,7 +264,7 @@ pub(in crate::app) enum WorkerMessage {
         epoch: u64,
         key: String,
         /// The tag, and its loose file as it was read.
-        result: Result<Box<(TagFile, Option<DiskStamp>)>, String>,
+        result: Result<Box<(TagFile, Option<TagFileStamp>)>, String>,
     },
     /// Open loose tags checked against their files on disk.
     OpenTagsChecked {

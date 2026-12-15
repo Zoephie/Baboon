@@ -1007,7 +1007,7 @@ pub(in crate::app::model_preview) struct OpenedTag {
     tag: Arc<TagFile>,
     /// For a clean document, the file as the document last matched it: the
     /// worker reads the file instead if it no longer looks that way.
-    clean: Option<crate::core::document::disk::DiskStamp>,
+    clean: Option<blam_tags::tag_files::tag_files_sync::TagFileStamp>,
 }
 
 /// The open loose tags other than `own` a preview's load reads in place of
@@ -1084,12 +1084,12 @@ pub(in crate::app::model_preview) fn read_opened_tag(
     entry: &TagEntry,
     opened: Option<OpenedTag>,
 ) -> Result<Arc<TagFile>, String> {
-    use crate::core::document::disk::DiskCheck;
+    use blam_tags::tag_files::tag_files_sync::TagFileCheck;
     if let Some(OpenedTag { tag, clean }) = opened {
         let current = match (clean, &entry.location) {
             (None, _) => true,
             (Some(disk), TagEntryLocation::LooseFile(path)) => {
-                let same = disk.check(path) == DiskCheck::Same;
+                let same = disk.check(path) == TagFileCheck::Same;
                 // A clean document stands in for its file, so the work is
                 // noted as read from it, as reading the file would note it.
                 if same {

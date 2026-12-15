@@ -2,7 +2,7 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
-use crate::core::document::disk::DiskStamp;
+use blam_tags::tag_files::tag_files_sync::TagFileStamp;
 
 /// Loads one self-describing non-classic tag and seeds the document cache with it.
 /// Classic tags intentionally require folder loading so their game layout is known.
@@ -1032,7 +1032,7 @@ fn chunk_number(utoc: &Path) -> u32 {
 /// [`read_entry`], plus what a loose kit's file looked like when it was read,
 /// so an open document can tell later whether its file has changed. Other
 /// sources give no stamp.
-pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFile, Option<DiskStamp>)> {
+pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFile, Option<TagFileStamp>)> {
     let (TagEntryLocation::LooseFile(path), TagSource::LooseFolder { game, definitions_root, .. }) =
         (&entry.location, source)
     else {
@@ -1041,7 +1041,7 @@ pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFi
     (|| {
         let metadata = std::fs::metadata(path)?;
         let bytes = std::fs::read(path)?;
-        let stamp = DiskStamp::of(&metadata, &bytes);
+        let stamp = TagFileStamp::of(&metadata, &bytes);
         anyhow::Ok((parse_loose_tag(&bytes, entry, *game, definitions_root)?, Some(stamp)))
     })()
     .with_context(|| format!("failed to load {}", path.display()))

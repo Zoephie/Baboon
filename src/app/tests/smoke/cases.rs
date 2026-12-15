@@ -961,7 +961,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             |h| {
                 let path = loose_path(h, r"objects\weapons\rifle\rifle.biped");
                 let key = file_entry_key(&path);
-                let now = DiskStamp::of_file(&path).unwrap();
+                let now = TagFileStamp::of_file(&path).unwrap();
                 let kit = active_id(h);
                 h.app.model.kits[h.app.model.active]
                     .disk

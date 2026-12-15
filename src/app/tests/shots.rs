@@ -872,7 +872,7 @@ fn app_shots_of_the_disk_banner() {
         let TagEntryLocation::LooseFile(path) = &entry.location else {
             panic!("a loose tag");
         };
-        let now = DiskStamp::of_file(path).unwrap();
+        let now = TagFileStamp::of_file(path).unwrap();
         h.app.model.kits[h.app.model.active]
             .disk
             .notices

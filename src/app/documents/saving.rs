@@ -557,7 +557,7 @@ impl Baboon {
         let written = LooseWritten {
             stamp: doc.content_stamp(),
             dependencies: dependencies_of(doc.tag()),
-            disk: DiskStamp::of_written(&save.output).ok(),
+            disk: TagFileStamp::of_written(&save.output).ok(),
         };
         let output = save.output.clone();
         self.finish_loose_save(active, key, save, written);
@@ -585,7 +585,7 @@ impl Baboon {
                     .map(|()| LooseWritten {
                         stamp,
                         dependencies: dependencies_of(&tag),
-                        disk: DiskStamp::of_written(&output).ok(),
+                        disk: TagFileStamp::of_written(&output).ok(),
                     })
                     .map_err(|error| error.to_string());
                 // Dropped here, not with the message: the document's next
@@ -666,7 +666,7 @@ impl Baboon {
         // catches what the focus check could not see, such as a change made
         // while Baboon kept the focus.
         let on_disk = doc.disk.map(|stamp| stamp.check(&output));
-        if let Some(DiskCheck::Changed(now)) = on_disk {
+        if let Some(TagFileCheck::Changed(now)) = on_disk {
             let name = tag_file_name(&entry);
             let kit = &mut self.model.kits[self.model.active];
             kit.disk.notices.insert(key.to_owned(), DiskNotice::Changed(now));
@@ -685,7 +685,7 @@ impl Baboon {
         }
         // A tag whose file was deleted is saved back where it was, folder
         // and all.
-        let restoring = matches!(on_disk, Some(DiskCheck::Missing))
+        let restoring = matches!(on_disk, Some(TagFileCheck::Missing))
             || self.model.kits[self.model.active].disk.missing_entry(key).is_some();
         if restoring
             && let Some(folder) = output.parent()
@@ -886,7 +886,7 @@ impl Baboon {
                     .map(|()| LooseWritten {
                         stamp,
                         dependencies: dependencies_of(&tag),
-                        disk: DiskStamp::of_written(&output).ok(),
+                        disk: TagFileStamp::of_written(&output).ok(),
                     })
                     .map_err(|error| error.to_string());
                 // Dropped here, not with the message: the document's next
@@ -1039,7 +1039,7 @@ pub(in crate::app) struct LooseSave {
 pub(in crate::app) struct LooseWritten {
     stamp: crate::core::document::ContentStamp,
     dependencies: Vec<DependencyRef>,
-    disk: Option<DiskStamp>,
+    disk: Option<TagFileStamp>,
 }
 
 /// The references `tag` holds, for the reference index.

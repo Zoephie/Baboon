@@ -64,7 +64,7 @@ pub(in crate::app) use crate::core::source::{
 pub(in crate::app) use crate::core::document::journal::*;
 pub(in crate::app) use crate::core::document::ops::*;
 pub(in crate::app) use crate::core::document::TagDocument;
-pub(in crate::app) use crate::core::document::disk::{DiskCheck, DiskStamp};
+pub(in crate::app) use blam_tags::tag_files::tag_files_sync::{TagFileCheck, TagFileStamp};
 #[cfg(test)]
 pub(in crate::app) use crate::core::document::Dirty;
 pub(in crate::app) use crate::core::keywords::*;

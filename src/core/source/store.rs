@@ -10,7 +10,7 @@
 //!
 //! Here a tag file read through [`super::read_entry_shared`] is kept as an
 //! `Arc` and handed to the next reader of that file while the file is
-//! unchanged (its [`DiskStamp`]). Readers asking at once wait for one read.
+//! unchanged (its [`TagFileStamp`]). Readers asking at once wait for one read.
 //! What is kept, and for how long:
 //!
 //! - Inside a [`scope`] (a level or preview load), everything read is pinned
@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use blam_tags::TagFile;
 
-use crate::core::document::disk::{DiskCheck, DiskStamp};
+use blam_tags::tag_files::tag_files_sync::{TagFileCheck, TagFileStamp};
 
 /// Files at least this large are not kept outside a scope (BSPs, lightmap
 /// data, large bitmaps): a parsed one runs to hundreds of megabytes.
@@ -115,7 +115,7 @@ struct Entry {
     /// Why the last read failed, for the rest of its scope.
     failed: Option<String>,
     /// The file as it was before it was read (`None` for a failure).
-    stamp: Option<DiskStamp>,
+    stamp: Option<TagFileStamp>,
     /// The scope generation in which the stamp was last found current.
     checked: u64,
     /// The tag, while anything holds it.
@@ -262,7 +262,7 @@ pub(crate) fn read(path: &Path, how: Use, parse: impl FnOnce(&[u8]) -> anyhow::R
                 } else if let Some(why) = entry.failed.as_ref().filter(|_| checked_now) {
                     Found::Failed(why.clone())
                 } else if let Some(tag) = entry.held.upgrade() {
-                    if checked_now || entry.stamp.as_ref().is_some_and(|stamp| stamp.check(path) == DiskCheck::Same) {
+                    if checked_now || entry.stamp.as_ref().is_some_and(|stamp| stamp.check(path) == TagFileCheck::Same) {
                         entry.checked = entry.checked.max(generation);
                         let was = std::mem::replace(&mut entry.used, clock);
                         if entry.kept.is_some() {
@@ -324,7 +324,7 @@ pub(crate) fn read(path: &Path, how: Use, parse: impl FnOnce(&[u8]) -> anyhow::R
         }
         Found::Start(slot) => {
             // Stamped before the read: a change while reading reads again later.
-            let stamp = DiskStamp::of_file(path).ok();
+            let stamp = TagFileStamp::of_file(path).ok();
             let file_bytes = std::fs::metadata(path).map_or(0, |m| m.len());
             // A panic in the parse sets the slot to a failure, so no waiter
             // is left waiting, then goes on up as before.
@@ -354,7 +354,7 @@ pub(crate) fn read(path: &Path, how: Use, parse: impl FnOnce(&[u8]) -> anyhow::R
 
 /// After a read: hold the tag weakly, keep a small one under the budget, and
 /// let the read's slot go.
-fn settle(key: &str, slot: &Slot, read: &Result<Arc<TagFile>, String>, stamp: Option<DiskStamp>, file_bytes: u64) {
+fn settle(key: &str, slot: &Slot, read: &Result<Arc<TagFile>, String>, stamp: Option<TagFileStamp>, file_bytes: u64) {
     let mut inner = store().inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(entry) = inner.entries.get_mut(key).filter(|entry| entry.loading.as_ref().is_some_and(|own| Arc::ptr_eq(own, slot))) else {
         return;

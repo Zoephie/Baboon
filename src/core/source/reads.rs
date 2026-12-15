@@ -17,14 +17,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crate::core::document::disk::{DiskCheck, DiskStamp};
+use blam_tags::tag_files::tag_files_sync::{TagFileCheck, TagFileStamp};
 
 /// How a file was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadAs {
     /// From disk, as stamped then (`None` for a file missing then, which
     /// counts as changed once it appears).
-    Disk(Option<DiskStamp>),
+    Disk(Option<TagFileStamp>),
     /// From an open document's unsaved edits, at its content stamp.
     Edits(crate::core::document::ContentStamp),
     /// A file the work keeps up to date itself, whatever it holds: a shader
@@ -57,7 +57,7 @@ pub(crate) enum OpenTagState {
     /// A clean document, which matched its file as stamped. Read in place
     /// of the file only while the file still looks that way; noted as read
     /// from the file, so a change on disk makes the work stale as before.
-    Clean(DiskStamp),
+    Clean(TagFileStamp),
 }
 
 impl OpenTag {
@@ -67,7 +67,7 @@ impl OpenTag {
     }
 
     /// A clean document that matched its file as `disk` describes it.
-    pub(crate) fn clean(tag: Arc<blam_tags::TagFile>, disk: DiskStamp) -> Self {
+    pub(crate) fn clean(tag: Arc<blam_tags::TagFile>, disk: TagFileStamp) -> Self {
         Self { tag: Some(tag), state: OpenTagState::Clean(disk) }
     }
 }
@@ -124,7 +124,7 @@ pub(crate) fn note_read(path: &Path) -> Option<Arc<blam_tags::TagFile>> {
             match open.state {
                 OpenTagState::Edits(stamp) => Some((Arc::clone(tag), ReadAs::Edits(stamp))),
                 OpenTagState::Clean(disk) => {
-                    (disk.check(path) == DiskCheck::Same).then(|| (Arc::clone(tag), ReadAs::Disk(Some(disk))))
+                    (disk.check(path) == TagFileCheck::Same).then(|| (Arc::clone(tag), ReadAs::Disk(Some(disk))))
                 }
             }
         });
@@ -134,7 +134,7 @@ pub(crate) fn note_read(path: &Path) -> Option<Arc<blam_tags::TagFile>> {
             (Some((_, read_as)), _) => *read_as,
             // Edits whose tag has been let go are still the document's.
             (None, Some(OpenTag { state: OpenTagState::Edits(stamp), .. })) => ReadAs::Edits(*stamp),
-            _ => ReadAs::Disk(DiskStamp::of_file(path).ok()),
+            _ => ReadAs::Disk(TagFileStamp::of_file(path).ok()),
         });
         taken.map(|(tag, _)| tag)
     })
@@ -226,7 +226,7 @@ impl ReadFiles {
             && let Some(read_as) = read.get_mut(&file_key(path))
             && *read_as == ReadAs::Live
         {
-            *read_as = ReadAs::Disk(DiskStamp::of_file(path).ok());
+            *read_as = ReadAs::Disk(TagFileStamp::of_file(path).ok());
         }
     }
 
@@ -251,7 +251,7 @@ impl ReadFiles {
         let differs = |path: &Path, read_as: &ReadAs| match read_as {
             ReadAs::Edits(_) | ReadAs::Live => false,
             ReadAs::Disk(None) => path.is_file(),
-            ReadAs::Disk(Some(stamp)) => !matches!(stamp.check(path), DiskCheck::Same | DiskCheck::Unreadable(_)),
+            ReadAs::Disk(Some(stamp)) => !matches!(stamp.check(path), TagFileCheck::Same | TagFileCheck::Unreadable(_)),
         };
         let named: Option<HashSet<String>> = match changed {
             Changed::Files(paths) => Some(paths.iter().map(|path| file_key(path)).collect()),
@@ -494,7 +494,7 @@ mod tests {
         let dir = temp("clean");
         let shader = dir.join("rock.shader");
         std::fs::write(&shader, b"saved").unwrap();
-        let disk = DiskStamp::of_written(&shader).unwrap();
+        let disk = TagFileStamp::of_written(&shader).unwrap();
         let tag = test_tag();
         let files = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::clean(Arc::clone(&tag), disk))]));
         {
