@@ -108,21 +108,22 @@ fn dump_hud_tag() {
 }
 
 /// Prints one HUD shader's GLSL: `HUD_SHADER=chud_meter` with
-/// `BLAM_TEST_HREK` set.
+/// `BLAM_TEST_HREK` set (or `HUD_GAME` and that game's kit variable).
 #[test]
 #[ignore = "manual: set HUD_SHADER and BLAM_TEST_HREK"]
 fn print_chud_shader() {
     let Ok(file) = std::env::var("HUD_SHADER") else {
         return;
     };
-    let source = kit_source(GameId::HaloReach).unwrap();
+    // `HUD_GAME` (`h3`, `odst`) picks another game's kit.
+    let game = match std::env::var("HUD_GAME").as_deref() {
+        Ok("h3") => GameId::Halo3,
+        Ok("odst") => GameId::Halo3Odst,
+        _ => GameId::HaloReach,
+    };
+    let source = kit_source(game).unwrap();
     let pass = Gen3Sources::new(&source).chud_pass(&file).unwrap();
-    for (name, ty) in &pass.uniforms {
-        eprintln!("UNIFORM {name} {ty:?}");
-    }
-    for (name, kind) in &pass.textures {
-        eprintln!("TEXTURE {name} {kind:?}");
-    }
+    eprintln!("{:#?}", pass.interface);
     eprintln!("{}\n-----\n{}", pass.vertex, pass.pixel);
 }
 

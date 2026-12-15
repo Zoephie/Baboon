@@ -1149,7 +1149,7 @@ fn app_shots_of_a_hud_preview() {
     let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
     let dir = std::path::PathBuf::from(dir);
     let tag = std::env::var("BABOON_SHOT_TAG").unwrap_or_else(|_| "ui/chud/assault_rifle.chud_definition".to_owned());
-    let mut h = Harness::recording().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
+    let mut h = Harness::shooting().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
     h.frame(Vec::new());
     let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
     // `BABOON_SHOT_GAME` (`h3`, `odst`) reads the kit at `BLAM_TEST_HREK`

@@ -23,7 +23,7 @@ use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
 use crate::app::editor::fields::{BoxPart, draw_foundation_card, draw_resettable_card};
-use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
+use crate::app::model_preview::gen3::shaders::Gen3Sources;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, weapon_dropdown};
 use crate::app::model_preview::weapons::WeaponOption;
@@ -214,7 +214,7 @@ struct Built {
     hud: HudDefinition,
     globals: HudGlobals,
     images: HashMap<(usize, usize), WidgetImage>,
-    passes: HashMap<String, Result<Arc<Gen3Pass>, String>>,
+    passes: HashMap<String, Result<Arc<super::pass::HudPass>, String>>,
     /// The text widgets' fonts and messages.
     text: HudText,
     /// Text written out so far, by font and string: a number changes as
@@ -803,7 +803,7 @@ fn build(
             if let Some(file) = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render))
                 && !passes.contains_key(file)
             {
-                passes.insert(file.to_owned(), sources.chud_pass(file));
+                passes.insert(file.to_owned(), sources.chud_pass(file).and_then(super::pass::HudPass::of_linked).map(Arc::new));
             }
             if let Some(path) = &widget.base.h2_shader {
                 let shading = shaders
@@ -1312,10 +1312,10 @@ fn fitted(area: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(area.center(), Vec2::new(width, width / aspect))
 }
 
-/// The zoom's range: from fitting the preview to eight times that.
-const ZOOM_RANGE: (f32, f32) = (1.0, 8.0);
+/// The zoom's range: from fitting the preview to four times that.
+const ZOOM_RANGE: (f32, f32) = (1.0, 4.0);
 /// The zooms the footer's slider marks, and catches near.
-const ZOOM_MARKS: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
+const ZOOM_MARKS: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
 /// How thick the scroll bars are, once zoomed in.
 const SCROLL_BAR: f32 = 10.0;
 
@@ -1516,7 +1516,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         edit_step(ui, &response, rect, state);
     }
     let built = state.built.as_ref()?;
-    let theme = crate::app::model_preview::renderer::preview_background(ui.visuals());
+    let theme = crate::app::model_preview::common::grid::preview_background(ui.visuals());
     // The boot-up plays once, then the HUD stands booted.
     let now = ui.input(|input| input.time);
     if std::mem::take(&mut state.boot_wanted) && state.animate {
@@ -1567,13 +1567,14 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
     // The HUD itself fills only the screen; the marks over it reach the
     // preview's edges.
     let painter = ui.painter_at(view);
-    let drawn = Arc::clone(&scene);
-    painter.with_clip_rect(rect).add(egui::PaintCallback {
-        rect,
-        callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
-            super::gl::paint_hud(&info, painter, &drawn);
-        })),
-    });
+    let clip = view.intersect(rect);
+    let [red, green, blue] = scene.background;
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // fixed: the scene's own background, chosen in the View menu
+    painter.rect_filled(clip, 0.0, egui::Color32::from_rgb(channel(red), channel(green), channel(blue)));
+    if let Some(callback) = super::gpu::hud_paint_callback(ui.ctx(), ui.scope_id(), Arc::clone(&scene), rect, clip) {
+        painter.with_clip_rect(rect).add(callback);
+    }
 
     let widget_of = |index: usize| (scene.quads[index].collection, scene.quads[index].widget);
     let hovered = response.hover_pos().and_then(|pointer| {

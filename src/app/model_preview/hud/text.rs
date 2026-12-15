@@ -182,7 +182,7 @@ impl HudText {
         }
         let units = font_data.units_per_texel;
         let image = Image::Flat(TextureImage {
-            rgba: Arc::new(rgba),
+            rgba: Arc::new(rgba.into()),
             width,
             height,
             repeat_x: false,

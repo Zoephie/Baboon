@@ -6,7 +6,7 @@ use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3
 use super::dialect::RenderMethodDialect;
 use super::pass::{Gen3Pass, reflection_of};
 use super::{Preprocessor, Stage, TagSource, Translated, parse};
-use crate::core::hlsl::emit::{Backend, TranslateOptions, reflect, translate};
+use crate::core::hlsl::emit::{Backend, LinkedPass, TranslateOptions, link, reflect, translate};
 use crate::core::hlsl::parse::Program;
 use crate::core::hlsl::pre::Lines;
 use std::collections::HashMap;
@@ -284,7 +284,7 @@ impl Gen3Sources {
     /// One of the HUD's shaders, `file` (`chud_meter`): Halo 3's
     /// `shaders\<file>`, Reach's `shaders\chud\<file>`. HUD quads are
     /// `s_chud_vertex_simple`: a 2D position and a texture coordinate.
-    pub(crate) fn chud_pass(&mut self, file: &str) -> Result<Arc<Gen3Pass>, String> {
+    pub(crate) fn chud_pass(&mut self, file: &str) -> Result<LinkedPass, String> {
         let main = match self.dialect {
             RenderMethodDialect::Halo3 => format!("#include \"{file}.hlsl\"\n"),
             RenderMethodDialect::Reach => format!("#include \"chud\\{file}.hlsl\"\n"),
@@ -307,9 +307,13 @@ impl Gen3Sources {
             defines
         };
         let (vertex_defines, pixel_defines) = (defines(Stage::Vertex), defines(Stage::Pixel));
-        let vertex = self.compile(&vertex_defines, &main, "default_vs", Stage::Vertex)?;
-        let pixel = self.compile(&pixel_defines, &main, "default_ps", Stage::Pixel)?;
-        Ok(Arc::new(pass_of(vertex, pixel)))
+        let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
+        let vertex = self.compile_for(wgpu, &vertex_defines, &main, "default_vs", Stage::Vertex)?;
+        let pixel = self.compile_for(wgpu, &pixel_defines, &main, "default_ps", Stage::Pixel)?;
+        // A widget draws its one bitmap through every sampler: one state.
+        let states: Vec<(&str, u32)> =
+            vertex.textures.iter().chain(&pixel.textures).map(|(name, _)| (name.as_str(), 0)).collect();
+        link(&vertex, &pixel, &states)
     }
 
     /// A `shader_screen`'s pixel shader, fed by a triangle over the picture

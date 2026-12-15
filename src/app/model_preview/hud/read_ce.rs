@@ -17,9 +17,8 @@ use super::read::{
     Base, Collection, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode, TextFormat,
     Widget, WidgetKind,
 };
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use super::pass::HudPass;
 use crate::app::model_preview::load::TagReader;
-use crate::core::hlsl::parse::TextureKind;
 
 /// The three CE HUD groups a page can be.
 pub(crate) const UNHI: u32 = u32::from_be_bytes(*b"unhi");
@@ -76,35 +75,28 @@ impl CeLook {
 /// count up 4, 8, 12... in their A8Y8 bitmaps' luminance) is within the
 /// value and the empty colour past it, both through the sprite's alpha,
 /// its shape.
-pub(crate) static CE_PASS: LazyLock<Arc<Gen3Pass>> = LazyLock::new(|| {
-    Arc::new(Gen3Pass {
-        fullscreen: false,
-        vertex: super::read_h2::H2_VERTEX.to_owned(),
-        pixel: CE_PIXEL.to_owned(),
-        uniforms: Vec::new(),
-        textures: vec![("s0".to_owned(), TextureKind::Flat)],
-    })
-});
+/// CE's pass, over the flat screen's vertex stage, or why it couldn't be made.
+pub(crate) static CE_PASS: LazyLock<Result<Arc<HudPass>, String>> = LazyLock::new(|| HudPass::flat(CE_PIXEL).map(Arc::new));
 
-const CE_PIXEL: &str = "#version 330
+pub(crate) const CE_PIXEL: &str = "#version 330
 uniform sampler2D s0;
 uniform vec4 c0;
 uniform vec4 c1;
 uniform vec4 c2;
 in vec4 v_tc0;
-out vec4 frag;
+out vec4 out_color;
 void main() {
     vec4 texel = texture(s0, v_tc0.xy);
     if (c2.x > 1.5) {
-        frag = texel * c0;
+        out_color = texel * c0;
     } else {
         // A meter's pixels light in the order of their brightness, and
         // its alpha is its shape: nothing lights on an empty meter.
         bool lit = c2.x > 0.0 && texel.r <= c2.x + 0.002;
-        frag = lit ? c0 : c1;
-        frag.a *= texel.a;
+        out_color = lit ? c0 : c1;
+        out_color.a *= texel.a;
     }
-    frag.a *= c2.w;
+    out_color.a *= c2.w;
 }
 ";
 

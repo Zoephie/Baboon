@@ -10,7 +10,8 @@
 //! way, beside its Model Preview.
 
 mod drag;
-mod gl;
+mod gpu;
+mod pass;
 pub(crate) mod layout;
 mod panel;
 pub(crate) mod read;

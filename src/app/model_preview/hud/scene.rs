@@ -10,7 +10,7 @@ use super::layout::{Affine, GameStates, Motion, Values, curvature_basis, lay_out
 use super::read::{Layer, Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_hud_bitmap};
 use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use super::pass::HudPass;
 use crate::app::model_preview::load::TagReader;
 
 /// The image a bitmap widget shows and the part of it its sprite covers.
@@ -142,7 +142,7 @@ pub(crate) enum Look {
 }
 
 /// How a quad blends over what is under it (`render_blend_mode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Blend {
     Opaque,
     Additive,
@@ -191,7 +191,7 @@ pub(crate) struct HudQuad {
     pub(crate) widget: usize,
     /// The widget's shader file and its pass, which [`Look::Bitmaps`]
     /// draws without.
-    pub(crate) shader: Option<(String, Arc<Gen3Pass>)>,
+    pub(crate) shader: Option<(String, Arc<HudPass>)>,
     pub(crate) image: Option<WidgetImage>,
     /// Where its sprite lands on the virtual screen.
     pub(crate) transform: Affine,
@@ -462,7 +462,7 @@ pub(crate) struct HudSources<'a> {
     /// Each text widget's string, written out, for this frame's values.
     pub(crate) texts: &'a HashMap<(usize, usize), WidgetImage>,
     /// Each shader file's pass, or why it has none.
-    pub(crate) passes: &'a HashMap<String, Result<Arc<Gen3Pass>, String>>,
+    pub(crate) passes: &'a HashMap<String, Result<Arc<HudPass>, String>>,
     /// Each Halo 2 widget's shading, by collection and widget.
     pub(crate) h2_shading: &'a HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
 }
@@ -544,7 +544,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
             let ce = widget.base.ce.as_ref();
             let shader = match h2 {
                 Some(shading) => Some((shading.key.clone(), shading.pass.clone())),
-                None if ce.is_some() => Some(("ce:hud".to_owned(), super::read_ce::CE_PASS.clone())),
+                None if ce.is_some() => super::read_ce::CE_PASS.as_ref().ok().map(|pass| ("ce:hud".to_owned(), Arc::clone(pass))),
                 None => globals
                     .shader_file(&render)
                     .and_then(|file| Some((file.to_owned(), passes.get(file)?.as_ref().ok()?.clone()))),

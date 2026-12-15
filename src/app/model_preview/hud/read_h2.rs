@@ -23,10 +23,9 @@ use crate::app::model_preview::common::fields::{elements, ref_path};
 use crate::app::model_preview::common::named_function::tag_function_at;
 use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9DrawPass, PASS_GLSL_VERSION};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use super::pass::HudPass;
 use crate::app::model_preview::h2::shader::{prepare_draw_pass, resolve_h2_layer_passes};
 use crate::app::model_preview::load::TagReader;
-use crate::core::hlsl::parse::TextureKind;
 use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
 
 /// The `new_hud_definition` group.
@@ -358,7 +357,7 @@ pub(crate) fn h2_hud_globals() -> HudGlobals {
 /// shader is the preview's own.
 pub(crate) struct H2Shading {
     /// The pass, as the HUD draws it.
-    pub(crate) pass: Arc<Gen3Pass>,
+    pub(crate) pass: Arc<HudPass>,
     /// The pass's path, its program's key.
     pub(crate) key: String,
     /// The constants and their animations.
@@ -387,47 +386,6 @@ impl H2Shading {
         constants
     }
 }
-
-/// The HUD's vertex stage for a Halo 2 pass: placed and fitted as the
-/// preview places its bitmaps, handing the pixel stage what the game's
-/// `screen` vertex shader does (the bitmap's coordinates, white).
-pub(crate) const H2_VERTEX: &str = "#version 330
-in vec2 a_POSITION0;
-in vec2 a_TEXCOORD0;
-uniform vec4 chud_screen_size;
-uniform vec4 chud_screen_scale_and_offset;
-uniform vec4 chud_widget_transform1;
-uniform vec4 chud_widget_transform2;
-uniform vec4 chud_texture_transform;
-out vec4 v_color0;
-out vec4 v_color1;
-out vec4 v_tc0;
-out vec4 v_tc1;
-out vec4 v_tc2;
-out vec4 v_tc3;
-out vec4 v_tc4;
-out vec4 v_tc5;
-out vec4 v_tc6;
-out vec4 v_tc7;
-out float v_fog;
-void main() {
-    vec4 local = vec4(a_POSITION0, 0.0, 1.0);
-    vec2 share = vec2(dot(local, chud_widget_transform1), dot(local, chud_widget_transform2)) / chud_screen_size.zw;
-    vec2 pixel = chud_screen_scale_and_offset.xz + chud_screen_scale_and_offset.yw * 2.0 * share;
-    gl_Position = vec4(2.0 * pixel.x / chud_screen_size.x - 1.0, 1.0 - 2.0 * pixel.y / chud_screen_size.y, 0.0, 1.0);
-    v_tc0 = vec4(a_TEXCOORD0 * chud_texture_transform.xy + chud_texture_transform.zw, 0.0, 1.0);
-    v_color0 = vec4(1.0);
-    v_color1 = vec4(0.0);
-    v_tc1 = v_tc0;
-    v_tc2 = v_tc0;
-    v_tc3 = v_tc0;
-    v_tc4 = vec4(0.0);
-    v_tc5 = vec4(0.0);
-    v_tc6 = vec4(0.0);
-    v_tc7 = vec4(0.0);
-    v_fog = 0.0;
-}
-";
 
 /// The shading of the Halo 2 HUD shader at `path`.
 pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, String> {
@@ -477,12 +435,6 @@ pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, St
         |_| [1.0, 1.0],
         Some((Dx9VertexStage::Default, Arc::from(""))),
     )?;
-    let gen3 = Gen3Pass {
-        fullscreen: false,
-        vertex: H2_VERTEX.to_owned(),
-        pixel: draw.fragment.to_string(),
-        uniforms: Vec::new(),
-        textures: vec![("s0".to_owned(), TextureKind::Flat)],
-    };
+    let gen3 = HudPass::flat(&draw.fragment)?;
     Ok(H2Shading { pass: Arc::new(gen3), key: format!("h2:{}", pass.path), draw, alpha })
 }
