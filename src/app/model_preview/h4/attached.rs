@@ -1,9 +1,8 @@
 //! What hangs on a Halo 4 object attached to another.
 
 use blam_sim::objects::cloth::ClothGame;
-use crate::app::model_preview::gen3::attached::{
-    cloth_alone, read_gen3_light_volumes, read_reach_antennas, read_reach_cheap_emitters,
-};
+use crate::app::model_preview::gen3::attached::{read_reach_antennas, read_reach_cheap_emitters};
+use blam_sim::objects::object_attachments::{cloth_alone, read_gen3_light_volumes};
 use crate::app::model_preview::load::LoadCx;
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
@@ -57,5 +56,5 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     let flares = blam_sim::effects::lens_flares_halo4::read_h4_flares(reader, object, owner, markers, frame);
     preview.h4.flares.extend(cx.named(flares));
     read_reach_antennas(cx, preview);
-    crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
+    blam_sim::objects::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
 }

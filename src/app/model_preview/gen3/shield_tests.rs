@@ -135,7 +135,7 @@ mod tests {
         }
         if let Some(source) = kit_source(GameId::Halo3) {
             let reader = TagReader::with_game_shaders(&source, true);
-            let settings = crate::app::model_preview::gen3::materials::read_shield_settings(&reader, "globals\\global_shield_impact_settings")
+            let settings = blam_sim::render::render_shield_reach::read_shield_settings(&reader, "globals\\global_shield_impact_settings")
                 .expect("the global shield settings");
             let read = counts(&settings.textures);
             eprintln!("Halo 3 global noise levels: {read:?}");

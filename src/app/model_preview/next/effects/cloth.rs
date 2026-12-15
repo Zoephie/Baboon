@@ -186,7 +186,7 @@ pub(in crate::app::model_preview) fn cloth_object_of(model_path: &str) -> Option
 /// The object tag `path` (of extension `group`) loaded as the object
 /// preview loads it, the cloth its widgets and attachments hang
 /// (`cloth::read_cloth`), as a model of its own
-/// ([`crate::app::model_preview::cloth::cloth_only_preview`]).
+/// ([`blam_sim::objects::cloth::cloth_only_preview`]).
 pub(in crate::app::model_preview) fn load_cloth_preview(source: &crate::core::source::TagSource, game: crate::core::game::GameId, group: &str, path: &str) -> Result<LoadedRenderModel, String> {
     use crate::core::format::TagNameIndexExt as _;
     let root = source.loose_root().ok_or("only a loose kit's objects are read")?;
@@ -204,7 +204,7 @@ pub(in crate::app::model_preview) fn load_cloth_preview(source: &crate::core::so
     };
     let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
     let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(source), &settings)?;
-    crate::app::model_preview::cloth::cloth_only_preview(&data.model).ok_or_else(|| "no cloth hangs on its markers".to_owned())
+    blam_sim::objects::cloth::cloth_only_preview(&data.model).ok_or_else(|| "no cloth hangs on its markers".to_owned())
 }
 
 /// The spare node a level mesh's cloth vertices ride: the first node index

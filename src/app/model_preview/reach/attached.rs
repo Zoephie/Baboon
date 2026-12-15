@@ -1,9 +1,9 @@
 //! What hangs on a Reach object attached to another.
 
 use blam_sim::objects::cloth::ClothGame;
-use crate::app::model_preview::gen3::attached::{
+use crate::app::model_preview::gen3::attached::{read_reach_antennas, read_reach_cheap_emitters};
+use blam_sim::objects::object_attachments::{
     cloth_alone, read_gen3_light_volumes, read_gen3_particles_and_strips, read_gen3_screen_effects,
-    read_reach_antennas, read_reach_cheap_emitters,
 };
 use crate::app::model_preview::load::LoadCx;
 use blam_sim::models::models::LoadedRenderModel;
@@ -56,5 +56,5 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
         preview.reach.screen_noise = super::screen_noise::read_reach_screen_noise(reader);
     }
     read_reach_antennas(cx, preview);
-    crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
+    blam_sim::objects::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
 }

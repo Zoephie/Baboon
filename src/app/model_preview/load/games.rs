@@ -54,8 +54,12 @@ pub(super) fn read_object_features(
             object.read_colors_and_functions(data, notes);
             let preview = std::sync::Arc::make_mut(&mut data.model);
             feature_into(notes, "its lights and effects", preview, |preview| {
-                crate::app::model_preview::h3::object::read_h3_object_features(
-                    reader, model_tag, model, preview,
+                blam_sim::objects::objects::read_h3_object_features(
+                    reader,
+                    model_tag,
+                    model,
+                    preview,
+                    |cx, preview| crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview),
                 );
             });
         }
@@ -128,7 +132,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
             crate::app::model_preview::reach::attached::read_reach_attached_features(cx, center(), preview);
         }
         _ if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 => {
-            crate::app::model_preview::h3::attached::read_h3_attached_features(cx, preview);
+            blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);
             crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview);
         }
         _ => crate::app::model_preview::h2::attached::read_h2_features(cx, preview),
@@ -145,7 +149,7 @@ pub(in crate::app::model_preview) fn read_extension_weapon_features<
     preview: &mut LoadedRenderModel,
 ) {
     if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 {
-        crate::app::model_preview::h3::attached::read_h3_attached_features(cx, preview);
+        blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);
     } else {
         crate::app::model_preview::h2::attached::read_h2_extension_weapon_features(cx, preview);
     }
@@ -315,7 +319,7 @@ pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPa
     passes
 }
 
-pub(in crate::app::model_preview) use blam_sim::models::render_models::{has_vertex_stream, pad_vertex_streams};
+pub(in crate::app::model_preview) use blam_sim::models::render_models::has_vertex_stream;
 
 /// A material whose game resolves its own shaders, as `resolve_model_textures`
 /// asks: Halo 4's materials, Halo CE's shaders and Halo 2's `shad`. None for a

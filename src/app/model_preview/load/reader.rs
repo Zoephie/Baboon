@@ -40,6 +40,15 @@ impl std::ops::Deref for TagReader {
     }
 }
 
+/// What the engine's feature readers read through
+/// ([`LoadCx`](blam_sim::tag_files::object_load::load_cx::LoadCx)): the load's
+/// own [`TagLoader`].
+impl std::borrow::Borrow<TagLoader> for TagReader {
+    fn borrow(&self) -> &TagLoader {
+        &self.0
+    }
+}
+
 impl TagReader {
     /// A reader for everything a preview reads, Game Shaders' share too.
     pub(in crate::app::model_preview) fn new(source: &TagSource) -> Self {

@@ -45,7 +45,7 @@ use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::export::load_referenced_tag_from_source;
 #[allow(unused_imports)]
 use blam_sim::effects::screen_effect::*;
-use crate::app::model_preview::gen3::effects::screen_materials::add_screen_shader_materials;
+use blam_sim::effects::screen_effect::add_screen_shader_materials;
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::harness::kit::kit_source;

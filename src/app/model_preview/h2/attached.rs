@@ -31,7 +31,7 @@ pub(in crate::app::model_preview) fn read_h2_features<
     } = *cx;
     // Without Game Shaders, the cloth alone (`TagReader::game_shaders`).
     if !reader.game_shaders() {
-        crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
+        blam_sim::objects::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
         return;
     }
     extend_h2_flares(cx, preview);
@@ -52,7 +52,7 @@ pub(in crate::app::model_preview) fn read_h2_features<
     extend_h2_volumes_and_contrails(cx, preview);
     let liquids = blam_sim::effects::liquid_halo2::read_h2_liquids(reader, object, owner, markers, frame);
     preview.h2.liquids.extend(named(liquids, name));
-    crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
+    blam_sim::objects::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
     crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview);
 }
 

@@ -5,6 +5,5 @@ mod flares;
 pub(crate) mod light_volumes;
 #[cfg(test)]
 mod screen;
-pub(crate) mod screen_materials;
 #[cfg(test)]
 mod strips;

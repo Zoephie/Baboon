@@ -1996,7 +1996,7 @@ fn sky_parent_frames(
 }
 
 /// The region of a cloth's own model (`cloth::cloth_only_preview`).
-const CLOTH_REGION: &str = crate::app::model_preview::cloth::CLOTH_ONLY_REGION;
+const CLOTH_REGION: &str = blam_sim::objects::cloth::CLOTH_ONLY_REGION;
 
 /// What [`halo3_place_object_meshes`] added to a scene.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
