@@ -2,76 +2,17 @@
 
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::LoadedRenderModel;
-use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::TagEntry;
-use crate::app::tag_path;
-use blam_tags::{TagFile, paths::tag_ref_path};
+use blam_tags::TagFile;
 use blam_sim::models::render_models::zero_unreached_bounds;
 use super::jobs::PreviewLoadSettings;
 use super::merge::merge_preview_append;
 use super::{TagReader, build_sbsp_preview, feature};
 
-/// The scenario's `structure bsps` block as backslash reference paths, in tag
-/// order. Elements whose reference is empty stay in the list as `None` so the
-/// panel's indices line up with the tag's.
-pub(in crate::app::model_preview) fn scenario_bsp_paths(scenario: &TagFile) -> Vec<Option<String>> {
-    let root = scenario.root();
-    let Some(block) = root
-        .field_path("structure bsps")
-        .and_then(|field| field.as_block())
-    else {
-        return Vec::new();
-    };
-    (0..block.len())
-        .map(|index| {
-            block
-                .element(index)
-                .and_then(|element| tag_ref_path(&element, "structure bsp"))
-        })
-        .collect()
-}
-
-/// Rename every region and batch of a preview to one region — the shape the
-/// scenario composite wants, where each BSP is a single toggle.
-pub(in crate::app::model_preview) fn rebrand_preview_region(
-    preview: &mut LoadedRenderModel,
-    region_name: &str,
-) {
-    for batch in &mut preview.batches {
-        region_name.clone_into(&mut batch.region_name);
-        "default".clone_into(&mut batch.permutation_name);
-    }
-    preview.regions = vec![RenderModelPreviewRegion {
-        name: region_name.to_owned(),
-        permutations: vec!["default".to_owned()],
-    }];
-}
-
-/// The leaf name a BSP toggle shows: the last path segment of its reference.
-pub(in crate::app::model_preview) fn bsp_display_name(reference: &str) -> String {
-    Some(tag_path::name(reference))
-        .filter(|leaf| !leaf.is_empty())
-        .unwrap_or(reference)
-        .to_owned()
-}
-
-/// The region BSP `index` of `bsps` lands in: its leaf name, or its whole
-/// reference when another BSP of the scenario shares that leaf, so two
-/// same-named BSPs in different folders stay two toggles.
-pub(in crate::app::model_preview) fn bsp_region_name(bsps: &[Option<String>], index: usize) -> String {
-    let Some(Some(reference)) = bsps.get(index) else {
-        return String::new();
-    };
-    let leaf = bsp_display_name(reference);
-    let shared = bsps.iter().enumerate().any(|(other, path)| {
-        other != index
-            && path
-                .as_deref()
-                .is_some_and(|path| bsp_display_name(path).eq_ignore_ascii_case(&leaf))
-    });
-    if shared { reference.clone() } else { leaf }
-}
+pub(in crate::app::model_preview) use blam_sim::scenario::scenario::{
+    bsp_display_name, bsp_region_name, rebrand_model_region as rebrand_preview_region, scenario_bsp_paths,
+};
 
 /// A structure BSP previews its own geometry, layered into `render` /
 /// `collision` / `portals` / `weather` regions so each is a toggle.

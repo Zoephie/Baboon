@@ -358,43 +358,6 @@ pub(super) fn load_unreal_model(
     )
 }
 
-/// What a render model's generation adds to its preview: Halo CE's shader
-/// permutations. Where each game's parts sort is settled as they are built
-/// (`PartSort`).
-pub(super) fn finish_render_preview(
-    generation: blam_tags::game::Game,
-    render_tag: &TagFile,
-    preview: &mut LoadedRenderModel,
-) {
-    if generation == blam_tags::game::Game::Halo1 {
-        crate::app::model_preview::ce::render_model::read_shader_permutations(render_tag, preview);
-    }
-}
-
-/// The render model's precomputed transfer, by the fields its tag has: Halo
-/// 2's `PRT info` (which Halo 2 Anniversary's self-describing tags carry
-/// too, so this does not go by generation), and the Halo 3 family's
-/// `per_mesh_prt_data`.
-pub(super) fn read_render_prt(
-    render_tag: &TagFile,
-    render_model: &blam_tags::RenderModel,
-    render_meshes: &[blam_tags::render_model::RenderMesh],
-    preview: &mut LoadedRenderModel,
-) {
-    preview.h2.prt = blam_sim::geometry::geometry_definitions_halo2::read_model_prt(render_tag, render_model, render_meshes)
-        .filter(|prt| prt.vertices.len() == preview.vertices.len());
-    // Instances draw `static_lighting_sh`, with no transfer of their own.
-    let instance_vertices = preview.instances.vertex_count;
-    preview.gen3.prt =
-        blam_sim::geometry::geometry_definitions::read_gen3_prt(render_tag, render_model, render_meshes)
-            .map(|mut prt| {
-                prt.pad(instance_vertices);
-                prt
-            })
-            .filter(|prt| prt.vertices.len() == preview.vertices.len());
-}
-
-
 /// Every lit dx9 material's and gen3 material's shadow passes: dx9's own,
 /// then Halo 2's gel mask and Halo 3's shadow apply, which draw through the
 /// same machinery.
