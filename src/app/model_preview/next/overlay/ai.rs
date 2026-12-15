@@ -67,6 +67,9 @@ use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
 use crate::app::model_preview::next::stages::overlay::OverlayLines;
+use blam_sim::math::real_math::minus as sub;
+use blam_sim::math::real_math::plus as add;
+use blam_sim::math::real_math::scaled as scale;
 
 // ---------------------------------------------------------------- colours
 
@@ -282,18 +285,6 @@ fn element_facing(element: &SubjectElement) -> Option<[f32; 3]> {
 fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
     let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     (length > 1e-6).then(|| [v[0] / length, v[1] / length, v[2] / length])
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn scale(a: [f32; 3], s: f32) -> [f32; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
 }
 
 fn mean(points: &[[f32; 3]]) -> Option<[f32; 3]> {

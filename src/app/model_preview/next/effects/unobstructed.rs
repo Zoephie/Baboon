@@ -22,6 +22,9 @@ use blam_sim::physics::collision_bsp::{CollisionBspModel, CollisionSurface};
 use blam_sim::physics::collisions::LevelCollision;
 use blam_sim::scenario::scenario_constants::BspMask;
 use blam_tags::math::{RealMatrix4x3, RealPoint3d};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
+use blam_sim::math::real_math::minus as sub;
 
 /// `k_obstructed_by_plane_tolerance`.
 const PLANE_TOLERANCE: f32 = 0.01;
@@ -36,20 +39,8 @@ pub struct Prism {
     pub points: Vec<[f32; 3]>,
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
 fn along(p: [f32; 3], v: [f32; 3], t: f32) -> [f32; 3] {
     [p[0] + v[0] * t, p[1] + v[1] * t, p[2] + v[2] * t]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn xyz(p: RealPoint3d) -> [f32; 3] {

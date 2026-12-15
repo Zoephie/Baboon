@@ -119,6 +119,7 @@ use blam_sim::objects::object_lights_reach::inline_rows;
 use blam_sim::render::render_lightmap_shadows_reach::ReachShadowCamera;
 use blam_sim::render::render_lightmap_shadows_reach::ReachShadowFilter;
 use blam_sim::render::render_lightmap_shadows_reach::hull_planes;
+use blam_sim::math::real_math::length;
 
 /// The object's own instance in a [`ReachObjectScene`].
 const OBJECT_INSTANCE: u32 = 0;
@@ -544,10 +545,6 @@ impl MaterialPasses for ObjectScreenLight {
         let light = self.light.lock().unwrap_or_else(PoisonError::into_inner).clone();
         light.map_or_else(Vec::new, |light| block(&light_values(&light, &camera)))
     }
-}
-
-fn length(v: [f32; 3]) -> f32 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 /// `light` as the level's screen light pass takes it, its colour times

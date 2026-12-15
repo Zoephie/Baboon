@@ -63,17 +63,11 @@ use crate::app::model_preview::next::scene::{EntryName, MaterialId, MaterialPass
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::effects::particles::SpriteShader;
 use crate::core::shader_translate::SamplerKind;
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::length;
 
 /// What the layer never draws, whatever the rain (module doc).
 pub const NOT_DRAWN: &str = "rain: splashes and ripples (from earlier frames' depth and normals), the rain sheet (absent from MCC's frame), light volumes and wetness are not drawn";
-
-fn length(v: [f32; 3]) -> f32 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
 
 /// The drop vertex stage (`render_rain_particles.hlsl` `default_vs`) for a
 /// drop at `world` with `alive` (the state's `y`), seen from `eye`, moving

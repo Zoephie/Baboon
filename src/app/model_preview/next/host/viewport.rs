@@ -41,6 +41,9 @@ use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::camera::free::{STAND_OFF_DISTANCE, pitch_limit};
 use crate::app::model_preview::next::level::debug_frame::camera_ray;
 use crate::app::ui_kit::button_icons::{close_menu, menu_config, shortcut_menu_button};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
+use blam_sim::math::real_math::minus as sub;
 
 /// The orbit camera around the synthetic scene (Z up, radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,18 +63,6 @@ impl Default for OrbitCamera {
 
 /// The nearest the reversed infinite projection sees.
 const NEAR: f32 = 0.05;
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
 
 fn normalize(a: [f32; 3]) -> [f32; 3] {
     let length = dot(a, a).sqrt().max(f32::MIN_POSITIVE);

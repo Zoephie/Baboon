@@ -68,6 +68,7 @@ use crate::app::model_preview::next::stages::desc::{PassFilter, Select, StageKin
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::core::shader_translate::SamplerKind;
+use blam_sim::math::real_math::dot as dot3;
 
 /// The fog screen stage's entry.
 pub const FOG_SCREEN: EntryName = EntryName("ce fog screen");
@@ -116,10 +117,6 @@ impl LocalRandom {
 pub struct ViewFrame {
     pub axes: [[f32; 3]; 3],
     pub eye: [f32; 3],
-}
-
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn normalize2(v: [f32; 2]) -> [f32; 2] {

@@ -82,6 +82,8 @@ use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPas
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, translate};
 use crate::core::shader_interface::WgpuInterface;
+use blam_sim::math::real_math::cross as cross3;
+use blam_sim::math::real_math::dot as dot3;
 
 /// The lights stage's entry.
 pub const LIGHT: EntryName = EntryName("halo4_screen_light");
@@ -134,14 +136,6 @@ pub fn drawn_technique(light: &Halo4DynamicLight, gobo: bool) -> usize {
 pub fn shadowed_technique(light: &Halo4DynamicLight, gobo: bool, shadow: bool) -> usize {
     let mask = 0b1100 | u8::from(gobo) | (u8::from(shadow) << 1);
     usize::from(light.screen_space_technique() & mask)
-}
-
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// `rotate_vector_about_axis` (X `0x82ADACC0`): `v` turned about the unit

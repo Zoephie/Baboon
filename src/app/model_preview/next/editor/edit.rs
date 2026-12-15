@@ -66,6 +66,8 @@ use crate::app::editor::shader::OpenTags;
 use crate::core::document::LayoutStamp;
 use crate::core::document::apply::DeferredOps;
 use crate::core::document::ops::{BlockOp, BlockOpKind, PendingFieldEdit};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
 
 // ---------------------------------------------------------------------------
 // Actions
@@ -712,14 +714,6 @@ fn as_basis(o: &SubjectOrientation) -> Option<(RealVector3d, Option<RealVector3d
 
 fn vector(v: [f32; 3]) -> RealVector3d {
     RealVector3d { i: v[0], j: v[1], k: v[2] }
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {

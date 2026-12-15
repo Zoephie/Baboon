@@ -75,6 +75,7 @@ use blam_sim::effects::particles::sprite_frame;
 use blam_sim::effects::particles::ParticleCorner;
 use crate::core::game::GameId;
 use crate::core::shader_translate::SamplerKind;
+use blam_sim::math::real_math::cross as cross3;
 
 // ---------------------------------------------------------------- Halo 3, ODST
 
@@ -530,10 +531,6 @@ pub(in crate::app::model_preview) fn ce_weather_strips(
 fn normalize_or(v: [f32; 3]) -> [f32; 3] {
     let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if length > 0.0 { v.map(|axis| axis / length) } else { v }
-}
-
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// [`ce_weather_strips`] as a triangle list (two a sprite).

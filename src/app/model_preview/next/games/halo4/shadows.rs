@@ -99,6 +99,8 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
 
 /// The map's side (`CalculateShadowMode` mode 8 at resolution 1:
 /// `ceil((0.5 · 512 + 1) / 8) · 8`).
@@ -194,14 +196,6 @@ pub fn h4_shadow_type(kind: ObjectType, mode: LightmapShadowMode, does_not_cast:
 fn normalize(v: [f32; 3]) -> Option<[f32; 3]> {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     (l > 1e-6).then(|| v.map(|c| c / l))
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// `s_dual_vmf_basis::GetLobeDirection` (X `0x8299BF20`): each lobe's
@@ -740,7 +734,6 @@ impl MaterialPasses for H4ShadowApplyMaterial {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 }
-
 
 /// What [`h4_object_shadows_layer`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

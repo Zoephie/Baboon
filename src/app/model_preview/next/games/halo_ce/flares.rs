@@ -123,6 +123,10 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::stages::desc::{PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
 use crate::core::shader_translate::SamplerKind;
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
+use blam_sim::math::real_math::lerp;
+use blam_sim::math::real_math::minus as sub;
 
 /// The lens flare stage's entry.
 pub const LENS_FLARE: EntryName = EntryName("ce lens flare");
@@ -134,25 +138,9 @@ pub const FLARE_PICK_KIND: u8 = 11;
 #[cfg(test)]
 pub const OCCLUSION_TAPS: u32 = 8;
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
 fn normalize(v: [f32; 3]) -> [f32; 3] {
     let length = dot(v, v).sqrt();
     if length < 0.0001 { v } else { v.map(|c| c / length) }
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 /// `rotation function` (`sub_839370`'s switch, 0–4).

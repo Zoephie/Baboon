@@ -94,6 +94,8 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
 
 /// `get_resoultion_from_quality(2)` (M `0x140EB3390`): every non-cinematic
 /// light map.
@@ -129,14 +131,6 @@ pub const LIGHT_SHADOW_TAGS: DrawableTags = LIGHT_SHADOW_SELECT.union(DrawableTa
 pub const LIGHT_SHADOW_GENERATE: EntryName = EntryName("halo4_light_shadow_generate");
 /// What the mirrors copy: the scene's structure, instances and objects.
 const CASTS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT);
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
 
 fn normalize(v: [f32; 3]) -> Option<[f32; 3]> {
     let l = dot(v, v).sqrt();

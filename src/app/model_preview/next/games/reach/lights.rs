@@ -70,6 +70,7 @@ use crate::app::model_preview::next::scene::{
     PickId, Scene, VertexKind, VertexLayout, VisibleSet,
 };
 use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
+use blam_sim::math::real_math::cross;
 
 /// The light quads' tag (drawn only by the lights stage).
 pub const REACH_LIGHT: DrawableTags = DrawableTags::LIGHT_VOLUME;
@@ -116,10 +117,6 @@ pub struct ReachLightCounts {
     pub bake_only: usize,
     /// Screen-space lights with no definition or no colour.
     pub dark: usize,
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn normalize(a: [f32; 3]) -> [f32; 3] {

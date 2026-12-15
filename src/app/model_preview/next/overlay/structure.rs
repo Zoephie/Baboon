@@ -72,6 +72,7 @@ use crate::app::model_preview::next::level::debug_frame::{ClusterPaletteKind, De
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene};
+use blam_sim::math::real_math::cross;
 
 // ---------------------------------------------------------------------------
 // Cluster palettes
@@ -718,10 +719,6 @@ pub const PATHFINDING_LINK_COLOUR: [u8; 4] = [255, 255, 255, 220];
 
 fn point(p: blam_tags::math::RealPoint3d) -> [f32; 3] {
     [p.x, p.y, p.z]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn normalised(v: [f32; 3]) -> Option<[f32; 3]> {

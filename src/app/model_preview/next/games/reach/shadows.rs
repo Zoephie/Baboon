@@ -106,6 +106,9 @@ use crate::app::model_preview::next::scene::{
     PickId, Scene, VertexKind, VisibleSet,
 };
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
+#[cfg(test)]
+use blam_sim::math::real_math::dot;
+use blam_sim::math::real_math::length;
 
 /// `shadow_increase_distance_scale`, `shadow_reduce_distance_scale`,
 /// `shadow_drastic_distance_scale` (X `0x852106C4`, `0x852106C0`,
@@ -142,14 +145,6 @@ pub const GENERATE: EntryName = crate::app::model_preview::next::games::halo3::s
 pub const APPLY: EntryName = EntryName("reach_shadow_apply");
 /// The pick kind of a shadow prism (the rig's kinds are 10–12).
 const PRISM_PICK_KIND: u8 = 11;
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn length(a: [f32; 3]) -> f32 {
-    dot(a, a).sqrt()
-}
 
 fn normalize(a: [f32; 3]) -> [f32; 3] {
     let l = length(a);

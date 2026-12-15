@@ -18,6 +18,11 @@ use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshDesc, Scene};
 use blam_sim::math::bounds::max_axis_scale;
 use blam_sim::math::bounds::transform_point;
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
+use blam_sim::math::real_math::minus as sub;
+use blam_sim::math::real_math::plus as add3;
+use blam_sim::math::real_math::scaled as scale3;
 
 /// What is under the cursor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,18 +38,6 @@ pub struct Picked {
     pub material: MaterialId,
     pub point: [f32; 3],
     pub distance: f32,
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// The distance along the unit ray `(o, d)` to triangle `t`, either face
@@ -221,14 +214,6 @@ pub struct AnalyticSubject {
     pub subject: SubjectRef,
     pub origin: [f32; 3],
     pub shape: MarkerShape,
-}
-
-fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
 }
 
 /// The distance along the unit ray to the sphere `(c, r)`, the near side,

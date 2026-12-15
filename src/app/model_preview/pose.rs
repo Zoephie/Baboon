@@ -25,6 +25,8 @@ use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
 use crate::core::game::GameId;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::collections::{BTreeMap, BTreeSet};
+use blam_sim::math::real_math::length as norm;
+use blam_sim::math::real_math::minus as sub;
 
 /// The hand pose, and the posing under way.
 #[derive(Debug, Clone, PartialEq)]
@@ -912,14 +914,6 @@ fn place(
             .and_then(|parent| matrices.get(parent).copied());
         edit.turn_by(node, parent.as_ref(), turn);
     }
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|axis| a[axis] - b[axis])
-}
-
-fn norm(v: [f32; 3]) -> f32 {
-    v.iter().map(|value| value * value).sum::<f32>().sqrt()
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {

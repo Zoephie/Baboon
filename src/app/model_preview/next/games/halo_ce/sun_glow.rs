@@ -78,6 +78,7 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
 use crate::core::shader_translate::SamplerKind;
+use blam_sim::math::real_math::dot;
 
 /// The mask pass (effect 77 passes 1 and 2).
 pub const SUN_GLOW_MASK_ENTRY: EntryName = EntryName("ce sun glow mask");
@@ -133,10 +134,6 @@ pub struct SunGlowSquare {
     pub depth: f32,
     /// [`sun_glow_fade`].
     pub fade: f32,
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// The fade of a flare at `to_flare` from the eye (module doc).

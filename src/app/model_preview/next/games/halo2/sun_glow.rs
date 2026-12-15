@@ -80,6 +80,7 @@ use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 
 use super::materials::H2_TARGET_FORMAT;
 use super::screen::{H2_SCREEN, LINEAR_CLAMP};
+use blam_sim::math::real_math::dot;
 
 /// The mask pass (`clear_alpha` is the stage's clear).
 pub const SUN_GLOW_MASK_ENTRY: EntryName = EntryName("h2 sun glow mask");
@@ -144,10 +145,6 @@ impl SunGlowSquare {
         let (hw, hh) = ((size[0] / 2) as f32, (size[1] / 2) as f32);
         [(w * l * 0.5 + hw) as i32, (h - (h * t * 0.5 + hh)) as i32, (w * r * 0.5 + hw) as i32, (h - (h * b * 0.5 + hh)) as i32]
     }
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn unit(v: [f32; 3]) -> [f32; 3] {

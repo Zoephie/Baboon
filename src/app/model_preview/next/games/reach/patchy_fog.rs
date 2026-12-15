@@ -90,6 +90,7 @@ use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, Sta
 use crate::core::hlsl::emit::Stage;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
+use blam_sim::math::real_math::dot;
 
 /// A fog's triangles (entry `default`).
 pub const PLANAR_FOG: EntryName = EntryName("reach_planar_fog");
@@ -152,10 +153,6 @@ pub struct PlanarFogConstants {
     pub palette_settings: [f32; 4],
     pub enable_color_palette: bool,
     pub enable_alpha_palette: bool,
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 impl PlanarFog {
