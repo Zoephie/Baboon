@@ -1333,7 +1333,7 @@ mod tests {
     /// solid caster.
     #[test]
     fn foliage_casts_through_its_own_alpha_tested_shadow_generate() {
-        use crate::app::model_preview::data::RenderModelPreviewMaterial;
+        use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE;
         use crate::core::game::GameId;
@@ -1345,7 +1345,7 @@ mod tests {
         let mut caches = crate::app::model_preview::materials::resolve_caches(&source);
         let mut shaders = H4Shaders::new(&source);
         let mut build = |path: &str| -> H4Material {
-            let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(*b"mat "), ..Default::default() };
+            let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(*b"mat "), ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, &[wanted]).remove(0);
             let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
             let tag = reader.load(path, "material", *b"mat ").expect("the material reads");

@@ -6,17 +6,17 @@ use crate::app::model_preview::common::geometry::{
     Overflow, empty_preview, part_indices, push_vertices, valid_triangles,
 };
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::ModelPreviewLayer;
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelBatch;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::TagEntry;
 use blam_tags::TagFile;
 use super::render_model::{point3_to_array, vector3_to_array};
-use super::stand_in::StandIn;
+use blam_sim::models::model_definitions::StandIn;
 use super::{TagReader, merge_preview_append};
 use blam_tags::TagFieldData;
 use blam_tags::render_model::{RenderMesh, extract_render_geometry_meshes_at};
@@ -81,7 +81,7 @@ pub(super) fn append_imposter(
                 found.vertices = imposter.vertices.len();
                 found.triangles = imposter.indices.len() / 3;
                 for batch in &mut imposter.batches {
-                    batch.layer = ModelPreviewLayer::Imposter;
+                    batch.layer = RenderModelLayer::Imposter;
                 }
                 // Its regions are now the model's, which the sidebar lists.
                 imposter.regions.clear();
@@ -149,7 +149,7 @@ pub(in crate::app::model_preview) fn build_imposter_preview(
     // model, the batches then point at a slot of theirs, not at the next
     // object attached after them.
     let mut preview = RenderModelPreview {
-        materials: vec![RenderModelPreviewMaterial::default()],
+        materials: vec![RenderModelMaterial::default()],
         ..empty_preview()
     };
     let regions = root.field("regions").and_then(|field| field.as_block());
@@ -263,7 +263,7 @@ fn append_mesh(
     region_name: &str,
     permutation_name: &str,
 ) {
-    let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+    let vertices = mesh.vertices.iter().map(|vertex| RenderModelVertex {
         position: point3_to_array(vertex.position),
         normal: vector3_to_array(vertex.normal),
         texcoord: [vertex.texcoord.x, vertex.texcoord.y],
@@ -294,14 +294,14 @@ fn append_mesh(
             return;
         };
         preview.indices.extend_from_slice(&indices);
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: region_name.to_owned(),
             permutation_name: permutation_name.to_owned(),
             material_index: 0,
             index_start,
             index_count: indices.len() as u32,
             flat_color: Some(color),
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -329,7 +329,7 @@ fn triangle_color(colors: &[[f32; 3]], corners: [u32; 3]) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::triangle_color;
-    use crate::app::model_preview::data::ModelPreviewLayer;
+    use blam_sim::models::models::RenderModelLayer;
     use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
     use crate::core::game::GameId;
 
@@ -364,27 +364,27 @@ mod tests {
         assert_eq!(imposter.missing, None);
         assert_eq!(imposter.triangles, preview.indices.len() / 3);
         let on_layer = |layer| model.preview.batches.iter().filter(move |batch| batch.layer == layer);
-        assert!(on_layer(ModelPreviewLayer::Imposter).count() > 0);
+        assert!(on_layer(RenderModelLayer::Imposter).count() > 0);
         // Every imposter batch names a material that exists, its own.
         assert!(preview.batches.iter().all(|batch| usize::from(batch.material_index) < preview.materials.len()));
         assert!(
-            on_layer(ModelPreviewLayer::Imposter)
+            on_layer(RenderModelLayer::Imposter)
                 .all(|batch| usize::from(batch.material_index) < model.preview.materials.len())
         );
-        assert!(on_layer(ModelPreviewLayer::Render).count() > 0);
+        assert!(on_layer(RenderModelLayer::Render).count() > 0);
         assert!(
             !model.preview.regions.iter().any(|region| region.name.starts_with("region_")),
             "the imposter's regions joined the model's"
         );
         // Its parts take the model's names by position: region 3, the left
         // rudder, has the model's two permutations.
-        let rudder: std::collections::BTreeSet<_> = on_layer(ModelPreviewLayer::Imposter)
+        let rudder: std::collections::BTreeSet<_> = on_layer(RenderModelLayer::Imposter)
             .filter(|batch| batch.region_name == "rudder_left")
             .map(|batch| batch.permutation_name.as_str())
             .collect();
         assert!(rudder.contains("default") && rudder.contains("major"), "{rudder:?}");
         assert!(
-            on_layer(ModelPreviewLayer::Imposter)
+            on_layer(RenderModelLayer::Imposter)
                 .all(|batch| !batch.region_name.starts_with("region_")),
             "an imposter part kept its own name"
         );

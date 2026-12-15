@@ -11,9 +11,9 @@ use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::state::ModelShading;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::ModelPreviewLayer;
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
+use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::model_preview::load::PHYSICS_REGION;
@@ -280,15 +280,15 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
             },
         ],
         batches: vec![
-            RenderModelPreviewBatch {
+            RenderModelBatch {
                 region_name: "body".into(),
-                layer: ModelPreviewLayer::Render,
+                layer: RenderModelLayer::Render,
                 sort_position: None,
                 ..Default::default()
             },
-            RenderModelPreviewBatch {
+            RenderModelBatch {
                 region_name: PHYSICS_REGION.into(),
-                layer: ModelPreviewLayer::Physics,
+                layer: RenderModelLayer::Physics,
                 sort_position: None,
                 ..Default::default()
             },
@@ -321,7 +321,7 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
     ));
     // A physics tag opened on its own lists its region.
     let mut alone = (*data.preview).clone();
-    alone.batches.retain(|batch| batch.layer == ModelPreviewLayer::Physics);
+    alone.batches.retain(|batch| batch.layer == RenderModelLayer::Physics);
     let alone = model_preview_data(String::new(), String::new(), alone, Vec::new());
     assert!(!is_model_physics_overlay_region(
         &alone,
@@ -332,9 +332,9 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
 fn layer_batch(
     region: &str,
     permutation: &str,
-    layer: ModelPreviewLayer,
-) -> RenderModelPreviewBatch {
-    RenderModelPreviewBatch {
+    layer: RenderModelLayer,
+) -> RenderModelBatch {
+    RenderModelBatch {
         region_name: region.into(),
         permutation_name: permutation.into(),
         layer,
@@ -357,7 +357,7 @@ fn select(state: &mut ModelPreviewState, region: &str, permutation: &str) {
 /// the name follows the selection, and render batches never fall back.
 #[test]
 fn overlay_permutations_follow_the_selection_or_fall_back() {
-    use ModelPreviewLayer::{Collision, Render};
+    use RenderModelLayer::{Collision, Render};
     let preview = RenderModelPreview {
         batches: vec![
             layer_batch("__unnamed", "monitor", Render),
@@ -451,9 +451,9 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
             .filter(|&&index| data.preview.batches[index].layer == layer)
             .count()
     };
-    assert!(layers(ModelPreviewLayer::Render) > 0);
+    assert!(layers(RenderModelLayer::Render) > 0);
     assert!(
-        layers(ModelPreviewLayer::Collision) > 0,
+        layers(RenderModelLayer::Collision) > 0,
         "collision batches hidden"
     );
 }
@@ -463,18 +463,18 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
 #[test]
 fn collision_toggle_is_available_only_with_collision_geometry() {
     let render_only = RenderModelPreview {
-        batches: vec![layer_batch("body", "base", ModelPreviewLayer::Render)],
+        batches: vec![layer_batch("body", "base", RenderModelLayer::Render)],
         ..Default::default()
     };
     let mut with_collision = render_only.clone();
     with_collision
         .batches
-        .push(layer_batch("body", "base", ModelPreviewLayer::Collision));
+        .push(layer_batch("body", "base", RenderModelLayer::Collision));
     let render_only = model_preview_data(String::new(), String::new(), render_only, Vec::new());
     let with_collision =
         model_preview_data(String::new(), String::new(), with_collision, Vec::new());
     let mut state = ModelPreviewState::default();
-    let collision = ModelPreviewLayer::Collision;
+    let collision = RenderModelLayer::Collision;
 
     assert!(
         overlay_layer_available(&render_only, &state, collision),
@@ -1896,7 +1896,7 @@ fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
         }],
         ..RenderModelPreview::default()
     };
-    let variant = crate::app::model_preview::data::ModelVariantPreview {
+    let variant = blam_sim::models::models::ModelVariant {
         name: "helmeted".to_owned(),
         regions: std::collections::HashMap::from([("head".to_owned(), "helmet".to_owned())]),
         hidden_regions: Default::default(),

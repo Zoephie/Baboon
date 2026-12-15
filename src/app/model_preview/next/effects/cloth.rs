@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_sim::objects::cloth::ClothAt;
 use blam_sim::objects::cloth::ClothField;
 use blam_sim::objects::cloth::MovedClothVertex;
-use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewVertex};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::meshes::MeshCache;
 use crate::app::model_preview::next::gpu::Gpu;
@@ -28,7 +29,7 @@ use crate::app::model_preview::next::scene::{MeshDesc, MeshId, Scene};
 /// A game's vertex records for `vertices`, the second slice each one's
 /// index in the preview's vertices (what a per-vertex stream, Halo 4's
 /// alpha, is read by).
-pub(in crate::app::model_preview) type ClothEncoder = Box<dyn Fn(&[RenderModelPreviewVertex], &[u32]) -> Result<Vec<u8>, String> + Send + Sync>;
+pub(in crate::app::model_preview) type ClothEncoder = Box<dyn Fn(&[RenderModelVertex], &[u32]) -> Result<Vec<u8>, String> + Send + Sync>;
 
 /// A run of the built mesh's vertices that are cloth: where it starts in
 /// the mesh, and each one's index in the preview's vertices.
@@ -108,10 +109,10 @@ impl ClothPatch {
     /// [`Self::bake`] from its parts: `cloth` over the model's `vertices`,
     /// posed by `bones`, stepped to `time` (`load` says another model: the
     /// field starts again).
-    pub(in crate::app::model_preview) fn step(&self, cloth: &[ClothAt], vertices: &[RenderModelPreviewVertex], bones: Option<&[[f32; 4]]>, time: f32, load: u64) -> Result<(), String> {
+    pub(in crate::app::model_preview) fn step(&self, cloth: &[ClothAt], vertices: &[RenderModelVertex], bones: Option<&[[f32; 4]]>, time: f32, load: u64) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let moved = state.field.advance(cloth, bones, time, load);
-        let lookup = |origin: u32| -> Option<RenderModelPreviewVertex> {
+        let lookup = |origin: u32| -> Option<RenderModelVertex> {
             let mut vertex = *vertices.get(origin as usize)?;
             if let Some((place, normal, binormal)) = moved_at(&moved, origin as usize) {
                 vertex.position = place;

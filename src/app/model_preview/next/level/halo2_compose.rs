@@ -1513,7 +1513,7 @@ pub(in crate::app::model_preview) fn h2_level_cloth(placed: Vec<H2PlacedCloth>, 
 /// Halo 2's level records for a sheet's vertices (`model_vertex_bytes`,
 /// no PRT or bucket colours: a sheet has none).
 pub(in crate::app::model_preview) fn h2_cloth_encoder() -> crate::app::model_preview::next::effects::cloth::ClothEncoder {
-    Box::new(|vertices: &[crate::app::model_preview::data::RenderModelPreviewVertex], _: &[u32]| Ok(crate::app::model_preview::next::games::halo2::level::model_vertex_bytes(vertices, None, None)))
+    Box::new(|vertices: &[blam_sim::models::models::RenderModelVertex], _: &[u32]| Ok(crate::app::model_preview::next::games::halo2::level::model_vertex_bytes(vertices, None, None)))
 }
 
 /// One level object, `level.objects[index]`, built alone exactly as the
@@ -4022,8 +4022,9 @@ mod tests {
     /// a sky still uses) takes `default` over the first.
     #[test]
     fn a_placed_object_draws_the_variant_the_game_makes() {
-        use crate::app::model_preview::data::{ModelVariantPreview, RenderModelPreview, model_preview_data};
-        let variant = |name: &str| ModelVariantPreview { name: name.to_owned(), regions: Default::default(), hidden_regions: Default::default(), muted_nodes: Vec::new() };
+        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use blam_sim::models::models::ModelVariant;
+        let variant = |name: &str| ModelVariant { name: name.to_owned(), regions: Default::default(), hidden_regions: Default::default(), muted_nodes: Vec::new() };
         let mut data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), vec![variant("first"), variant("default"), variant("chosen")]);
         assert_eq!(level_variant_index(&data, None, true), Some(0), "no name: the first variant, not `default`");
         assert_eq!(level_variant_index(&data, Some(""), true), Some(0));
@@ -4041,13 +4042,14 @@ mod tests {
     /// shader is never in a group, whatever its control says.
     #[test]
     fn a_hologram_is_up_by_its_control_function() {
-        use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMaterial};
+        use crate::app::model_preview::data::{RenderModelPreview};
+        use blam_sim::models::models::RenderModelMaterial;
         let preview = |control: Option<&str>, shader: bool| {
             let mut preview = RenderModelPreview::default();
             preview.h2.hologram_control = control.map(str::to_owned);
-            preview.materials.push(RenderModelPreviewMaterial { shader_path: "a\\plain".into(), ..Default::default() });
+            preview.materials.push(RenderModelMaterial { shader_path: "a\\plain".into(), ..Default::default() });
             if shader {
-                let mut material = RenderModelPreviewMaterial { shader_path: "a\\hologram".into(), ..Default::default() };
+                let mut material = RenderModelMaterial { shader_path: "a\\hologram".into(), ..Default::default() };
                 material.h2.shield = Some(Dx9Layer::HologramBloom);
                 preview.materials.push(material);
             }

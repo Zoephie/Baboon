@@ -1,15 +1,15 @@
 //! Render models and particle models as preview geometry.
 
-use crate::app::model_preview::data::BatchSortPosition;
+use blam_sim::models::models::BatchSortPosition;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::ModelPreviewLayer;
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
+use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::model_preview::common;
 use crate::app::TagEntry;
@@ -117,7 +117,7 @@ pub(in crate::app::model_preview) fn build_particle_model_preview(
     let mut preview = empty_preview();
 
     for mesh in &meshes {
-        let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+        let vertices = mesh.vertices.iter().map(|vertex| RenderModelVertex {
             position: [vertex.position.x, vertex.position.y, vertex.position.z],
             normal: [vertex.normal.i, vertex.normal.j, vertex.normal.k],
             // Particle models carry no tangent frame, and this path has no
@@ -146,14 +146,14 @@ pub(in crate::app::model_preview) fn build_particle_model_preview(
             name: mesh.name.clone(),
             permutations: vec![PARTICLE_OBJECT_PERMUTATION.to_owned()],
         });
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: mesh.name.clone(),
             permutation_name: PARTICLE_OBJECT_PERMUTATION.to_owned(),
             material_index: 0,
             index_start,
             index_count,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -198,7 +198,7 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
     let mut render_model = RenderModel::from_tag(render_tag).map_err(|error| error.to_string())?;
     let render_meshes =
         RenderModel::derive_render_meshes(render_tag).map_err(|error| error.to_string())?;
-    let detail_levels = super::detail::apply_detail_level(
+    let detail_levels = blam_sim::models::render_model_definitions_dx9::apply_detail_level(
         render_tag,
         &mut render_model,
         render_meshes.len(),
@@ -214,7 +214,7 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
     preview.detail_levels = detail_levels;
     super::games::finish_render_preview(generation, render_tag, &mut preview);
     super::games::read_render_prt(render_tag, &render_model, &render_meshes, &mut preview);
-    append_model_errors(render_tag, &mut preview, ModelPreviewLayer::Render);
+    append_model_errors(render_tag, &mut preview, RenderModelLayer::Render);
     Ok(preview)
 }
 
@@ -288,7 +288,7 @@ impl PartRule {
     fn draws(
         self,
         part: &blam_tags::render_model::RenderMeshPart,
-        materials: &[RenderModelPreviewMaterial],
+        materials: &[RenderModelMaterial],
     ) -> bool {
         self == Self::Every || part_draws(part, materials)
     }
@@ -303,7 +303,7 @@ impl PartRule {
 /// shadow-only types still draw.
 pub(in crate::app::model_preview) fn part_draws(
     part: &blam_tags::render_model::RenderMeshPart,
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
 ) -> bool {
     part.part_type != blam_tags::render_model::GeometryPartType::LightmapOnly
         && materials
@@ -460,7 +460,7 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
         materials: model
             .materials
             .iter()
-            .map(|material| RenderModelPreviewMaterial {
+            .map(|material| RenderModelMaterial {
                 shader_path: material.render_method.clone(),
                 shader_group: material.render_method_group,
                 ce: Default::default(),
@@ -634,7 +634,7 @@ fn append_instances_to_preview(
             if at == next {
                 let vertex = &mesh.vertices[index as usize];
                 let placed = turned(point3_to_array(vertex.position));
-                vertices.push(RenderModelPreviewVertex {
+                vertices.push(RenderModelVertex {
                     position: std::array::from_fn(|axis| placed[axis] * scale + origin[axis]),
                     normal: direction(vector3_to_array(vertex.normal)),
                     texcoord: [vertex.texcoord.x, vertex.texcoord.y],
@@ -685,14 +685,14 @@ fn instances_batch(
         .instances
         .batches
         .insert(preview.batches.len(), instance);
-    preview.batches.push(RenderModelPreviewBatch {
+    preview.batches.push(RenderModelBatch {
         region_name: String::new(),
         permutation_name: String::new(),
         material_index,
         index_start,
         index_count,
         flat_color: None,
-        layer: ModelPreviewLayer::Render,
+        layer: RenderModelLayer::Render,
         outline: Default::default(),
         sort_position: None,
     });
@@ -710,7 +710,7 @@ fn append_render_mesh_to_preview(
     rule: PartRule,
     sort: MeshSort,
 ) {
-    let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+    let vertices = mesh.vertices.iter().map(|vertex| RenderModelVertex {
         position: point3_to_array(vertex.position),
         normal: vector3_to_array(vertex.normal),
         // Already decompressed: `derive_render_meshes` applies the mesh's
@@ -774,14 +774,14 @@ fn append_render_mesh_to_preview(
             if mesh.has_vertex_color {
                 preview.h3.vertex_color_batches.push(preview.batches.len());
             }
-            preview.batches.push(RenderModelPreviewBatch {
+            preview.batches.push(RenderModelBatch {
                 region_name: region_name.to_owned(),
                 permutation_name: permutation_name.to_owned(),
                 material_index: part.material_index,
                 index_start,
                 index_count,
                 flat_color: None,
-                layer: ModelPreviewLayer::Render,
+                layer: RenderModelLayer::Render,
                 outline: Default::default(),
                 sort_position,
             });
@@ -1059,7 +1059,7 @@ mod tests {
             part_type,
             sort_position: None,
         };
-        let material = |shader: &str| RenderModelPreviewMaterial {
+        let material = |shader: &str| RenderModelMaterial {
             shader_path: shader.to_owned(),
             ..Default::default()
         };

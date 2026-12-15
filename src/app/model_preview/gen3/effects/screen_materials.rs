@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMaterial};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::effects::screen_effect::Gen3ScreenDefinition;
 
 /// Every `shader_screen` these can draw, as materials of no batch, which gives
@@ -34,11 +35,11 @@ pub(in crate::app::model_preview) fn add_screen_shader_materials(preview: &mut R
         }
         let mut definitions = (*effect.definitions).clone();
         for shader in definitions.iter_mut().filter_map(|definition| definition.shader.as_mut()) {
-            let present = |material: &RenderModelPreviewMaterial| {
+            let present = |material: &RenderModelMaterial| {
                 material.shader_group == group && *material.shader_path == *shader.path
             };
             let at = materials.iter().position(present).unwrap_or_else(|| {
-                materials.push(RenderModelPreviewMaterial {
+                materials.push(RenderModelMaterial {
                     shader_path: shader.path.to_string(),
                     shader_group: group,
                     ..Default::default()

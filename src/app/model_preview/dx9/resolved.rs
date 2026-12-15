@@ -2,7 +2,8 @@
 //! an object's overlay and damage shaders share with every material of it,
 //! the object lightmap's fallback, and the preview's shadow passes.
 
-use crate::app::model_preview::{materials::MaterialTextures, data::RenderModelPreviewMaterial};
+use crate::app::model_preview::materials::MaterialTextures;
+use blam_sim::models::models::RenderModelMaterial;
 use super::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use super::stage::Dx9VertexStage;
@@ -10,7 +11,7 @@ use super::stage::Dx9VertexStage;
 /// Every resolved material's DX9 layers, finished once the model's are all
 /// resolved.
 pub(in crate::app::model_preview) fn finish_dx9_layers(
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
     textures: &mut [MaterialTextures],
     shadow_passes: &[(Dx9Layer, Dx9DrawPass)],
 ) {
@@ -38,7 +39,7 @@ pub(in crate::app::model_preview) fn finish_dx9_layers(
 /// object; a hologram shader's bloom passes go to the frame's bloom with the
 /// rest. A held weapon is an object of its own, without them.
 pub(in crate::app::model_preview) fn share_object_layers(
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
     textures: &mut [MaterialTextures],
 ) {
     let transparent = Dx9Layer::Transparent as usize;
@@ -79,7 +80,7 @@ pub(in crate::app::model_preview) fn share_object_layers(
 
 /// Give every material of `object` a copy of `passes` as its `layer`.
 fn share_with_object(
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
     textures: &mut [MaterialTextures],
     object: u8,
     layer: usize,
@@ -101,7 +102,7 @@ mod tests {
     #[test]
     fn a_models_overlay_passes_stay_on_its_own_object() {
         let material = |object, overlay, shield| {
-            let mut material = RenderModelPreviewMaterial {
+            let mut material = RenderModelMaterial {
                 object,
                 ..Default::default()
             };

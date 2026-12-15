@@ -3,10 +3,8 @@
 use std::sync::Arc;
 
 use blam_sim::tag_files::tag_fields::field_name_matches;
-use crate::app::model_preview::data::{
-    MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape,
-    ModelPreviewLayer, RenderModelPreview,
-};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelLayer};
 use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
 /// Attach every drawable error-report primitive in `tag` to `preview`.
@@ -17,7 +15,7 @@ use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 pub(in crate::app::model_preview) fn append_model_errors(
     tag: &TagFile,
     preview: &mut RenderModelPreview,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
 ) {
     let root = tag.root();
     let Some(categories) = error_field(&root, "errors").and_then(|field| field.as_block()) else {
@@ -81,7 +79,7 @@ fn append_point_block(
     field_name: &str,
     label: &Arc<str>,
     non_critical: bool,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
     preview: &mut RenderModelPreview,
 ) {
     let Some(block) = error_field(report, field_name).and_then(|field| field.as_block()) else {
@@ -102,7 +100,7 @@ fn append_comment_block(
     report: &TagStruct<'_>,
     fallback_label: &Arc<str>,
     non_critical: bool,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
     preview: &mut RenderModelPreview,
 ) {
     let Some(block) = error_field(report, "comments").and_then(|field| field.as_block()) else {
@@ -127,7 +125,7 @@ fn append_vector_block(
     report: &TagStruct<'_>,
     label: &Arc<str>,
     non_critical: bool,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
     preview: &mut RenderModelPreview,
 ) {
     let Some(block) = error_field(report, "vectors").and_then(|field| field.as_block()) else {
@@ -160,7 +158,7 @@ fn append_point_array_block(
     face: bool,
     label: &Arc<str>,
     non_critical: bool,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
     preview: &mut RenderModelPreview,
 ) {
     let Some(block) = error_field(report, field_name).and_then(|field| field.as_block()) else {
@@ -349,9 +347,9 @@ mod tests {
 
     use crate::core::format::TagNameIndexExt as _;
     use crate::app::{
-        GameId, model_preview::data::{ModelErrorShape, ModelPreviewLayer, RenderModelPreview},
-        TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key,
-    };
+        GameId, model_preview::data::{RenderModelPreview},
+        TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key};
+    use blam_sim::models::models::{ModelErrorShape, RenderModelLayer};
     use blam_tags::TagFile;
     use crate::app::model_preview::load::jobs::PreviewLoadSettings;
     use crate::app::model_preview::load::overlays::hlmt_collision_overlay;
@@ -402,7 +400,7 @@ mod tests {
             }
         }
         let mut preview = RenderModelPreview::default();
-        append_model_errors(&tag, &mut preview, ModelPreviewLayer::Render);
+        append_model_errors(&tag, &mut preview, RenderModelLayer::Render);
         let drawn: Vec<bool> = preview.errors.iter().map(|error| error.non_critical).collect();
         assert_eq!(drawn, [true, false], "the warning (non-critical) and the error");
     }
@@ -482,7 +480,7 @@ mod tests {
         }
         let tag = TagFile::read(&path).expect("read shipped render model");
         let mut preview = RenderModelPreview::default();
-        append_model_errors(&tag, &mut preview, ModelPreviewLayer::Render);
+        append_model_errors(&tag, &mut preview, RenderModelLayer::Render);
         assert!(!preview.errors.is_empty());
         assert!(
             preview
@@ -506,7 +504,7 @@ mod tests {
         }
         let tag = TagFile::read(&path).expect("read shipped collision model");
         let mut preview = RenderModelPreview::default();
-        append_model_errors(&tag, &mut preview, ModelPreviewLayer::Collision);
+        append_model_errors(&tag, &mut preview, RenderModelLayer::Collision);
         assert!(preview.errors.iter().any(|error| {
             error.label.eq_ignore_ascii_case("open edge")
                 && matches!(error.shape, ModelErrorShape::Polyline(_))
@@ -654,7 +652,7 @@ mod tests {
             .expect("build H2R structure BSP preview");
         assert!(!preview.errors.is_empty());
         assert!(preview.errors.iter().all(|error| {
-            error.layer == ModelPreviewLayer::Render
+            error.layer == RenderModelLayer::Render
                 && error.non_critical
                 && error.color == [255, 128, 0, 255]
         }));

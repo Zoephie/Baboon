@@ -50,7 +50,7 @@ use super::object_sprites::{CeSpriteFeed, CeSpriteSlots, SPRITES, add_sprite_slo
 use super::sprite_quads::{QuadSlots, add_quad_slots, quad_stage};
 use blam_sim::objects::lights_halo1::CeLight;
 use super::stages::OBJECT_BONES;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::dx9::sort::sort_points;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
@@ -108,9 +108,9 @@ pub fn ce_object_frame(background: [f32; 3]) -> FrameDesc {
 }
 
 /// The preview's vertices as the 88-byte records the object stages read
-/// (`skinned_layout`: `RenderModelPreviewVertex`'s own fields in order). A
+/// (`skinned_layout`: `RenderModelVertex`'s own fields in order). A
 /// vertex weighted to a node past [`OBJECT_BONES`] is refused.
-pub(in crate::app::model_preview) fn object_vertices(vertices: &[RenderModelPreviewVertex]) -> Result<Vec<u8>, String> {
+pub(in crate::app::model_preview) fn object_vertices(vertices: &[RenderModelVertex]) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(vertices.len() * 88);
     for vertex in vertices {
         for (index, weight) in vertex.node_indices.iter().zip(vertex.node_weights) {
@@ -454,8 +454,8 @@ mod tests {
         assert_eq!(frame.targets[0].format, wgpu::TextureFormat::Rgba8Unorm, "the copy is the LDR target's format");
     }
 
-    fn vertex(index: f32, weight: f32) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(index: f32, weight: f32) -> RenderModelVertex {
+        RenderModelVertex {
             position: [1.0, 2.0, 3.0],
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.5, 0.25],
@@ -883,7 +883,7 @@ mod gate {
     }
 
     /// Vertex `index`'s place with the stepped cloth over the loaded ones.
-    fn expected_place(moved: &[crate::app::model_preview::next::games::halo_ce::object_sprites::MovedFlag], vertices: &[RenderModelPreviewVertex], index: usize) -> [f32; 3] {
+    fn expected_place(moved: &[crate::app::model_preview::next::games::halo_ce::object_sprites::MovedFlag], vertices: &[RenderModelVertex], index: usize) -> [f32; 3] {
         for (first, cloth) in moved {
             if (*first..*first + cloth.len()).contains(&index) {
                 return cloth[index - first].0;

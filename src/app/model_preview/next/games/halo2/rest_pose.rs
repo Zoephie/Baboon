@@ -49,7 +49,8 @@ use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::transform_vector;
 use blam_sim::math::real_math::rotate_by_rows;
 use blam_sim::game::game_time::TICKS_PER_SECOND;
-use crate::app::model_preview::data::{ModelPreviewData, RenderModelPreviewVertex};
+use crate::app::model_preview::data::{ModelPreviewData};
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::core::source::{TagEntry, TagSource};
 
@@ -393,10 +394,10 @@ fn skin_direction(direction: [f32; 3], indices: [f32; 4], weights: [f32; 4], row
 
 /// `vertices` placed by `rows` (positions by [`skin_point`], the normal and
 /// tangent frame turned with them), and their bounds.
-pub(in crate::app::model_preview) fn skin_vertices(vertices: &[RenderModelPreviewVertex], rows: &[[f32; 4]]) -> (Vec<RenderModelPreviewVertex>, [f32; 3], [f32; 3]) {
+pub(in crate::app::model_preview) fn skin_vertices(vertices: &[RenderModelVertex], rows: &[[f32; 4]]) -> (Vec<RenderModelVertex>, [f32; 3], [f32; 3]) {
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
-    let out: Vec<RenderModelPreviewVertex> = vertices
+    let out: Vec<RenderModelVertex> = vertices
         .iter()
         .map(|v| {
             let position = skin_point(v.position, v.node_indices, v.node_weights, Some(rows));
@@ -404,7 +405,7 @@ pub(in crate::app::model_preview) fn skin_vertices(vertices: &[RenderModelPrevie
                 min[axis] = min[axis].min(position[axis]);
                 max[axis] = max[axis].max(position[axis]);
             }
-            RenderModelPreviewVertex {
+            RenderModelVertex {
                 position,
                 normal: skin_direction(v.normal, v.node_indices, v.node_weights, rows),
                 tangent: skin_direction(v.tangent, v.node_indices, v.node_weights, rows),
@@ -443,8 +444,8 @@ mod tests {
         assert_eq!(rest_clip_index(&[entry("combat:unarmed:idle", true)], None, &unit), None);
     }
 
-    fn vertex(position: [f32; 3], node: f32) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(position: [f32; 3], node: f32) -> RenderModelVertex {
+        RenderModelVertex {
             position,
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.0; 2],

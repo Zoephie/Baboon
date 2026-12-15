@@ -43,7 +43,7 @@ use blam_tags::bitmap::BitmapType;
 
 use super::materials::{h2_pass_state, pass_textures, write_member};
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, level_pass_stages};
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
@@ -173,7 +173,7 @@ pub fn structure_vertex_bytes(mesh: &LevelMesh, bucket: Option<(&PerVertexBlock,
 /// `lit` (F16 H2-MAT): a per-vertex scenery's bucket colour and incident
 /// direction per vertex, in the slots the per-vertex lightmap stage reads
 /// (`incident`, `color`); it takes the place of the PRT packing.
-pub(crate) fn model_vertex_bytes(vertices: &[RenderModelPreviewVertex], prt: Option<&[[f32; 5]]>, lit: Option<&[([f32; 3], [f32; 3])]>) -> Vec<u8> {
+pub(crate) fn model_vertex_bytes(vertices: &[RenderModelVertex], prt: Option<&[[f32; 5]]>, lit: Option<&[([f32; 3], [f32; 3])]>) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(vertices.len() * H2_LEVEL_STRIDE as usize);
     for (at, v) in vertices.iter().enumerate() {
         let [cluster, w0, w1, w2, w3] = prt.and_then(|p| p.get(at)).copied().unwrap_or([0.0; 5]);

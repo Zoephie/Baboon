@@ -794,7 +794,8 @@ pub(in crate::app::model_preview) fn world_lightmap_stage(vertex_shader: &str) -
 /// stage links turned in its bank (`shaders::level_pass_stages`). `None`
 /// for any other vertex shader, or when the kit's cannot be read.
 pub(in crate::app::model_preview) fn water_pool_static_stage(reader: &TagReader, vertex_shader: &str) -> Option<(Dx9VertexStage, Arc<str>)> {
-    use super::decorator_stage::{DecoratorSlot, decorator_vertex_source};
+    use super::decorator_stage::{decorator_vertex_source};
+    use blam_sim::decorators::decorators_halo2::DecoratorSlot;
     let leaf = vertex_shader.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
     if !matches!(leaf.trim_end_matches(".vertex_shader"), "water_pool" | "water_pool_static") {
         return None;
@@ -1066,7 +1067,7 @@ mod tests {
         let water = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
         let pass = water.passes.iter().find(|p| p.layer == Dx9Layer::Transparent).unwrap_or_else(|| panic!("no transparent pass: {:?}", water.notes));
         let vertex = "rasterizer\\vertex_shaders_dx9\\water_pool_static";
-        let direct = super::super::decorator_stage::decorator_vertex_source(&resolver.reader, vertex, super::super::decorator_stage::DecoratorSlot::World);
+        let direct = super::super::decorator_stage::decorator_vertex_source(&resolver.reader, vertex, blam_sim::decorators::decorators_halo2::DecoratorSlot::World);
         assert!(direct.is_ok(), "the kit's stage translates: {direct:?}");
         let translated = pass.pass.vertex_source.as_deref().unwrap_or_else(|| panic!("the kit's stage is carried ({:?})", pass.pass.stage));
         assert!(translated.contains("c[7]") && !translated.contains("gl_Position.xy / gl_Position.w"), "{translated}");

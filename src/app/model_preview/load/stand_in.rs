@@ -2,24 +2,12 @@
 //! Halo 3's and ODST's `lod_render_model`. It is drawn in the render model's
 //! place, on its own layer, while the Other menu's LOD Model is ticked.
 
-use crate::app::model_preview::data::{
-    ModelErrorPoint, ModelErrorShape, ModelPreviewLayer, RenderModelPreview,
-};
+use blam_sim::models::model_definitions::StandIn;
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{ModelErrorPoint, ModelErrorShape, RenderModelLayer};
 use blam_tags::TagFile;
 use super::render_model::build_render_preview;
 use super::{TagReader, merge_preview_append};
-
-/// A stand-in a `.model` names: its path, and why it could not be drawn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StandIn {
-    pub path: String,
-    /// What went wrong reading it (most often a file that is not there);
-    /// `None` once its geometry is in the preview.
-    pub missing: Option<String>,
-    /// Its vertices and triangles, which the model's own counts leave out.
-    pub vertices: usize,
-    pub triangles: usize,
-}
 
 /// Append the LOD render model `model_tag` names to `preview` on the LOD
 /// Model layer, its nodes matched to the model's by name so it takes the
@@ -54,7 +42,7 @@ pub(super) fn append_lod_model(
         Ok(stand_in) => {
             found.vertices = stand_in.vertices.len();
             found.triangles = stand_in.indices.len() / 3;
-            append_stand_in(preview, stand_in, ModelPreviewLayer::LodModel);
+            append_stand_in(preview, stand_in, RenderModelLayer::LodModel);
         }
         Err(error) => found.missing = Some(error),
     }
@@ -79,7 +67,7 @@ fn read_stand_in(reader: Option<&TagReader>, path: &str) -> Result<RenderModelPr
 pub(super) fn append_stand_in(
     preview: &mut RenderModelPreview,
     mut stand_in: RenderModelPreview,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
 ) {
     let node_of: Vec<f32> = stand_in
         .nodes
@@ -123,15 +111,15 @@ pub(super) fn append_stand_in(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::ModelPreviewLayer;
+    use blam_sim::models::models::RenderModelLayer;
     use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
     use crate::core::game::GameId;
 
     #[test]
     fn a_stand_ins_error_points_bind_to_the_models_nodes_by_name() {
-        use crate::app::model_preview::data::ModelErrorPoint;
-        use crate::app::model_preview::data::ModelErrorPrimitive;
-        use crate::app::model_preview::data::ModelErrorShape;
+        use blam_sim::models::models::ModelErrorPoint;
+        use blam_sim::models::models::ModelErrorPrimitive;
+        use blam_sim::models::models::ModelErrorShape;
         use crate::app::model_preview::data::RenderModelPreview;
         use blam_sim::models::render_model_markers::RenderModelPreviewNode;
         let node = |name: &str| RenderModelPreviewNode { name: name.to_owned(), ..Default::default() };
@@ -145,7 +133,7 @@ mod tests {
                 label: "open edge".into(),
                 non_critical: false,
                 color: [255; 4],
-                layer: ModelPreviewLayer::Render,
+                layer: RenderModelLayer::Render,
                 shape: ModelErrorShape::Point(ModelErrorPoint {
                     position: [0.0; 3],
                     node_indices: [0, -1, -1, -1],
@@ -154,12 +142,12 @@ mod tests {
             }],
             ..Default::default()
         };
-        super::append_stand_in(&mut preview, stand_in, ModelPreviewLayer::LodModel);
+        super::append_stand_in(&mut preview, stand_in, RenderModelLayer::LodModel);
         let ModelErrorShape::Point(point) = &preview.errors[0].shape else {
             panic!("a point");
         };
         assert_eq!(point.node_indices, [1, -1, -1, -1]);
-        assert_eq!(preview.errors[0].layer, ModelPreviewLayer::LodModel);
+        assert_eq!(preview.errors[0].layer, RenderModelLayer::LodModel);
     }
 
     /// A stand-in's instanced geometry draws with it, chosen by the model's
@@ -169,21 +157,21 @@ mod tests {
         use crate::app::model_preview::state::ModelPreviewState;
         use blam_sim::models::render_model_markers::ModelRegionSelection;
         use crate::app::model_preview::data::RenderModelPreview;
-        use crate::app::model_preview::data::RenderModelPreviewBatch;
-        use crate::app::model_preview::data::RenderModelPreviewVertex;
-        let batch = |region: &str| RenderModelPreviewBatch {
+        use blam_sim::models::models::RenderModelBatch;
+        use blam_sim::models::models::RenderModelVertex;
+        let batch = |region: &str| RenderModelBatch {
             region_name: region.to_owned(),
             permutation_name: if region.is_empty() { String::new() } else { "base".to_owned() },
             material_index: 0,
             index_start: 0,
             index_count: 3,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         };
         let mut preview = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 1, 2],
             batches: vec![batch("hull")],
             ..Default::default()
@@ -198,14 +186,14 @@ mod tests {
         // The stand-in: one region batch, then an instance batch of its
         // placement 1, and one of placement 0 the variant does not choose.
         let mut stand_in = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 1, 2],
             batches: vec![batch("hull"), batch(""), batch("")],
             ..Default::default()
         };
         stand_in.instances.batches.insert(1, 1);
         stand_in.instances.batches.insert(2, 0);
-        super::append_stand_in(&mut preview, stand_in, ModelPreviewLayer::LodModel);
+        super::append_stand_in(&mut preview, stand_in, RenderModelLayer::LodModel);
         assert_eq!(preview.instances.batches.get(&2), Some(&1));
         assert_eq!(preview.instances.batches.get(&3), Some(&0));
 
@@ -238,8 +226,8 @@ mod tests {
         assert_eq!(lod.missing, None);
         assert!(lod.triangles > 0 && lod.vertices > 0, "{lod:?}");
         let on_layer = |layer| preview.batches.iter().filter(move |batch| batch.layer == layer);
-        assert!(on_layer(ModelPreviewLayer::LodModel).count() > 0);
-        assert!(on_layer(ModelPreviewLayer::Render).count() > 0);
+        assert!(on_layer(RenderModelLayer::LodModel).count() > 0);
+        assert!(on_layer(RenderModelLayer::Render).count() > 0);
         let nodes = preview.nodes.len() as f32;
         assert!(
             preview.vertices[preview.vertices.len() - lod.vertices..]

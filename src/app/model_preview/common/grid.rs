@@ -1,8 +1,8 @@
 //! The ground grid and the theme colours behind it.
 
 use crate::app::model_preview::{
-    data::{RenderModelPreview, RenderModelPreviewVertex}, common::camera::preview_center_radius,
-};
+    data::{RenderModelPreview}, common::camera::preview_center_radius};
+use blam_sim::models::models::RenderModelVertex;
 use eframe::egui;
 
 /// Ground-reference grid on the z = 0 plane (the world ground in Halo's
@@ -13,7 +13,7 @@ use eframe::egui;
 /// axis — so the axes can draw in their own colors.
 pub(in crate::app::model_preview) fn grid_line_vertices(
     preview: &RenderModelPreview,
-) -> (Vec<RenderModelPreviewVertex>, usize) {
+) -> (Vec<RenderModelVertex>, usize) {
     let (bounds_center, radius) = preview_center_radius(preview);
     // One Halo world unit is ten feet; a biped is a third of one. Fine
     // spacing for hand-held things, world units for vehicles, and coarser
@@ -34,7 +34,7 @@ pub(in crate::app::model_preview) fn grid_line_vertices(
     let (min_x, max_x) = (center[0] - extent, center[0] + extent);
     let (min_y, max_y) = (center[1] - extent, center[1] + extent);
     let line = |from: [f32; 2], to: [f32; 2]| {
-        [from, to].map(|[x, y]| RenderModelPreviewVertex {
+        [from, to].map(|[x, y]| RenderModelVertex {
             position: [x, y, 0.0],
             normal: [0.0, 0.0, 1.0],
             ..Default::default()
@@ -101,7 +101,7 @@ mod tests {
     /// Particles land on the grid, or under the object where it hangs below.
     #[test]
     fn particles_land_on_the_grid_or_under_the_object() {
-        let vertex = |z: f32| RenderModelPreviewVertex { position: [0.0, 0.0, z], ..Default::default() };
+        let vertex = |z: f32| RenderModelVertex { position: [0.0, 0.0, z], ..Default::default() };
         let mut preview = crate::app::model_preview::data::RenderModelPreview {
             vertices: vec![vertex(1.0), vertex(3.0)],
             ..Default::default()

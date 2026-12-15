@@ -16,42 +16,8 @@ use blam_shade::hlsl::emit::{Stage, TranslateOptions, translate};
 use blam_shade::hlsl::parse::parse;
 use blam_shade::hlsl::pre::Preprocessor;
 use std::sync::Arc;
+use blam_sim::decorators::decorators_halo2::DecoratorSlot;
 use std::fmt::Write as _;
-
-/// A decorator's geometry classification, by what its class draws.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum DecoratorSlot {
-    /// A cross quad: its corners baked in place.
-    World,
-    /// A model, placed by `c204` to `c206`.
-    Rigid,
-    ScreenFacing,
-    AxisRotating,
-    /// A floating or projected decal, through `decorator_decal`.
-    Decal,
-}
-
-impl DecoratorSlot {
-    /// Its element of the vertex shader's `geometry classifications dx9`.
-    fn classification(self) -> usize {
-        match self {
-            Self::World | Self::Decal => 0,
-            Self::Rigid => 1,
-            Self::ScreenFacing => 7,
-            Self::AxisRotating => 8,
-        }
-    }
-}
-
-/// Whether `path`, a pass's `vertex shader`, is a decorator's.
-pub(crate) fn is_decorator_vertex_shader(path: &str) -> bool {
-    let leaf = path
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(path)
-        .to_ascii_lowercase();
-    leaf == "decorator" || leaf == "decorator_decal"
-}
 
 /// The dx9 pass's varyings, as the translated pixel stage reads every one:
 /// a classification's output by its semantic, and what the preview's own

@@ -6,9 +6,9 @@ use crate::app::ui_kit::style::{
 };
 use crate::app::model_preview::{
     materials::MaterialTextures,
-    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial},
-    state::ModelPreviewState, viewport::draw_model_viewport,
-};
+    data::{ModelPreviewData, RenderModelPreview},
+    state::ModelPreviewState, viewport::draw_model_viewport};
+use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial};
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 use eframe::egui;
 use eframe::egui::{RichText, Sense, Stroke, Ui, Vec2};
@@ -162,7 +162,7 @@ fn wgpu_notes(view: Option<Vec<String>>, failure: Option<&str>, context: String)
 fn render_counts(preview: &RenderModelPreview) -> (usize, usize) {
     let mut used = vec![false; preview.vertices.len()];
     let mut triangles = 0;
-    for batch in preview.batches.iter().filter(|batch| batch.layer == ModelPreviewLayer::Render) {
+    for batch in preview.batches.iter().filter(|batch| batch.layer == RenderModelLayer::Render) {
         let start = (batch.index_start as usize).min(preview.indices.len());
         let end = start.saturating_add(batch.index_count as usize).min(preview.indices.len());
         triangles += (end - start) / 3;
@@ -202,7 +202,7 @@ fn model_counts(ui: &Ui, vertices: usize, triangles: usize) -> egui::text::Layou
 pub(in crate::app::model_preview) fn game_shaders_note(
     renderer: Option<(Vec<String>, String)>,
     textures: &[MaterialTextures],
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
 ) -> Option<(String, String)> {
     let untranslated: Vec<String> = textures
         .iter()
@@ -250,8 +250,8 @@ pub(in crate::app::model_preview) fn game_shaders_note(
 /// `None` when every material resolved from its definition.
 pub(in crate::app::model_preview) fn texture_resolve_note(
     textures: &[MaterialTextures],
-    materials: &[RenderModelPreviewMaterial],
-    batches: &[RenderModelPreviewBatch],
+    materials: &[RenderModelMaterial],
+    batches: &[RenderModelBatch],
     game_shaders: bool,
 ) -> Option<(String, String)> {
     // A material only flat-coloured batches draw (a collision face set, a
@@ -347,9 +347,8 @@ fn draw_pose_strip(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPrevie
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::{
-        ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex,
-    };
+    use crate::app::model_preview::data::{RenderModelPreview};
+    use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelVertex};
 
     /// The footer's notes carry the adapter as their context, and a
     /// renderer that could not start says so first; a clean view and a
@@ -373,17 +372,17 @@ mod tests {
     /// adds nothing.
     #[test]
     fn the_footer_counts_the_render_geometry_alone() {
-        let batch = |index_start, layer| RenderModelPreviewBatch {
+        let batch = |index_start, layer| RenderModelBatch {
             index_start,
             index_count: 3,
             layer,
             ..Default::default()
         };
         let preview = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 7],
+            vertices: vec![RenderModelVertex::default(); 7],
             // A render triangle on 0-2, a collision one on 3-5, vertex 6 unused.
             indices: vec![0, 1, 2, 3, 4, 5],
-            batches: vec![batch(0, ModelPreviewLayer::Render), batch(3, ModelPreviewLayer::Collision)],
+            batches: vec![batch(0, RenderModelLayer::Render), batch(3, RenderModelLayer::Collision)],
             ..Default::default()
         };
         assert_eq!(super::render_counts(&preview), (3, 1));

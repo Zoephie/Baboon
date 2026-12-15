@@ -42,7 +42,7 @@ use super::level_frame::{ALBEDO, SINGLE_PASS, SINGLE_PASS_FAR};
 use super::lightmaps::{LightingPolicy, ReachLighting, per_pixel_compress_constant, single_pass_entry, static_entry};
 use super::materials::{FedSemantics, LIT, ReachLevelBindings, ReachMaterial, ReachVertexSpec, decal_entries, handedness_w};
 use super::shaders::ReachShaders;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -564,7 +564,7 @@ impl ReachStructureBuilder {
 
     fn method(&self, reader: &TagReader, caches: &mut crate::app::model_preview::materials::ResolveCaches, reference: &TagRef) -> Result<Method, String> {
         let group = self.names.group_tag_for(&reference.group).ok_or_else(|| format!("{}: unknown group {}", reference.path, reference.group))?;
-        let preview = RenderModelPreviewMaterial { shader_path: reference.path.clone(), shader_group: group, ..Default::default() };
+        let preview = RenderModelMaterial { shader_path: reference.path.clone(), shader_group: group, ..Default::default() };
         let resolved = crate::app::model_preview::materials::resolve_model_textures_with(reader, caches, std::slice::from_ref(&preview));
         let gen3 = resolved.first().and_then(|r| r.gen3.clone()).ok_or_else(|| format!("{}: no gen3 material", reference.path))?;
         let method = super::materials::reach_read_method(reader, &reference.path, &reference.group, group)?;
@@ -845,7 +845,7 @@ mod tests {
         }
         let mut caches = crate::app::model_preview::materials::resolve_caches(&source);
         for (group, extension, path) in &objects {
-            let preview = crate::app::model_preview::data::RenderModelPreviewMaterial { shader_path: path.clone(), shader_group: *group, ..Default::default() };
+            let preview = blam_sim::models::models::RenderModelMaterial { shader_path: path.clone(), shader_group: *group, ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, std::slice::from_ref(&preview));
             let Some(gen3) = resolved.first().and_then(|r| r.gen3.clone()) else { continue };
             let Ok(read) = super::super::materials::reach_read_method(&reader, path, extension, *group) else { continue };
@@ -930,7 +930,7 @@ mod tests {
         let mut build = |path: &str, group: &[u8; 4]| {
             let group = u32::from_be_bytes(*group);
             let extension = blam_tags::paths::group_tag_to_extension(group).expect("a render method group");
-            let preview = crate::app::model_preview::data::RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
+            let preview = blam_sim::models::models::RenderModelMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, std::slice::from_ref(&preview));
             let gen3 = resolved.first().and_then(|r| r.gen3.clone()).unwrap_or_else(|| panic!("{path}: no gen3 material"));
             let method = super::super::materials::reach_read_method(&reader, path, extension, group).unwrap();

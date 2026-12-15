@@ -14,12 +14,13 @@ use crate::app::ui_kit::style::{
 use crate::app::ui_kit::tag_icons::{
     ARMATURE_ICON, TagIcon, tag_icon, tag_icon_accent, tag_icon_image, tag_icon_image_in,
 };
-use crate::app::model_preview::load::{DetailLevels, OwnViewSettings};
+use crate::app::model_preview::load::{OwnViewSettings};
+use blam_sim::models::render_model_definitions_dx9::DetailLevels;
 use super::carry_through_reload;
 use crate::app::{
-    model_preview::{viewport::BoundingSphere, common::camera::{MAX_PREVIEW_SCALE, min_preview_scale}, state::{ModelPreviewBackground, ModelPreviewState, ModelShading}, data::{ModelPreviewData, ModelPreviewLayer}},
-    editor::is_object_family_group,
-};
+    model_preview::{viewport::BoundingSphere, common::camera::{MAX_PREVIEW_SCALE, min_preview_scale}, state::{ModelPreviewBackground, ModelPreviewState, ModelShading}, data::{ModelPreviewData}},
+    editor::is_object_family_group};
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use blam_tags::TagFile;
 use eframe::egui;
@@ -324,7 +325,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
 fn draw_lod_model_choice(
     ui: &mut Ui,
     state: &mut ModelPreviewState,
-    lod: &crate::app::model_preview::load::StandIn,
+    lod: &blam_sim::models::model_definitions::StandIn,
 ) {
     ui.label(RichText::new("Level of Detail").color(subtle_dark()).small());
     let why_not = lod.missing.as_deref().or((!state.show_render).then_some(
@@ -436,8 +437,8 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
         return false;
     }
     ui.spacing_mut().item_spacing.x = 4.0;
-    let has_collision = overlay_layer_available(data, state, ModelPreviewLayer::Collision);
-    let has_physics = overlay_layer_available(data, state, ModelPreviewLayer::Physics);
+    let has_collision = overlay_layer_available(data, state, RenderModelLayer::Collision);
+    let has_physics = overlay_layer_available(data, state, RenderModelLayer::Physics);
     // Each toggle drawn, whether it can be used, and what a click asked.
     let mut drawn = Vec::new();
     let mut toggle = |ui: &mut Ui, layer: ModelLayer, enabled: bool, disabled_tip: Option<&str>| {
@@ -793,7 +794,7 @@ pub(in crate::app::model_preview) enum ModelViewCheckboxIcon {
 pub(in crate::app::model_preview) fn overlay_layer_available(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
 ) -> bool {
     !state.overlays_loaded
         || data

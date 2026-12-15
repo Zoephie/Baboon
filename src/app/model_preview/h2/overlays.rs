@@ -1,7 +1,8 @@
 //! The shaders a Halo 2 `.model` draws again over its render model.
 
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMaterial};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::RenderModelMaterial;
 use blam_tags::TagFile;
 
 /// The shaders a `.model` lays over its render model: its hologram shader
@@ -29,11 +30,11 @@ pub(in crate::app::model_preview) fn add_overlay_shaders(
             .filter(|name| !name.is_empty());
         if let Some(control) = control {
             preview.h2.hologram_control = Some(control);
-            preview.materials.push(RenderModelPreviewMaterial {
+            preview.materials.push(RenderModelMaterial {
                 shader_path,
                 shader_group,
                 ce: Default::default(),
-                h2: super::H2MaterialLook {
+                h2: blam_sim::render_methods::render_method_definitions_halo2::H2MaterialLook {
                     shield: Some(Dx9Layer::HologramBloom),
                     decorator: None,
                 },
@@ -59,11 +60,11 @@ pub(in crate::app::model_preview) fn add_overlay_shaders(
             else {
                 continue;
             };
-            preview.materials.push(RenderModelPreviewMaterial {
+            preview.materials.push(RenderModelMaterial {
                 shader_path,
                 shader_group,
                 ce: Default::default(),
-                h2: super::H2MaterialLook {
+                h2: blam_sim::render_methods::render_method_definitions_halo2::H2MaterialLook {
                     shield: Some(layer),
                     decorator: None,
                 },

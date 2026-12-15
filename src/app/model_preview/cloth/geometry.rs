@@ -37,19 +37,19 @@ use crate::app::model_preview::cloth::read::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::cloth::sim::*;
 
-use crate::app::model_preview::data::ModelPreviewLayer;
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
+use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use blam_sim::objects::cloth::rules::ClothGame;
 use blam_sim::objects::cloth::rules::ClothSheetBasis;
 use super::*;
 
 /// `cloth_render_opaque`'s mesh: both sides, to be written over each frame.
-pub(super) fn sheet_vertices(uvs: &[[f32; 2]], game: ClothGame) -> Vec<RenderModelPreviewVertex> {
+pub(super) fn sheet_vertices(uvs: &[[f32; 2]], game: ClothGame) -> Vec<RenderModelVertex> {
     [1.0, -1.0]
         .iter()
         .flat_map(|side| {
@@ -58,7 +58,7 @@ pub(super) fn sheet_vertices(uvs: &[[f32; 2]], game: ClothGame) -> Vec<RenderMod
                 ClothSheetBasis::BinormalTurns => ([1.0, 0.0, 0.0], [0.0, *side, 0.0]),
                 ClothSheetBasis::RestNormal => ([1.0, 0.0, 0.0], forward_binormal([0.0, 1.0, 0.0])),
             };
-            uvs.iter().map(move |uv| RenderModelPreviewVertex {
+            uvs.iter().map(move |uv| RenderModelVertex {
                 texcoord: *uv,
                 tangent,
                 binormal,
@@ -120,7 +120,7 @@ pub(in crate::app::model_preview) fn read_cloth<
                     .map(|index| base.offset(index as u32) + count)
             }));
         let name = cloth_region_name(&path, game);
-        preview.materials.push(RenderModelPreviewMaterial {
+        preview.materials.push(RenderModelMaterial {
             shader_path,
             shader_group,
             object: owner,
@@ -139,14 +139,14 @@ pub(in crate::app::model_preview) fn read_cloth<
                 (name, permutation)
             }
         };
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: name,
             permutation_name: permutation,
             material_index: (preview.materials.len() - 1) as u16,
             index_start,
             index_count: cloth.indices.len() as u32 * 2,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -190,7 +190,7 @@ pub(crate) fn cloth_only_preview(preview: &RenderModelPreview) -> Option<RenderM
             let index_start = out.indices.len() as u32;
             out.indices.extend(indices.iter().map(|&vertex| (vertex as usize - first + base) as u32));
             out.materials.push(material.clone());
-            out.batches.push(RenderModelPreviewBatch {
+            out.batches.push(RenderModelBatch {
                 region_name: CLOTH_ONLY_REGION.to_owned(),
                 permutation_name: CLOTH_ONLY_REGION.to_owned(),
                 material_index: (out.materials.len() - 1) as u16,
@@ -240,7 +240,7 @@ pub(crate) fn cloth_only_preview(preview: &RenderModelPreview) -> Option<RenderM
     let low: [f32; 3] = std::array::from_fn(|axis| low[axis] - reach);
     let high: [f32; 3] = std::array::from_fn(|axis| high[axis] + reach);
     for corner in [low, high] {
-        out.vertices.push(RenderModelPreviewVertex { position: corner, ..Default::default() });
+        out.vertices.push(RenderModelVertex { position: corner, ..Default::default() });
     }
     (out.bounds_min, out.bounds_max) = (low, high);
     Some(out)

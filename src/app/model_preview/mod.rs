@@ -63,12 +63,12 @@ pub(in crate::app) use panel::SETUP_PANEL_PADDING;
 #[cfg(test)]
 pub(in crate::app) use panel::snapshot_chevron_id;
 pub(in crate::app) use data::ModelPreviewData;
-pub(in crate::app) use data::ModelPreviewLayer;
+pub(in crate::app) use blam_sim::models::models::RenderModelLayer;
 pub(in crate::app) use data::RenderModelPreview;
-pub(in crate::app) use data::RenderModelPreviewBatch;
+pub(in crate::app) use blam_sim::models::models::RenderModelBatch;
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-pub(in crate::app) use data::RenderModelPreviewVertex;
+pub(in crate::app) use blam_sim::models::models::RenderModelVertex;
 pub(in crate::app) use materials::MaterialTextures;
 pub(in crate::app) use state::DEFAULT_MODEL_SETUP_WIDTH;
 pub(in crate::app) use state::MAX_MODEL_SETUP_WIDTH;

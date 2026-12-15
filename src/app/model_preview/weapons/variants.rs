@@ -6,9 +6,9 @@ use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::holder_of;
 use crate::app::model_preview::load::build_render_preview;
 use crate::app::{
-    model_preview::{data::{ModelVariantPreview, RenderModelPreview}, load::TagReader},
-    editor::object_default_variant,
-};
+    model_preview::{data::{RenderModelPreview}, load::TagReader},
+    editor::object_default_variant};
+use blam_sim::models::models::ModelVariant;
 use super::attached::{AttachedObject, AttachedTags, fold_attached};
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_tags::{TagFile, TagStruct};
@@ -55,7 +55,7 @@ fn variant_objects(model: &TagFile) -> Vec<Vec<VariantObject>> {
 fn child_model(
     reader: &TagReader,
     entry: &VariantObject,
-) -> Option<(Arc<TagFile>, Arc<TagFile>, Option<ModelVariantPreview>)> {
+) -> Option<(Arc<TagFile>, Arc<TagFile>, Option<ModelVariant>)> {
     let extension = blam_tags::paths::group_tag_to_extension(entry.group)?;
     let object = reader
         .load(&entry.path, extension, entry.group.to_be_bytes())
@@ -72,7 +72,7 @@ pub(in crate::app::model_preview) fn object_variant(
     object: &TagFile,
     model: &TagFile,
     wanted: &str,
-) -> Option<ModelVariantPreview> {
+) -> Option<ModelVariant> {
     let variants = crate::app::model_preview::load::read_model_variants(model);
     let wanted = match wanted {
         "" => object_default_variant(object).unwrap_or_default(),
@@ -95,7 +95,7 @@ pub(in crate::app::model_preview) fn object_variant(
 /// `model_find_variant_by_name`); Reach and Halo 4 retry the object's
 /// default for an unknown name, which their level objects do themselves
 /// (`Halo3ObjectDefinition::variant_index`), not through this.
-pub(in crate::app::model_preview) fn placed_variant_index(variants: &[ModelVariantPreview], wanted: &str, object_default: Option<&str>) -> Option<usize> {
+pub(in crate::app::model_preview) fn placed_variant_index(variants: &[ModelVariant], wanted: &str, object_default: Option<&str>) -> Option<usize> {
     let name = Some(wanted).filter(|name| !name.is_empty()).or(object_default.filter(|name| !name.is_empty()));
     match name {
         Some(name) => variants.iter().position(|variant| variant.name.eq_ignore_ascii_case(name)),
@@ -113,7 +113,7 @@ pub(in crate::app::model_preview) fn placed_variant_index(variants: &[ModelVaria
 pub(in crate::app::model_preview) fn attach_variant_objects(
     reader: &TagReader,
     model: &TagFile,
-    variants: &mut [ModelVariantPreview],
+    variants: &mut [ModelVariant],
     preview: &mut RenderModelPreview,
     only: Option<Option<usize>>,
 ) -> Vec<AttachedObject> {
@@ -236,7 +236,7 @@ mod tests {
     /// fallback; no variants, none.
     #[test]
     fn a_placed_variant_is_found_as_sapien_finds_it() {
-        let variant = |name: &str| ModelVariantPreview { name: name.to_owned(), regions: Default::default(), hidden_regions: Default::default(), muted_nodes: Vec::new() };
+        let variant = |name: &str| ModelVariant { name: name.to_owned(), regions: Default::default(), hidden_regions: Default::default(), muted_nodes: Vec::new() };
         let variants = [variant("blue"), variant("default"), variant("texture_camera")];
         assert_eq!(placed_variant_index(&variants, "TEXTURE_CAMERA", None), Some(2));
         assert_eq!(placed_variant_index(&variants, "", None), Some(0), "no name: the first, not `default`");

@@ -4,12 +4,12 @@
 use blam_tags::{TagFile, TagStruct};
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::object_block;
-use crate::app::model_preview::data::ModelPreviewLayer;
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelBatch;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 use blam_sim::physics::point_physics::PointPhysics;
@@ -72,7 +72,7 @@ pub fn read_flag(
     let index_start = preview.indices.len() as u32;
     // `flag_render_proper`: u across the width, v down the height.
     preview.vertices.extend((0..width).flat_map(|x| {
-        (0..height).map(move |y| RenderModelPreviewVertex {
+        (0..height).map(move |y| RenderModelVertex {
             texcoord: [
                 x as f32 / (width - 1) as f32,
                 y as f32 / (height - 1) as f32,
@@ -101,7 +101,7 @@ pub fn read_flag(
             }
         }
     }
-    preview.materials.push(RenderModelPreviewMaterial {
+    preview.materials.push(RenderModelMaterial {
         shader_path,
         shader_group,
         object: owner,
@@ -113,14 +113,14 @@ pub fn read_flag(
         name: name.clone(),
         permutations: vec![permutation.clone()],
     });
-    preview.batches.push(RenderModelPreviewBatch {
+    preview.batches.push(RenderModelBatch {
         region_name: name,
         permutation_name: permutation,
         material_index: (preview.materials.len() - 1) as u16,
         index_start,
         index_count: preview.indices.len() as u32 - index_start,
         flat_color: None,
-        layer: ModelPreviewLayer::Render,
+        layer: RenderModelLayer::Render,
         outline: Default::default(),
         sort_position: None,
     });

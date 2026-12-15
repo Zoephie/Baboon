@@ -58,7 +58,7 @@ use blam_tags::bitmap::SubresourceOrder;
 use super::shaders::{DEPTH_BIAS_MEMBER, H2_ATTRIBUTES, H2Stages, pass_stages};
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
 use blam_sim::render::render_blend_dx9::Dx9Blend;
 use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
@@ -140,7 +140,7 @@ pub fn h2_skinned_layout() -> VertexLayout {
 /// The preview's vertices as [`h2_skinned_layout`] records, as the GL
 /// preview uploads them (a weightless vertex stays where the tag put it:
 /// `skinned_pose` skips it).
-pub fn h2_vertices(vertices: &[RenderModelPreviewVertex]) -> Vec<u8> {
+pub fn h2_vertices(vertices: &[RenderModelVertex]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(vertices.len() * SKINNED_STRIDE as usize);
     for vertex in vertices {
         let floats = vertex

@@ -58,9 +58,9 @@ use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::math::RealPoint3d;
 use blam_tags::{RenderModel, TagStruct};
 
-use crate::app::model_preview::data::ModelVariantPreview;
+use blam_sim::models::models::ModelVariant;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use blam_sim::objects::object_functions::DeviceRestValues;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::objects::object_functions::ObjectFunctions;
@@ -241,7 +241,7 @@ pub struct Halo3ObjectDefinition {
     pub bounding_radius: f32,
     pub bounding_offset: [f32; 3],
     pub default_variant: String,
-    pub variants: Vec<ModelVariantPreview>,
+    pub variants: Vec<ModelVariant>,
     /// The model's `begin fade distance` and `disappear distance` (Reach's
     /// after `model_postprocess_lod`: [`reach_model_lod_postprocess`]).
     pub fade: (f32, f32),
@@ -317,7 +317,7 @@ impl Halo3ObjectDefinition {
     /// an empty `default model variant` is the model's first variant, not
     /// none (Halo 4 X `object_definition_lookup_variant_index_from_name` →
     /// `model_find_variant_by_name` 0x8325BB30: `variants.count > 0` → 0).
-    pub fn variant(&self, name: &str) -> Option<&ModelVariantPreview> {
+    pub fn variant(&self, name: &str) -> Option<&ModelVariant> {
         self.variant_index(name).and_then(|index| self.variants.get(index))
     }
 
@@ -422,7 +422,7 @@ impl Halo3ObjectModel {
     /// chooses (`selection::region_choice`): the variant's own if the render
     /// model has it, nothing if it names one the model lacks or hides the
     /// region, else the first permutation not starting with `~`.
-    pub fn region_mask(&self, variant: Option<&ModelVariantPreview>) -> RegionMask {
+    pub fn region_mask(&self, variant: Option<&ModelVariant>) -> RegionMask {
         let permutations = self
             .regions
             .iter()
@@ -2038,7 +2038,7 @@ type BuiltMeshes = HashMap<(u32, Vec<Option<u16>>), Vec<(MeshId, [f32; 12])>>;
 /// (identity): the pose is in the vertices, for every reader of them (the
 /// draw, the shadow mirror, picking). An unweighted vertex, or a node past
 /// `rows`, takes the identity.
-pub(crate) fn pose_preview_vertices(vertices: &[RenderModelPreviewVertex], rows: &[[f32; 4]]) -> Vec<RenderModelPreviewVertex> {
+pub(crate) fn pose_preview_vertices(vertices: &[RenderModelVertex], rows: &[[f32; 4]]) -> Vec<RenderModelVertex> {
     vertices
         .iter()
         .map(|vertex| {
@@ -2066,7 +2066,7 @@ pub(crate) fn pose_preview_vertices(vertices: &[RenderModelPreviewVertex], rows:
             }
             let p = vertex.position;
             let turn = |v: [f32; 3]| normalize3(std::array::from_fn(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2]));
-            RenderModelPreviewVertex {
+            RenderModelVertex {
                 position: std::array::from_fn(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3]),
                 normal: turn(vertex.normal),
                 tangent: turn(vertex.tangent),
@@ -2080,7 +2080,7 @@ pub(crate) fn pose_preview_vertices(vertices: &[RenderModelPreviewVertex], rows:
 }
 
 /// The bounds of `vertices`' positions; `fallback` when there are none.
-pub(crate) fn preview_vertex_bounds(vertices: &[RenderModelPreviewVertex], fallback: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+pub(crate) fn preview_vertex_bounds(vertices: &[RenderModelVertex], fallback: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
     if vertices.is_empty() {
         return fallback;
     }
@@ -2683,7 +2683,7 @@ mod tests {
         let m = model();
         let base = m.region_mask(None);
         assert_eq!(base.permutations, vec![Some(1), Some(0), Some(0)], "the first permutation not starting with ~");
-        let variant = ModelVariantPreview {
+        let variant = ModelVariant {
             name: "blue".into(),
             regions: Map::from([("hat".to_owned(), "blue".to_owned()), ("body".to_owned(), "missing".to_owned())]),
             hidden_regions: HashSet::from(["gun".to_owned()]),
@@ -2721,7 +2721,7 @@ mod tests {
             missing_marker_gives_none: false,
             nodes: Vec::new(),
         };
-        let default = ModelVariantPreview {
+        let default = ModelVariant {
             name: "default".into(),
             regions: Map::from([("default".to_owned(), "default".to_owned()), ("hull_front".to_owned(), "default".to_owned())]),
             hidden_regions: HashSet::new(),
@@ -2758,7 +2758,7 @@ mod tests {
         // A `default model variant` the object names wins over the first.
         let named = Halo3ObjectDefinition {
             default_variant: "second".into(),
-            variants: ["first", "second"].map(|name| ModelVariantPreview { name: name.into(), regions: Map::new(), hidden_regions: HashSet::new(), muted_nodes: Vec::new() }).into(),
+            variants: ["first", "second"].map(|name| ModelVariant { name: name.into(), regions: Map::new(), hidden_regions: HashSet::new(), muted_nodes: Vec::new() }).into(),
             ..Default::default()
         };
         assert_eq!(named.variant("").map(|v| v.name.as_str()), Some("second"));
@@ -3957,8 +3957,8 @@ mod stored_pose_tests {
 
     /// A preview vertex at `p` on `node` with weight 1 (the normal +z, the
     /// tangent +x, the binormal +y).
-    fn vertex(p: [f32; 3], node: f32) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(p: [f32; 3], node: f32) -> RenderModelVertex {
+        RenderModelVertex {
             position: p,
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.5, 0.5],

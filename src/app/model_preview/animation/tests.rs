@@ -10,7 +10,7 @@ use crate::app::model_preview::ce::animation::{
 };
 use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::ModelVariantPreview;
+use blam_sim::models::models::ModelVariant;
 use crate::app::model_preview::data::RenderModelPreview;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::data::model_preview_data;
@@ -255,7 +255,7 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     frame[0].translation[0] += 0.5;
     frame[1].translation[2] += 0.75;
     let mut data = preview_with_nodes(nodes);
-    data.variants = vec![ModelVariantPreview {
+    data.variants = vec![ModelVariant {
         name: "muted".to_owned(),
         regions: Default::default(),
         hidden_regions: Default::default(),

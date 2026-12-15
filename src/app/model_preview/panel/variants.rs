@@ -10,7 +10,7 @@ use super::rows::{CardRows, name_cell, name_column_width};
 use crate::app::editor::BlockConfirm;
 use crate::app::editor::FieldEditContext;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::ModelVariantPreview;
+use blam_sim::models::models::ModelVariant;
 use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::selection::ActiveVariant;
@@ -208,7 +208,7 @@ fn draw_variant_picker(
     ui: &mut Ui,
     source_key: &str,
     selected_label: &str,
-    variants: &[ModelVariantPreview],
+    variants: &[ModelVariant],
     selected: Option<usize>,
     width: f32,
 ) -> (Option<ActiveVariant>, Option<ActiveVariant>) {
@@ -444,7 +444,7 @@ const COMPACT_SAVE_BELOW: f32 = 320.0;
 #[cfg(test)]
 mod tests {
     use crate::app::ui_kit::style::{foundation_fonts, foundation_style};
-    use crate::app::model_preview::data::ModelVariantPreview;
+    use blam_sim::models::models::ModelVariant;
     use super::*;
     use eframe::egui;
     use eframe::egui::Vec2;
@@ -457,7 +457,7 @@ mod tests {
         ctx.set_global_style(foundation_style());
         let variants = ["minor", "major", "special veteran"]
             .into_iter()
-            .map(|name| ModelVariantPreview {
+            .map(|name| ModelVariant {
                 name: name.to_owned(),
                 regions: HashMap::new(),
                 hidden_regions: Default::default(),

@@ -24,7 +24,8 @@ use blam_tags::render_method::RenderMethod;
 use super::materials::{NodeMaps, ReachMaterial, reach_skinned_layout};
 use super::object_frame::{reach_skinned_vertices, split_by_node_maps};
 use super::shaders::ReachShaders;
-use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial, RenderModelPreviewVertex};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial, RenderModelVertex};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
@@ -269,7 +270,7 @@ impl<'a> ReachObjectMeshes<'a> {
         if fresh.is_empty() {
             return;
         }
-        let subset: Vec<RenderModelPreviewMaterial> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
+        let subset: Vec<RenderModelMaterial> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
         let textures = crate::app::model_preview::materials::resolve_model_textures_with(&self.resolve_reader, &mut self.resolve_caches, &subset);
         let reader = TagReader::new(self.source);
         // Each method read once, then the passes `ReachMaterial::new` asks
@@ -361,7 +362,7 @@ impl<'a> ReachObjectMeshes<'a> {
         let batches: Vec<_> = preview
             .batches
             .iter()
-            .filter(|batch| matches!(batch.layer, ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name))
+            .filter(|batch| matches!(batch.layer, RenderModelLayer::Render) && drawn(&batch.region_name, &batch.permutation_name))
             .collect();
         let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
         self.build_materials(scene, preview, &wanted);
@@ -413,7 +414,7 @@ impl<'a> ReachObjectMeshes<'a> {
 /// model's vertices (posed as its mesh is) and indices, and the parts its
 /// region mask draws whose material takes the shield.
 pub struct ShieldSource {
-    pub vertices: Vec<RenderModelPreviewVertex>,
+    pub vertices: Vec<RenderModelVertex>,
     pub indices: Vec<u32>,
     /// Index ranges (start, count) of the parts that take the shield.
     pub parts: Vec<(u32, u32)>,
@@ -446,7 +447,7 @@ impl ReachObjectMeshes<'_> {
             };
             model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
         };
-        let batches: Vec<_> = preview.batches.iter().filter(|batch| matches!(batch.layer, ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
+        let batches: Vec<_> = preview.batches.iter().filter(|batch| matches!(batch.layer, RenderModelLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
         let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
         self.build_materials(scene, preview, &wanted);
         let parts = batches
@@ -470,12 +471,12 @@ impl ReachObjectMeshes<'_> {
 const IDENTITY_FRAME: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
 
 /// Whether any vertex weights a node at or past `spare`.
-fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+fn names_past(vertices: &[RenderModelVertex], spare: usize) -> bool {
     vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
 }
 
 /// `material`'s render method as the GL preview translates it.
-fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
+fn read_method(reader: &TagReader, material: &RenderModelMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
     super::materials::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
 }

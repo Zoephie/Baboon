@@ -54,7 +54,7 @@ use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_exposure::stops_alt_exposure;
 use blam_sim::render::render_exposure::stops_exposure;
@@ -453,7 +453,7 @@ fn shield_textures(interface: &blam_shade::interface::WgpuInterface, settings: &
 /// pass's spare slot (`slots − 1`), as the object's mesh is. The vertices,
 /// indices, parts and (when split) each part's node map.
 #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
-pub(in crate::app::model_preview) fn shield_mesh(vertices: &[RenderModelPreviewVertex], indices: &[u32], parts: Vec<MeshPart>, slots: usize) -> Result<(Vec<u8>, Vec<u32>, Vec<MeshPart>, Option<Vec<Arc<[usize]>>>), String> {
+pub(in crate::app::model_preview) fn shield_mesh(vertices: &[RenderModelVertex], indices: &[u32], parts: Vec<MeshPart>, slots: usize) -> Result<(Vec<u8>, Vec<u32>, Vec<MeshPart>, Option<Vec<Arc<[usize]>>>), String> {
     let spare = slots.saturating_sub(1);
     let past = vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare));
     if past {

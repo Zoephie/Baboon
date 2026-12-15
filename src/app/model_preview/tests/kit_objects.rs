@@ -554,7 +554,7 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
             .preview
             .batches
             .iter()
-            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .filter(|batch| batch.layer == RenderModelLayer::Render)
             .collect();
         assert!(!render.is_empty());
         for batch in &render {
@@ -581,7 +581,7 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
             .preview
             .batches
             .iter()
-            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .filter(|batch| batch.layer == RenderModelLayer::Render)
             .collect();
         assert!(!render.is_empty());
         assert!(
@@ -650,9 +650,9 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
     for batch in preview
         .batches
         .iter()
-        .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+        .filter(|batch| batch.layer == RenderModelLayer::Render)
     {
-        let crate::app::model_preview::data::BatchSortPosition { point, node, farther } = batch
+        let blam_sim::models::models::BatchSortPosition { point, node, farther } = batch
             .sort_position
             .expect("every CE part knows where it sorts");
         assert_eq!(farther, 0.0, "Halo CE takes no region offset");

@@ -51,17 +51,17 @@ fn an_untranslated_material_binds_what_the_reflection_bound() {
 /// The first `limit` render methods `bsp` (a structure BSP's tag path)
 /// lists, its clusters' and instances' alike.
 fn untranslated_binds(game: crate::core::game::GameId, bsp: &str, limit: usize) {
-    use crate::app::model_preview::data::RenderModelPreviewMaterial;
+    use blam_sim::models::models::RenderModelMaterial;
     let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
         eprintln!("skipping: no {game:?} kit");
         return;
     };
     let reader = crate::app::model_preview::load::TagReader::new(&source);
     let tag = reader.load(bsp, "scenario_structure_bsp", *b"sbsp").expect("the BSP");
-    let mut materials: Vec<RenderModelPreviewMaterial> = blam_sim::tag_files::tag_fields::elements(tag.root(), "materials")
+    let mut materials: Vec<RenderModelMaterial> = blam_sim::tag_files::tag_fields::elements(tag.root(), "materials")
         .iter()
         .filter_map(|material| material.read_tag_ref_with_group("render method").or_else(|| material.read_tag_ref_with_group("shader")))
-        .map(|(group, path)| RenderModelPreviewMaterial { shader_path: path, shader_group: group, ..Default::default() })
+        .map(|(group, path)| RenderModelMaterial { shader_path: path, shader_group: group, ..Default::default() })
         .collect();
     materials.dedup_by(|a, b| a.shader_path == b.shader_path);
     materials.truncate(limit);

@@ -2477,10 +2477,10 @@ mod tests {
         }
 
         fn material_with(&mut self, path: &str, (group, extension): ([u8; 4], &str), extras: super::super::materials::Halo3MaterialExtras) -> Arc<super::super::materials::Halo3Material> {
-            use crate::app::model_preview::data::RenderModelPreviewMaterial;
+            use blam_sim::models::models::RenderModelMaterial;
             use crate::app::model_preview::next::camera::projection::DepthConvention;
             use super::super::materials::Halo3Material;
-            let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
+            let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&self.reader, &mut self.caches, &[wanted]).remove(0);
             let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
             let tag = self.reader.load(path, extension, group).unwrap_or_else(|e| panic!("{path}: {e}"));

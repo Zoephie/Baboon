@@ -2,7 +2,8 @@
 //! passes, and kept parallel to the vertices as attachments add to them.
 
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind};
+use crate::app::model_preview::common::streams::{VertexStream};
+use blam_sim::models::render_models::VertexStreamKind;
 
 /// Halo 2's PRT clusters and weights, beside the model's vertices.
 pub(in crate::app::model_preview) struct H2PrtStream;

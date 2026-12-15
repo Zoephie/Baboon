@@ -3,9 +3,9 @@
 //! names the pixel under it.
 
 use crate::app::model_preview::{
-    data::{BatchOutline, ModelPreviewData, ModelPreviewLayer, RenderModelPreview},
-    frame::ModelGpuFrame, common::camera::PreviewCamera,
-};
+    data::{ModelPreviewData, RenderModelPreview},
+    frame::ModelGpuFrame, common::camera::PreviewCamera};
+use blam_sim::models::models::{BatchOutline, RenderModelLayer};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
 use crate::app::model_preview::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};
 use crate::app::model_preview::animation::skin_point;
@@ -417,8 +417,8 @@ pub(in crate::app::model_preview) fn draw_face_outline(
     face: &InspectedFace,
 ) {
     let [r, g, b] = match preview.batches.get(face.batch).map(|batch| batch.layer) {
-        Some(ModelPreviewLayer::Collision) => COLLISION_COLOR,
-        Some(ModelPreviewLayer::Physics) => PHYSICS_COLOR,
+        Some(RenderModelLayer::Collision) => COLLISION_COLOR,
+        Some(RenderModelLayer::Physics) => PHYSICS_COLOR,
         _ => RENDER_FACE_COLOR,
     };
     let closed = vec![face.corners[0], face.corners[1], face.corners[2], face.corners[0]];
@@ -427,8 +427,8 @@ pub(in crate::app::model_preview) fn draw_face_outline(
 }
 
 /// Collision and physics: drawn see-through over the model, both sides.
-fn is_overlay(layer: ModelPreviewLayer) -> bool {
-    matches!(layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics)
+fn is_overlay(layer: RenderModelLayer) -> bool {
+    matches!(layer, RenderModelLayer::Collision | RenderModelLayer::Physics)
 }
 
 /// What the box's second line names.
@@ -446,9 +446,9 @@ pub(in crate::app::model_preview) enum FaceMaterial<'a> {
 pub(in crate::app::model_preview) fn face_details<'a>(
     preview: &'a RenderModelPreview,
     face: &InspectedFace,
-) -> Option<(ModelPreviewLayer, String, Option<FaceMaterial<'a>>)> {
+) -> Option<(RenderModelLayer, String, Option<FaceMaterial<'a>>)> {
     let batch = preview.batches.get(face.batch)?;
-    if batch.layer == ModelPreviewLayer::Physics {
+    if batch.layer == RenderModelLayer::Physics {
         return Some((batch.layer, "Physics Model".to_owned(), None));
     }
     let part = [batch.permutation_name.as_str(), batch.region_name.as_str()]
@@ -484,8 +484,8 @@ pub(in crate::app::model_preview) fn draw_face_details(
     };
     let game = data.preview.game;
     let model_group = u32::from_be_bytes(match layer {
-        ModelPreviewLayer::Collision => *b"coll",
-        ModelPreviewLayer::Physics => *b"phmo",
+        RenderModelLayer::Collision => *b"coll",
+        RenderModelLayer::Physics => *b"phmo",
         _ if game == Some(GameId::HaloCe) => *b"mod2",
         _ => *b"mode",
     });
@@ -522,12 +522,10 @@ pub(in crate::app::model_preview) fn draw_face_details(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::data::{
-        RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex,
-    };
+    use blam_sim::models::models::{RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 
-    fn vertex(position: [f32; 3]) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex { position, ..Default::default() }
+    fn vertex(position: [f32; 3]) -> RenderModelVertex {
+        RenderModelVertex { position, ..Default::default() }
     }
 
     /// A pick of batches 0 and 1, both sides of every face.
@@ -557,7 +555,7 @@ mod tests {
         let quad = |base: u32| [base, base + 1, base + 2, base, base + 2, base + 3];
         let mut indices = quad(0).to_vec();
         indices.extend(quad(4));
-        let batch = |start: u32, permutation: &str, material_index: u16| RenderModelPreviewBatch {
+        let batch = |start: u32, permutation: &str, material_index: u16| RenderModelBatch {
             region_name: "helmet".into(),
             permutation_name: permutation.into(),
             material_index,
@@ -565,7 +563,7 @@ mod tests {
             index_count: 6,
             ..Default::default()
         };
-        let material = |path: &str| RenderModelPreviewMaterial {
+        let material = |path: &str| RenderModelMaterial {
             shader_path: path.into(),
             shader_group: u32::from_be_bytes(*b"rmsh"),
             ..Default::default()
@@ -736,8 +734,8 @@ mod tests {
         let preview = RenderModelPreview {
             vertices: vec![vertex([-5.0, 2.0, -0.5]), vertex([5.0, 2.0, -0.5]), vertex([0.0, behind, -0.5])],
             indices: vec![0, 1, 2],
-            batches: vec![RenderModelPreviewBatch { index_count: 3, ..Default::default() }],
-            materials: vec![RenderModelPreviewMaterial::default()],
+            batches: vec![RenderModelBatch { index_count: 3, ..Default::default() }],
+            materials: vec![RenderModelMaterial::default()],
             bounds_min: [-1.0; 3],
             bounds_max: [1.0; 3],
             ..Default::default()
@@ -756,7 +754,7 @@ mod tests {
         let mut preview = two_squares();
         // The near square is collision now: nearer than the render one, it
         // wins, and culling never passes it over.
-        preview.batches[1].layer = ModelPreviewLayer::Collision;
+        preview.batches[1].layer = RenderModelLayer::Collision;
         let camera = camera(false);
         let pointer = egui::pos2(100.0, 100.0);
         for cull in [false, true] {
@@ -764,7 +762,7 @@ mod tests {
             assert_eq!(face.map(|face| face.batch), Some(1), "cull {cull}");
         }
         // A physics outline's index pairs are never faces.
-        preview.batches[1].layer = ModelPreviewLayer::Physics;
+        preview.batches[1].layer = RenderModelLayer::Physics;
         preview.batches[1].outline = BatchOutline::Lines;
         let face = face_under(&preview, &[0, 1], &camera, None, pointer, false, &[]);
         assert_eq!(face.map(|face| face.batch), Some(0));
@@ -775,7 +773,7 @@ mod tests {
         let preview = two_squares();
         let face = InspectedFace { batch: 1, corners: [Pos2::ZERO; 3] };
         let (layer, part, shader) = face_details(&preview, &face).expect("details");
-        assert_eq!(layer, ModelPreviewLayer::Render);
+        assert_eq!(layer, RenderModelLayer::Render);
         assert_eq!(part, "near helmet");
         assert_eq!(shader, Some(FaceMaterial::Shader("masterchief", u32::from_be_bytes(*b"rmsh"))));
         // A collision face names its material, not a shader.

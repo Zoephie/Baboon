@@ -1,9 +1,9 @@
 //! Which batches, instances, markers and layers a frame draws.
 
 use crate::app::model_preview::{
-    materials::MaterialTextures, data::{ModelPreviewLayer, RenderModelPreview},
-    state::ModelPreviewState,
-};
+    materials::MaterialTextures, data::{RenderModelPreview},
+    state::ModelPreviewState};
+use blam_sim::models::models::RenderModelLayer;
 
 /// Leave out what only a shield draws, once the materials are known.
 pub(in crate::app::model_preview) fn without_shield_parts(
@@ -44,14 +44,14 @@ pub(in crate::app::model_preview) fn visible_batch_indices(
     preview: &RenderModelPreview,
     state: &ModelPreviewState,
 ) -> Vec<usize> {
-    let overlay_has_selected = |layer: ModelPreviewLayer, region: &str, permutation: &str| {
+    let overlay_has_selected = |layer: RenderModelLayer, region: &str, permutation: &str| {
         preview.batches.iter().any(|batch| {
             batch.layer == layer
                 && batch.region_name == region
                 && batch.permutation_name == permutation
         })
     };
-    let overlay_first_permutation = |layer: ModelPreviewLayer, region: &str| {
+    let overlay_first_permutation = |layer: RenderModelLayer, region: &str| {
         preview
             .batches
             .iter()
@@ -85,8 +85,8 @@ pub(in crate::app::model_preview) fn visible_batch_indices(
             // its first.
             let is_overlay = matches!(
                 batch.layer,
-                ModelPreviewLayer::LodModel | ModelPreviewLayer::Imposter
-            ) || (state.overlays_loaded && batch.layer != ModelPreviewLayer::Render);
+                RenderModelLayer::LodModel | RenderModelLayer::Imposter
+            ) || (state.overlays_loaded && batch.layer != RenderModelLayer::Render);
             (is_overlay
                 && !overlay_has_selected(batch.layer, &batch.region_name, &selection.permutation)
                 && overlay_first_permutation(batch.layer, &batch.region_name)
@@ -121,18 +121,18 @@ use blam_sim::models::render_model_markers::marker_active;
 
 pub(in crate::app::model_preview) fn model_layer_visible(
     state: &ModelPreviewState,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
 ) -> bool {
     // The LOD model is drawn in the render model's place, and only while
     // the render model is shown.
     let lod_swapped = state.show_lod_model && state.show_render;
-    if layer == ModelPreviewLayer::LodModel {
+    if layer == RenderModelLayer::LodModel {
         return lod_swapped;
     }
-    if layer == ModelPreviewLayer::Render && lod_swapped {
+    if layer == RenderModelLayer::Render && lod_swapped {
         return false;
     }
-    if layer == ModelPreviewLayer::Imposter {
+    if layer == RenderModelLayer::Imposter {
         return state.show_imposter;
     }
     if !state.overlays_loaded {
@@ -141,20 +141,20 @@ pub(in crate::app::model_preview) fn model_layer_visible(
         return state.show_render;
     }
     match layer {
-        ModelPreviewLayer::Render => state.show_render,
-        ModelPreviewLayer::Collision => state.show_collision,
-        ModelPreviewLayer::Physics => state.show_physics,
-        ModelPreviewLayer::LodModel => lod_swapped,
-        ModelPreviewLayer::Imposter => state.show_imposter,
+        RenderModelLayer::Render => state.show_render,
+        RenderModelLayer::Collision => state.show_collision,
+        RenderModelLayer::Physics => state.show_physics,
+        RenderModelLayer::LodModel => lod_swapped,
+        RenderModelLayer::Imposter => state.show_imposter,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::app::model_preview::materials::MaterialTextures;
-    use crate::app::model_preview::data::ModelPreviewLayer;
+    use blam_sim::models::models::RenderModelLayer;
     use crate::app::model_preview::data::RenderModelPreview;
-    use crate::app::model_preview::data::RenderModelPreviewBatch;
+    use blam_sim::models::models::RenderModelBatch;
     use crate::app::model_preview::state::ModelPreviewState;
     use blam_sim::models::render_model_markers::ModelRegionSelection;
     use super::*;
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_shields_parts_leave_the_ordinary_passes_once_materials_are_known() {
-        let batch = |material_index| RenderModelPreviewBatch {
+        let batch = |material_index| RenderModelBatch {
             material_index,
             ..Default::default()
         };
@@ -233,13 +233,13 @@ mod tests {
             show_physics: true,
             ..Default::default()
         };
-        assert!(model_layer_visible(&state, ModelPreviewLayer::Render));
-        assert!(!model_layer_visible(&state, ModelPreviewLayer::Collision));
-        assert!(model_layer_visible(&state, ModelPreviewLayer::Physics));
+        assert!(model_layer_visible(&state, RenderModelLayer::Render));
+        assert!(!model_layer_visible(&state, RenderModelLayer::Collision));
+        assert!(model_layer_visible(&state, RenderModelLayer::Physics));
 
         state.show_render = false;
-        assert!(!model_layer_visible(&state, ModelPreviewLayer::Render));
-        assert!(model_layer_visible(&state, ModelPreviewLayer::Physics));
+        assert!(!model_layer_visible(&state, RenderModelLayer::Render));
+        assert!(model_layer_visible(&state, RenderModelLayer::Physics));
     }
 
     #[test]
@@ -249,7 +249,7 @@ mod tests {
             ..Default::default()
         };
         let visible = |state: &ModelPreviewState| {
-            [ModelPreviewLayer::Render, ModelPreviewLayer::LodModel]
+            [RenderModelLayer::Render, RenderModelLayer::LodModel]
                 .map(|layer| model_layer_visible(state, layer))
         };
         assert_eq!(visible(&state), [true, false]);

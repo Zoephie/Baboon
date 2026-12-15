@@ -3,8 +3,8 @@
 
 use crate::app::ModelVariantRegionChoice;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::ModelPreviewLayer;
-use crate::app::model_preview::data::ModelVariantPreview;
+use blam_sim::models::models::RenderModelLayer;
+use blam_sim::models::models::ModelVariant;
 use crate::app::model_preview::data::RenderModelPreview;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::state::ModelPreviewState;
@@ -64,7 +64,7 @@ pub(super) fn base_selection(
 /// joins its parent ([`super::load::AttachedVariant`]).
 pub(super) fn selection_of(
     preview: &RenderModelPreview,
-    selected_variant: Option<&ModelVariantPreview>,
+    selected_variant: Option<&ModelVariant>,
 ) -> HashMap<String, ModelRegionSelection> {
     let mut selections = HashMap::new();
     for region in &preview.regions {
@@ -84,7 +84,7 @@ pub(super) fn selection_of(
 /// permutation.
 fn region_choice<'a>(
     preview: &RenderModelPreview,
-    selected_variant: Option<&'a ModelVariantPreview>,
+    selected_variant: Option<&'a ModelVariant>,
     region: &'a RenderModelPreviewRegion,
 ) -> (bool, &'a str) {
     let named = selected_variant.and_then(|variant| variant.regions.get(&region.name));
@@ -250,10 +250,10 @@ pub(super) fn is_model_physics_overlay_region(
     }
     let (mut other_layers, mut physics_part, mut render_part) = (false, false, false);
     for batch in &data.preview.batches {
-        other_layers |= batch.layer != ModelPreviewLayer::Physics;
+        other_layers |= batch.layer != RenderModelLayer::Physics;
         if batch.region_name == region.name {
-            physics_part |= batch.layer == ModelPreviewLayer::Physics;
-            render_part |= batch.layer == ModelPreviewLayer::Render;
+            physics_part |= batch.layer == RenderModelLayer::Physics;
+            render_part |= batch.layer == RenderModelLayer::Render;
         }
     }
     other_layers && physics_part && !render_part
@@ -279,7 +279,7 @@ pub(super) fn normalized_new_variant_name(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::ModelVariantPreview;
+    use blam_sim::models::models::ModelVariant;
     use crate::app::model_preview::data::RenderModelPreview;
     use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
     use crate::app::model_preview::data::model_preview_data;
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn an_object_s_default_variant_comes_first() {
-        let variant = |name: &str| ModelVariantPreview {
+        let variant = |name: &str| ModelVariant {
             name: name.to_owned(),
             regions: HashMap::new(),
             hidden_regions: Default::default(),
@@ -329,7 +329,7 @@ mod tests {
             ],
             ..RenderModelPreview::default()
         };
-        let variant = |name: &str, regions: &[(&str, &str)], hidden: &[&str]| ModelVariantPreview {
+        let variant = |name: &str, regions: &[(&str, &str)], hidden: &[&str]| ModelVariant {
             name: name.to_owned(),
             regions: regions
                 .iter()

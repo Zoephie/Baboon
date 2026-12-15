@@ -534,7 +534,7 @@ impl WaterPass {
 
 /// The pass of [`WaterPass`].
 pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path: &str) -> Result<WaterPass, String> {
-    use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+    use blam_sim::decorators::decorators_halo2::DecoratorSlot;
     let mut passes = translated_layer_passes(reader, shader_path, Dx9Layer::Lightmap.tag_name(), DecoratorSlot::Rigid, Some(1))?;
     let (drawn, path, implementation, named) = passes.pop().ok_or_else(|| format!("{shader_path}: no render layer 3 pass"))?;
     // The reflection's stages, by the pass tag's own extern names.
@@ -748,7 +748,7 @@ pub const WATER_EDGE_BLEND_LAYER: &str = "water edge blend";
 /// alone (`channels` 2), unblended, depth `default transparent`: the mask the
 /// water's `dstalpha` blend reads.
 pub(in crate::app::model_preview) fn water_edge_blend_passes(reader: &TagReader, shader_path: &str) -> Result<Vec<Dx9DrawPass>, String> {
-    use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+    use blam_sim::decorators::decorators_halo2::DecoratorSlot;
     Ok(translated_layer_passes(reader, shader_path, WATER_EDGE_BLEND_LAYER, DecoratorSlot::World, None)?.into_iter().map(|(pass, _, _, _)| pass).collect())
 }
 
@@ -761,7 +761,7 @@ fn translated_layer_passes(
     reader: &TagReader,
     shader_path: &str,
     layer: &str,
-    slot: crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot,
+    slot: blam_sim::decorators::decorators_halo2::DecoratorSlot,
     limit: Option<usize>,
 ) -> Result<Vec<(Dx9DrawPass, String, usize, Vec<(String, u32)>)>, String> {
     use crate::app::model_preview::h2::shader::decorator_stage::decorator_vertex_source;

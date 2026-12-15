@@ -23,6 +23,7 @@ pub(in crate::app::model_preview) mod overlays;
 pub(in crate::app::model_preview) use jobs::*;
 mod guard;
 pub(in crate::app::model_preview) use guard::{feature, feature_into};
+#[cfg(test)]
 mod detail;
 mod stand_in;
 mod imposter;
@@ -30,8 +31,6 @@ mod decorators;
 pub(in crate::app::model_preview) use decorators::{
     DECORATOR_SET_GROUP, DETAIL_OBJECT_COLLECTION_GROUP, HALO_2_DECORATOR_SET_GROUP,
 };
-pub(in crate::app) use stand_in::StandIn;
-pub(in crate::app) use detail::DetailLevels;
 mod render_model;
 pub(in crate::app) use render_model::build_render_preview;
 pub(in crate::app) use jobs::MergedOverlays;

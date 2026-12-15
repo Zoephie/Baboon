@@ -26,7 +26,6 @@ mod material;
 mod read;
 mod shader;
 mod stream;
-mod stream_vertex;
 mod wind;
 
 pub(in crate::app::model_preview) use bake::{PERMUTATION, bake_placements, relayout, type_name};
@@ -57,7 +56,6 @@ pub(in crate::app::model_preview) use material::{
 pub(in crate::app::model_preview) use read::read_decorator_set;
 pub(in crate::app::model_preview) use shader::DecoratorShader;
 pub(in crate::app::model_preview) use stream::DecoratorStream;
-pub(in crate::app::model_preview) use stream_vertex::DecoratorStreamVertex;
 pub(in crate::app::model_preview) use wind::WindDefinition;
 
 #[cfg(test)]

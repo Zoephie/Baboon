@@ -1,9 +1,9 @@
 //! Collision models as preview geometry: the JMS scene, posed by the bind pose, and its error points.
 
 use crate::app::{
-    model_preview::{common::model_glsl::MAX_PREVIEW_BONES, data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}},
-    export::collision_jms_for_game,
-};
+    model_preview::{common::model_glsl::MAX_PREVIEW_BONES, data::{RenderModelPreview}},
+    export::collision_jms_for_game};
+use blam_sim::models::models::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::TagFile;
 use crate::app::model_preview::load::errors::append_model_errors;
 use super::{
@@ -32,7 +32,7 @@ pub(super) fn append_collision_jms(
     });
     // Each region and permutation's faces, by collision material: a batch
     // each, so every material takes its own colour and Inspect names it.
-    let mut cells: Vec<(String, String, String, Vec<RenderModelPreviewVertex>)> = Vec::new();
+    let mut cells: Vec<(String, String, String, Vec<RenderModelVertex>)> = Vec::new();
     // Each (material, region) pair's cell, found once: the names below are
     // parsed and compared only the first time a pair turns up.
     let mut cell_of: HashMap<(Option<usize>, i32), usize> = HashMap::new();
@@ -115,7 +115,7 @@ pub(super) fn append_collision_jms(
                 }
             }
             expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, position);
-            cell.push(RenderModelPreviewVertex {
+            cell.push(RenderModelVertex {
                 position,
                 normal,
                 node_indices: indices,
@@ -143,19 +143,19 @@ pub(super) fn append_collision_jms(
         preview.vertices.extend(vertices);
         let material_index = preview.materials.len().min(u16::MAX as usize) as u16;
         let color = collision_material_color(&surface);
-        preview.materials.push(RenderModelPreviewMaterial {
+        preview.materials.push(RenderModelMaterial {
             surface,
             ..Default::default()
         });
         let index_count = preview.indices.len() as u32 - index_start;
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: region_name.clone(),
             permutation_name: permutation_name.clone(),
             material_index,
             index_start,
             index_count,
             flat_color: Some(color),
-            layer: ModelPreviewLayer::Collision,
+            layer: RenderModelLayer::Collision,
             outline: Default::default(),
             sort_position: None,
         });
@@ -196,7 +196,7 @@ pub(in crate::app::model_preview) fn build_collision_preview(
     let mut preview = empty_preview();
     append_collision_jms(&mut preview, &jms, skeleton);
     let error_start = preview.errors.len();
-    append_model_errors(tag, &mut preview, ModelPreviewLayer::Collision);
+    append_model_errors(tag, &mut preview, RenderModelLayer::Collision);
     if let Some(skeleton) = skeleton {
         pose_collision_errors(&mut preview.errors[error_start..], &jms, skeleton);
     }

@@ -13,9 +13,8 @@
 //! (`editor::material_editor`); this is what it reads from the preview, and
 //! what the viewport draws for its hover.
 
-use crate::app::model_preview::data::{
-    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{RenderModelLayer, RenderModelBatch};
 
 /// One shader the preview draws with: its group and tag path, the path
 /// compared without case or slash style, as tag paths are.
@@ -275,7 +274,7 @@ pub(in crate::app) fn editor_materials(preview: &RenderModelPreview) -> Vec<Edit
         listed_at[index] = Some(at);
     }
     // The parts each shader draws, in part order.
-    let mut parts: Vec<Vec<&RenderModelPreviewBatch>> = vec![Vec::new(); list.len()];
+    let mut parts: Vec<Vec<&RenderModelBatch>> = vec![Vec::new(); list.len()];
     for batch in &preview.batches {
         if let Some(Some(at)) = listed_at.get(usize::from(batch.material_index)) {
             parts[*at].push(batch);
@@ -290,7 +289,7 @@ pub(in crate::app) fn editor_materials(preview: &RenderModelPreview) -> Vec<Edit
 
 /// Where a material draws besides the opened model's own parts, from the
 /// `parts` it draws.
-fn places(preview: &RenderModelPreview, overlay: bool, parts: &[&RenderModelPreviewBatch]) -> Vec<String> {
+fn places(preview: &RenderModelPreview, overlay: bool, parts: &[&RenderModelBatch]) -> Vec<String> {
     let mut places = Vec::new();
     let mut add = |place: String| {
         if !places.contains(&place) {
@@ -311,7 +310,7 @@ fn places(preview: &RenderModelPreview, overlay: bool, parts: &[&RenderModelPrev
             if let Some((name, _)) = batch.region_name.split_once(": ") {
                 add(name.to_owned());
             }
-        } else if batch.layer == ModelPreviewLayer::LodModel {
+        } else if batch.layer == RenderModelLayer::LodModel {
             add("LOD".to_owned());
         }
     }
@@ -333,7 +332,7 @@ pub(in crate::app) fn highlighted_batches(preview: &RenderModelPreview, material
         .enumerate()
         .filter(|(_, batch)| {
             if material.overlay {
-                matches!(batch.layer, ModelPreviewLayer::Render | ModelPreviewLayer::LodModel)
+                matches!(batch.layer, RenderModelLayer::Render | RenderModelLayer::LodModel)
                     && preview
                         .materials
                         .get(usize::from(batch.material_index))
@@ -349,10 +348,10 @@ pub(in crate::app) fn highlighted_batches(preview: &RenderModelPreview, material
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::data::{RenderModelPreviewBatch, RenderModelPreviewMaterial};
+    use blam_sim::models::models::{RenderModelBatch, RenderModelMaterial};
 
-    fn material(path: &str, object: u8) -> RenderModelPreviewMaterial {
-        RenderModelPreviewMaterial {
+    fn material(path: &str, object: u8) -> RenderModelMaterial {
+        RenderModelMaterial {
             shader_path: path.to_owned(),
             shader_group: u32::from_be_bytes(*b"rmsh"),
             object,
@@ -360,8 +359,8 @@ mod tests {
         }
     }
 
-    fn batch(region: &str, material_index: u16, layer: ModelPreviewLayer) -> RenderModelPreviewBatch {
-        RenderModelPreviewBatch {
+    fn batch(region: &str, material_index: u16, layer: RenderModelLayer) -> RenderModelBatch {
+        RenderModelBatch {
             region_name: region.to_owned(),
             material_index,
             layer,
@@ -384,15 +383,15 @@ mod tests {
                 // Drawn over the unit, with no parts of its own.
                 material("objects\\unit\\shaders\\shield", 0),
                 // Collision.
-                RenderModelPreviewMaterial::default(),
+                RenderModelMaterial::default(),
             ],
             batches: vec![
-                batch("body", 0, ModelPreviewLayer::Render),
-                batch("head", 1, ModelPreviewLayer::Render),
-                batch("body", 2, ModelPreviewLayer::LodModel),
-                batch("rifle: base", 3, ModelPreviewLayer::Render),
-                batch("rifle: scope", 4, ModelPreviewLayer::Render),
-                batch("body", 6, ModelPreviewLayer::Collision),
+                batch("body", 0, RenderModelLayer::Render),
+                batch("head", 1, RenderModelLayer::Render),
+                batch("body", 2, RenderModelLayer::LodModel),
+                batch("rifle: base", 3, RenderModelLayer::Render),
+                batch("rifle: scope", 4, RenderModelLayer::Render),
+                batch("body", 6, RenderModelLayer::Collision),
             ],
             ..Default::default()
         }

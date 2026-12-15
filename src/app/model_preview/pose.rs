@@ -23,6 +23,7 @@ use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use blam_sim::tag_files::tag_fields::elements;
 use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
 use crate::core::game::GameId;
+use blam_sim::animations::animation_pose_solver::{JointLimit, LimitKind};
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::collections::{BTreeMap, BTreeSet};
 use blam_sim::math::real_math::length as norm;
@@ -918,35 +919,6 @@ fn place(
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     norm(sub(a, b))
-}
-
-/// A physics model's joint limit, its nodes by name.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct JointLimit {
-    pub name: String,
-    /// `node a`'s and `node b`'s names: the side held still and the side
-    /// limited against it.
-    pub a: String,
-    pub b: String,
-    /// Each side's frame in its node's space, its `forward`, `left` and
-    /// `up` the columns.
-    pub frame_a: RealQuaternion,
-    pub frame_b: RealQuaternion,
-    pub kind: LimitKind,
-}
-
-/// What a joint limit allows, in radians, as the game hands it to Havok.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum LimitKind {
-    /// `hkRagdollConstraintData`: the twist about forward, the cone's half
-    /// angle about forward, and the angle off the plane square to left.
-    Ragdoll {
-        twist: [f32; 2],
-        cone: f32,
-        plane: [f32; 2],
-    },
-    /// `hkLimitedHingeConstraintData`: the turn about up, from left.
-    Hinge { angle: [f32; 2] },
 }
 
 /// A joint limit with its nodes found in the skeleton.

@@ -2,7 +2,7 @@
 
 use blam_sim::tag_files::tag_fields::read_named_string_exact;
 use std::collections::HashMap;
-use crate::app::model_preview::data::ModelVariantPreview;
+use blam_sim::models::models::ModelVariant;
 use blam_tags::{TagFile, TagStruct};
 
 /// One permutation a variant's region may take. `None` names nothing, which
@@ -93,7 +93,7 @@ fn read_variant_entry(permutation: &TagStruct<'_>) -> RawVariantEntry {
 
 pub(in crate::app::model_preview) fn read_model_variants(
     tag: &TagFile,
-) -> Vec<ModelVariantPreview> {
+) -> Vec<ModelVariant> {
     let Some(variants) = tag.root().field_path("variants").and_then(|f| f.as_block()) else {
         return Vec::new();
     };
@@ -175,7 +175,7 @@ pub(in crate::app::model_preview) fn read_model_variants(
                 None => {}
             }
         }
-        out.push(ModelVariantPreview {
+        out.push(ModelVariant {
             name: raw[vi].name.clone(),
             regions,
             hidden_regions,

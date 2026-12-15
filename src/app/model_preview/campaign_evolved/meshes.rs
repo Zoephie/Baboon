@@ -1,7 +1,8 @@
 //! A model's meshes: skeletal and static meshes, their regions, materials and parts.
 
 use crate::app::{TagEntry, TagEntryLocation};
-use crate::app::model_preview::{data::ModelVariantPreview, load::{TagReader, read_model_variants}};
+use crate::app::model_preview::load::{TagReader, read_model_variants};
+use blam_sim::models::models::ModelVariant;
 use super::MountedContainer;
 use super::index::{
     CEV_CLASSES, cev_find_character_root, cev_mesh_sync_index, is_first_person_model,
@@ -35,7 +36,7 @@ pub(super) fn cev_model_key(stem: &str) -> &str {
 /// the one way both its preview and its JMS export need.
 pub(super) struct CevModelMeshes {
     pub(super) skel: TagFile,
-    pub(super) variants: Vec<ModelVariantPreview>,
+    pub(super) variants: Vec<ModelVariant>,
     pub(super) meshes: CevMeshes,
     /// Where the geometry came from, for the preview's label.
     pub(super) render_path: String,

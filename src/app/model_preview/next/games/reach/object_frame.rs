@@ -45,7 +45,7 @@ use super::materials::{DECAL, LIT, NodeMaps, PRT_AMBIENT, REACH_SKINNED_STRIDE, 
 use super::object_shield::{ObjectShield, shows_reach_shield};
 use super::shaders::ReachShaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
-use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
+use blam_sim::models::models::{RenderModelMaterial, RenderModelVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
@@ -307,7 +307,7 @@ pub(super) fn view_matrix(frame: &ModelGpuFrame) -> [f32; 16] {
 /// w the binormal's handedness ([`handedness_w`]). A vertex with no weight
 /// rides the spare node `spare`; a weighted index the slots cannot hold is
 /// refused.
-pub(in crate::app::model_preview) fn reach_skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+pub(in crate::app::model_preview) fn reach_skinned_vertices(vertices: &[RenderModelVertex], spare: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(vertices.len() * REACH_SKINNED_STRIDE as usize);
     let put = |bytes: &mut Vec<u8>, value: f32| bytes.extend_from_slice(&value.to_le_bytes());
     for vertex in vertices {
@@ -340,13 +340,13 @@ pub(in crate::app::model_preview) fn reach_skinned_vertices(vertices: &[RenderMo
 }
 
 /// Whether any vertex weights a node at or past `spare`.
-fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+fn names_past(vertices: &[RenderModelVertex], spare: usize) -> bool {
     vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
 }
 
 /// The preview's mesh with every part on its own node map.
 pub(in crate::app::model_preview) struct SplitMesh {
-    pub vertices: Vec<RenderModelPreviewVertex>,
+    pub vertices: Vec<RenderModelVertex>,
     pub indices: Vec<u32>,
     pub parts: Vec<MeshPart>,
     /// Part `i`'s map: slot `k` is model node `maps[i][k]`.
@@ -360,7 +360,7 @@ pub(in crate::app::model_preview) struct SplitMesh {
 /// map (the weighted nodes in first-use order), and its indices onto those
 /// copies, as the game skins a mesh through its node map. A part whose map
 /// passes `spare` slots is refused.
-pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelPreviewVertex], indices: &[u32], parts: Vec<MeshPart>, spare: usize) -> Result<SplitMesh, String> {
+pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelVertex], indices: &[u32], parts: Vec<MeshPart>, spare: usize) -> Result<SplitMesh, String> {
     let mut split = SplitMesh { vertices: Vec::new(), indices: Vec::new(), parts: Vec::with_capacity(parts.len()), maps: Vec::with_capacity(parts.len()), origins: Vec::new() };
     for part in parts {
         let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
@@ -405,7 +405,7 @@ pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelP
 
 /// `material`'s render method as the GL preview translates it (version
 /// update and reference template: [`super::materials::reach_read_method`]).
-fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
+fn read_method(reader: &TagReader, material: &RenderModelMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
     super::materials::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
 }
@@ -783,8 +783,8 @@ mod tests {
         assert!(halo3_text.contains("12.92"), "Halo 3's composite encodes; ours must not");
     }
 
-    fn vertex(binormal: [f32; 3], indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(binormal: [f32; 3], indices: [f32; 4], weights: [f32; 4]) -> RenderModelVertex {
+        RenderModelVertex {
             position: [1.0, 2.0, 3.0],
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.5, 0.25],

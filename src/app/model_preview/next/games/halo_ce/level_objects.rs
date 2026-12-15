@@ -75,7 +75,7 @@ use blam_sim::objects::object_functions::object_functions_halo1::read_ce_modifie
 use blam_sim::objects::object_functions::object_functions_halo1::read_ce_object_functions;
 use blam_sim::objects::object_markers_halo1::CeMarker;
 use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 
 use super::level_view::CeLevelView;
 use super::materials::{CeLighting, CeObjectValues, CePassMaterial, DECAL, OPAQUE, TRANSPARENT, complex_fog};
@@ -84,7 +84,8 @@ use super::object_frame::object_vertices;
 use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, fallback_map};
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::TextureSlot;
-use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::dx9::sort::sort_points;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use crate::app::model_preview::dx9::passes::Dx9Fragment;
@@ -253,7 +254,7 @@ impl<'a> CeObjectBuilder<'a> {
     /// with the engine's lighting; blended passes as decals) and of the
     /// transparent layer. A sky's every pass draws in the sky stage, its
     /// depth test off.
-    fn build_materials(&mut self, scene: &mut Scene, preview: &RenderModelPreview, wanted: &[usize], sky: bool, modifier: Option<&RenderModelPreviewMaterial>) -> BuiltMaterials {
+    fn build_materials(&mut self, scene: &mut Scene, preview: &RenderModelPreview, wanted: &[usize], sky: bool, modifier: Option<&RenderModelMaterial>) -> BuiltMaterials {
         let indices: Vec<usize> = wanted.iter().copied().filter(|&index| index < preview.materials.len()).collect();
         let mut subset: Vec<_> = indices.iter().map(|&index| preview.materials[index].clone()).collect();
         // The object's `modifier shader`, last: the resolve's finish hands its
@@ -368,11 +369,11 @@ impl<'a> CeObjectBuilder<'a> {
         if let Some(known) = self.meshes.get(&key) {
             return *known;
         }
-        let overlay = modifier.map(|(group, shader)| RenderModelPreviewMaterial {
+        let overlay = modifier.map(|(group, shader)| RenderModelMaterial {
             shader_path: shader.clone(),
             shader_group: *group,
-            ce: crate::app::model_preview::ce::CeMaterialLook { overlay: true, permutation: 0 },
-            ..RenderModelPreviewMaterial::default()
+            ce: blam_sim::render::render_method_resolve_halo1::CeMaterialLook { overlay: true, permutation: 0 },
+            ..RenderModelMaterial::default()
         });
         let made = self.make_mesh(scene, path, sky, key.2, overlay.as_ref());
         self.meshes.insert(key, made);
@@ -440,7 +441,7 @@ impl<'a> CeObjectBuilder<'a> {
         let source = Arc::clone(self.shadow_source.get_or_insert_with(|| Arc::from(shadow_map_source())));
         let mut by_material: HashMap<usize, Option<MaterialId>> = HashMap::new();
         let mut parts = Vec::new();
-        for batch in preview.batches.iter().filter(|batch| batch.layer == ModelPreviewLayer::Render) {
+        for batch in preview.batches.iter().filter(|batch| batch.layer == RenderModelLayer::Render) {
             let drawn = match preview.regions.iter().find(|r| r.name.eq_ignore_ascii_case(&batch.region_name)) {
                 Some(r) => ce_region_permutation(&r.permutations, variant).is_some_and(|chosen| chosen.eq_ignore_ascii_case(&batch.permutation_name)),
                 None => true,
@@ -495,18 +496,18 @@ impl<'a> CeObjectBuilder<'a> {
         Some(id)
     }
 
-    fn make_mesh(&mut self, scene: &mut Scene, path: &str, sky: bool, variant: Option<i32>, modifier: Option<&RenderModelPreviewMaterial>) -> Option<MeshId> {
+    fn make_mesh(&mut self, scene: &mut Scene, path: &str, sky: bool, variant: Option<i32>, modifier: Option<&RenderModelMaterial>) -> Option<MeshId> {
         let loaded = self.model(path)?;
         let preview = &*loaded.preview;
         let drawn = |region: &str, permutation: &str| match preview.regions.iter().find(|r| r.name.eq_ignore_ascii_case(region)) {
             Some(r) => ce_region_permutation(&r.permutations, variant).is_some_and(|chosen| chosen.eq_ignore_ascii_case(permutation)),
             None => true,
         };
-        let batches: Vec<(usize, &crate::app::model_preview::data::RenderModelPreviewBatch)> = preview
+        let batches: Vec<(usize, &blam_sim::models::models::RenderModelBatch)> = preview
             .batches
             .iter()
             .enumerate()
-            .filter(|(_, batch)| batch.layer == ModelPreviewLayer::Render && drawn(&batch.region_name, &batch.permutation_name))
+            .filter(|(_, batch)| batch.layer == RenderModelLayer::Render && drawn(&batch.region_name, &batch.permutation_name))
             .collect();
         let mut wanted: Vec<usize> = batches.iter().map(|(_, batch)| usize::from(batch.material_index)).collect();
         wanted.sort_unstable();

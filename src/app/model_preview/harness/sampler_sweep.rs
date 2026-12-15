@@ -26,7 +26,7 @@
 use blam_sim::render::render_blend::Gen3DefinitionBlend;
 use super::kit::{kit_root, kit_source_at, tags_under};
 use super::wgpu_sweeps::h4_reflect;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
@@ -140,7 +140,7 @@ fn count_pass(tally: &mut Tally, grouping: &'static str, what: &str, textures: &
 /// `path` (a tag path) resolved as the app's object builder resolves a
 /// part's material: its Game Shaders material, or why not.
 fn resolve(reader: &TagReader, caches: &mut crate::app::model_preview::materials::ResolveCaches, path: &str, group: u32) -> Result<Arc<Gen3Material>, String> {
-    let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
+    let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
     let resolved = resolve_model_textures_with(reader, caches, &[wanted]).remove(0);
     resolved.gen3.ok_or_else(|| resolved.game_shaders_error.or(resolved.error).unwrap_or_default())
 }

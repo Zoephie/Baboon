@@ -63,7 +63,7 @@ use crate::app::model_preview::decorators::{ClassKind, Halo2Set, Record, bake_ha
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+use blam_sim::decorators::decorators_halo2::DecoratorSlot;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelUse;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;

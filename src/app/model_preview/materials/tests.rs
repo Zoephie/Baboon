@@ -9,10 +9,11 @@
 
 use crate::app::TagSource;
 use crate::app::{
-    model_preview::{data::RenderModelPreviewMaterial, panel::texture_resolve_note},
+    model_preview::panel::texture_resolve_note,
     export::load_referenced_tag_from_source,
 };
 use super::*;
+use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ fn case_kit_root(case: &Case) -> Option<PathBuf> {
 /// way the preview loader does.
 /// The model's materials, or which step failed to read them. Once a kit is
 /// found, a model that does not read is a failure, not a skip.
-fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelPreviewMaterial>, String> {
+fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelMaterial>, String> {
     let tag = load_referenced_tag_from_source(source, rel, "render_model", *b"mode")
         .map_err(|error| format!("{rel}.render_model did not load: {error}"))?;
     let model = blam_tags::render_model::RenderModel::from_tag(&tag)
@@ -39,7 +40,7 @@ fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelPrevi
         model
             .materials
             .iter()
-            .map(|material| RenderModelPreviewMaterial {
+            .map(|material| RenderModelMaterial {
                 shader_path: material.render_method.clone(),
                 shader_group: material.render_method_group,
                 ..Default::default()
@@ -301,8 +302,8 @@ fn detail_tiling_comes_from_the_shaders_animator() {
 
 /// One classic shader, resolved the way the preview resolves a material.
 /// A material of the shader at `path`, of `group`, as a render model names one.
-fn material(path: &str, group: [u8; 4]) -> RenderModelPreviewMaterial {
-    RenderModelPreviewMaterial {
+fn material(path: &str, group: [u8; 4]) -> RenderModelMaterial {
+    RenderModelMaterial {
         shader_path: path.to_owned(),
         shader_group: u32::from_be_bytes(group),
         ..Default::default()
@@ -369,7 +370,7 @@ fn halo_ce_game_shaders_say_when_the_kits_shader_source_is_missing() {
     let (summary, detail) = crate::app::model_preview::panel::game_shaders_note(
         None,
         std::slice::from_ref(&missing),
-        &[RenderModelPreviewMaterial {
+        &[RenderModelMaterial {
             shader_path: r"vehicles\scorpion\shaders\tread_left".to_owned(),
             ..Default::default()
         }],
@@ -484,10 +485,10 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
     };
     let path = r"characters\grunt\shaders\grunt torso";
     let resolve = |permutation| {
-        let material = RenderModelPreviewMaterial {
+        let material = RenderModelMaterial {
             shader_path: path.to_owned(),
             shader_group: u32::from_be_bytes(*b"soso"),
-            ce: crate::app::model_preview::ce::CeMaterialLook {
+            ce: blam_sim::render::render_method_resolve_halo1::CeMaterialLook {
                 overlay: false,
                 permutation,
             },
@@ -587,7 +588,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
 /// Passes draw a material with no slots only while Game Shaders are on.
 #[test]
 fn a_material_of_passes_alone_is_bare_only_without_game_shaders() {
-    let materials = [RenderModelPreviewMaterial {
+    let materials = [RenderModelMaterial {
         shader_path: "shaders/emblem".to_owned(),
         ..Default::default()
     }];
@@ -607,7 +608,7 @@ fn a_material_of_passes_alone_is_bare_only_without_game_shaders() {
 /// A material that drew untextured says why, instead of just looking flat.
 #[test]
 fn untextured_materials_say_why() {
-    let material = |path: &str| RenderModelPreviewMaterial {
+    let material = |path: &str| RenderModelMaterial {
         shader_path: path.to_owned(),
         ..Default::default()
     };
@@ -788,11 +789,11 @@ fn kit_an_arrays_layers_are_whole_chains_apart() {
 fn game_shaders_say_what_they_left_out() {
     use crate::app::model_preview::panel::game_shaders_note;
     let materials = [
-        RenderModelPreviewMaterial {
+        RenderModelMaterial {
             shader_path: "shaders/a".to_owned(),
             ..Default::default()
         },
-        RenderModelPreviewMaterial {
+        RenderModelMaterial {
             shader_path: "shaders/b".to_owned(),
             ..Default::default()
         },

@@ -120,7 +120,7 @@ use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::common::stream_kind::VertexStreamKind;
+use blam_sim::models::render_models::VertexStreamKind;
 use crate::app::model_preview::dx9::sort::{posed_sort_point, sort_points};
 use blam_sim::render::render_lights_dx9::DEFAULT_LIGHTS;
 use blam_sim::render::render_layers_dx9::Dx9Layer;

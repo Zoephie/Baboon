@@ -389,7 +389,7 @@ fn shield_node_slots(interface: &WgpuInterface) -> usize {
 /// part's node map.
 #[allow(clippy::type_complexity)]
 pub(in crate::app::model_preview) fn h4_shield_mesh(
-    vertices: &[crate::app::model_preview::data::RenderModelPreviewVertex],
+    vertices: &[blam_sim::models::models::RenderModelVertex],
     indices: &[u32],
     parts: Vec<MeshPart>,
     slots: usize,

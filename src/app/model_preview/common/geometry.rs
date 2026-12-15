@@ -1,7 +1,8 @@
 //! Appending geometry to a preview: where an append's indices count from, and
 //! what each append does once the vertices no longer fit a 32-bit index.
 
-use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewVertex};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::RenderModelVertex;
 
 /// What an append does when the preview's vertices, with its own, outgrow a
 /// `u32` index.
@@ -62,7 +63,7 @@ impl VertexBase {
 /// refuses them.
 pub(in crate::app::model_preview) fn push_vertices(
     preview: &mut RenderModelPreview,
-    vertices: impl ExactSizeIterator<Item = RenderModelPreviewVertex>,
+    vertices: impl ExactSizeIterator<Item = RenderModelVertex>,
     rule: Overflow,
 ) -> Option<VertexBase> {
     let base = VertexBase::of(preview.vertices.len(), vertices.len(), rule)?;
@@ -169,7 +170,7 @@ mod tests {
     #[test]
     fn appended_vertices_grow_the_bounds_and_count_from_those_before() {
         let mut preview = empty_preview();
-        let at = |position| RenderModelPreviewVertex { position, ..Default::default() };
+        let at = |position| RenderModelVertex { position, ..Default::default() };
         let first = push_vertices(&mut preview, [at([1.0, 2.0, 3.0])].into_iter(), Overflow::RefusesAppend);
         assert_eq!(first.map(|base| base.offset(0)), Some(0));
         let second = push_vertices(&mut preview, [at([-1.0, 5.0, 0.0])].into_iter(), Overflow::DropsTriangle);

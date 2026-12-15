@@ -4,7 +4,7 @@
 use blam_sim::animations::animation_pose::DecodedAnimationPose;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::objects::object_markers::MarkerFrame;
-use crate::app::model_preview::common::stream_kind::VertexStreamKind;
+use blam_sim::models::render_models::VertexStreamKind;
 use crate::app::model_preview::common::streams::VertexStream;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
@@ -16,7 +16,7 @@ use blam_tags::TagFile;
 use crate::app::model_preview::materials::MaterialTextures;
 use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 use super::jobs::PreviewLoadSettings;
 use super::object::ObjectLoad;
 use super::{GameRules, LoadCx, OwnViewSettings, TagReader, feature_into};
@@ -443,7 +443,7 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
     reader: &TagReader,
     shader: &TagFile,
     group: [u8; 4],
-    material: &RenderModelPreviewMaterial,
+    material: &RenderModelMaterial,
     caches: &mut ResolveCaches,
 ) -> Option<MaterialTextures> {
     if group == super::DECORATOR_SET_GROUP {

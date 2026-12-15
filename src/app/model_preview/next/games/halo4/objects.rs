@@ -36,7 +36,8 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
 use super::object_frame::{H4VertexExtra, h4_skinned_vertices_with, h4_vertex_extra};
 use super::shaders::{H4Shaders, H4Vertex};
-use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial};
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::{H4_DEFAULT_VMF, h4_frame_value};
@@ -403,7 +404,7 @@ impl<'a> H4ObjectMeshes<'a> {
         if fresh.is_empty() {
             return;
         }
-        let subset: Vec<RenderModelPreviewMaterial> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
+        let subset: Vec<RenderModelMaterial> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
         let textures = crate::app::model_preview::materials::resolve_model_textures_with(&self.resolve_reader, &mut self.resolve_caches, &subset);
         for (material, resolved) in subset.iter().zip(&textures) {
             let takes = resolved.gen3.as_ref().is_some_and(|gen3| crate::app::model_preview::gen3::shield::draws_shield(resolved.shield_only, resolved.never_shield, gen3.decal));
@@ -467,7 +468,7 @@ impl<'a> H4ObjectMeshes<'a> {
             model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
         };
         let batches: Vec<_> =
-            preview.batches.iter().filter(|batch| matches!(batch.layer, ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
+            preview.batches.iter().filter(|batch| matches!(batch.layer, RenderModelLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
         let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
         self.build_materials(scene, &preview, &wanted);
         let parts = batches
@@ -508,7 +509,7 @@ impl<'a> H4ObjectMeshes<'a> {
             model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
         };
         let batches: Vec<_> =
-            preview.batches.iter().filter(|batch| matches!(batch.layer, ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
+            preview.batches.iter().filter(|batch| matches!(batch.layer, RenderModelLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
         let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
         self.build_materials(scene, &preview, &wanted);
         let mut parts = Vec::new();

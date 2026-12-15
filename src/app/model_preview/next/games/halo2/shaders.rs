@@ -802,7 +802,8 @@ mod tests {
     /// and validates (`h2::shader::decorator_stage`'s translation).
     #[test]
     fn kit_decorator_stages_link_translated() {
-        use crate::app::model_preview::h2::shader::decorator_stage::{DecoratorSlot, decorator_vertex_source};
+        use crate::app::model_preview::h2::shader::decorator_stage::{decorator_vertex_source};
+        use blam_sim::decorators::decorators_halo2::DecoratorSlot;
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::app::model_preview::load::TagReader;
         use crate::core::game::GameId;

@@ -9,12 +9,12 @@ use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::length;
 use blam_sim::math::real_math::minus;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::ModelPreviewLayer;
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelBatch;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::TagEntry;
 use crate::app::export::owning_model_skeleton;
@@ -88,11 +88,11 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
 
 /// The layer a derived region draws on: collision and physics as the
 /// translucent overlays, whichever path (tag or ASS scene) built them.
-fn region_layer(region_name: &str) -> ModelPreviewLayer {
+fn region_layer(region_name: &str) -> RenderModelLayer {
     match region_name {
-        COLLISION_REGION => ModelPreviewLayer::Collision,
-        PHYSICS_REGION => ModelPreviewLayer::Physics,
-        _ => ModelPreviewLayer::Render,
+        COLLISION_REGION => RenderModelLayer::Collision,
+        PHYSICS_REGION => RenderModelLayer::Physics,
+        _ => RenderModelLayer::Render,
     }
 }
 
@@ -144,7 +144,7 @@ fn push_derived_surface_batch(
     };
     for (position, normal) in triples {
         expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, *position);
-        preview.vertices.push(RenderModelPreviewVertex {
+        preview.vertices.push(RenderModelVertex {
             position: *position,
             normal: *normal,
             ..Default::default()
@@ -155,11 +155,11 @@ fn push_derived_surface_batch(
         .indices
         .extend((0..triples.len() as u32).map(|offset| vertex_base.offset(offset)));
     let material_index = preview.materials.len().min(u16::MAX as usize) as u16;
-    preview.materials.push(RenderModelPreviewMaterial {
+    preview.materials.push(RenderModelMaterial {
         surface: surface.to_owned(),
         ..Default::default()
     });
-    preview.batches.push(RenderModelPreviewBatch {
+    preview.batches.push(RenderModelBatch {
         region_name: region_name.to_owned(),
         permutation_name: "default".to_owned(),
         material_index,

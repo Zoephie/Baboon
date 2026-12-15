@@ -6,7 +6,7 @@ use crate::app::model_preview::materials::MaterialTextures;
 use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use crate::app::model_preview::materials::Values;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::load::TagReader;
 use crate::app::editor::cached_render_method_definition;
 use crate::app::editor::cached_render_method_option;
@@ -33,7 +33,7 @@ pub(crate) fn resolve_model_textures(
     source: &TagSource,
     // The editing kit's root folder, as the kit names it ([`TagReader::kit_root`]).
     kit_root: Option<std::path::PathBuf>,
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
     game_shaders: bool,
 ) -> Vec<MaterialTextures> {
     // The materials' own reads, once each for this resolve.
@@ -53,7 +53,7 @@ pub(crate) fn resolve_model_textures(
 pub(in crate::app::model_preview) fn resolve_model_textures_with(
     reader: &TagReader,
     caches: &mut ResolveCaches,
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
 ) -> Vec<MaterialTextures> {
     let mut textures: Vec<MaterialTextures> = materials.iter().map(|material| guarded_resolve(reader, material, caches)).collect();
     finish_materials(materials, &mut textures);
@@ -87,7 +87,7 @@ pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> Resol
 /// What a deep reader left out of this material (`TagReader::note`, such as
 /// a camo pass that could not be rewritten) joins its error, so the panel
 /// names the material it belongs to.
-fn guarded_resolve(reader: &TagReader, material: &RenderModelPreviewMaterial, caches: &mut ResolveCaches) -> MaterialTextures {
+fn guarded_resolve(reader: &TagReader, material: &RenderModelMaterial, caches: &mut ResolveCaches) -> MaterialTextures {
     let mut textures = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
         .unwrap_or_else(|panic| {
             // Any reader can crash here, not only on names this build does
@@ -110,7 +110,7 @@ fn guarded_resolve(reader: &TagReader, material: &RenderModelPreviewMaterial, ca
 /// What follows every material's resolve: each keeps its own DX9 passes,
 /// then an object's overlay and damage passes are shared among its
 /// materials, with the preview's shadow passes.
-fn finish_materials(materials: &[RenderModelPreviewMaterial], textures: &mut [MaterialTextures]) {
+fn finish_materials(materials: &[RenderModelMaterial], textures: &mut [MaterialTextures]) {
     for texture in textures.iter_mut() {
         texture.own_dx9_layers = texture.dx9_layers.clone();
     }
@@ -144,7 +144,7 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
     source: &TagSource,
     // As [`resolve_model_textures`]'s.
     kit_root: Option<std::path::PathBuf>,
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
     edit: MaterialEdit<'_>,
     game_shaders: bool,
     caches: &mut ResolveCaches,
@@ -179,7 +179,7 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
 
 /// The extension `material`'s shader reference resolves with: the kit's own
 /// name for its group, else the cross-game table's.
-fn material_extension(material: &RenderModelPreviewMaterial, caches: &ResolveCaches) -> Option<String> {
+fn material_extension(material: &RenderModelMaterial, caches: &ResolveCaches) -> Option<String> {
     caches
         .kit_names
         .as_ref()
@@ -190,7 +190,7 @@ fn material_extension(material: &RenderModelPreviewMaterial, caches: &ResolveCac
 
 fn resolve_one_material(
     reader: &TagReader,
-    material: &RenderModelPreviewMaterial,
+    material: &RenderModelMaterial,
     caches: &mut ResolveCaches,
 ) -> MaterialTextures {
     if material.shader_path.is_empty() {

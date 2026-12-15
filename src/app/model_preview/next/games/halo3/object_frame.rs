@@ -43,7 +43,7 @@ use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_quads::layered_distance;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::render::render_view::posed_on;
-use crate::app::model_preview::data::{BatchSortPosition, RenderModelPreviewMaterial, RenderModelPreviewVertex};
+use blam_sim::models::models::{BatchSortPosition, RenderModelMaterial, RenderModelVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, plain_frame_values, view_projection};
@@ -315,7 +315,7 @@ fn view_matrix(frame: &ModelGpuFrame) -> [f32; 16] {
 /// weight rides the spare node `spare` (the GL preview's `NODE_WEIGHTS`
 /// patch: weights `(1, 0, 0, 0)` on `STILL_NODE_SLOT`); an index the slots
 /// cannot hold is refused.
-pub(in crate::app::model_preview) fn skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+pub(in crate::app::model_preview) fn skinned_vertices(vertices: &[RenderModelVertex], spare: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(vertices.len() * SKINNED_STRIDE as usize);
     for vertex in vertices {
         for value in vertex.position.iter().chain(&vertex.normal).chain(&vertex.texcoord).chain(&vertex.tangent).chain(&vertex.binormal) {
@@ -343,7 +343,7 @@ pub(in crate::app::model_preview) fn skinned_vertices(vertices: &[RenderModelPre
 }
 
 /// `material`'s render method, read from the kit.
-fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
+fn read_method(reader: &TagReader, material: &RenderModelMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group)
         .ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
     let tag = reader.load(&material.shader_path, extension, material.shader_group.to_be_bytes()).map_err(|error| error.to_string())?;
@@ -400,7 +400,7 @@ pub(in crate::app::model_preview) fn camo_sort_distance(frame: &ModelGpuFrame) -
 }
 
 /// The bind-space middle of the vertices `range` of `indices` names.
-fn part_middle(vertices: &[RenderModelPreviewVertex], indices: &[u32], start: u32, count: u32) -> [f32; 3] {
+fn part_middle(vertices: &[RenderModelVertex], indices: &[u32], start: u32, count: u32) -> [f32; 3] {
     let start = start as usize;
     let end = (start + count as usize).min(indices.len());
     let mut sum = [0.0f32; 3];
@@ -598,7 +598,7 @@ fn prt_bytes(vertices: &[[f32; crate::app::model_preview::gen3::prt::COEFFICIENT
 
 /// Whether any vertex weights a node at or past `spare`, which the
 /// `Nodes` block cannot hold whole.
-fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+fn names_past(vertices: &[RenderModelVertex], spare: usize) -> bool {
     vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
 }
 
@@ -1067,7 +1067,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
             .batches
             .iter()
             .enumerate()
-            .filter(|(_, batch)| matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name))
+            .filter(|(_, batch)| matches!(batch.layer, blam_sim::models::models::RenderModelLayer::Render) && drawn(&batch.region_name, &batch.permutation_name))
             .map(|(at, batch)| (batch, loaded.vertex_colors.is_some() && preview.h3.vertex_color_batches.contains(&at)))
             .collect();
         let wanted: Vec<(usize, bool)> = batches.iter().map(|(batch, colored)| (usize::from(batch.material_index), *colored)).collect();
@@ -1357,8 +1357,8 @@ mod tests {
         assert_eq!(lit_layout(plain_part.material), Some(skinned_layout().id()));
     }
 
-    fn vertex(indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(indices: [f32; 4], weights: [f32; 4]) -> RenderModelVertex {
+        RenderModelVertex {
             position: [1.0, 2.0, 3.0],
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.5, 0.25],

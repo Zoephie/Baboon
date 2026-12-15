@@ -585,7 +585,7 @@ pub fn read_debug_models(roots: &KitRoots, definitions: &[(String, String)]) -> 
 /// permutation per region: `default` where it has one, else the first), each
 /// line batch's pairs; faces another batch outlines are skipped.
 pub(crate) fn preview_edges(preview: &crate::app::model_preview::data::RenderModelPreview) -> Vec<[[f32; 3]; 2]> {
-    use crate::app::model_preview::data::BatchOutline;
+    use blam_sim::models::models::BatchOutline;
     let mut chosen: HashMap<&str, &str> = HashMap::new();
     for batch in &preview.batches {
         let entry = chosen.entry(batch.region_name.as_str()).or_insert(batch.permutation_name.as_str());
@@ -906,14 +906,15 @@ mod tests {
     /// triangles share one; a second permutation of the region is left out.
     #[test]
     fn preview_edges_are_unique_and_one_permutation() {
-        use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex};
+        use crate::app::model_preview::data::{RenderModelPreview};
+        use blam_sim::models::models::{RenderModelBatch, RenderModelVertex};
         let mut preview = RenderModelPreview::default();
         for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]] {
-            preview.vertices.push(RenderModelPreviewVertex { position: p, ..Default::default() });
+            preview.vertices.push(RenderModelVertex { position: p, ..Default::default() });
         }
         preview.indices = vec![0, 1, 2, 1, 3, 2, 0, 1, 3];
-        preview.batches.push(RenderModelPreviewBatch { region_name: "r".into(), permutation_name: "default".into(), index_start: 0, index_count: 6, ..Default::default() });
-        preview.batches.push(RenderModelPreviewBatch { region_name: "r".into(), permutation_name: "broken".into(), index_start: 6, index_count: 3, ..Default::default() });
+        preview.batches.push(RenderModelBatch { region_name: "r".into(), permutation_name: "default".into(), index_start: 0, index_count: 6, ..Default::default() });
+        preview.batches.push(RenderModelBatch { region_name: "r".into(), permutation_name: "broken".into(), index_start: 6, index_count: 3, ..Default::default() });
         assert_eq!(preview_edges(&preview).len(), 5);
     }
 

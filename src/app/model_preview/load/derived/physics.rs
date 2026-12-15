@@ -4,9 +4,9 @@ use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::length;
 use blam_sim::math::real_math::minus;
 use crate::app::{
-    model_preview::{data::{BatchOutline, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}, common::model_glsl::MAX_PREVIEW_BONES},
-    export::physics_jms_for_game,
-};
+    model_preview::{data::{RenderModelPreview}, common::model_glsl::MAX_PREVIEW_BONES},
+    export::physics_jms_for_game};
+use blam_sim::models::models::{BatchOutline, RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::TagFile;
 use crate::app::model_preview::load::errors::append_model_errors;
 use super::{
@@ -58,12 +58,12 @@ pub(in crate::app::model_preview) fn build_physics_preview(
     }
     let mut preview = empty_preview();
     push_physics_batch(&mut preview, vertices, lines);
-    append_model_errors(tag, &mut preview, ModelPreviewLayer::Physics);
+    append_model_errors(tag, &mut preview, RenderModelLayer::Physics);
     finish_preview(preview, "physics model")
 }
 
 pub(super) fn append_physics_shape(
-    output: &mut Vec<RenderModelPreviewVertex>,
+    output: &mut Vec<RenderModelVertex>,
     triples: &[([f32; 3], [f32; 3])],
     parent: i32,
     jms: &JmsFile,
@@ -84,7 +84,7 @@ pub(super) fn append_physics_shape(
             .filter(|&index| index < MAX_PREVIEW_BONES)
             .map(|index| ([index as f32, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]))
             .unwrap_or_default();
-        output.push(RenderModelPreviewVertex {
+        output.push(RenderModelVertex {
             position,
             normal,
             node_indices,
@@ -98,8 +98,8 @@ pub(super) fn append_physics_shape(
 /// two batches sharing one material.
 fn push_physics_batch(
     preview: &mut RenderModelPreview,
-    faces: Vec<RenderModelPreviewVertex>,
-    lines: Vec<RenderModelPreviewVertex>,
+    faces: Vec<RenderModelVertex>,
+    lines: Vec<RenderModelVertex>,
 ) {
     let material_index = preview.materials.len().min(u16::MAX as usize) as u16;
     let faces = push_physics_part(preview, faces, material_index, BatchOutline::Hidden);
@@ -107,7 +107,7 @@ fn push_physics_batch(
     if faces || lines {
         preview
             .materials
-            .push(RenderModelPreviewMaterial::default());
+            .push(RenderModelMaterial::default());
         ensure_preview_region(preview, PHYSICS_REGION);
     }
 }
@@ -116,7 +116,7 @@ fn push_physics_batch(
 /// none.
 fn push_physics_part(
     preview: &mut RenderModelPreview,
-    vertices: Vec<RenderModelPreviewVertex>,
+    vertices: Vec<RenderModelVertex>,
     material_index: u16,
     outline: BatchOutline,
 ) -> bool {
@@ -142,14 +142,14 @@ fn push_physics_part(
         .indices
         .extend((0..vertices.len() as u32).map(|offset| vertex_base.offset(offset)));
     preview.vertices.extend(vertices);
-    preview.batches.push(RenderModelPreviewBatch {
+    preview.batches.push(RenderModelBatch {
         region_name: PHYSICS_REGION.to_owned(),
         permutation_name: "default".to_owned(),
         material_index,
         index_start,
         index_count: preview.indices.len() as u32 - index_start,
         flat_color: Some(PHYSICS_COLOR),
-        layer: ModelPreviewLayer::Physics,
+        layer: RenderModelLayer::Physics,
         outline,
         sort_position: None,
     });

@@ -1,7 +1,8 @@
 //! Halo 2's shaders resolved over their templates' defaults to the passes and
 //! textures the preview draws.
 
-use super::decorator_stage::{DecoratorSlot, decorator_vertex_source, is_decorator_vertex_shader};
+use super::decorator_stage::{decorator_vertex_source};
+use blam_sim::decorators::decorators_halo2::{DecoratorSlot, is_decorator_vertex_shader};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;

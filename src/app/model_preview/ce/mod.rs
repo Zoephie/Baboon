@@ -30,25 +30,6 @@ mod widgets;
 
 /// What a Halo CE material carries beside the shader it names.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CeMaterialLook {
-    /// Drawn over the whole model, from no batch of its own: an object's
-    /// `modifier shader`.
-    pub overlay: bool,
-    /// Which image of each bitmap it draws, wrapping at their count.
-    pub permutation: usize,
-}
-
-impl crate::app::model_preview::data::RenderModelPreviewMaterial {
-    /// Whether it is drawn over the whole of its object from no batch of its
-    /// own: Halo CE's `modifier shader`.
-    pub(in crate::app::model_preview) fn overlays_object(&self) -> bool {
-        self.ce.overlay
-    }
-}
-
-/// What a Halo CE object brings to its preview beyond its geometry: its
-/// lights' flares, antennas, effects, firing, contrails and widgets.
-#[derive(Debug, Clone, Default)]
 pub(crate) struct CeFeatures {
     /// Halo CE: the lens flares of the object and what it holds.
     pub lights: Vec<blam_sim::objects::lights_halo1::CeLight>,

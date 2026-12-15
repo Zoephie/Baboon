@@ -1,9 +1,7 @@
 //! Structure BSPs as preview geometry: the native decode or the JMS/ASS scene, its portals and collision.
 
-use crate::app::model_preview::data::{
-    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewVertex,
-};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use crate::app::model_preview::load::errors::append_model_errors;
 use super::ass::ass_to_preview;
@@ -66,7 +64,7 @@ pub(in crate::app::model_preview) fn build_sbsp_preview(
             }
         }
     };
-    append_model_errors(tag, &mut preview, ModelPreviewLayer::Render);
+    append_model_errors(tag, &mut preview, RenderModelLayer::Render);
     finish_preview(preview, "structure BSP")
 }
 
@@ -82,7 +80,7 @@ fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<RenderMod
     if preview.materials.is_empty() {
         preview
             .materials
-            .push(RenderModelPreviewMaterial::default());
+            .push(RenderModelMaterial::default());
     }
 
     let clusters = root
@@ -193,14 +191,14 @@ fn push_render_batches(preview: &mut RenderModelPreview, render_indices: Vec<Vec
         let index_start = preview.indices.len() as u32;
         let index_count = indices.len() as u32;
         preview.indices.extend(indices);
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: "render".to_owned(),
             permutation_name: "default".to_owned(),
             material_index: material_index.min(u16::MAX as usize) as u16,
             index_start,
             index_count,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -239,7 +237,7 @@ fn build_sbsp_preview_halo1(tag: &TagFile) -> Result<RenderModelPreview, String>
             material
                 .read_tag_ref_with_group("shader")
                 .filter(|(_, path)| !path.trim().is_empty())
-                .map(|(shader_group, shader_path)| RenderModelPreviewMaterial {
+                .map(|(shader_group, shader_path)| RenderModelMaterial {
                     shader_path,
                     shader_group,
                     ..Default::default()
@@ -249,7 +247,7 @@ fn build_sbsp_preview_halo1(tag: &TagFile) -> Result<RenderModelPreview, String>
         .collect();
     let mut render_indices: Vec<Vec<u32>> = vec![Vec::new(); preview.materials.len()];
     for mesh in &geometry.meshes {
-        let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+        let vertices = mesh.vertices.iter().map(|vertex| RenderModelVertex {
             position: point(&vertex.position),
             normal: vector(&vertex.normal),
             texcoord: [vertex.texcoord.x, vertex.texcoord.y],
@@ -283,7 +281,7 @@ fn build_sbsp_preview_halo1(tag: &TagFile) -> Result<RenderModelPreview, String>
 /// The sbsp `materials` block's shader references, index-aligned with the
 /// mesh parts' `material_index` — the same contract the render_model preview
 /// keeps, so `resolve_model_textures` needs nothing new.
-fn sbsp_preview_materials(root: &TagStruct<'_>) -> Vec<RenderModelPreviewMaterial> {
+fn sbsp_preview_materials(root: &TagStruct<'_>) -> Vec<RenderModelMaterial> {
     let Some(block) = root
         .field_path("materials")
         .and_then(|field| field.as_block())
@@ -296,7 +294,7 @@ fn sbsp_preview_materials(root: &TagStruct<'_>) -> Vec<RenderModelPreviewMateria
                 .element(index)
                 .and_then(|element| element.read_tag_ref_with_group("render method"))
                 .filter(|(_, path)| !path.trim().is_empty())
-                .map(|(shader_group, path)| RenderModelPreviewMaterial {
+                .map(|(shader_group, path)| RenderModelMaterial {
                     shader_path: path,
                     shader_group,
                     ce: Default::default(),
@@ -381,13 +379,13 @@ pub(super) fn bounds_axis_flip(bounds: &CompressionBounds) -> bool {
 /// lists. `flip` swaps winding for meshes whose compression bounds mirror.
 fn append_sbsp_mesh(
     preview: &mut RenderModelPreview,
-    materials: &[RenderModelPreviewMaterial],
+    materials: &[RenderModelMaterial],
     render_indices: &mut [Vec<u32>],
     mesh: &blam_tags::render_model::RenderMesh,
     placement: &InstancePlacement,
     flip: bool,
 ) {
-    let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+    let vertices = mesh.vertices.iter().map(|vertex| RenderModelVertex {
         position: placement.apply(point(&vertex.position)),
         normal: placement.rotate(vector(&vertex.normal)),
         texcoord: [vertex.texcoord.x, vertex.texcoord.y],

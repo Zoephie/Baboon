@@ -9,15 +9,15 @@
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::perpendicular;
-use crate::app::model_preview::h2::H2MaterialLook;
-use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+use blam_sim::render_methods::render_method_definitions_halo2::H2MaterialLook;
+use blam_sim::decorators::decorators_halo2::DecoratorSlot;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelBatch;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
-use crate::app::model_preview::decorators::stream_vertex::DecoratorStreamVertex;
+use blam_sim::models::render_models_dx9::DecoratorStreamVertex;
 use super::{ClassKind, Halo2Set, Permutation, Plate, Record, Sprite, WHOLE_IMAGE};
 
 /// Shader references' group.
@@ -144,7 +144,7 @@ pub(in crate::app::model_preview) fn bake_halo_2(set: &Halo2Set, light: f32) -> 
             let batch = |preview: &mut RenderModelPreview, index_start: u32| {
                 let index_count = preview.indices.len() as u32 - index_start;
                 (index_count > 0).then(|| {
-                    preview.batches.push(RenderModelPreviewBatch {
+                    preview.batches.push(RenderModelBatch {
                         region_name: name.clone(),
                         permutation_name: PERMUTATION.to_owned(),
                         material_index: material,
@@ -202,7 +202,7 @@ pub(in crate::app::model_preview) fn bake_halo_2(set: &Halo2Set, light: f32) -> 
     }
     preview.materials = materials
         .into_iter()
-        .map(|(shader, slot)| RenderModelPreviewMaterial {
+        .map(|(shader, slot)| RenderModelMaterial {
             shader_path: set.shaders[shader].clone(),
             shader_group: u32::from_be_bytes(SHADER_GROUP),
             h2: H2MaterialLook {
@@ -218,7 +218,7 @@ pub(in crate::app::model_preview) fn bake_halo_2(set: &Halo2Set, light: f32) -> 
 /// One placement's vertices and triangles, before they join the model.
 #[derive(Default)]
 struct Built {
-    vertices: Vec<RenderModelPreviewVertex>,
+    vertices: Vec<RenderModelVertex>,
     stream: Vec<DecoratorStreamVertex>,
     indices: Vec<u32>,
 }
@@ -232,7 +232,7 @@ impl Built {
         stream: DecoratorStreamVertex,
     ) -> u32 {
         self.stream.push(stream);
-        self.vertices.push(RenderModelPreviewVertex {
+        self.vertices.push(RenderModelVertex {
             position,
             normal,
             texcoord,
@@ -251,7 +251,7 @@ impl Built {
     ) -> u32 {
         self.stream.push(stream);
         let [normal, tangent, binormal] = frame;
-        self.vertices.push(RenderModelPreviewVertex {
+        self.vertices.push(RenderModelVertex {
             position,
             normal,
             texcoord,

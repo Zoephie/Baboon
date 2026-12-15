@@ -77,7 +77,7 @@ use super::object_strips::H4ObjectStrips;
 use super::object_tracers::H4ObjectTrails;
 use super::shaders::H4Shaders;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
@@ -458,7 +458,7 @@ fn albedo_decal_stage() -> StageDesc {
 /// the handedness ([`tangent_sign`]); a vertex with no weight rides the spare
 /// node `spare`; a weighted index past it is refused. Position w 1 (see
 /// [`h4_skinned_vertices_with`]).
-pub(in crate::app::model_preview) fn h4_skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+pub(in crate::app::model_preview) fn h4_skinned_vertices(vertices: &[RenderModelVertex], spare: usize) -> Result<Vec<u8>, String> {
     h4_skinned_vertices_with(vertices, &|_| H4VertexExtra::NONE, spare)
 }
 
@@ -528,7 +528,7 @@ pub mod second_uv_control {
 
 /// [`h4_skinned_vertices`] with vertex `i`'s position w and second UV
 /// `extra(i)`.
-pub(in crate::app::model_preview) fn h4_skinned_vertices_with(vertices: &[RenderModelPreviewVertex], extra: &dyn Fn(usize) -> H4VertexExtra, spare: usize) -> Result<Vec<u8>, String> {
+pub(in crate::app::model_preview) fn h4_skinned_vertices_with(vertices: &[RenderModelVertex], extra: &dyn Fn(usize) -> H4VertexExtra, spare: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(vertices.len() * H4_SKINNED_STRIDE as usize);
     let put = |bytes: &mut Vec<u8>, value: f32| bytes.extend_from_slice(&value.to_le_bytes());
     for (index, vertex) in vertices.iter().enumerate() {
@@ -559,7 +559,7 @@ pub(in crate::app::model_preview) fn h4_skinned_vertices_with(vertices: &[Render
 }
 
 /// Whether any vertex weights a node at or past `spare`.
-fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+fn names_past(vertices: &[RenderModelVertex], spare: usize) -> bool {
     vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
 }
 
@@ -799,7 +799,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     let mesh = MeshDesc { layout: h4_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
     let cloth = {
         let preview = Arc::clone(&frame.preview);
-        let encode = move |vertices: &[RenderModelPreviewVertex], origins: &[u32]| {
+        let encode = move |vertices: &[RenderModelVertex], origins: &[u32]| {
             h4_skinned_vertices_with(vertices, &|i| origins.get(i).map_or(H4VertexExtra::NONE, |&o| h4_vertex_extra(&preview, o as usize)), spare)
         };
         ClothPatch::new(frame, cloth_origins.as_deref(), u64::from(H4_SKINNED_STRIDE), Box::new(encode))
@@ -1313,8 +1313,8 @@ mod tests {
         assert_eq!(H4ObjectFeatures::default(), H4ObjectFeatures::PLAIN);
     }
 
-    fn vertex(binormal: [f32; 3], indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(binormal: [f32; 3], indices: [f32; 4], weights: [f32; 4]) -> RenderModelVertex {
+        RenderModelVertex {
             position: [1.0, 2.0, 3.0],
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.5, 0.25],

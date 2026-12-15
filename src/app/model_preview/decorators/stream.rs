@@ -11,8 +11,9 @@
 //! reads the placement from here instead.
 
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind};
-use super::stream_vertex::DecoratorStreamVertex;
+use crate::app::model_preview::common::streams::{VertexStream};
+use blam_sim::models::render_models::VertexStreamKind;
+use blam_sim::models::render_models_dx9::DecoratorStreamVertex;
 
 
 /// The stream, on a Halo 2 decorator set's or Halo CE detail object

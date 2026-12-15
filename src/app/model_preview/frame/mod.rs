@@ -5,9 +5,9 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::objects::object_functions::change_colors_for;
 use crate::app::model_preview::{
     materials::MaterialTextures, common::{self, camera::{ModelGpuCamera, PreviewCamera}},
-    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview},
-    state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce,
-};
+    data::{ModelPreviewData, RenderModelPreview},
+    state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce};
+use blam_sim::models::models::RenderModelLayer;
 use eframe::egui;
 use eframe::egui::Ui;
 use std::sync::Arc;
@@ -138,7 +138,7 @@ fn highlighted_material_batches(data: &ModelPreviewData, state: &ModelPreviewSta
 fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) -> Vec<usize> {
     let is_overlay = |index: &usize| {
         preview.batches.get(*index).is_some_and(|batch| {
-            matches!(batch.layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics)
+            matches!(batch.layer, RenderModelLayer::Collision | RenderModelLayer::Physics)
         })
     };
     let overlays = visible.iter().copied().filter(is_overlay).collect();
@@ -227,7 +227,7 @@ impl ModelGpuFrame {
         let Some(batch) = self.preview.batches.get(batch) else {
             return true;
         };
-        if matches!(batch.layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics) {
+        if matches!(batch.layer, RenderModelLayer::Collision | RenderModelLayer::Physics) {
             return false;
         }
         let material = usize::from(batch.material_index);

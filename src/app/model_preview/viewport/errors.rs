@@ -1,9 +1,9 @@
 //! The import-tool error overlay: each primitive drawn in its colour, and the hover that names it.
 
 use crate::app::model_preview::{
-    data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape}, state::ModelPreviewState,
-    common::camera::PreviewCamera, frame::model_layer_visible,
-};
+    state::ModelPreviewState,
+    common::camera::PreviewCamera, frame::model_layer_visible};
+use blam_sim::models::models::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape};
 use crate::app::model_preview::animation::skin_point;
 use super::screen::{
     draw_preview_hover_label, point_in_polygon, point_segment_distance, polygon_area_twice,
@@ -291,9 +291,7 @@ fn animated_error_point(point: &ModelErrorPoint, skinning_rows: Option<&[[f32; 4
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::{
-        ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer,
-    };
+    use blam_sim::models::models::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelLayer};
     use crate::app::model_preview::viewport::screen::{point_in_polygon, polygon_area_twice};
     use super::*;
     use eframe::egui;
@@ -367,7 +365,7 @@ mod tests {
             label: "open edge".into(),
             non_critical: false,
             color: [12, 34, 56, 78],
-            layer: ModelPreviewLayer::Collision,
+            layer: RenderModelLayer::Collision,
             shape: ModelErrorShape::Point(ModelErrorPoint {
                 position: [0.0; 3],
                 node_indices: [-1; 4],

@@ -1109,7 +1109,7 @@ pub(in crate::app::model_preview) fn read_opened_tag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreviewBatch};
+    use blam_sim::models::models::{RenderModelLayer, RenderModelBatch};
 
     /// A weapon list is carried into a reload a setting caused, and listed
     /// again for one a changed file caused: the files it was read from.
@@ -1154,8 +1154,8 @@ mod tests {
         let overlay = || RenderModelPreview {
             vertices: vec![Default::default(); 3],
             indices: vec![0, 1, 2],
-            batches: vec![RenderModelPreviewBatch {
-                layer: ModelPreviewLayer::Collision,
+            batches: vec![RenderModelBatch {
+                layer: RenderModelLayer::Collision,
                 index_count: 3,
                 ..Default::default()
             }],
@@ -1198,8 +1198,8 @@ mod tests {
         let overlay = RenderModelPreview {
             vertices: vec![Default::default(); 3],
             indices: vec![0, 1, 2],
-            batches: vec![RenderModelPreviewBatch {
-                layer: ModelPreviewLayer::Collision,
+            batches: vec![RenderModelBatch {
+                layer: RenderModelLayer::Collision,
                 index_count: 3,
                 ..Default::default()
             }],

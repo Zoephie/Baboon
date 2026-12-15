@@ -5,7 +5,7 @@
 
 use crate::app::model_preview::data::RenderModelPreview;
 
-pub(in crate::app::model_preview) use super::stream_kind::VertexStreamKind;
+use blam_sim::models::render_models::VertexStreamKind;
 
 /// A stream a game's models carry beside their vertices.
 pub(in crate::app::model_preview) trait VertexStream: Sync {

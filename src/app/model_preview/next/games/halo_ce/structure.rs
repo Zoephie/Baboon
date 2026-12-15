@@ -74,7 +74,7 @@ use blam_sim::tag_files::tag_fields::ref_path;
 use blam_sim::tag_files::tag_fields::rgb;
 use blam_sim::tag_files::tag_fields::scale_or_one;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{ResolveCaches, decode_game_image};
@@ -1537,9 +1537,9 @@ pub fn ce_mirror_glass_stage() -> StageDesc {
 /// `vertices` in the object stages' records: the structure's own vertex as
 /// the preview's (no skin, no weights), for the transparent passes.
 fn transparent_vertices(vertices: &[LevelVertex]) -> Result<Vec<u8>, String> {
-    let preview: Vec<RenderModelPreviewVertex> = vertices
+    let preview: Vec<RenderModelVertex> = vertices
         .iter()
-        .map(|v| RenderModelPreviewVertex {
+        .map(|v| RenderModelVertex {
             position: [v.position.x, v.position.y, v.position.z],
             normal: [v.normal.i, v.normal.j, v.normal.k],
             texcoord: [v.texcoord.x, v.texcoord.y],

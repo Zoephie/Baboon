@@ -361,7 +361,7 @@ impl ModelPreviewState {
             return true;
         }
         let had_overlays = settling.page.data.preview.batches.iter().any(|batch| {
-            matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Collision | crate::app::model_preview::data::ModelPreviewLayer::Physics)
+            matches!(batch.layer, blam_sim::models::models::RenderModelLayer::Collision | blam_sim::models::models::RenderModelLayer::Physics)
         });
         let materials = !self.render_mode.uses_textures()
             || data.preview.materials.is_empty()
@@ -495,12 +495,12 @@ impl ModelPreviewState {
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
         let mut preview = (*data.preview).clone();
         for (index, (group, path)) in shaders.iter().enumerate() {
-            preview.materials.push(crate::app::model_preview::data::RenderModelPreviewMaterial {
+            preview.materials.push(blam_sim::models::models::RenderModelMaterial {
                 shader_path: (*path).to_owned(),
                 shader_group: u32::from_be_bytes(**group),
                 ..Default::default()
             });
-            preview.batches.push(crate::app::model_preview::data::RenderModelPreviewBatch {
+            preview.batches.push(blam_sim::models::models::RenderModelBatch {
                 region_name: "body".to_owned(),
                 permutation_name: "base".to_owned(),
                 material_index: index as u16,

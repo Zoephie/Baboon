@@ -1,9 +1,7 @@
 //! ASS scenes as preview geometry: one region per layer, instances placed.
 
-use crate::app::model_preview::data::{
-    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewVertex,
-};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use super::{
     COLLISION_COLOR, COLLISION_REGION, Overflow, PORTAL_COLOR, VertexBase,
     WEATHER_COLOR, empty_preview, ensure_preview_region, place, point, rotate, to_world,
@@ -74,7 +72,7 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
     preview.materials = ass
         .materials
         .iter()
-        .map(|material| RenderModelPreviewMaterial {
+        .map(|material| RenderModelMaterial {
             surface: collision_surface(&material.name).to_owned(),
             ..Default::default()
         })
@@ -82,7 +80,7 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
     if preview.materials.is_empty() {
         preview
             .materials
-            .push(RenderModelPreviewMaterial::default());
+            .push(RenderModelMaterial::default());
     }
 
     for instance in &ass.instances {
@@ -129,7 +127,7 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
                 [vertex.normal.i, vertex.normal.j, vertex.normal.k],
             );
             expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, position);
-            preview.vertices.push(RenderModelPreviewVertex {
+            preview.vertices.push(RenderModelVertex {
                 position,
                 normal,
                 ..Default::default()
@@ -169,7 +167,7 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
             let index_start = preview.indices.len() as u32;
             let index_count = indices.len() as u32;
             preview.indices.extend(indices);
-            preview.batches.push(RenderModelPreviewBatch {
+            preview.batches.push(RenderModelBatch {
                 region_name: region.to_owned(),
                 permutation_name: "default".to_owned(),
                 material_index,

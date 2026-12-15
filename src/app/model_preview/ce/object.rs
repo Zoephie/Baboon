@@ -4,7 +4,7 @@ use crate::app::model_preview::load::{build_render_preview_at, feature, feature_
 use crate::app::editor::object_reference;
 use crate::app::model_preview::data::ModelPreviewData;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::data::model_preview_data;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::load::PreviewLoadSettings;
@@ -189,10 +189,10 @@ pub(in crate::app::model_preview) fn load_ce_object(
     }
     if let Some((shader_group, shader_path)) = blam_sim::objects::object_functions::object_functions_halo1::read_ce_modifier_shader(model_tag)
     {
-        preview.materials.push(RenderModelPreviewMaterial {
+        preview.materials.push(RenderModelMaterial {
             shader_path,
             shader_group,
-            ce: super::CeMaterialLook {
+            ce: blam_sim::render::render_method_resolve_halo1::CeMaterialLook {
                 overlay: true,
                 permutation: 0,
             },

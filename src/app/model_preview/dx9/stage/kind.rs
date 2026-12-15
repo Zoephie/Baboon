@@ -115,7 +115,7 @@ pub(in crate::app) enum Dx9VertexStage {
     CeActiveCamo,
     /// A Halo 2 decorator's classification of its vertex shader, translated
     /// from the tag's own source, which the pass carries (`vertex_source`).
-    Decorator(crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot),
+    Decorator(blam_sim::decorators::decorators_halo2::DecoratorSlot),
     /// A Halo CE detail object's, translated from the kit's own source,
     /// which the pass carries.
     DetailObject(crate::app::model_preview::decorators::DetailFacing),

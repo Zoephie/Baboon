@@ -5,12 +5,12 @@
 
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelBatch;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
-use crate::app::model_preview::decorators::stream_vertex::DecoratorStreamVertex;
+use blam_sim::models::render_models_dx9::DecoratorStreamVertex;
 use super::HaloCeCollection;
 
 /// The corners, across then up, and the triangles of each face.
@@ -22,7 +22,7 @@ const FACES: [[u32; 6]; 2] = [[0, 1, 2, 0, 2, 3], [0, 2, 1, 0, 3, 2]];
 /// the eye in game.
 pub(in crate::app::model_preview) fn bake_halo_ce(
     collection: &HaloCeCollection,
-    material: RenderModelPreviewMaterial,
+    material: RenderModelMaterial,
 ) -> RenderModelPreview {
     let mut preview = RenderModelPreview {
         bounds_min: [f32::INFINITY; 3],
@@ -86,7 +86,7 @@ pub(in crate::app::model_preview) fn bake_halo_ce(
                     &mut preview.bounds_max,
                     position,
                 );
-                preview.vertices.push(RenderModelPreviewVertex {
+                preview.vertices.push(RenderModelVertex {
                     position,
                     normal: [0.0, -1.0, 0.0],
                     texcoord: [
@@ -111,7 +111,7 @@ pub(in crate::app::model_preview) fn bake_halo_ce(
         }
         let index_count = preview.indices.len() as u32 - index_start;
         if index_count > 0 {
-            preview.batches.push(RenderModelPreviewBatch {
+            preview.batches.push(RenderModelBatch {
                 region_name: name,
                 permutation_name: PERMUTATION.to_owned(),
                 material_index: 0,

@@ -7,9 +7,9 @@ use crate::app::model_preview::decorators::{
     scatter_halo_2, scatter_halo_ce,
 };
 use crate::app::{
-    model_preview::data::{ModelPreviewData, RenderModelPreviewMaterial, model_preview_data},
-    TagEntry, TagNameIndex,
-};
+    model_preview::data::{ModelPreviewData, model_preview_data},
+    TagEntry, TagNameIndex};
+use blam_sim::models::models::RenderModelMaterial;
 use blam_tags::TagFile;
 use super::TagReader;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ pub(super) fn load_decorator_set(
     let mut set = read_decorator_set(tag, reader, &mut notes)?;
     set.layout = layout;
     set.placements = scatter(&set, layout);
-    let material = RenderModelPreviewMaterial {
+    let material = RenderModelMaterial {
         shader_path: crate::app::references::dependency_entry_reference_path(entry, names),
         shader_group: u32::from_be_bytes(DECORATOR_SET_GROUP),
         ..Default::default()
@@ -107,7 +107,7 @@ pub(super) fn load_detail_object_collection(
 ) -> Result<ModelPreviewData, String> {
     let mut collection = read_halo_ce_collection(tag, reader)?;
     collection.instances = scatter_halo_ce(&collection, layout);
-    let material = RenderModelPreviewMaterial {
+    let material = RenderModelMaterial {
         shader_path: crate::app::references::dependency_entry_reference_path(entry, names),
         shader_group: u32::from_be_bytes(DETAIL_OBJECT_COLLECTION_GROUP),
         ..Default::default()

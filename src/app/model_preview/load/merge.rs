@@ -1,8 +1,7 @@
 //! Merging one preview into another: overlays into a model, BSPs into a scenario, and attached objects into their parent.
 
-use crate::app::model_preview::data::{
-    ModelVariantPreview, RenderModelPreview, RenderModelPreviewBatch,
-};
+use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::{ModelVariant, RenderModelBatch};
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_sim::objects::object_markers::attach_point;
@@ -62,7 +61,7 @@ pub(in crate::app::model_preview) fn merge_preview_append(
                 .iter()
                 .map(|&index| vertex_base.offset(index)),
         );
-        dst.batches.push(RenderModelPreviewBatch {
+        dst.batches.push(RenderModelBatch {
             region_name: batch.region_name.clone(),
             permutation_name: batch.permutation_name.clone(),
             material_index: batch.material_index.saturating_add(material_base),
@@ -101,7 +100,7 @@ fn material_base(existing: usize, adding: usize) -> Option<u16> {
 /// placements once, when it joins the preview.
 pub(in crate::app::model_preview) struct AttachedVariant {
     /// The variant, if its model has the one asked for (or a fallback).
-    pub(in crate::app::model_preview) variant: Option<ModelVariantPreview>,
+    pub(in crate::app::model_preview) variant: Option<ModelVariant>,
     /// What that variant's instance group chooses of the placements.
     pub(in crate::app::model_preview) instances: u128,
 }
@@ -252,28 +251,28 @@ pub(in crate::app::model_preview) fn merge_attached(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::RenderModelPreviewMaterial;
+    use blam_sim::models::models::RenderModelMaterial;
     use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-    use crate::app::model_preview::data::RenderModelPreviewVertex;
+    use blam_sim::models::models::RenderModelVertex;
     use super::*;
 
     #[test]
     fn a_merged_model_keeps_its_own_indices_materials_and_owner() {
         let mut preview = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 1, 2],
-            materials: vec![RenderModelPreviewMaterial::default()],
+            materials: vec![RenderModelMaterial::default()],
             ..Default::default()
         };
         let other = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 2, 1],
-            materials: vec![RenderModelPreviewMaterial::default()],
+            materials: vec![RenderModelMaterial::default()],
             regions: vec![RenderModelPreviewRegion {
                 name: "body".to_owned(),
                 permutations: Vec::new(),
             }],
-            batches: vec![RenderModelPreviewBatch {
+            batches: vec![RenderModelBatch {
                 region_name: "body".to_owned(),
                 index_count: 3,
                 ..Default::default()

@@ -5,10 +5,10 @@
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use crate::app::model_preview::data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID};
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::data::RenderModelPreviewBatch;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::models::RenderModelBatch;
+use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::models::models::RenderModelVertex;
 use super::DecoratorSet;
 use super::halo_ce::{bake_halo_ce, scatter_halo_ce};
 use super::halo2::{bake_halo_2, scatter_halo_2};
@@ -26,7 +26,7 @@ pub(crate) const PERMUTATION: &str = "default";
 /// rather than by material.
 pub(in crate::app::model_preview) fn bake_placements(
     set: &DecoratorSet,
-    material: RenderModelPreviewMaterial,
+    material: RenderModelMaterial,
 ) -> RenderModelPreview {
     let mut preview = RenderModelPreview {
         bounds_min: [f32::INFINITY; 3],
@@ -74,7 +74,7 @@ pub(in crate::app::model_preview) fn bake_placements(
                         &mut preview.bounds_max,
                         position,
                     );
-                    preview.vertices.push(RenderModelPreviewVertex {
+                    preview.vertices.push(RenderModelVertex {
                         position,
                         normal: rotate(placement.rotation, *normal).map(|value| value * facing),
                         texcoord: *texcoord,
@@ -93,7 +93,7 @@ pub(in crate::app::model_preview) fn bake_placements(
         }
         let index_count = preview.indices.len() as u32 - index_start;
         if index_count > 0 {
-            preview.batches.push(RenderModelPreviewBatch {
+            preview.batches.push(RenderModelBatch {
                 region_name: name,
                 permutation_name: PERMUTATION.to_owned(),
                 material_index: 0,
@@ -252,7 +252,7 @@ mod tests {
             ..Default::default()
         };
         let preview = RenderModelPreview {
-            materials: vec![RenderModelPreviewMaterial::default()],
+            materials: vec![RenderModelMaterial::default()],
             decorators: Some(Arc::new(set)),
             ..Default::default()
         };

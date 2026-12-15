@@ -523,7 +523,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     // whose text keys the recorded object goldens (a new field there renames
     // every recorded case).
     if std::env::var_os("H2_SHOT_RENDER_ONLY").is_some() {
-        frame.visible_batches.retain(|&batch| preview.batches[batch].layer == crate::app::model_preview::data::ModelPreviewLayer::Render);
+        frame.visible_batches.retain(|&batch| preview.batches[batch].layer == blam_sim::models::models::RenderModelLayer::Render);
     }
     frame.visible_batches.retain(|&batch| {
         let material = preview.batches[batch].material_index as usize;

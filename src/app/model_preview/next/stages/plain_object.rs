@@ -38,7 +38,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak};
 
 use super::desc::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
 use crate::app::model_preview::common::palette::material_color;
-use crate::app::model_preview::data::{BatchOutline, ModelPreviewLayer, RenderModelPreviewBatch, RenderModelPreviewVertex};
+use blam_sim::models::models::{BatchOutline, RenderModelLayer, RenderModelBatch, RenderModelVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::common::bytes::model_draw_range;
 use crate::app::model_preview::materials::mip_below;
@@ -116,7 +116,7 @@ const GRID_X_AXIS: [f32; 3] = [0.72, 0.42, 0.42];
 /// `begin_drawing`'s world Y axis.
 const GRID_Y_AXIS: [f32; 3] = [0.42, 0.62, 0.42];
 
-/// Bytes of one [`object_layout`] vertex: `RenderModelPreviewVertex` whole.
+/// Bytes of one [`object_layout`] vertex: `RenderModelVertex` whole.
 pub const OBJECT_STRIDE: u32 = 88;
 
 /// `model.vert`'s attributes, as the preview's vertex holds them: position
@@ -912,8 +912,8 @@ impl Builder<'_> {
 
     /// `batch`'s material in `role`, with its colours as `draw_batches`
     /// picks them.
-    fn material(&mut self, batch: &RenderModelPreviewBatch, role: Role) -> MaterialId {
-        let overlay_colour = batch.flat_color.filter(|_| matches!(batch.layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics));
+    fn material(&mut self, batch: &RenderModelBatch, role: Role) -> MaterialId {
+        let overlay_colour = batch.flat_color.filter(|_| matches!(batch.layer, RenderModelLayer::Collision | RenderModelLayer::Physics));
         let (colour, wire, overlay) = match role {
             Role::Highlight => (unit(HIGHLIGHT_FILL_COLOUR), Tone::Fixed(unit(HIGHLIGHT_EDGE_COLOUR)), false),
             _ => {
@@ -962,7 +962,7 @@ impl Builder<'_> {
 }
 
 /// The preview's vertices as [`object_layout`] records.
-fn object_vertices(vertices: &[RenderModelPreviewVertex]) -> Vec<u8> {
+fn object_vertices(vertices: &[RenderModelVertex]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(vertices.len() * OBJECT_STRIDE as usize);
     for vertex in vertices {
         let values = vertex

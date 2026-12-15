@@ -2304,7 +2304,7 @@ mod tests {
     fn reach_alpha_tested_parts_cast_through_their_own_shadow_generate() {
         use super::super::materials::{ReachMaterial, ReachVertexSpec, reach_read_method};
         use super::super::shaders::ReachShaders;
-        use crate::app::model_preview::data::RenderModelPreviewMaterial;
+        use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::next::cache::shaders::StageSource;
         use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -2318,7 +2318,7 @@ mod tests {
         let mut caches = crate::app::model_preview::materials::resolve_caches(&source);
         let mut shaders = ReachShaders::new(&source);
         let mut build = |path: &str, group: [u8; 4], extension: &str| -> Arc<ReachMaterial> {
-            let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
+            let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, &[wanted]).remove(0);
             let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
             let method = reach_read_method(&reader, path, extension, u32::from_be_bytes(group)).unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -2397,7 +2397,7 @@ mod tests {
         use super::super::lights::{RERENDER_SHADOW_TAGS, rerender_shadow_stage};
         use super::super::materials::{OBJECT_SHADOW_GENERATE, ReachMaterial, reach_read_method};
         use super::super::shaders::ReachShaders;
-        use crate::app::model_preview::data::RenderModelPreviewMaterial;
+        use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::next::cache::shaders::StageSource;
         use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -2413,7 +2413,7 @@ mod tests {
         let mut caches = crate::app::model_preview::materials::resolve_caches(&source);
         let mut shaders = ReachShaders::new(&source);
         let mut read = |path: &str, group: [u8; 4], extension: &str| {
-            let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
+            let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, &[wanted]).remove(0);
             let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
             let method = reach_read_method(&reader, path, extension, u32::from_be_bytes(group)).unwrap_or_else(|e| panic!("{path}: {e}"));
