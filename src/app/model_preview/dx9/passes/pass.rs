@@ -14,37 +14,7 @@ use super::Dx9VertexStage;
 use super::Image;
 use super::SamplerKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum Dx9Compare {
-    Never,
-    Less,
-    Equal,
-    LessOrEqual,
-    Greater,
-    NotEqual,
-    GreaterOrEqual,
-    Always,
-}
-
-/// Which faces a pass draws.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::app) enum Dx9Cull {
-    /// As the preview's Render Backfaces has it.
-    #[default]
-    Frame,
-    Back,
-    Front,
-    /// Both sides, whatever Render Backfaces says.
-    None,
-}
-
-/// The default tests nothing and writes nothing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::app) struct Dx9Depth {
-    /// `None` turns the depth test off.
-    pub(in crate::app) compare: Option<Dx9Compare>,
-    pub(in crate::app) write: bool,
-}
+pub(crate) use blam_sim::render_methods::render_state_dx9::{Dx9Address, Dx9Compare, Dx9Cull, Dx9Depth};
 
 /// One texture unit of a pass: its slot, its shape, and what it is bound to.
 #[derive(Debug, Clone)]
@@ -63,28 +33,6 @@ pub(crate) struct Dx9DrawTexture {
     /// `sub_B1AB70` → `sub_B23320(stage, 1..3, …)`); `None` keeps the
     /// bitmap's own.
     pub(crate) address: Option<[Dx9Address; 3]>,
-}
-
-/// A pass texture stage's address mode (`shader_texture_state_address_state`'s
-/// options `wrap`, `mirror`, `clamp`, `clamp to edge`; `border` is not
-/// read: the stage keeps its bitmap's own).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Dx9Address {
-    Wrap,
-    Mirror,
-    Clamp,
-}
-
-impl Dx9Address {
-    /// The option named `name`.
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "wrap" => Some(Self::Wrap),
-            "mirror" => Some(Self::Mirror),
-            "clamp" | "clamp to edge" => Some(Self::Clamp),
-            _ => None,
-        }
-    }
 }
 
 /// What a pass's texture unit is bound to: one of the material's images, or

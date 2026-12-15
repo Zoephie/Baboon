@@ -15,7 +15,8 @@ use blam_sim::objects::object_functions::object_input;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use blam_sim::tag_files::tag_fields::has_flag;
 use blam_shade::translate::translate_halo2::{ConstantBinding, PixelShaderOptions, translate};
-use blam_shade::translate::{AlphaCompare, AlphaTest, SamplerBinding};
+use blam_shade::translate::SamplerBinding;
+use blam_tags::render_method::{AlphaCompare, AlphaTest};
 use blam_tags::bitmap::SamplerKind;
 
 mod passes;

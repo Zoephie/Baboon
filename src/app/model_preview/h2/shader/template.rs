@@ -6,7 +6,7 @@ use blam_sim::render::pass_animation_dx9::Dx9Animation;
 use blam_sim::render::render_blend_dx9::Dx9Blend;
 use crate::app::model_preview::dx9::passes::Dx9Cull;
 use crate::app::model_preview::dx9::passes::Dx9Depth;
-use blam_shade::translate::AlphaTest;
+use blam_tags::render_method::AlphaTest;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) enum Dx9ParameterValue {
