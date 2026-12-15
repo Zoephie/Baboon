@@ -97,7 +97,7 @@ impl ObjectLoad<'_> {
             return;
         }
         data.change_colors = feature(notes, "its change colors", || read_change_colors(model_tag));
-        let functions = || super::games::object_functions(reader.source().game(), model_tag, Some(model));
+        let functions = || blam_sim::objects::object_functions::read_object_functions_for(reader.source().game(), model_tag, Some(model));
         data.object_functions = feature(notes, "its functions", functions);
         // The shield, which a play of its shield effects runs
         // (`functions::shield`, confirmed per game in its MCC binaries).

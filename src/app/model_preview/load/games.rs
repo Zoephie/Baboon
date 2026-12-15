@@ -36,23 +36,6 @@ pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static Gam
     }
 }
 
-/// `object`'s functions as the kit's `game` reads them: Halo 3's and ODST's
-/// with their exporters at rest (`functions::RestGame`, as the level's
-/// objects), every other game's with what [`type_exports`] knows.
-pub(super) fn object_functions(
-    game: Option<GameId>,
-    object: &TagFile,
-    model: Option<&TagFile>,
-) -> Option<blam_sim::objects::object_functions::ObjectFunctions> {
-    use blam_sim::objects::object_functions::RestGame;
-    use blam_sim::objects::object_functions::read_gen3_object_functions;
-    use blam_sim::objects::object_functions::read_object_functions;
-    match game {
-        Some(GameId::Halo3 | GameId::Halo3Odst) => read_gen3_object_functions(RestGame::Halo3, object, model),
-        _ => read_object_functions(object, model),
-    }
-}
-
 /// The object's change colors, functions and its game's own features, each
 /// noted if its reader crashes, by the kit's game.
 pub(super) fn read_object_features(
@@ -216,23 +199,7 @@ pub(in crate::app::model_preview) fn decode_own_animation(
         .then(|| crate::app::model_preview::ce::animation::decode_ce_animation(source, model, animation_index))
 }
 
-/// What the clip `group` of `graphs[0]` solves after its sampled pose, in
-/// the order it solves: Halo 4's IK set, then Reach's IK chains (which Halo
-/// 4's graphs carry too). Every graph is read for each, as each reads only
-/// the blocks that name it.
-pub(in crate::app::model_preview) fn read_pose_solvers(
-    graphs: &[&TagFile],
-    group: &blam_tags::animation::AnimationGroup<'_>,
-) -> Vec<std::sync::Arc<dyn blam_sim::animations::animation_ik::solve::PoseSolver>> {
-    const READERS: [blam_sim::animations::animation_ik::solve::PoseSolverReader; 2] = [
-        blam_sim::animations::ik_sets_halo4::read_h4_ik_set_solver,
-        blam_sim::animations::ik_chains_reach::read_reach_ik_chains,
-    ];
-    READERS
-        .iter()
-        .filter_map(|read| read(graphs, group))
-        .collect()
-}
+pub(in crate::app::model_preview) use blam_sim::animations::animation_ik::solve::read_pose_solvers;
 
 /// Whether what a game keeps of its own on the opened object moves with
 /// time alone: a Halo CE object's functions (and those of what is attached
