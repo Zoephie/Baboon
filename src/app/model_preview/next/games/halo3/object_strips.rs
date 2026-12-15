@@ -44,22 +44,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::common::features::paths::GEN3_STRIPS;
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, Gen3StripField};
+use blam_sim::effects::strips::Gen3StripAt;
+use blam_sim::effects::strips::Gen3StripField;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
-use crate::app::model_preview::h3::leaves::{H3LeafField, H3LeavesAt};
+use blam_sim::effects::leaves_halo3::H3LeafField;
+use blam_sim::effects::leaves_halo3::H3LeavesAt;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use crate::app::model_preview::next::effects::shader::pack_corners;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::StorageData;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::particles::{ParticleCorner, ParticleDraw, SimFrame};
+use blam_sim::effects::particles::ParticleCorner;
+use blam_sim::effects::particles::ParticleDraw;
+use blam_sim::effects::particles::SimFrame;
 
 /// Corners a strip's part draws at most: 2048 quads.
 pub const STRIP_CORNERS: u32 = 2048 * 6;

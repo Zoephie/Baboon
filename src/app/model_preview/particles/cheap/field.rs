@@ -1,9 +1,11 @@
 //! The shared ring of cheap particles: stepping, spawning and building vertices.
 
-use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
-use crate::app::model_preview::particles::rules::PRE_ROLL;
-use crate::app::model_preview::particles::sim::SimFrame;
-use crate::app::model_preview::common::random::Random;
+use blam_sim::game::game_clock::SimClock;
+use blam_sim::game::game_clock::frame_steps;
+use blam_sim::game::game_clock::resume_point;
+use blam_sim::effects::particles::rules::PRE_ROLL;
+use blam_sim::effects::particles::sim::SimFrame;
+use blam_sim::math::random_math::Random;
 use super::emitter::{
     CheapEmitterAt, CheapParticle, CheapSubmission, illumination, packed_lighting, spawn_count,
     spawn_input, spawn_transforms, turned_up,
@@ -204,7 +206,7 @@ impl CheapField {
         let definition = &*at.definition;
         let random = &mut self.random[index];
         let input = if at.objectless {
-            crate::app::model_preview::particles::rules::particle_game_time(true, time)
+            blam_sim::effects::particles::rules::particle_game_time(true, time)
         } else {
             spawn_input(&definition.input, values, time, submission.scale)
         };

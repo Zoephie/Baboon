@@ -76,10 +76,10 @@ use super::object_shield::{H4ObjectShield, shield_stage, shows_shield};
 use super::object_strips::H4ObjectStrips;
 use super::object_tracers::H4ObjectTrails;
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::grading::h4_grading_scale_offset;
@@ -96,7 +96,7 @@ use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::host::object_view::FramePass;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,

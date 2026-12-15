@@ -52,9 +52,9 @@ use super::materials::{H4ObjectValues, normal_axis, write_mat3};
 use super::object_strips::{ROWS_PER_STRIP, element_words, strip_state_bytes};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::common::quads::GlobalSortLayer;
+use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::Gen3Values;
@@ -70,12 +70,12 @@ use crate::app::model_preview::next::effects::layer::add_part;
 use crate::app::model_preview::next::effects::shader::{PARTICLE_ENTRY, particle_layout};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::TargetRef;
-use crate::app::model_preview::particles::SimFrame;
+use blam_sim::effects::particles::SimFrame;
 use crate::core::shader_interface::{UniformBlock, UniformMember, ValueType};
 
 /// `TracerGpu::k_profilesPerRow`.
@@ -651,8 +651,8 @@ mod tests {
 pub(super) mod picture {
     use super::super::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene_with};
     use super::*;
-    use crate::app::model_preview::common::image::Image;
-    use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+    use blam_sim::bitmaps::bitmap_images::Image;
+    use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;

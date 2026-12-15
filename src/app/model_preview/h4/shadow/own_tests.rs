@@ -4,12 +4,18 @@
 #[allow(unused_imports)]
 use blam_tags::TagFile;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{has_flag, object_block};
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
+use blam_sim::tag_files::tag_fields::object_block;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::unit_or_unchanged;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::h4::shadow::*;
+use blam_sim::render::object_shadow_halo4::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 

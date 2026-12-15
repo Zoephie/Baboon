@@ -32,10 +32,12 @@ use blam_tags::TagStruct;
 use blam_tags::math::RealVector3d;
 
 use super::objects::{Halo3LevelObjects, dot3, elements, has_flag, length3, normalize3, tag_ref};
-use crate::app::model_preview::common::named_function::NamedFunction;
+use blam_sim::math::function_definitions::NamedFunction;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4, look_along};
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 
 /// `k_light_priority_near` (Ares `lights.cpp:305`, `0x180F2C820`), by `near
 /// priority` option.
@@ -188,7 +190,7 @@ pub struct Halo3Light {
 /// effect's loop makes it again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectLightClock {
-    pub(in crate::app::model_preview) times: std::sync::Arc<crate::app::model_preview::effects::EffectTimes>,
+    pub(in crate::app::model_preview) times: std::sync::Arc<blam_sim::effects::effects::EffectTimes>,
     /// The event whose part it is.
     pub event: usize,
     /// Whether only the event's first pass makes the light:
@@ -616,8 +618,8 @@ fn effect_part_lights(
     let root = effect.root();
     // The passes roll their delays and durations from the effect's seed, as
     // the particle systems of the same attachment do (`EffectTimes::rolled`).
-    let seed = crate::app::model_preview::effects::effect_seed(root, &attachment.kind.path);
-    let times = std::sync::Arc::new(crate::app::model_preview::effects::EffectTimes::read(root, true).rolled(root, seed, true));
+    let seed = blam_sim::effects::effects::effect_seed(root, &attachment.kind.path);
+    let times = std::sync::Arc::new(blam_sim::effects::effects::EffectTimes::read(root, true).rolled(root, seed, true));
     let events = elements(&root, "events").len();
     let loop_start = usize::try_from(root.read_block_index("loop start event")).unwrap_or(0).min(events.saturating_sub(1));
     let parallel = has_flag(&root, "flags", "run events in parallel");
@@ -1296,7 +1298,7 @@ mod tests {
     /// stays once made.
     #[test]
     fn an_effect_light_flashes_once_unless_parts_are_not_reused() {
-        let times = std::sync::Arc::new(crate::app::model_preview::effects::EffectTimes::of_events(&[([0.0, 0.0], [0.5, 3.5])], false));
+        let times = std::sync::Arc::new(blam_sim::effects::effects::EffectTimes::of_events(&[([0.0, 0.0], [0.5, 3.5])], false));
         let once = EffectLightClock { times: std::sync::Arc::clone(&times), event: 0, first_only: true };
         assert!(once.age(0.25, 0.5).is_some_and(|age| (age - 0.25).abs() < 1e-3), "on as the first burst begins");
         assert_eq!(once.age(1.0, 0.5), None, "out after half a second");
@@ -1319,7 +1321,7 @@ mod tests {
     #[test]
     fn a_looping_rolled_lights_age_answers_promptly() {
         let events = [([0.0, 0.0], [0.5, 3.5])];
-        let times = std::sync::Arc::new(crate::app::model_preview::effects::EffectTimes::of_events(&events, false).rolled_events(&events, 0x5eed, true));
+        let times = std::sync::Arc::new(blam_sim::effects::effects::EffectTimes::of_events(&events, false).rolled_events(&events, 0x5eed, true));
         let (done, answer) = std::sync::mpsc::channel();
         let asked = std::sync::Arc::clone(&times);
         std::thread::spawn(move || {

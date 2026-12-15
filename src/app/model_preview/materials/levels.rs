@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use super::stored_levels;
 
 /// The stored levels of `top` that can go up: those up to the first that is

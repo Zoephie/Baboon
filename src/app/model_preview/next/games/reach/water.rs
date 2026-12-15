@@ -111,7 +111,8 @@ use crate::app::model_preview::next::games::halo3::water::{
 };
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{StreamStep, VertexFormat, layout_id_with};
 use crate::app::model_preview::next::scene::{
@@ -454,7 +455,8 @@ pub fn reach_underwater_fog(
 /// g_exposure.r`; the refraction divides it back out), so the lake and the
 /// puddles drew that much over the level around them.
 pub fn reach_water_exposure(stops: f32) -> [(&'static str, BlockValue); 2] {
-    use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
+    use blam_sim::render::render_exposure::stops_alt_exposure;
+    use blam_sim::render::render_exposure::stops_exposure;
     [("g_exposure", BlockValue::vec4(stops_exposure(stops))), ("g_alt_exposure", BlockValue::vec4(stops_alt_exposure(stops)))]
 }
 
@@ -545,7 +547,7 @@ impl ReachWaterMaterial {
 }
 
 impl MaterialPasses for ReachWaterMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.inner.lod_biases()
     }
 
@@ -1112,7 +1114,7 @@ mod tests {
     /// (what the block held before) differs, so a block left on it fails.
     #[test]
     fn forge_halo_water_draws_at_reachs_exposure() {
-        use crate::app::model_preview::gen3::exposure::stops_exposure;
+        use blam_sim::render::render_exposure::stops_exposure;
         use crate::app::model_preview::next::games::halo3::level_frame::{LevelSource, halo3_global};
         use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;

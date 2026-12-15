@@ -78,7 +78,7 @@ pub(in crate::app::model_preview) fn h4_effect_shield_parts(objects: &Halo3Level
     }
     // Each part's effect's primary scale, by the shield it names.
     let mut scales = Vec::new();
-    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
         if part.group == u32::from_be_bytes(*b"shit") {
             scales.push((part.path.clone(), part.effect.scale_by.clone()));
         }
@@ -101,7 +101,7 @@ pub(in crate::app::model_preview) fn h4_effect_shield_parts(objects: &Halo3Level
 /// The object's own third-person shield where it renders always at rest
 /// (module doc): its settings and path.
 pub(in crate::app::model_preview) fn h4_always_shield(reader: &TagReader, tag: &blam_tags::TagFile) -> Option<(crate::app::model_preview::gen3::shield::ShieldSettings, String)> {
-    let model = crate::app::model_preview::common::fields::object_block(tag, "model")?.read_tag_ref_path("model").filter(|path| !path.is_empty())?;
+    let model = blam_sim::tag_files::tag_fields::object_block(tag, "model")?.read_tag_ref_path("model").filter(|path| !path.is_empty())?;
     let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let path = crate::app::model_preview::gen3::shield::shield_impact_path(&model)?;
     let settings = crate::app::model_preview::gen3::shield::ShieldSettings::read(reader, &path)?;

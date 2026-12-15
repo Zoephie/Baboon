@@ -12,18 +12,26 @@ use blam_tags::{TagFile, TagStruct};
 #[allow(unused_imports)]
 use crate::app::model_preview::data::RenderModelPreviewNode;
 #[allow(unused_imports)]
-use crate::app::model_preview::animation::ik::solve::{IkHolder, IkMarker, PoseSolver, two_bone_ik};
+use blam_sim::animations::animation_ik::solve::IkHolder;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::animations::animation_ik::solve::IkMarker;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::holder_of;
+use blam_sim::animations::animation_ik::solve::PoseSolver;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::rigid_inverse;
+use blam_sim::animations::animation_ik::solve::two_bone_ik;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::holder_of;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::rigid_inverse;
 
 use crate::core::format::TagNameIndexExt as _;
-use crate::app::model_preview::h4::ik::H4IkSet;
+use blam_sim::animations::ik_sets_halo4::H4IkSet;
 use crate::app::model_preview::harness::kit::kit_root;
-use crate::app::model_preview::reach::ik::ReachIkChains;
+use blam_sim::animations::ik_chains_reach::ReachIkChains;
 use crate::app::model_preview::*;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::load::PreviewLoadSettings;
@@ -75,7 +83,7 @@ fn h4_chief_with_rifle(
 }
 
 /// The posed clip's IK set's points.
-fn ik_set(state: &ModelPreviewState) -> Vec<crate::app::model_preview::h4::ik::H4IkPoint> {
+fn ik_set(state: &ModelPreviewState) -> Vec<blam_sim::animations::ik_sets_halo4::H4IkPoint> {
     let pose = state.animation.pose.as_ref().unwrap();
     pose.solvers
         .iter()
@@ -86,7 +94,7 @@ fn ik_set(state: &ModelPreviewState) -> Vec<crate::app::model_preview::h4::ik::H
 /// Where `marker` sits in the world, on the skinning `rows` of its node.
 fn marker_world(
     rows: &[[f32; 4]],
-    marker: &crate::app::model_preview::animation::ik::solve::IkMarker,
+    marker: &blam_sim::animations::animation_ik::solve::IkMarker,
 ) -> [f32; 3] {
     let skin = &rows[marker.node * 3..marker.node * 3 + 3];
     let at = [
@@ -94,7 +102,7 @@ fn marker_world(
         marker.bind.m[1][3],
         marker.bind.m[2][3],
     ];
-    crate::app::model_preview::common::math::transform_point(skin, at)
+    blam_sim::math::real_math::transform_point(skin, at)
 }
 
 /// With `BLAM_TEST_H4EK` (the kit's tags): the Chief holding the AR in
@@ -120,7 +128,7 @@ fn h4_chief_left_hand_holds_the_assault_rifle() {
     for point in points.iter() {
         let (Some(source), Some(destination)) = (
             find(
-                crate::app::model_preview::animation::ik::solve::IkHolder::Unit,
+                blam_sim::animations::animation_ik::solve::IkHolder::Unit,
                 &point.source,
             ),
             find(point.holder, &point.destination),
@@ -157,7 +165,7 @@ fn h4_chief_left_hand_holds_the_assault_rifle() {
     let (from, to) = (
         posed(
             find(
-                crate::app::model_preview::animation::ik::solve::IkHolder::Unit,
+                blam_sim::animations::animation_ik::solve::IkHolder::Unit,
                 &point.source,
             )
             .unwrap(),
@@ -190,7 +198,7 @@ fn h4_chief_reload_reads_its_ik_chains() {
         .find_map(|solver| solver.as_any().downcast_ref::<ReachIkChains>())
         .expect("the reload's chains");
     assert!(chains.0.iter().any(|track| track.holder
-        == crate::app::model_preview::animation::ik::solve::IkHolder::Weapon(1)));
+        == blam_sim::animations::animation_ik::solve::IkHolder::Weapon(1)));
     let rows = animation::animation_skinning_rows(&data, &state).expect("a posed frame");
     assert!(rows.iter().flatten().all(|lane| lane.is_finite()));
 }

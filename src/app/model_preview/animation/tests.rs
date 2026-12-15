@@ -15,7 +15,7 @@ use crate::app::{
 use super::decode::decode_model_animation;
 use super::graph::list_model_animations;
 use super::*;
-use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use blam_sim::game::game_time::TICKS_PER_SECOND;
 use crate::app::model_preview::harness::kit::{kit_entry, kit_root, kit_source_at, kit_tag};
 
 /// The chief's model in a gen3 kit, without its extension.

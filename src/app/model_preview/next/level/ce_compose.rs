@@ -88,7 +88,7 @@ use crate::app::model_preview::next::stages::plain::PlainMaterial;
 use crate::app::model_preview::next::stages::desc::{StageKind, StageView, TargetRef};
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::camera::projection::{Mat4, look_along};
-use crate::app::model_preview::next::scene::bounds::normalize;
+use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::games::halo_ce::structure::{CeStructureMaterial, MIRROR_COLOR, MIRROR_DEPTH, ce_mirror_glass_stage, ce_mirror_reflection_stage, mirror_targets};
 use blam_sim::scenario::scenario_level_assembly_halo1::halo1_render_camera_mirror;
 use crate::app::model_preview::next::effects::layer::particle_stage;
@@ -836,7 +836,10 @@ fn shared_surface_buckets(scene: &Scene, structure_instances: u32, also_listed: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::bounds::{cross, dot, normalize, sub};
+    use blam_sim::math::bounds::cross;
+    use blam_sim::math::bounds::dot;
+    use blam_sim::math::bounds::normalize;
+    use blam_sim::math::bounds::sub;
     use crate::app::model_preview::next::scene::{DrawableTags, VisibleSet};
 
     /// The mirrored view keeps what lies on the real camera's side of the

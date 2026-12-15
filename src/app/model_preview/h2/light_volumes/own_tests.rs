@@ -2,46 +2,60 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::attachments::{LIGHT_MARKERS, h2_attachments, h2_markers};
+use blam_sim::objects::attachment_markers_halo2::LIGHT_MARKERS;
+#[allow(unused_imports)]
+use blam_sim::objects::attachment_markers_halo2::h2_attachments;
+#[allow(unused_imports)]
+use blam_sim::objects::attachment_markers_halo2::h2_markers;
 #[allow(unused_imports)]
 use std::sync::Arc;
 #[allow(unused_imports)]
 use blam_tags::{TagFile, TagFunction, TagStruct};
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::function_of;
+use blam_sim::bitmaps::bitmap_images::Image;
+#[allow(unused_imports)]
+use blam_sim::math::function_definitions::function_of;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::posed_on;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::{for_each_attached_part, part_markers};
+use blam_sim::effects::effects::for_each_attached_part;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::part_markers;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::lazy::Tried;
+use blam_sim::tag_files::lazy::Tried;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::{decode_image, read_glow};
 #[allow(unused_imports)]
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::effect_part::{H2EffectPart, H2PartPlacement};
+use blam_sim::effects::effect_parts_halo2::H2EffectPart;
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::AttachmentDraw;
+use blam_sim::effects::effect_parts_halo2::H2PartPlacement;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::lights_halo2::AttachmentDraw;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::dot;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::quads::{AntennaQuad, facing_quad, screen_axes};
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::render::render_quads::AntennaQuad;
+#[allow(unused_imports)]
+use blam_sim::render::render_quads::facing_quad;
+#[allow(unused_imports)]
+use blam_sim::render::render_quads::screen_axes;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 
 use crate::app::export::load_referenced_tag_from_source;
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::light_volumes::*;
-use crate::app::model_preview::common::attached::Attached;
+use blam_sim::effects::light_volumes_halo2::*;
+use blam_sim::objects::object_attachments::Attached;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at, tags_under};
 use crate::core::game::GameId;
 
@@ -161,7 +175,7 @@ fn every_solved_table_climbs() {
         "linear {}, geometric {}, table {}, nowhere {}",
         kinds[0], kinds[1], kinds[2], kinds[3]
     );
-    crate::app::model_preview::common::time::timing_log("light volume read_volume (solve_offsets)", &mut timed);
+    blam_sim::game::game_time::timing_log("light volume read_volume (solve_offsets)", &mut timed);
     assert!(tables > 0, "no volume needed the solver");
 }
 

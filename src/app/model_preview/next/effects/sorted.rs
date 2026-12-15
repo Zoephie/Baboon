@@ -62,7 +62,7 @@ pub struct SortedEffect {
 }
 
 impl MaterialPasses for SortedEffect {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.inner.lod_biases()
     }
 
@@ -214,7 +214,7 @@ impl ViewSorted {
 }
 
 impl MaterialPasses for ViewSorted {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.inner.lod_biases()
     }
 
@@ -327,7 +327,7 @@ mod tests {
     fn patchy_fog_queued_with_its_plane_takes_part_in_the_split() {
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::scene::PartKind;
-        use crate::app::model_preview::next::scene::bounds::scale_translation;
+        use blam_sim::math::bounds::scale_translation;
         use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
         use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, TargetFormats, TargetSet};
         use crate::app::model_preview::next::stages::executor::plan_frame;

@@ -57,10 +57,10 @@ use blam_sim::render::render_objects_static_lighting::ravi_constants;
 use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AttachedAtFlag, Halo4LevelAssembly};
 use blam_sim::scenario::scenario_zone_state::Level;
 
-use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
-use crate::app::model_preview::effects::marker_name;
+use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -75,14 +75,16 @@ use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::games::halo3::objects::frame;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
-use crate::app::model_preview::next::scene::bounds::cross;
+use blam_sim::math::bounds::cross;
 use crate::app::model_preview::next::scene::Scene;
 #[cfg(test)]
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 #[cfg(test)]
 use crate::app::model_preview::next::stages::{StageDesc, StageView};
-use crate::app::model_preview::particles::{ParticleSystem, ParticleThrottle, read_particles};
+use blam_sim::effects::particles::ParticleSystem;
+use blam_sim::effects::particles::ParticleThrottle;
+use blam_sim::effects::particles::read_particles;
 use crate::core::game::GameId;
 
 /// Where a flag's effect lands its particles, in its own space: nowhere
@@ -369,7 +371,7 @@ pub struct H4Effects {
     pub notes: Vec<String>,
     /// The view's particle collision heap the sets run together with
     /// (REACH-FX-AUDIT: Halo 4's `x_particle_collision_heap`, as Reach's).
-    pub(in crate::app::model_preview) collision_heap: Option<Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>>,
+    pub(in crate::app::model_preview) collision_heap: Option<Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>>,
 }
 
 impl H4Effects {
@@ -416,7 +418,7 @@ pub fn h4_effects_layer(
     // Effect scenery, each lit by its object's sample.
     // REACH-FX-AUDIT: one collision heap for the view; the sets come back
     // unrun and run together below.
-    let heap = Arc::new(crate::app::model_preview::particles::collision_heap::CollisionHeap::default());
+    let heap = Arc::new(blam_sim::effects::particles::collision_heap::CollisionHeap::default());
     let object_colliders: Arc<dyn crate::app::model_preview::next::effects::object_collision::ObjectColliders> =
         Arc::new(crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game));
     let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_collision_heap(Arc::clone(&heap)).with_object_collision(object_colliders);
@@ -732,7 +734,9 @@ mod tests {
     #[test]
     fn valhalla_launch_pad_streams_stand_where_the_game_puts_them() {
         use crate::app::model_preview::common::view::ViewFrame;
-        use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
+        use blam_sim::math::bounds::normalize;
+        use blam_sim::math::bounds::transform_point;
+        use blam_sim::math::bounds::transform_vector;
         use blam_sim::render::render_objects_static_lighting::euler_basis;
         use blam_tags::math::RealEulerAngles3d;
         // The most a stream drifts from its flag by the still: H4's
@@ -799,7 +803,7 @@ mod tests {
     /// over 40), read from `eye`.
     fn stream_offsets(set: &mut ParticleSet, pad: [f32; 3], eye: [f32; 3]) -> Vec<f32> {
         use crate::app::model_preview::common::view::ViewFrame;
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         let probe = ViewFrame { eye, forward: [-0.6, -0.6, -0.5], right: [0.707, -0.707, 0.0], up: [0.0, 0.0, 1.0] };
         let transform = set.transform;
         let streams: Vec<usize> = (0..set.len()).filter(|&k| set.system(k).far_fade == [25.0, 40.0]).collect();
@@ -1229,7 +1233,7 @@ mod tests {
         const FRAME: f32 = 1.0 / 30.0;
         // The streams were made in the compose's pre-roll and have lived
         // through it and the 2 s since: at most that long's drift.
-        const DRIFT: f32 = 0.5 * 1.732_051 * 0.05 * (crate::app::model_preview::particles::PRE_ROLL + 2.0);
+        const DRIFT: f32 = 0.5 * 1.732_051 * 0.05 * (blam_sim::effects::particles::PRE_ROLL + 2.0);
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
         let file = tags.join("levels/multi/z11_valhalla/z11_valhalla.scenario");
         if !file.exists() {
@@ -1376,9 +1380,9 @@ mod tests {
                         if let Some(particle) = emitter.particles.first() {
                             let p = particle.position;
                             let local: [f32; 3] = std::array::from_fn(|a| o[a] + f[a] * p[0] + l[a] * p[1] + u[a] * p[2]);
-                            let world = crate::app::model_preview::next::scene::bounds::transform_point(&transform, local);
+                            let world = blam_sim::math::bounds::transform_point(&transform, local);
                             let outside = planes.as_ref().map(|planes| planes.iter().map(|q| q[0] * world[0] + q[1] * world[1] + q[2] * world[2] - q[3]).collect::<Vec<f32>>());
-                            println!("  system {k}: drawn, emitter at {:?} (world {:?}), a particle at {world:?}, past the planes {outside:?}", o, crate::app::model_preview::next::scene::bounds::transform_point(&transform, o));
+                            println!("  system {k}: drawn, emitter at {:?} (world {:?}), a particle at {world:?}, past the planes {outside:?}", o, blam_sim::math::bounds::transform_point(&transform, o));
                         }
                     }
                     emitters.len()
@@ -1711,7 +1715,9 @@ mod tests {
     #[test]
     fn valhalla_falls_particle_census() {
         use crate::app::model_preview::common::view::ViewFrame;
-        use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
+        use blam_sim::math::bounds::normalize;
+        use blam_sim::math::bounds::transform_point;
+        use blam_sim::math::bounds::transform_vector;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
         let mut reader = FlagEffectReader::new(&tag_source, &source.definitions_root, GameId::Halo4);

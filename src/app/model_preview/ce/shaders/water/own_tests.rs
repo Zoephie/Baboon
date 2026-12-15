@@ -4,9 +4,13 @@
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{argb, has_flag, has_flag_in_any};
+use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag_in_any;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use crate::app::model_preview::dx9::passes::PassAnimation;
 #[allow(unused_imports)]
@@ -17,9 +21,11 @@ use crate::app::model_preview::dx9::passes::{
 #[allow(unused_imports)]
 use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::blend::FramebufferBlend;
+use blam_sim::effects::halo1::blend::FramebufferBlend;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
+use blam_sim::math::random_math::high16_times_inverse_65535;
+#[allow(unused_imports)]
+use blam_sim::math::random_math::lcg_step;
 #[allow(unused_imports)]
 use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
 #[allow(unused_imports)]
@@ -27,9 +33,9 @@ use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::base::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::periodic::*;
+use blam_sim::effects::halo1::periodic::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::animation::*;
+use blam_sim::effects::halo1::shader_animation::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::model::*;
 #[allow(unused_imports)]
@@ -37,17 +43,17 @@ use crate::app::model_preview::ce::shaders::transparent::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::numeric::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::water::water_ripple_registers;
+use blam_sim::effects::halo1::shader_water::water_ripple_registers;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::camo::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::animation::nonzero;
+use blam_sim::effects::halo1::shader_animation::nonzero;
 #[allow(unused_imports)]
 use blam_tags::TagStruct;
 
-use crate::app::model_preview::ce::shaders::water::*;
+use blam_sim::effects::halo1::shader_water::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::water::*;
+use blam_sim::effects::halo1::shader_water::*;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::dx9::passes::Dx9Address;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};

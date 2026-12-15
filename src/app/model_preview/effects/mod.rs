@@ -3,8 +3,10 @@
 //! Reach and Halo 4 read and time their effect parts through these.
 //!
 //! Moved to `blam_sim::effects::effects`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::effects::*;
-#[cfg(test)]
+use blam_sim::effects::effects::*;
+
 mod tests;

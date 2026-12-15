@@ -84,7 +84,7 @@ use super::materials::{LIT, MemberValue, material_texture, pass_state, patch_sta
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenShader;
+use blam_sim::effects::screen_effect::Gen3ScreenShader;
 use crate::app::model_preview::gen3::frame_values::plain_frame_values;
 use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Texture, Gen3Value, SCENE_LDR_TEXTURE};
 use crate::app::model_preview::load::TagReader;
@@ -94,7 +94,7 @@ use crate::app::model_preview::next::games::reach::materials::reach_read_method;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 #[cfg(test)]
 use crate::app::model_preview::next::gpu::Filter;
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::VertexFormat;
 use crate::app::model_preview::next::scene::{
@@ -893,7 +893,9 @@ mod tests {
     /// bilinear, wrap; `olde_timey`'s `base_map` and `detail_map_a` flag
     /// their address mirror, its `warp_map` clamp).
     fn orb_textures(olde_timey: bool) -> Vec<Gen3Texture> {
-        use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
+        use blam_sim::bitmaps::bitmap_images::Image;
+        use blam_sim::bitmaps::bitmap_images::ImageTexels;
+        use blam_sim::bitmaps::bitmap_images::Sampler;
         use crate::app::model_preview::materials::TextureImage;
         use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
         let image = || Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![0; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }));

@@ -39,7 +39,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use crate::app::model_preview::common::camera::PERSPECTIVE_NEAR_FRACTION;
-use crate::app::model_preview::common::flares::FlareSprite;
+use blam_sim::effects::lens_flares::FlareSprite;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;

@@ -300,7 +300,7 @@ impl ClockedDecorator {
 }
 
 impl MaterialPasses for ClockedDecorator {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.inner.lod_biases()
     }
 

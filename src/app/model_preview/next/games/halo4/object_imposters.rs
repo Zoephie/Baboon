@@ -79,7 +79,7 @@ use super::decorators::{h4_stencil_mode, share_slot_samplers, translated_pass};
 use super::level_frame::{ALBEDO_TARGET, NORMAL_TARGET};
 use super::materials::H4LevelGlobals;
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
@@ -90,7 +90,10 @@ use crate::app::model_preview::next::games::halo3::level_frame::constant_texture
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, write_member};
 use crate::app::model_preview::next::games::reach::imposters::{IMPOSTER_SELECT, IMPOSTER_STENCIL_REFERENCE, IMPOSTER_TAGS};
 use crate::app::model_preview::next::gpu::{CullKey, PassState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::instance::DistanceFade;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
@@ -426,7 +429,7 @@ pub fn read_imposter_geometry(impo: &TagFile) -> Result<ImposterGeometry, String
 pub fn read_imposter_geometry_for(impo: &TagFile, packing: ObjectImposterPacking) -> Result<ImposterGeometry, String> {
     let root = impo.root();
     let meshes = blam_tags::render_model::extract_render_geometry_meshes_at(&root, "geometry").map_err(|error| error.to_string())?;
-    let raw = crate::app::model_preview::common::fields::elements_at(root, "geometry/per mesh temporary");
+    let raw = blam_sim::tag_files::tag_fields::elements_at(root, "geometry/per mesh temporary");
     let mut records: Vec<ObjectImposterVertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     // Per mesh: its part 0's span in `indices`.

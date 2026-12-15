@@ -118,7 +118,7 @@ impl Gen3LightVolumeAt {
         self.definition.depth_fade
     }
 
-    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::quads::GlobalSortLayer {
+    pub(crate) fn sort_layer(&self) -> blam_sim::render::render_quads::GlobalSortLayer {
         self.definition.sort_layer
     }
 

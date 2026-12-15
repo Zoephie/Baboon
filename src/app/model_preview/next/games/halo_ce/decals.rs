@@ -31,7 +31,8 @@ use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, Depth
 #[cfg(test)]
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{

@@ -3,8 +3,10 @@
 //! game reads (Reach's IK chains, Halo 4's IK sets).
 //!
 //! Moved to `blam_sim::animations::animation_ik`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::animations::animation_ik::*;
-#[cfg(test)]
+use blam_sim::animations::animation_ik::*;
+
 mod weapon_tests;

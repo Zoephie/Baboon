@@ -6,8 +6,10 @@
 //! `flag_update`, `flags_update`, `flag_render` and `flag_render_proper`.
 //!
 //! Moved to `blam_sim::effects::halo1::flags`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::flags::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::flags::*;
+
 mod own_tests;

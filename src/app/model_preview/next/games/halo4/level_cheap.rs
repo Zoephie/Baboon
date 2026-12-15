@@ -69,7 +69,7 @@ fn flag_host(reader: &crate::app::model_preview::load::TagReader, flag: &Halo4At
     let object = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::app::model_preview::next::games::halo4::engine_game(reader.source.game()), path).ok()?;
     let effect = reader.load(path, "effect", *b"effe").ok()?;
     let names: Vec<String> = std::iter::once(String::new())
-        .chain(crate::app::model_preview::common::fields::elements(effect.root(), "locations").into_iter().map(|location| crate::app::model_preview::effects::marker_name(location, "marker name")))
+        .chain(blam_sim::tag_files::tag_fields::elements(effect.root(), "locations").into_iter().map(|location| blam_sim::effects::effects::marker_name(location, "marker name")))
         .collect();
     Some(CheapHost {
         tag: Arc::new(object),

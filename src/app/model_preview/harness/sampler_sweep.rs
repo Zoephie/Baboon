@@ -160,7 +160,7 @@ struct Family {
 fn read_family(reader: &TagReader, path: &str) -> Option<Rc<Family>> {
     let definition = read_h3_definition(reader, path)?;
     let rmdf = reader.load(path, "render_method_definition", *b"rmdf").ok()?;
-    let listed: Vec<String> = crate::app::model_preview::common::fields::elements(rmdf.root(), "vertex_types")
+    let listed: Vec<String> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "vertex_types")
         .into_iter()
         .filter_map(|element| element.read_enum_option("vertex type"))
         .collect();
@@ -175,7 +175,7 @@ fn read_family(reader: &TagReader, path: &str) -> Option<Rc<Family>> {
             .filter(|index| *index != VERTEX_RIGID || !listed.iter().any(|kind| kind == "skinned"))
             .collect()
     };
-    let indices = crate::app::model_preview::common::fields::elements(rmdf.root(), "entry_points")
+    let indices = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "entry_points")
         .into_iter()
         .filter_map(|entry| Some((entry.read_enum_option("entry point")?, usize::try_from(entry.read_int_any("entry point")?).ok()?)))
         .collect();

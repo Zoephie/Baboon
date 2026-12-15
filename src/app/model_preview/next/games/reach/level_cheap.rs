@@ -30,9 +30,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -43,10 +43,10 @@ use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
-use crate::app::model_preview::particles::SimFrame;
+use blam_sim::effects::particles::SimFrame;
 use crate::app::model_preview::particles::cheap::{CheapEmitterAt, CheapField, CheapRenderTexture, read_reach_cheap_emitters};
 use crate::core::shader_interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
 use crate::core::source::TagSource;

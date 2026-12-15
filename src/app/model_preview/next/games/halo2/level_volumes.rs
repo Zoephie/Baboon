@@ -35,24 +35,28 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::antennas::Antenna;
-use crate::app::model_preview::common::image::{Image, ImageTexels};
-use crate::app::model_preview::common::quads::AntennaQuad;
+use blam_sim::objects::antennas::Antenna;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
+use blam_sim::render::render_quads::AntennaQuad;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
-use crate::app::model_preview::h2::light_volumes::H2LightVolume;
-use crate::app::model_preview::h2::lights::AttachmentDraw;
-use crate::app::model_preview::h2::liquid::{H2LiquidAt, LiquidScratch};
+use blam_sim::effects::light_volumes_halo2::H2LightVolume;
+use blam_sim::objects::lights_halo2::AttachmentDraw;
+use blam_sim::effects::liquid_halo2::H2LiquidAt;
+use blam_sim::effects::liquid_halo2::LiquidScratch;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use crate::app::model_preview::next::effects::scenery::{ce_world_corners, local_frame};
 use crate::app::model_preview::next::effects::shader::pack_corners;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
-use crate::app::model_preview::next::scene::bounds::{Aabb, transform_point};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::transform_point;
 use crate::app::model_preview::next::scene::material::StorageData;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene};
-use crate::app::model_preview::particles::{ParticleCorner, SpriteShader};
+use blam_sim::effects::particles::ParticleCorner;
+use blam_sim::effects::particles::SpriteShader;
 
 /// Where a part's corners reach: anywhere (no bounds to cull by).
 const REACH: f32 = 1.0e5;
@@ -295,7 +299,7 @@ mod tests {
         let warthog = kit_preview(&root, GameId::Halo2, "objects\\vehicles\\warthog\\warthog", "vehicle", *b"vehi");
         let antennas = warthog.preview.antennas.clone();
         assert!(!antennas.is_empty(), "the warthog has an antenna");
-        let mut to_world = crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+        let mut to_world = blam_sim::math::bounds::IDENTITY_TRANSFORM;
         to_world[9] = 100.0;
         let source = |to_world: [f32; 12]| Arc::new(LevelSpriteSource { to_world, values: None, change_colors: [[1.0; 3]; 4], rows: None, time: 0.0, cluster: None });
         let mut scene = Scene::default();
@@ -304,7 +308,7 @@ mod tests {
         let camera = |x: f32| FreeCamera { position: blam_tags::math::RealPoint3d { x, y: -6.0, z: 1.5 }, yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let moved = placed.feed.corners_from(&camera(100.0).view([640, 360]));
         let mut own_scene = Scene::default();
-        let own = Halo2LevelSprites::attach(vec![(source(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM), Vec::new(), Vec::new(), antennas)], &mut own_scene).expect("the antenna draws");
+        let own = Halo2LevelSprites::attach(vec![(source(blam_sim::math::bounds::IDENTITY_TRANSFORM), Vec::new(), Vec::new(), antennas)], &mut own_scene).expect("the antenna draws");
         let at_origin = own.feed.corners_from(&camera(0.0).view([640, 360]));
         assert!(!moved[0].is_empty() && moved[0].len() == at_origin[0].len());
         for (a, b) in moved[0].iter().zip(&at_origin[0]) {

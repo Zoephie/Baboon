@@ -31,11 +31,12 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1DetailCollection, H
 
 use super::materials::{clamp_bilinear, image_texture, put, solid, view_axes};
 use super::structure::{CeLinkedPass, CeStructureBuilder, put_view};
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{

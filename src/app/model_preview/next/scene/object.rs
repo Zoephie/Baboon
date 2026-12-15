@@ -6,7 +6,7 @@
 //! object's [`PickId`]). Objects are culled here all the same, so the
 //! object half of a level is ready for Phase 2's posed draw.
 
-use super::bounds::BoundingSphere;
+use blam_sim::math::bounds::BoundingSphere;
 use super::instance::{FadeRange, PickId};
 
 /// A model in the mesh cache.

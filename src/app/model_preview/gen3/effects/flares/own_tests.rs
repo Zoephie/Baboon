@@ -2,33 +2,53 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
+use blam_sim::objects::object_attachments::ObjectAttachment;
+#[allow(unused_imports)]
+use blam_sim::objects::object_attachments::object_attachments;
 #[allow(unused_imports)]
 use std::sync::Arc;
 #[allow(unused_imports)]
 use blam_tags::{TagFile, TagFunction, TagStruct};
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectTimes, for_each_attached_part, part_frame, part_markers,
-    read_part_placement,
-};
+use blam_sim::effects::effects::EffectTimes;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::for_each_attached_part;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::part_frame;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::part_markers;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::read_part_placement;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::flares::{
-    CoronaRotation, FlareColorCurve, FlareSprite, OcclusionOffset, bitmap_aspect, block_function,
-    corona_rotation, occlusion_inner_scale,
-};
+use blam_sim::effects::lens_flares::CoronaRotation;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::effects::lens_flares::FlareColorCurve;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::FlareSprite;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::OcclusionOffset;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::bitmap_aspect;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::block_function;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::corona_rotation;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::occlusion_inner_scale;
+#[allow(unused_imports)]
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
 use blam_tags::tag_function::transition_function_evaluate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 #[allow(unused_imports)]
@@ -36,14 +56,18 @@ use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader}
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
+use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{SMALLEST, dot, unit_by_reciprocal};
+use blam_sim::math::real_math::SMALLEST;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::unit_by_reciprocal;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::flares::*;
+use blam_sim::effects::lens_flares_gen3::*;
 
 /// WP16a-30: Halo 3 hangs a `root` (or unnamed) flare once on node 0,
 /// even beside a marker named `root`; Reach takes the marker.
@@ -204,7 +228,8 @@ fn flares_read_their_occlusion_offset_direction() {
 /// A Halo 3 flare at 10 units ahead of the eye, scaled by distance,
 /// radius 0.5 whatever its scale.
 fn distant_flare(far_fade: [f32; 2]) -> Gen3FlareAt {
-    use crate::app::model_preview::common::image::{Image, ImageTexels};
+    use blam_sim::bitmaps::bitmap_images::Image;
+    use blam_sim::bitmaps::bitmap_images::ImageTexels;
     use crate::app::model_preview::materials::TextureImage;
     let image = Arc::new(Image::Flat(TextureImage {
         rgba: Arc::new(vec![0; 4].into()),

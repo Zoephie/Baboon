@@ -6,25 +6,30 @@
 
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
-use crate::app::model_preview::common::extension::Extension;
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::extension::Extension;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
-use crate::app::model_preview::effects::{
-    EffectTimes, for_each_attached_part, part_frame, read_part_placement,
-};
+use blam_sim::effects::effects::EffectTimes;
+use blam_sim::effects::effects::for_each_attached_part;
+use blam_sim::effects::effects::part_frame;
+use blam_sim::effects::effects::read_part_placement;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap, resolve_embedded_method};
-use crate::app::model_preview::gen3::exposure::stops_alt_exposure;
-use crate::app::model_preview::particles::inline_real;
-use crate::app::model_preview::gen3::effects::strips::EPSILON;
+use blam_sim::render::render_exposure::stops_alt_exposure;
+use blam_sim::effects::particles::inline_real;
+use blam_sim::effects::strips::EPSILON;
 use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, read_h3_definition};
-use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::image::Sampler;
-use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::math::{clamped_unit, cross, length};
-use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
-use crate::app::model_preview::common::quads::AntennaQuad;
+use blam_sim::objects::object_attachments::attached;
+use blam_sim::bitmaps::bitmap_images::Sampler;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::math::real_math::clamped_unit;
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::length;
+use blam_sim::math::random_math::high16_over_65535;
+use blam_sim::math::random_math::lcg_step;
+use blam_sim::render::render_quads::AntennaQuad;
 use crate::core::shader_translate::SamplerKind;
 
 pub(in crate::app::model_preview) mod property;

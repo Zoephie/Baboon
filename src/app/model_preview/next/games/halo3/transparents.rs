@@ -48,7 +48,11 @@ use crate::app::model_preview::next::cache::textures::TextureKey;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, dot, normalize};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::dot;
+use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
 use crate::app::model_preview::next::scene::{
@@ -236,7 +240,7 @@ impl LayerMaterial {
 }
 
 impl MaterialPasses for LayerMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.inner.lod_biases()
     }
 
@@ -1186,7 +1190,7 @@ mod tests {
         // Without its record the structure part sorts from its mesh centre
         // (5): the record is what put it first.
         scene.meshes[0].desc.parts[0].sort = None;
-        scene.instances[1].transform = crate::app::model_preview::next::scene::bounds::translation([20.0, 0.0, 0.0]);
+        scene.instances[1].transform = blam_sim::math::bounds::translation([20.0, 0.0, 0.0]);
         let plan = plan_frame(&frame, &scene, &vis, &v, &TargetFormats::scene(&frame));
         let order: Vec<u32> = plan.stages[0].batches.iter().map(|b| b.mesh.0).collect();
         assert_eq!(order, vec![1, 0]);
@@ -1556,7 +1560,8 @@ pub(super) mod gpu_test {
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::{FreeCamera, View};
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, ShaderId, read_back_rgba8, with_error_scope};
-    use crate::app::model_preview::next::scene::bounds::{Aabb, translation};
+    use blam_sim::math::bounds::Aabb;
+    use blam_sim::math::bounds::translation;
     use crate::app::model_preview::next::scene::cull::cull;
     use crate::app::model_preview::next::scene::material::MaterialTexture;
     use crate::app::model_preview::next::scene::{

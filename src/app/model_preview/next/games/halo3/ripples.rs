@@ -35,9 +35,9 @@ use blam_sim::tag_files::TagProvider;
 use super::water::{
     InteractionEvent, MAXIMUM_RIPPLE_LIFE_TICKS, RippleDefinition, RippleRules, RippleState, WaterSetup, WaterVolumes, game_ticks, ripple_pattern,
 };
-use crate::app::model_preview::common::random::Random;
-use crate::app::model_preview::effects::ONE_TICK;
-use crate::app::model_preview::gen3::effects::ripples::Gen3RippleAt;
+use blam_sim::math::random_math::Random;
+use blam_sim::effects::effects::ONE_TICK;
+use blam_sim::effects::ripples::Gen3RippleAt;
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
 use crate::app::model_preview::next::effects::systems::STILL_TIME;
 use crate::app::model_preview::next::stages::TargetRef;
@@ -211,7 +211,7 @@ impl Halo3Ripples {
 mod tests {
     use super::*;
     use crate::app::model_preview::common::view::PartFollow;
-    use crate::app::model_preview::effects::EffectTimes;
+    use blam_sim::effects::effects::EffectTimes;
     use crate::app::model_preview::next::games::halo3::water::WaterVolume;
 
     /// A box of water whose top is at `z = 0`, flowing along +x.

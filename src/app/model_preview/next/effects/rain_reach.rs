@@ -48,19 +48,20 @@ use super::layer::{add_part, placeholder_mesh};
 use super::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use super::shader::pack_corners;
 use super::systems::view_frame_of;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialEntry, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::{EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
-use crate::app::model_preview::particles::{ParticleCorner, SpriteShader};
+use blam_sim::effects::particles::ParticleCorner;
+use blam_sim::effects::particles::SpriteShader;
 use crate::core::shader_translate::SamplerKind;
 
 /// What the layer never draws, whatever the rain (module doc).

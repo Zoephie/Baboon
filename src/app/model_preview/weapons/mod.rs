@@ -5,12 +5,15 @@
 //! an attached object brings with it is in [`attached`], and a variant's
 //! child objects in [`variants`].
 
-use super::common::fields::{elements, has_flag, holder_of};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::tag_files::tag_fields::holder_of;
 use super::load::build_render_preview;
-use crate::app::model_preview::animation::ik::weapon::WeaponIk;
-use crate::app::model_preview::animation::ik::weapon::weapon_ik;
-use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::marker::{attach_point, attach_vector};
+use blam_sim::animations::animation_ik::weapon::WeaponIk;
+use blam_sim::animations::animation_ik::weapon::weapon_ik;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::objects::object_markers::attach_point;
+use blam_sim::objects::object_markers::attach_vector;
 use crate::app::model_preview::load::loose_weapon_paths;
 
 pub(in crate::app::model_preview) mod attached;

@@ -66,7 +66,8 @@ use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subpar
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::{CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::instance::DistanceFade;
 use crate::app::model_preview::next::scene::material::SortLayer;
 use crate::app::model_preview::next::scene::mesh::VertexFormat;
@@ -810,7 +811,7 @@ mod tests {
     /// radius, unscaled (the control).
     #[test]
     fn decorator_distances_follow_mccs_scale() {
-        use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+        use blam_sim::math::bounds::BoundingSphere;
         assert_eq!(mcc_decorator_throttle(1.0, 2), 8.0, "3 · 3 clamped to 8");
         // ODST draws at the tag's 1: its fades taken in by 1/8, so a set
         // ending at 12 culls where Halo 3's ending at 1.5 would.

@@ -275,7 +275,7 @@ impl blam_sim::tag_files::tag_loader::TagLoader for TagReader {
         path: &str,
         kind: crate::core::shader_translate::SamplerKind,
         index: usize,
-    ) -> Option<crate::app::model_preview::common::image::Image> {
+    ) -> Option<blam_sim::bitmaps::bitmap_images::Image> {
         crate::app::model_preview::materials::decode_image(self, path, kind, index)
     }
 
@@ -283,7 +283,7 @@ impl blam_sim::tag_files::tag_loader::TagLoader for TagReader {
         crate::app::model_preview::gen3::materials::read_gen3_bitmap(self, path, index, kind)
     }
 
-    fn read_sprite_shader(&self, shader: blam_tags::TagStruct<'_>) -> Option<crate::app::model_preview::particles::SpriteShader> {
+    fn read_sprite_shader(&self, shader: blam_tags::TagStruct<'_>) -> Option<blam_sim::effects::particles::SpriteShader> {
         crate::app::model_preview::gen3::materials::read_sprite_shader(self, shader)
     }
 

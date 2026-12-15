@@ -62,14 +62,17 @@ use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted};
 use crate::app::model_preview::next::scene::material::SortLayer;
 use crate::app::model_preview::next::scene::PartKind;
 use super::shadows::{DRAW_HEADER_WGSL, WORLD_AT_WGSL, block, mat4_floats, wgsl_stage};
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::{cross, dot, normalize, sub};
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::dot;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::sub;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId, Scene, VertexKind, VisibleSet,
@@ -815,7 +818,7 @@ impl ReachPatchyFog {
         scene.meshes.push(MeshEntry { desc: mesh });
         scene.instances.push(Instance {
             mesh: MeshId((scene.meshes.len() - 1) as u32),
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting: InstanceLighting::None,
             cubemap: None,
             fade: FadeRange::default(),
@@ -1202,7 +1205,7 @@ mod tests {
             scene.meshes.push(MeshEntry { desc: mesh });
             scene.instances.push(Instance {
                 mesh: MeshId(0),
-                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                 lighting: InstanceLighting::None,
                 cubemap: None,
                 fade: FadeRange::default(),

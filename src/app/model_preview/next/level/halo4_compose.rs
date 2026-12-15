@@ -106,9 +106,9 @@ use blam_sim::tag_files::TagProvider;
 use blam_tags::render_model::GeometryPartType;
 
 use super::scene_build::{InstanceOrigin, LevelScene};
-use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material};
 use crate::app::model_preview::h4::lighting::read_h4_color_grading;
 use crate::app::model_preview::h4::materials::{resolve_h4_material, resolve_h4_water_material};
@@ -385,7 +385,7 @@ pub fn scenario_lit_clear(reader: &TagReader, path: &str, zone_set: Option<usize
     let root = tag.root();
     let map_id = root.read_int_any("map id").unwrap_or(0) as i32;
     let zone = zone_set.and_then(|z| elements(root, "zone sets").into_iter().nth(z));
-    let override_sky = zone.filter(|z| crate::app::model_preview::common::fields::has_flag(*z, "flags", "override sky clear color")).and_then(|z| {
+    let override_sky = zone.filter(|z| blam_sim::tag_files::tag_fields::has_flag(*z, "flags", "override sky clear color")).and_then(|z| {
         match z.field("sky clear color").and_then(|f| f.value()) {
             Some(blam_tags::TagFieldData::RealRgbColor(c)) => Some([c.red, c.green, c.blue]),
             _ => None,
@@ -510,7 +510,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
 
     // Each BSP instance's world sphere (the tag's), by scene index: the
     // volume fog's per-part constants (G-H4e, `games::halo4::volume_fog`).
-    let spheres: HashMap<u32, crate::app::model_preview::next::scene::bounds::BoundingSphere> = scene
+    let spheres: HashMap<u32, blam_sim::math::bounds::BoundingSphere> = scene
         .origins
         .iter()
         .enumerate()
@@ -518,7 +518,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             let InstanceOrigin::Instance { bsp, index: instance } = *origin else { return None };
             let info = level.bsps.iter().find(|b| b.index == bsp)?.structure.instances.get(usize::from(instance))?;
             let c = info.world_sphere_center;
-            Some((index as u32, crate::app::model_preview::next::scene::bounds::BoundingSphere { center: [c.x, c.y, c.z], radius: info.world_sphere_radius }))
+            Some((index as u32, blam_sim::math::bounds::BoundingSphere { center: [c.x, c.y, c.z], radius: info.world_sphere_radius }))
         })
         .collect();
     let spheres = Arc::new(spheres);
@@ -2452,7 +2452,7 @@ fn add_skies(
         for (part, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
             scene.instances.push(Instance {
                 mesh,
-                transform: compose(&crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, &node),
+                transform: compose(&blam_sim::math::bounds::IDENTITY_TRANSFORM, &node),
                 lighting: InstanceLighting::Probe(light),
                 cubemap: None,
                 fade: FadeRange::default(),
@@ -5196,7 +5196,7 @@ mod tests {
         use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_forced;
         use crate::app::model_preview::next::games::halo4::materials::H4_SKINNED_STRIDE;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         use crate::app::model_preview::next::scene::{DrawableTags, PartKind};
         use std::collections::HashMap;
         const SCENARIO: &str = "levels\\multi\\ca_gore_valley\\ca_gore_valley";
@@ -6333,7 +6333,7 @@ mod tests {
         use crate::app::model_preview::next::harness::{device, shot::shoot_into};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
         use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         use crate::app::model_preview::next::stages::run_frame;
         const SCENARIO: &str = "levels\\multi\\z11_valhalla\\z11_valhalla";
         const SIZE: [u32; 2] = [738, 473];
@@ -6576,7 +6576,7 @@ mod tests {
         use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_opaque;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         const SCENARIO: &str = "environments\\solo\\m020\\m020";
         const SIZE: [u32; 2] = [737, 472];
         let luminance = |t: &[f32; 4]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];

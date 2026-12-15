@@ -30,7 +30,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen;
@@ -98,7 +98,7 @@ mod tests {
         };
         let reader = TagReader::new(&source);
         let scenario = reader.load("levels\\dlc\\descent\\descent", "scenario", *b"scnr").expect("descent");
-        let global = crate::app::model_preview::gen3::effects::screen::read_global_screen_effect(&reader, scenario.root()).expect("descent's global screen effect");
+        let global = blam_sim::effects::screen_effect::read_global_screen_effect(&reader, scenario.root()).expect("descent's global screen effect");
         assert!((global.stops() - 0.15).abs() < 1e-5, "descent's boost: {}", global.stops());
         assert!((view_stops(1.0, Some(&global)) - 1.15).abs() < 1e-5);
     }

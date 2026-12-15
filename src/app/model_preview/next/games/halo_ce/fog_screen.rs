@@ -49,7 +49,7 @@ use blam_sim::render::render_fog_halo1::{FogScreen, Halo1ViewFog};
 
 use super::level_view::CeLevelView;
 use super::materials::{clamp_bilinear, image_texture, solid};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -58,7 +58,7 @@ use crate::app::model_preview::next::camera::projection::Mat4;
 use crate::app::model_preview::next::games::reach::screen_fog::{invert, screen_quad_layout, screen_quad_mesh};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId,

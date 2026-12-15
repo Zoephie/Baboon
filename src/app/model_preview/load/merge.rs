@@ -4,7 +4,9 @@ use crate::app::model_preview::data::{
     ModelVariantPreview, RenderModelPreview, RenderModelPreviewBatch,
 };
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use crate::app::model_preview::common::marker::{MarkerFrame, attach_point, attach_vector};
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::objects::object_markers::attach_point;
+use blam_sim::objects::object_markers::attach_vector;
 
 /// Append every region of `src` into `dst`, offsetting vertex, index, and
 /// material references. Regions with a name `dst` already lists are merged

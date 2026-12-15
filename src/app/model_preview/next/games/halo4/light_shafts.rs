@@ -36,7 +36,7 @@ use super::decorators::{TechniqueRef, share_slot_samplers, translated_pass_by};
 use super::fog::fog_layout;
 use super::level_frame::{BILINEAR_CLAMP, H4Exposure, h4_level_frame_value};
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
 use crate::app::model_preview::load::TagReader;

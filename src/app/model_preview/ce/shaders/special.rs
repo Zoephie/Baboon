@@ -1,20 +1,24 @@
 //! The meter, water and plasma shaders' passes, and the pass for a shader nothing draws.
 
-use super::animation::{
-    CeMeter, CeModelAnimation, CePlasma, CePlasmaNoise, function_source, nonzero,
-};
+use blam_sim::effects::halo1::shader_animation::CeMeter;
+use blam_sim::effects::halo1::shader_animation::CeModelAnimation;
+use blam_sim::effects::halo1::shader_animation::CePlasma;
+use blam_sim::effects::halo1::shader_animation::CePlasmaNoise;
+use blam_sim::effects::halo1::shader_animation::function_source;
+use blam_sim::effects::halo1::shader_animation::nonzero;
 use super::base::{
     METER_FILE, PLASMA_FILE, ShaderFlags, SimplePass, WATER_OPACITY_FILE, WATER_REFLECTION_FILE,
     WHITE, flat, flat_normal, normalization, plain_blend, texture, CeShaderSource,
 };
 use super::glass::bumped_rows;
-use super::water::{CeWaterRipples, with_ripples};
+use blam_sim::effects::halo1::shader_water::CeWaterRipples;
+use blam_sim::effects::halo1::shader_water::with_ripples;
 use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9DrawPass, Dx9DrawTexture,
     Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,
 };
 use crate::app::model_preview::dx9::passes::Dx9Address;
-use crate::app::model_preview::common::fields;
+use blam_sim::tag_files::tag_fields as fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 

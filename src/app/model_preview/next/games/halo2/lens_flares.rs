@@ -710,7 +710,7 @@ mod tests {
     #[test]
     fn a_wall_hides_a_flare_and_the_open_view_shows_it() {
         use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::scene::bounds::Aabb;
+        use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::scene::{
             DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, VertexLayout,
         };

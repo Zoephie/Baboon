@@ -8,24 +8,27 @@
 //! `TracerGpu::Render` skips one profile or fewer); those are not built.
 
 #[allow(unused_imports)]
-use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
-use crate::app::model_preview::effects::{
-    EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
-};
+use blam_sim::effects::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectTimes;
+use blam_sim::effects::effects::for_each_attached_part;
+use blam_sim::effects::effects::part_frame;
+use blam_sim::effects::effects::read_part_placement;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
 use super::effects::particles::{pack_argb8, pack_half2, pack_ushort2n};
-use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::math::length;
-use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
+use blam_sim::objects::object_attachments::attached;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::math::real_math::length;
+use blam_sim::math::random_math::high16_over_65535;
+use blam_sim::math::random_math::lcg_step;
 
 mod read;
 pub(in crate::app::model_preview) use read::*;
 mod definition;
-pub(in crate::app::model_preview) mod properties;
 #[cfg(test)]
 pub(in crate::app::model_preview) use definition::*;
 mod profile;

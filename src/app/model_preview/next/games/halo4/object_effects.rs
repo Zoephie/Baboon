@@ -47,7 +47,7 @@ use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_sta
 use crate::app::model_preview::next::effects::systems::ParticleSet;
 use crate::app::model_preview::next::games::halo4::materials::H4ObjectValues;
 use crate::app::model_preview::next::scene::Scene;
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::stages::{StageDesc, TargetRef};
 
 /// The owners' function values the set's systems read.

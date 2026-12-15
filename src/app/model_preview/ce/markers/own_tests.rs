@@ -2,7 +2,7 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
 use crate::app::model_preview::frame::marker_active;
 #[allow(unused_imports)]
@@ -13,7 +13,7 @@ use crate::app::model_preview::{
 use std::collections::HashMap;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::markers::*;
+use blam_sim::effects::halo1::markers::*;
 
 fn marker(
     name: &str,

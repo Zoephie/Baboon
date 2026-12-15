@@ -2,10 +2,18 @@
 //! materials, markers and nodes, and the resolved variants beside it.
 
 use crate::app::GameId;
-use crate::app::model_preview::{
-    functions::ChangeColors, materials::MaterialTextures, animation::PreviewAnimationEntry,
-    antennas, ce, cloth, gen3, h2, h3, h4, particles, reach,
-};
+use crate::app::model_preview::functions::ChangeColors;
+use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::animation::PreviewAnimationEntry;
+use blam_sim::objects::antennas;
+use crate::app::model_preview::ce;
+use crate::app::model_preview::cloth;
+use crate::app::model_preview::gen3;
+use crate::app::model_preview::h2;
+use crate::app::model_preview::h3;
+use crate::app::model_preview::h4;
+use blam_sim::effects::particles;
+use crate::app::model_preview::reach;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,7 +57,7 @@ pub(crate) struct RenderModelPreview {
     pub bounds_max: [f32; 3],
     /// Where a held weapon pulls the unit's hands, in every game that holds
     /// weapons.
-    pub weapon_ik: Vec<crate::app::model_preview::animation::ik::weapon::WeaponIk>,
+    pub weapon_ik: Vec<blam_sim::animations::animation_ik::weapon::WeaponIk>,
     /// The physics model's joint limits, which posing by hand keeps to.
     pub joint_limits: Vec<crate::app::model_preview::pose::JointLimit>,
     pub particles: Vec<Arc<particles::ParticleSystem>>,

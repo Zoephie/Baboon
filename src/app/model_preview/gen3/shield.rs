@@ -7,14 +7,15 @@ use crate::app::model_preview::load::TagReader;
 
 use blam_tags::{TagFile, TagStruct};
 
-use crate::app::model_preview::common::fields::{elements, has_flag};
-use crate::app::model_preview::common::random::hashed_real;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::math::random_math::hashed_real;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::Gen3Texture;
-use crate::app::model_preview::common::image::Sampler;
+use blam_sim::bitmaps::bitmap_images::Sampler;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
-use crate::app::model_preview::common::named_function::NamedFunction;
+use blam_sim::math::function_definitions::NamedFunction;
 use crate::core::shader_translate::SamplerKind;
 
 /// `shield_impact` `flags`.
@@ -679,7 +680,7 @@ mod tests {
     /// (the control against Reach's linear).
     #[test]
     fn shield_noise_takes_the_stored_levels_and_the_pass_sampler() {
-        use crate::app::model_preview::common::image::ImageTexels;
+        use blam_sim::bitmaps::bitmap_images::ImageTexels;
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
         let counts = |textures: &[Gen3Texture]| -> Vec<(String, Option<usize>)> {

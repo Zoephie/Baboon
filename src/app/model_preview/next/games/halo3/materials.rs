@@ -49,7 +49,9 @@ use blam_tags::bitmap::SubresourceOrder;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode, RenderMethod};
 
 use super::shaders::{Halo3Shaders, Halo3Vertex};
-use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
+use blam_sim::bitmaps::bitmap_images::Sampler;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Definition, Gen3Material, Gen3Texture, Gen3Value, SCENE_LDR_TEXTURE};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
@@ -1778,7 +1780,7 @@ impl Halo3Material {
 
     /// Its sort layer as the GL preview's blended sort reads it
     /// (`layered_distance(material.sort_layer, ..)`).
-    pub fn gl_sort_layer(&self) -> crate::app::model_preview::common::quads::GlobalSortLayer {
+    pub fn gl_sort_layer(&self) -> blam_sim::render::render_quads::GlobalSortLayer {
         self.gen3.sort_layer
     }
 
@@ -2340,7 +2342,7 @@ mod tests {
     fn a_level_draw_takes_its_own_objects_values() {
         use super::super::objects::{DeviceRest, Halo3LevelObject, Halo3LevelObjects};
         use crate::app::model_preview::next::scene::PickId;
-        use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+        use blam_sim::math::bounds::BoundingSphere;
         let object = |colour: f32, device: Option<DeviceRest>| Halo3LevelObject {
             created: 0,
             placement: 0,

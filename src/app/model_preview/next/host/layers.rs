@@ -733,7 +733,7 @@ pub fn draw_layers_body(ui: &mut egui::Ui, layers: &mut LevelLayers, available: 
 mod tests {
     use super::*;
     use crate::app::model_preview::next::level::debug_frame::LevelWalk;
-    use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
     use crate::app::model_preview::next::scene::{FadeRange, Instance, InstanceLighting, MeshId};
     use crate::app::model_preview::next::stages::{ClearValues, Select, StageView};
 

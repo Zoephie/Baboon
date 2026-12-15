@@ -2,8 +2,10 @@
 //! and flags, and every game's antennas, move by.
 //!
 //! Moved to `blam_sim::physics::point_physics`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::physics::point_physics::*;
-#[cfg(test)]
+use blam_sim::physics::point_physics::*;
+
 mod own_tests;

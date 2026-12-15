@@ -1,42 +1,63 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::materials::read_sprite_shader;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
-};
+use blam_sim::effects::effects::EffectOnsets;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::EffectTimes;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::for_each_attached_part;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::part_frame;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::read_part_placement;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::{
-    ParticleCorner, SpriteShader, lightmap_tint, particle_exposure,
-};
+use blam_sim::effects::particles::ParticleCorner;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
+use blam_sim::effects::particles::SpriteShader;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::effects::particles::lightmap_tint;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
+use blam_sim::effects::particles::particle_exposure;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::random::{high24_over_2_24, lcg_step};
+use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::strips::load::*;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::strips::field::*;
+use blam_sim::math::real_math::clamped_unit;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::minus;
+#[allow(unused_imports)]
+use blam_sim::math::random_math::high24_over_2_24;
+#[allow(unused_imports)]
+use blam_sim::math::random_math::lcg_step;
+#[allow(unused_imports)]
+use blam_sim::effects::strips::load::*;
+#[allow(unused_imports)]
+use blam_sim::effects::strips::field::*;
 
-use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
+use blam_sim::render::render_exposure::stops_alt_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::{TagSource, export::load_referenced_tag_from_source};
 use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
-use super::contrail::RunningContrail;
-use super::geometry::*;
-use super::*;
+use blam_sim::effects::strips::contrail::RunningContrail;
+use blam_sim::effects::strips::geometry::*;
 use crate::app::model_preview::harness::kit::kit_source;
-use crate::app::model_preview::particles::{ParticleDraw, SimFrame};
+use blam_sim::effects::particles::ParticleDraw;
+use blam_sim::effects::particles::SimFrame;
 use crate::core::game::GameId;
 use std::sync::Arc;
 
@@ -540,7 +561,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         *b"beam",
         "beams",
     );
-    use crate::app::model_preview::particles::ParticleAlbedo;
+    use blam_sim::effects::particles::ParticleAlbedo;
     assert_eq!(beams[1].shader.albedo, ParticleAlbedo::Palette2dPlasma);
     assert_eq!(beams[2].shader.albedo, ParticleAlbedo::PalettePlasma);
     for plasma in &beams[1..3] {
@@ -649,7 +670,7 @@ fn a_beam_ends_at_the_marker_under_its_starts_permutation() {
     assert!(beam_end(&[], &marker("muzzle", 0.0, None)).is_none());
 
     // `root` answers on a model with no `root` marker, through `part_markers`.
-    let roots = crate::app::model_preview::effects::part_markers(&ends, "root", false);
+    let roots = blam_sim::effects::effects::part_markers(&ends, "root", false);
     let end = beam_end(&roots, &marker("muzzle", 0.0, None)).expect("root always lands");
     assert_eq!(end.position, [0.0; 3]);
 }

@@ -54,7 +54,12 @@ use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projec
 #[cfg(test)]
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::common::camera::DEPTH_UNITS;
-use crate::app::model_preview::h4::shadow::{DEPTH_BIAS, DIRECT_FLOOR, FADE, H4ShadowCamera, SLOPE_BIAS, VSM};
+use blam_sim::render::object_shadow_halo4::DEPTH_BIAS;
+use blam_sim::render::object_shadow_halo4::DIRECT_FLOOR;
+use blam_sim::render::object_shadow_halo4::FADE;
+use blam_sim::render::object_shadow_halo4::H4ShadowCamera;
+use blam_sim::render::object_shadow_halo4::SLOPE_BIAS;
+use blam_sim::render::object_shadow_halo4::VSM;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, MAT4_IDENTITY, Mat4};

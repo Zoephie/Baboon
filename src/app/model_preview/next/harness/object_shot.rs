@@ -550,7 +550,7 @@ mod tests {
     /// systems show.
     #[test]
     fn halo4_armor_effects_draw_only_on_their_shown_permutation() {
-        use crate::app::model_preview::common::attached::Attached;
+        use blam_sim::objects::object_attachments::Attached;
         use crate::app::model_preview::common::features::paths::PARTICLES;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {

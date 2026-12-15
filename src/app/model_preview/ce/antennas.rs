@@ -2,8 +2,10 @@
 //! sprites `antenna_render_proper` draws along it.
 //!
 //! Moved to `blam_sim::effects::halo1::antennas`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::antennas::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::antennas::*;
+
 mod own_tests;

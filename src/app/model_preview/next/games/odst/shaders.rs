@@ -182,11 +182,11 @@ mod tests {
         let scenario = reader.load(scenario, "scenario", *b"scnr").ok()?;
         let mut methods = BTreeMap::new();
         let mut bsps = 0;
-        for bsp in crate::app::model_preview::common::fields::elements(scenario.root(), "structure bsps") {
+        for bsp in blam_sim::tag_files::tag_fields::elements(scenario.root(), "structure bsps") {
             let Some(path) = bsp.read_tag_ref_path("structure bsp") else { continue };
             let Ok(sbsp) = reader.load(&path, "scenario_structure_bsp", *b"sbsp") else { continue };
             bsps += 1;
-            for material in crate::app::model_preview::common::fields::elements(sbsp.root(), "materials") {
+            for material in blam_sim::tag_files::tag_fields::elements(sbsp.root(), "materials") {
                 let Some((group, method_path)) = material.read_tag_ref_with_group("render method") else { continue };
                 let Some(extension) = blam_tags::paths::group_tag_to_extension(group) else { continue };
                 let Ok(tag) = reader.load(&method_path, extension, group.to_be_bytes()) else { continue };
@@ -318,7 +318,7 @@ mod tests {
         for file in &files {
             let Ok(tag) = blam_tags::TagFile::read(file) else { continue };
             let Ok(option) = RenderMethodOption::from_tag(&tag) else { continue };
-            let parameters = crate::app::model_preview::common::fields::elements(tag.root(), "parameters");
+            let parameters = blam_sim::tag_files::tag_fields::elements(tag.root(), "parameters");
             for (parameter, read) in parameters.iter().zip(&option.parameters) {
                 let Some(raw) = parameter.read_int_any("source extern") else { continue };
                 let Some(stored) = parameter.read_enum_option("source extern") else { continue };

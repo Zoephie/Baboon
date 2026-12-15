@@ -1,6 +1,7 @@
 //! Reading a Halo 2 decorator set, its shaders' sprite plates too.
 
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::decorators::read::unsigned_short;
 use super::{Class, ClassKind, Halo2Set, Permutation, Plate, RawVertex, Sprite};

@@ -2,15 +2,15 @@
 //! attached at their markers.
 
 use crate::app::tag_path;
-use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::common::fields::holder_of;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::holder_of;
 use crate::app::model_preview::load::build_render_preview;
 use crate::app::{
     model_preview::{data::{ModelVariantPreview, RenderModelPreview}, load::TagReader},
     editor::object_default_variant,
 };
 use super::attached::{AttachedObject, AttachedTags, fold_attached};
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
 

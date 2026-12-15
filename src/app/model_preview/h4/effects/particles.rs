@@ -3,15 +3,19 @@
 //! `pack_particle_state` packs it for the vertex shader to unpack. See
 //! `docs/h4-preview-research/particles.md`.
 
-use crate::app::model_preview::particles::{
-    LiveParticle, MOST_FRAMES, ParticleMaterial, plate_aspect, sprite_corner, sprite_frame,
-};
+use blam_sim::effects::particles::LiveParticle;
+use blam_sim::effects::particles::MOST_FRAMES;
+use blam_sim::effects::particles::ParticleMaterial;
+use blam_sim::effects::particles::plate_aspect;
+use blam_sim::effects::particles::sprite_corner;
+use blam_sim::effects::particles::sprite_frame;
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagStruct;
 use blam_tags::bitmap::BitmapDefinition;
 
-use crate::app::model_preview::common::fields::{elements, has_flag};
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::math::function_definitions::tag_function_at;
 use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
 
 use blam_tags::material::MaterialAlphaBlendMode;

@@ -78,7 +78,7 @@ use blam_sim::structures::structure_instance_imposters_reach::{
 
 use super::level_frame::{NORMAL_TARGET, ReachSlot, reach_stencil_mode};
 use super::shaders::{ReachExplicit, ReachShaders};
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -87,7 +87,9 @@ use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, c
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
 use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{
@@ -373,7 +375,7 @@ pub fn place_imposters(
             let scene_index = scene.instances.len() as u32;
             scene.instances.push(Instance {
                 mesh: MeshId(scene.meshes.len() as u32 - 1),
-                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                 lighting: InstanceLighting::None,
                 cubemap: None,
                 fade: FadeRange::default(),

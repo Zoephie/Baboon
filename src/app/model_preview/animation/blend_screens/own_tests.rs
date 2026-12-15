@@ -8,14 +8,20 @@ use blam_tags::math::{RealPoint3d, RealQuaternion};
 #[allow(unused_imports)]
 use blam_tags::{NodeTransform, OverlayDelta, Pose, Skeleton, TagFile, TagStruct};
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, minus};
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::minus;
+#[allow(unused_imports)]
+use blam_sim::math::function_definitions::tag_function_at;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::animation::blend_screens::*;
+use blam_sim::animations::blend_screens_reach::*;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
 

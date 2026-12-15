@@ -58,7 +58,10 @@ use crate::app::model_preview::data::RenderModelPreviewMarker;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::bounds::{Aabb, BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, FadeRange, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
@@ -112,7 +115,7 @@ pub struct H2DynamicLight {
 /// stays), at the object's values at rest.
 #[derive(Debug, Clone)]
 pub struct H2LevelEffectLight {
-    pub(in crate::app::model_preview) point: crate::app::model_preview::h2::lights::H2PointLight,
+    pub(in crate::app::model_preview) point: blam_sim::objects::lights_halo2::H2PointLight,
     /// The object's function values at rest (its `primary scale`).
     pub values: Option<Arc<FunctionValues>>,
     /// The object's rest-pose skinning rows.
@@ -125,7 +128,7 @@ impl H2LevelEffectLight {
     /// What its passes read at the level's clock `time`, or none while it
     /// does not exist (`sub_8ED2A0` through the object preview's `lit`).
     pub fn draw_light(&self, time: f32) -> Option<H2DrawLight> {
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         let lit = self.point.lit(self.values.as_deref(), self.rows.as_deref(), time, 0.0)?;
         Some(H2DrawLight { position: transform_point(&self.transform, lit.position), radius: lit.radius, diffuse: lit.color, specular: lit.specular })
     }
@@ -133,7 +136,7 @@ impl H2LevelEffectLight {
     /// What a receiver's passes read at `time`: the light, or one that adds
     /// nothing (black, at its place) while it does not exist.
     pub fn draw_light_or_out(&self, time: f32) -> H2DrawLight {
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         self.draw_light(time).unwrap_or_else(|| H2DrawLight {
             position: transform_point(&self.transform, self.point.posed_position(self.rows.as_deref())),
             radius: 1.0,
@@ -277,10 +280,10 @@ mod tests {
     #[test]
     fn spheres_meet_placed_boxes() {
         let unit = Aabb { min: [0.0; 3], max: [1.0; 3] };
-        let identity = crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+        let identity = blam_sim::math::bounds::IDENTITY_TRANSFORM;
         assert!(light_reaches([2.0, 0.5, 0.5], 1.5, &unit, &identity));
         assert!(!light_reaches([3.0, 0.5, 0.5], 1.5, &unit, &identity), "the control: out of reach");
-        let moved = crate::app::model_preview::next::scene::bounds::translation([10.0, 0.0, 0.0]);
+        let moved = blam_sim::math::bounds::translation([10.0, 0.0, 0.0]);
         assert!(light_reaches([11.0, 0.5, 0.5], 0.1, &unit, &moved));
         assert!(!light_reaches([11.0, 0.5, 0.5], 0.1, &unit, &identity));
     }

@@ -1,11 +1,14 @@
 //! A dx9 pass: its blend, depth, cull, textures and constants, and the pass as drawn.
 
-use super::animation::Dx9AnimatedTint;
-use super::animation::{
-    Dx9AnimatedRow, Dx9Animation, Dx9Clock, PassAnimation, PassVisibility, animated_vector,
-};
-use super::globals::fill_components;
-use super::blend::Dx9Blend;
+use blam_sim::render::pass_animation_dx9::Dx9AnimatedTint;
+use blam_sim::render::pass_animation_dx9::Dx9AnimatedRow;
+use blam_sim::render::pass_animation_dx9::Dx9Animation;
+use blam_sim::render::pass_animation_dx9::Dx9Clock;
+use blam_sim::render::pass_animation_dx9::PassAnimation;
+use blam_sim::render::pass_animation_dx9::PassVisibility;
+use blam_sim::render::pass_animation_dx9::animated_vector;
+use blam_sim::render::render_globals_dx9::fill_components;
+use blam_sim::render::render_blend_dx9::Dx9Blend;
 use super::{DX9_TEXTURE_ROWS, Dx9VertexStage, Image, SamplerKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -62,7 +62,9 @@ use crate::app::model_preview::next::games::halo3::objects::{
     Halo3LevelObject, Halo3LevelObjects, Halo3ObjectLight, casts_lightmap_shadow, cluster_at, frame, halo3_object_definition,
     nearest_cluster_cubemap, ObjectCubemap,
 };
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, max_axis_scale, transform_point};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::max_axis_scale;
+use blam_sim::math::bounds::transform_point;
 use crate::app::model_preview::next::scene::instance::{FadeRange, PickId};
 use crate::app::model_preview::next::scene::object::{FunctionSlot, ModelId, ObjectInstance, ObjectLighting};
 

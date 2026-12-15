@@ -45,16 +45,17 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::common::flares::FlareSprite;
-use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::common::quads::AntennaQuad;
+use blam_sim::effects::lens_flares::FlareSprite;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::render::render_quads::AntennaQuad;
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
-use crate::app::model_preview::h2::contrails::{H2ContrailField, H2ContrailQuad};
-use crate::app::model_preview::h2::lights::AttachmentDraw;
-use crate::app::model_preview::h2::liquid::LiquidScratch;
+use blam_sim::effects::contrails_halo2::H2ContrailField;
+use blam_sim::effects::contrails_halo2::H2ContrailQuad;
+use blam_sim::objects::lights_halo2::AttachmentDraw;
+use blam_sim::effects::liquid_halo2::LiquidScratch;
 use crate::app::model_preview::next::games::halo_ce::object_sprites::draws_object_sprites;
 use crate::app::model_preview::next::games::halo_ce::sprite_quads::{
     OcclusionFactor, QuadFlare, QuadFeed, QuadLook, QuadPatch, QuadSlots, QuadSprite, add_quad_slots, flare_quad, quad_stage,

@@ -47,11 +47,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::common::camera::{PERSPECTIVE_NEAR_FRACTION, sprite_pixels};
 use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::common::flares::FlareSprite;
+use blam_sim::effects::lens_flares::FlareSprite;
 use crate::app::model_preview::common::view::{ViewFrame, camera_view_frame};
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::flares::{Gen3FlareAt, Gen3FlareFrame};
+use blam_sim::effects::lens_flares_gen3::Gen3FlareAt;
+use blam_sim::effects::lens_flares_gen3::Gen3FlareFrame;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, flare_counts_wgsl, result_target};
@@ -60,7 +61,8 @@ use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::host::object_view::FramePass;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, SortPoint,

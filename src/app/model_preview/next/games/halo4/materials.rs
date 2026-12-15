@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::shaders::{H4Shaders, H4Vertex};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material, Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant_in_view, object_parameters};
@@ -182,7 +182,7 @@ pub fn h4_hologram_entries(gen3: &Gen3Material) -> Result<Vec<(EntryName, &'stat
     }
     let blend = submit.hologram_blend();
     let mut entries = Vec::new();
-    if gen3.sort_layer == crate::app::model_preview::common::quads::GlobalSortLayer::PostPass {
+    if gen3.sort_layer == blam_sim::render::render_quads::GlobalSortLayer::PostPass {
         if blend.is_some() {
             entries.push((HOLOGRAM_POST_BLOOM, HOLOGRAM_TECHNIQUE));
         }
@@ -1250,7 +1250,7 @@ fn bound_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, fr
 }
 
 impl MaterialPasses for H4Material {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.gen3.textures.iter().map(|texture| (texture.uniform.clone(), texture.lod_bias)).collect()
     }
 
@@ -1369,7 +1369,8 @@ mod tests {
     /// generation (not validated) keeps the decode.
     #[test]
     fn a_kept_binding_follows_the_stored_blocks_registered_for_its_image() {
-        use crate::app::model_preview::common::image::{Image, ImageTexels};
+        use blam_sim::bitmaps::bitmap_images::Image;
+        use blam_sim::bitmaps::bitmap_images::ImageTexels;
         use crate::app::model_preview::gen3::materials::{BlocksView, StoredBlocks, register_stored_blocks, stored_blocks_generation};
         use crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture;
         let image = Arc::new(Image::volume_of(1, 1, 1, vec![0; 4]));

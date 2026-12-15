@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::common::fields::field_name_matches;
+use blam_sim::tag_files::tag_fields::field_name_matches;
 use crate::app::model_preview::data::{
     MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape,
     ModelPreviewLayer, RenderModelPreview,

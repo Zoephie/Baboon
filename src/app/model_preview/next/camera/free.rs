@@ -8,9 +8,13 @@ use blam_tags::game::GameId;
 use blam_tags::math::RealPoint3d;
 
 use super::projection::{DepthConvention, View, look_along, reversed_infinite_projection};
-use crate::app::model_preview::next::scene::bounds::{cross, dot, length, normalize, sub};
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::dot;
+use blam_sim::math::bounds::length;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::sub;
 #[cfg(test)]
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 
 /// The free camera's near plane, world units (about 3 cm). Depth is
 /// `near / distance` in the direct form, which loses nothing far away, so
@@ -210,7 +214,7 @@ impl FreeCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::bounds::plane_distance;
+    use blam_sim::math::bounds::plane_distance;
 
     #[test]
     fn axes_follow_halo() {

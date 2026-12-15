@@ -418,7 +418,7 @@ impl ModelPreviewState {
     fn ce_marker_picks_match(&self) -> bool {
         match &self.data {
             Some(Ok(data)) => data.ce.marker_picks.as_ref().is_none_or(|loaded| {
-                super::ce::markers::picks_match(loaded, &self.region_selections)
+                blam_sim::effects::halo1::markers::picks_match(loaded, &self.region_selections)
             }),
             _ => true,
         }

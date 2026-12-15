@@ -5,19 +5,19 @@
 
 /// Reach's blend screens: the aim, look and other pose overlays laid over an
 /// action.
-pub(super) mod blend_screens;
+#[cfg(test)]
+mod blend_screens;
 /// Inverse kinematics: a held weapon's hand, Reach's chains and Halo 4's
 /// IK sets.
-pub(super) mod ik;
+#[cfg(test)]
+mod ik;
 
-mod pose;
-pub(crate) use pose::*;
+pub(crate) use blam_sim::animations::animation_pose::*;
 #[cfg(test)]
 mod shot_pose;
 #[cfg(test)]
 pub(in crate::app::model_preview) use shot_pose::*;
-mod playback;
-pub(crate) use playback::*;
+pub(crate) use blam_sim::animations::animation_playback::*;
 mod skinning;
 pub(in crate::app::model_preview) use skinning::*;
 mod decode;

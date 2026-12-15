@@ -28,7 +28,7 @@ impl BoundingSphere {
         let Some(root) = root else {
             return self;
         };
-        let center = crate::app::model_preview::common::math::transform_point(&root.m, self.center);
+        let center = blam_sim::math::real_math::transform_point(&root.m, self.center);
         Self { center, ..self }
     }
 }

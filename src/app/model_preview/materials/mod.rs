@@ -4,7 +4,7 @@
 //! resolution is its folder's `materials.rs`. GL upload and drawing belong to
 //! the renderer, and geometry to the preview conversion beside it.
 
-use super::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 #[cfg(test)]
 use super::dx9::passes::Dx9Layer;
 use super::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
@@ -17,17 +17,15 @@ use super::gen3::materials::{
 
 mod slots;
 pub(in crate::app) use slots::*;
-mod texels;
-pub(in crate::app) use texels::*;
+pub(in crate::app) use blam_sim::bitmaps::bitmap_texels::*;
 mod textures;
 pub(in crate::app) use textures::*;
 mod caches;
 pub(in crate::app::model_preview) use caches::*;
 mod resolve;
 pub(in crate::app) use resolve::*;
-mod glow;
 #[allow(unused_imports)]
-pub(in crate::app::model_preview) use glow::*;
+pub(in crate::app::model_preview) use blam_sim::render::rasterizer_glow::*;
 mod levels;
 pub(in crate::app::model_preview) use levels::*;
 mod binding;

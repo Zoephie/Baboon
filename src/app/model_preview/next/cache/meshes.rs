@@ -247,7 +247,7 @@ impl MeshCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::bounds::Aabb;
+    use blam_sim::math::bounds::Aabb;
     use crate::app::model_preview::next::scene::{StreamDesc, VertexLayout};
 
     /// Two meshes sharing one patch's vertices and indices, each with its

@@ -18,7 +18,9 @@ use super::objects::{Halo3LevelObjects, cross3, dot3, length3, normalize3};
 use super::shaders::ShadowApplyQuality;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4, look_along};
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster};
 
 /// `k_shadow_resolution`: the shadow target's side (constant in MCC).
@@ -406,7 +408,7 @@ use super::level_frame::{Halo3Layer, Halo3Slot};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
@@ -1511,7 +1513,7 @@ impl Halo3LightingRig {
     }
 
     /// Every mirror whose original's sphere meets `planes`, layer-local.
-    pub(super) fn mirrors_in(&self, planes: &[crate::app::model_preview::next::scene::bounds::Plane]) -> Vec<u32> {
+    pub(super) fn mirrors_in(&self, planes: &[blam_sim::math::bounds::Plane]) -> Vec<u32> {
         self.mirrors.iter().filter(|(_, s)| sphere_test(planes, s) != SphereTest::Outside).map(|(local, _)| *local).collect()
     }
 }
@@ -1857,7 +1859,7 @@ mod tests {
         // The box transform puts the unit corners on the box.
         let b = shadow_box([1.0, 2.0, 3.0], [0.0, 0.0, -1.0], 2.0, 1.0);
         let t = box_transform(&b);
-        let corner = crate::app::model_preview::next::scene::bounds::transform_point(&t, [1.0, 1.0, 1.0]);
+        let corner = blam_sim::math::bounds::transform_point(&t, [1.0, 1.0, 1.0]);
         assert!((0..3).all(|k| (corner[k] - b.world([1.0, 1.0, 1.0])[k]).abs() < 1e-5));
         assert_eq!(RigTargets::halo3().base, 15, "after the level frame's fifteen targets");
         assert_eq!(RigTargets::halo3().flare_occlusion(), TargetRef::Frame(17));
@@ -1867,7 +1869,7 @@ mod tests {
     mod scenes {
         use std::sync::Arc;
 
-        use crate::app::model_preview::next::scene::bounds::Aabb;
+        use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::scene::{
             DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId,
             Scene, VertexLayout,

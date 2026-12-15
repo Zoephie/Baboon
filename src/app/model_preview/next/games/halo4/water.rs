@@ -78,7 +78,8 @@ use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, c
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, sampler_groups, write_member};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{
@@ -300,7 +301,7 @@ impl H4WaterMaterial {
 }
 
 impl MaterialPasses for H4WaterMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.gen3.textures.iter().map(|texture| (texture.uniform.clone(), texture.lod_bias)).collect()
     }
 

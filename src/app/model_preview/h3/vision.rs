@@ -5,7 +5,7 @@
 use blam_tags::{TagFile, TagStruct};
 
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::math::function_definitions::tag_function_at;
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use crate::core::shader_translate::SamplerKind;
 

@@ -28,7 +28,7 @@ use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, Ren
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint};
 use crate::app::model_preview::reach::lighting::ReachObjectLighting;
 use crate::core::source::TagSource;

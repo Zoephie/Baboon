@@ -11,9 +11,9 @@ features!(super::H4Features {
     skip light_passes, flare_pass, camo, shield, shadow_caster, color_grading, bounding_sphere, change_color_count, vertex_alpha, texcoord1
 });
 
-attached_feature!(super::lights::H4Light, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
+attached_feature!(blam_sim::objects::object_lights_halo4::H4Light, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
 
-attached_feature!(super::lights::H4CheapLight, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
+attached_feature!(blam_sim::objects::object_lights_halo4::H4CheapLight, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
 
 attached_feature!(sprite super::flares::H4FlareAt, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
 

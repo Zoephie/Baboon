@@ -48,14 +48,15 @@ use super::lights::{Halo3Lights, OBJECT_FUNCTION_TIME};
 use crate::app::model_preview::next::scene::InstanceMotion;
 use std::sync::Arc;
 use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_definition, has_flag, normalize3, tag_ref};
-use crate::app::model_preview::common::flares::{OcclusionOffset, occlusion_inner_scale};
+use blam_sim::effects::lens_flares::OcclusionOffset;
+use blam_sim::effects::lens_flares::occlusion_inner_scale;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 #[cfg(test)]
 use crate::app::model_preview::next::gpu::{Gpu, GpuTexture, with_error_scope};
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 #[cfg(test)]
-use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+use blam_sim::math::bounds::BoundingSphere;
 
 /// The most flares a frame resolves (`lens_flares_create`'s table holds 256).
 pub const MAX_FLARES: usize = 256;
@@ -324,9 +325,10 @@ impl EffectFlarePart {
     /// None when its location finds no marker.
     pub fn world_place(&self, objects: &Halo3LevelObjects, index: usize, attachment_marker: &str, rules: &blam_sim::game::game_rules::SimRules) -> Option<([f32; 3], [f32; 3])> {
         use blam_sim::effects::effects::{ObjectEffect, REPLACE, WORLD_AXES, part_frame, vector_axes};
-        use crate::app::model_preview::common::marker::MarkerFrame;
+        use blam_sim::objects::object_markers::MarkerFrame;
         use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
-        use crate::app::model_preview::next::scene::bounds::{transform_point, transform_vector};
+        use blam_sim::math::bounds::transform_point;
+        use blam_sim::math::bounds::transform_vector;
         let effect = ObjectEffect {
             path: String::new(),
             marker: attachment_marker.to_owned(),

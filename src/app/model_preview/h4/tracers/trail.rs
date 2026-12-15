@@ -1,14 +1,16 @@
 //! Running tracers and their trails, stepped a tick at a time.
 
 #[allow(unused_imports)]
-use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
+use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
 use super::definition::TracerDefinition;
 use super::draw::TracerFrame;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step};
-use super::properties::{MOST_PROFILES, OPACITY_FROM_SCALE_A, TracerState};
+use blam_sim::effects::tracer_properties_halo4::MOST_PROFILES;
+use blam_sim::effects::tracer_properties_halo4::OPACITY_FROM_SCALE_A;
+use blam_sim::effects::tracer_properties_halo4::TracerState;
 use super::read::H4TracerAt;
-use crate::app::model_preview::common::clock::SimClock;
-use crate::app::model_preview::particles::SimFrame;
+use blam_sim::game::game_clock::SimClock;
+use blam_sim::effects::particles::SimFrame;
 use super::{EffectOnsets, FunctionValues, attached, high16_over_65535, lcg_step, length};
 
 /// `TracerGpu::k_profilesPerRow`.

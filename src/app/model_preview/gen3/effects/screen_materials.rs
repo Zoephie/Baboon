@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMaterial};
-use super::screen::Gen3ScreenDefinition;
+use blam_sim::effects::screen_effect::Gen3ScreenDefinition;
 
 /// Every `shader_screen` these can draw, as materials of no batch, which gives
 /// them the textures and passes of any other; each definition keeps the index

@@ -47,7 +47,7 @@ use super::shaders::ReachShaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::load::TagReader;
@@ -55,7 +55,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::object_frame::halo3_object_frame;
 use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::games::halo3::materials::prt_stream;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{

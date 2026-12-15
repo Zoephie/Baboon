@@ -68,7 +68,8 @@ use blam_tags::math::{RealPoint3d, RealVector3d};
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
 use crate::app::model_preview::next::gpu::PassState;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::instance::{DistanceFade, Picked};
 use crate::app::model_preview::next::scene::mesh::VertexFormat;
 use crate::app::model_preview::next::scene::{
@@ -503,7 +504,7 @@ pub fn halo3_decals(
 mod tests {
     use super::*;
     use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+    use blam_sim::math::bounds::BoundingSphere;
     use crate::app::model_preview::next::scene::material::MaterialTexture;
     use crate::app::model_preview::next::scene::{MaterialPasses, PassRef, VertexKind};
     use blam_sim::structures::structure_runtime_decals::{DecalDefinition, DecalSystemFlags, DecalVertex};

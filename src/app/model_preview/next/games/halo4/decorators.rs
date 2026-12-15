@@ -482,7 +482,7 @@ pub struct H4Wind {
 impl H4Wind {
     pub fn read(tag: &blam_tags::TagFile) -> Self {
         let root = tag.root();
-        let function = |name: &str| root.descend(name).and_then(|holder| crate::app::model_preview::common::named_function::tag_function_at(&holder, "Mapping"));
+        let function = |name: &str| root.descend(name).and_then(|holder| blam_sim::math::function_definitions::tag_function_at(&holder, "Mapping"));
         H4Wind {
             direction: function("direction"),
             speed: function("speed"),
@@ -562,7 +562,7 @@ impl H4WindClock {
         if time < self.time {
             *self = Self::default();
         }
-        let from = crate::app::model_preview::common::clock::resume_point(self.time, time, WIND_REPLAY);
+        let from = blam_sim::game::game_clock::resume_point(self.time, time, WIND_REPLAY);
         if from > self.time {
             // Past the replay: the wind's time jumps with the clock.
             self.time = from;
@@ -735,7 +735,7 @@ impl H4DecoratorWind {
         let read = |p: &mut dyn TagProvider, path: &str| p.read_tag("wind", path).ok().map(|t| Arc::new(H4Wind::read(&t)));
         let mut out = H4DecoratorWind { rule, default_outside_bsps_only: true, ..H4DecoratorWind::default() };
         if let Ok(tag) = p.read_tag("scenario", scenario) {
-            let paths: Vec<Option<String>> = crate::app::model_preview::common::fields::elements(tag.root(), "structure bsps")
+            let paths: Vec<Option<String>> = blam_sim::tag_files::tag_fields::elements(tag.root(), "structure bsps")
                 .iter()
                 .map(|entry| entry.read_tag_ref_path("wind").map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()))
                 .collect();
@@ -751,7 +751,7 @@ impl H4DecoratorWind {
         let fallback = p
             .read_tag("rasterizer_globals", "globals\\rasterizer_globals")
             .ok()
-            .and_then(|g| crate::app::model_preview::common::fields::elements(g.root(), "default bitmaps").get(10).and_then(|e| e.read_tag_ref_path("default bitmaps")))
+            .and_then(|g| blam_sim::tag_files::tag_fields::elements(g.root(), "default bitmaps").get(10).and_then(|e| e.read_tag_ref_path("default bitmaps")))
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty());
         out.fallback = fallback.as_deref().and_then(&mut *texture);
@@ -1352,7 +1352,7 @@ pub fn h4_decorators_layer(
                     });
                     scene.instances.push(Instance {
                         mesh: MeshId(scene.meshes.len() as u32 - 1),
-                        transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                        transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                         lighting: InstanceLighting::None,
                         cubemap: None,
                         fade: FadeRange::default(),

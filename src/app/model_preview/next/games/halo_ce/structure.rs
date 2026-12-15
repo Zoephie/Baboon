@@ -64,12 +64,16 @@ use super::materials::{CeLighting, CeObjectValues, CePassMaterial, CeWaterFrame,
 use super::object_frame::object_vertices;
 use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, SHADER_GROUPS, fallback_map};
 use super::stages::{LinkedStages, kit_vertex_stage, link, read_source};
-use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
+use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::effects::halo1::options::PeriodicFunction;
 use crate::app::model_preview::ce::shaders::ShaderFlags;
 use crate::app::model_preview::ce::shaders::periodic_evaluate;
 use crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader;
-use crate::app::model_preview::common::fields::{elements, ref_path, rgb, scale_or_one};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::ref_path;
+use blam_sim::tag_files::tag_fields::rgb;
+use blam_sim::tag_files::tag_fields::scale_or_one;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::passes::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
@@ -82,7 +86,8 @@ use crate::app::model_preview::next::camera::projection::mat_row;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{
@@ -1216,8 +1221,8 @@ impl CeStructureBuilder {
             .filter(|m| m.coplanar)
             .map(|m| CeWaterTint {
                 normal: [m.plane[0], m.plane[1], m.plane[2]],
-                perpendicular: crate::app::model_preview::common::fields::rgb(tag.root(), "view perpendicular tint color"),
-                parallel: crate::app::model_preview::common::fields::rgb(tag.root(), "view parallel tint color"),
+                perpendicular: blam_sim::tag_files::tag_fields::rgb(tag.root(), "view perpendicular tint color"),
+                parallel: blam_sim::tag_files::tag_fields::rgb(tag.root(), "view parallel tint color"),
             });
         passes
             .iter()

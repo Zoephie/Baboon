@@ -102,7 +102,7 @@ use super::level_frame::reach_stencil_mode;
 use crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind;
 use super::shaders::{ReachExplicit, ReachShaders};
 use super::stipple::{FadeDraw, MODE_FADE, MODE_FADE_INVERTED, SINGLE_PASS_BITS, fade_byte, set_fade_byte};
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -762,7 +762,7 @@ pub fn reach_decorators_layer(
                         // (module doc): the instance itself never fades.
                         scene.instances.push(Instance {
                             mesh: MeshId(scene.meshes.len() as u32 - 1),
-                            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                             lighting: InstanceLighting::None,
                             cubemap: None,
                             fade: FadeRange::default(),

@@ -32,11 +32,11 @@
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::app::model_preview::common::features::paths::PARTICLES as PARTICLES_SHOWN;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::data::RenderModelPreview;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::effects::strips::Gen3StripAt;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
+use blam_sim::effects::strips::Gen3StripAt;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo2::object_decorators::{h2_decorator_set_draw, halo2_set};

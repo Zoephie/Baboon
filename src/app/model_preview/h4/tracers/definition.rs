@@ -1,12 +1,17 @@
 //! A tracer definition: its shape, level of detail and path, as read off the tag.
 
 #[allow(unused_imports)]
-use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
+use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
 use crate::app::model_preview::load::TagReader;
-use super::properties::{
-    ANGLE_FADED, EDGE_FADED, ORIGIN_FADED, PROPERTY_NAMES, RADIANS, SORT_BIAS_STEP, TracerProperty,
-    UPLOADED_STATES, read_appearance_flags,
-};
+use blam_sim::effects::tracer_properties_halo4::ANGLE_FADED;
+use blam_sim::effects::tracer_properties_halo4::EDGE_FADED;
+use blam_sim::effects::tracer_properties_halo4::ORIGIN_FADED;
+use blam_sim::effects::tracer_properties_halo4::PROPERTY_NAMES;
+use blam_sim::effects::tracer_properties_halo4::RADIANS;
+use blam_sim::effects::tracer_properties_halo4::SORT_BIAS_STEP;
+use blam_sim::effects::tracer_properties_halo4::TracerProperty;
+use blam_sim::effects::tracer_properties_halo4::UPLOADED_STATES;
+use blam_sim::effects::tracer_properties_halo4::read_appearance_flags;
 use super::{H4EffectMaterial, has_flag, resolve_h4_effect_material};
 use blam_tags::TagStruct;
 
@@ -51,7 +56,7 @@ pub(crate) struct TracerDefinition {
 pub(crate) struct H4TracerDefinition {
     pub(super) tracer: TracerDefinition,
     pub(crate) material: H4EffectMaterial,
-    pub(super) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
+    pub(super) sort_layer: blam_sim::render::render_quads::GlobalSortLayer,
 }
 
 /// `tracerProfileShapeEnum`, by option name.
@@ -191,7 +196,7 @@ pub(super) fn read_tracer(
     };
     Some(H4TracerDefinition {
         tracer,
-        sort_layer: crate::app::model_preview::common::quads::held_sort_layer(material.sort_layer),
+        sort_layer: blam_sim::render::render_quads::held_sort_layer(material.sort_layer),
         material: resolved,
     })
 }

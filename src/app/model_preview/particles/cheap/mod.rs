@@ -5,18 +5,24 @@
 //! other transparent. They collide only with what is on screen, which the
 //! preview leaves out (see [`CheapField::update`]).
 
-use crate::app::model_preview::common::fields::{elements, has_flag};
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::math::function_definitions::tag_function_at;
 use crate::app::model_preview::common::view::ViewFrame;
-use crate::app::model_preview::effects::{
-    CHEAP_PARTICLE_EMITTER, EffectOnsets, EffectTimes, for_each_attached_part, part_frame,
-    read_part_placement,
-};
+use blam_sim::effects::effects::CHEAP_PARTICLE_EMITTER;
+use blam_sim::effects::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectTimes;
+use blam_sim::effects::effects::for_each_attached_part;
+use blam_sim::effects::effects::part_frame;
+use blam_sim::effects::effects::read_part_placement;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::functions::object_value;
-use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
+use blam_sim::objects::object_attachments::attached;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::math::real_math::clamped_unit;
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::dot;
+use blam_sim::math::real_math::minus;
 
 mod library;
 pub(in crate::app::model_preview) use library::*;

@@ -93,10 +93,10 @@ use super::object_sprites::{ReachObjectSprites, SpriteKinds, has_object_sprites}
 use super::shadows::{DRAW_HEADER_WGSL, MAP_FORMAT, MAP_SIDE, RECORDS_WGSL, block, mat4_floats, wgsl_stage};
 use crate::app::model_preview::common::camera::{DEPTH_UNITS, eye_position, unrotate_view_vector};
 use crate::app::model_preview::common::features::paths::{PARTICLES, REACH_CHEAP_LIGHTS, REACH_LIGHTS};
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::frame_values::view_projection;
 use crate::app::model_preview::gen3::screen_lights::screen_to_relative_world;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
@@ -107,14 +107,18 @@ use crate::app::model_preview::next::games::halo3::object_features::halo3_object
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
 use crate::app::model_preview::next::host::object_view::FramePass;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DEPTH_CLEAR, DepthBiasKey, PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId, Scene, VertexKind, VisibleSet,
 };
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
-use crate::app::model_preview::reach::lights::{ReachLightMethod, ReachLitLight, inline_rows};
-use crate::app::model_preview::reach::shadow::{ReachShadowCamera, ReachShadowFilter, hull_planes};
+use blam_sim::objects::object_lights_reach::ReachLightMethod;
+use blam_sim::objects::object_lights_reach::ReachLitLight;
+use blam_sim::objects::object_lights_reach::inline_rows;
+use blam_sim::render::object_shadow_reach::ReachShadowCamera;
+use blam_sim::render::object_shadow_reach::ReachShadowFilter;
+use blam_sim::render::object_shadow_reach::hull_planes;
 
 /// The object's own instance in a [`ReachObjectScene`].
 const OBJECT_INSTANCE: u32 = 0;

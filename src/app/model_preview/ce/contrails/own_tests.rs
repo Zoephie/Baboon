@@ -2,7 +2,7 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attachments_of;
+use blam_sim::objects::object_attachments::attachments_of;
 #[allow(unused_imports)]
 use std::sync::Arc;
 #[allow(unused_imports)]
@@ -10,37 +10,60 @@ use blam_tags::bitmap::BitmapDefinition;
 #[allow(unused_imports)]
 use blam_tags::{TagFile, TagStruct};
 #[allow(unused_imports)]
-use crate::app::model_preview::common::contrail::{
-    ContrailScales, ContrailSequence, contrail_fade, contrail_frames, points_due, spread_point,
-    trim_done_tail,
-};
+use blam_sim::effects::contrails_common::ContrailScales;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+use blam_sim::effects::contrails_common::ContrailSequence;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::effects::contrails_common::contrail_fade;
+#[allow(unused_imports)]
+use blam_sim::effects::contrails_common::contrail_frames;
+#[allow(unused_imports)]
+use blam_sim::effects::contrails_common::points_due;
+#[allow(unused_imports)]
+use blam_sim::effects::contrails_common::spread_point;
+#[allow(unused_imports)]
+use blam_sim::effects::contrails_common::trim_done_tail;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::function_slot_of;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
-use crate::app::model_preview::{common::clock::{SimClock, frame_steps}, load::TagReader};
+use blam_sim::game::game_clock::SimClock;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::markers::CeObjectMarkers;
+use blam_sim::game::game_clock::frame_steps;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::random::CeRandom;
+use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::ticks::PRE_ROLL;
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::blend::FramebufferBlend;
+use blam_sim::effects::halo1::random::CeRandom;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::options::{CeOption, FadeMode};
+use blam_sim::effects::halo1::ticks::PRE_ROLL;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::argb_alpha_first;
+use blam_sim::effects::halo1::blend::FramebufferBlend;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, unit_or_up};
+use blam_sim::effects::halo1::options::CeOption;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::point_physics::PointPhysics;
+use blam_sim::effects::halo1::options::FadeMode;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::argb_alpha_first;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::unit_or_up;
+#[allow(unused_imports)]
+use blam_sim::physics::point_physics::PointPhysics;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::contrails::*;
+use blam_sim::effects::halo1::contrails::*;
 
 /// With `BLAM_TEST_HCEEK`: the Banshee's `wingtip` contrail hangs on the
 /// markers of the permutation its body shows (`model_get_marker_by_name`

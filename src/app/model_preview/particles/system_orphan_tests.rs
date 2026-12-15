@@ -2,79 +2,117 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::tag_files::tag_fields::has_flag_labelled;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
+#[allow(unused_imports)]
+use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::ViewFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectTimes, OpenEffect, for_each_attached_effect, part_runs_by,
-};
+use blam_sim::effects::effects::EffectTimes;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::OpenEffect;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::for_each_attached_effect;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::part_runs_by;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
+use blam_sim::effects::strips::Gen3StripAt;
+#[allow(unused_imports)]
+use blam_sim::effects::strips::read_carried_strips;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::materials::Gen3Bitmap;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::exposure::{probe_of_lighting, stops_alt_exposure, stops_exposure};
+use blam_sim::render::render_exposure::probe_of_lighting;
+#[allow(unused_imports)]
+use blam_sim::render::render_exposure::stops_alt_exposure;
+#[allow(unused_imports)]
+use blam_sim::render::render_exposure::stops_exposure;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::TextureImage;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
+use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Sampler;
+use blam_sim::bitmaps::bitmap_images::Sampler;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
+use blam_sim::math::real_math::clamped_unit;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::minus;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::rules::*;
+use blam_sim::effects::particles::rules::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::property::*;
+use blam_sim::effects::particles::property::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::seeds::*;
+use blam_sim::effects::particles::seeds::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::shader::*;
+use blam_sim::effects::particles::shader::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::look::*;
+use blam_sim::effects::particles::look::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::emitter::*;
+use blam_sim::effects::particles::emitter::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::movement::*;
+use blam_sim::effects::particles::movement::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::system::*;
+use blam_sim::effects::particles::system::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::sim::*;
+use blam_sim::effects::particles::sim::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::vertices::*;
+use blam_sim::effects::particles::vertices::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::live::*;
+use blam_sim::effects::particles::live::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::data::RenderModelPreviewMarker;
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::emitter::{Emitter, ParticleTrigger, read_emitter};
+use blam_sim::effects::particles::emitter::Emitter;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::look::{ParticleLook, read_look};
+use blam_sim::effects::particles::emitter::ParticleTrigger;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::rules::{baked_lod, later_baked_lod, near_fade_range};
+use blam_sim::effects::particles::emitter::read_emitter;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::sim::{Synchronized, SystemSeeding, location, system_seed_from, system_stream};
+use blam_sim::effects::particles::look::ParticleLook;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::random::Random;
+use blam_sim::effects::particles::look::read_look;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::rules::baked_lod;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::rules::later_baked_lod;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::rules::near_fade_range;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::sim::Synchronized;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::sim::SystemSeeding;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::sim::location;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::sim::system_seed_from;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::sim::system_stream;
+#[allow(unused_imports)]
+use blam_sim::math::random_math::Random;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::PartFollow;
 #[allow(unused_imports)]
@@ -83,7 +121,7 @@ use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::system::*;
+use blam_sim::effects::particles::system::*;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
 use crate::core::game::GameId;

@@ -195,7 +195,7 @@ impl ObjectEntries {
 }
 
 impl MaterialPasses for ObjectEntries {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.inner.lod_biases()
     }
 
@@ -980,7 +980,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::stages::executor::tests::{cube, material, place};
     use crate::app::model_preview::next::scene::PartKind;
-    use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 
     /// F11-OBJECTS: riverworld's man cannons (plain scenery attaching an
     /// unscaled effect) get particle sets under the compose's rule
@@ -1090,7 +1090,7 @@ mod tests {
         use crate::app::model_preview::next::effects::layer::particle_stage;
         use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
         use crate::app::model_preview::next::games::halo3::level_frame::{SCENE_DRAWABLES, TRANSPARENTS_STAGE, halo3_frame};
-        use crate::app::model_preview::next::scene::bounds::translation;
+        use blam_sim::math::bounds::translation;
         use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
         use crate::app::model_preview::next::stages::desc::TargetFormats;
         use crate::app::model_preview::next::stages::executor::plan_frame;
@@ -1420,7 +1420,7 @@ mod tests {
 
     mod w4 {
         use super::*;
-        use crate::app::model_preview::next::scene::bounds::Aabb;
+        use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::camera::View;
@@ -2245,7 +2245,11 @@ mod tests {
         use crate::app::model_preview::next::games::halo3::level_frame::TRANSPARENTS_STAGE;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::scene::bounds::{dot, length, plane_distance, sub, transform_point};
+        use blam_sim::math::bounds::dot;
+        use blam_sim::math::bounds::length;
+        use blam_sim::math::bounds::plane_distance;
+        use blam_sim::math::bounds::sub;
+        use blam_sim::math::bounds::transform_point;
         use crate::app::model_preview::next::stages::desc::TargetFormats;
         use crate::app::model_preview::next::stages::executor::plan_frame;
         use crate::app::model_preview::next::stages::sort::SortKey;

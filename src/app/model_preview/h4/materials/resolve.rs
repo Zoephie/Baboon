@@ -1,6 +1,6 @@
 //! A Halo 4 material resolved for draw, with the screen and hologram materials.
 
-use crate::app::model_preview::common::fields::has_flag;
+use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
 use crate::app::model_preview::{
@@ -21,7 +21,7 @@ use blam_tags::material::{
 };
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use std::collections::HashMap;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use std::sync::Arc;
 
 /// What a resolve keeps of Halo 4's across a model's materials.
@@ -39,7 +39,7 @@ pub(in crate::app::model_preview) struct H4ResolveCaches {
     pub(in crate::app::model_preview) hologram_post:
         Option<Result<Arc<super::submit::H4HologramPost>, Arc<str>>>,
     /// `globals`' `camo distortion texture`, read once.
-    pub(in crate::app::model_preview) camo_texture: crate::app::model_preview::common::lazy::Tried<String>,
+    pub(in crate::app::model_preview) camo_texture: blam_sim::tag_files::lazy::Tried<String>,
 }
 
 /// A full-screen triangle for an explicit shader's pass, its texcoord running
@@ -257,7 +257,7 @@ pub(super) fn baked_texture(
             sampler: Some(h4_sampler(texture)),
             frames,
             // `MipLODBias = 2 − 0.25 × mode` (`h4_sampler`'s notes).
-            lod_bias: crate::app::model_preview::common::image::LodBias { mode: texture.mip_bias_mode & 0xF, by_height: false },
+            lod_bias: blam_sim::bitmaps::bitmap_images::LodBias { mode: texture.mip_bias_mode & 0xF, by_height: false },
         },
         count,
     ))

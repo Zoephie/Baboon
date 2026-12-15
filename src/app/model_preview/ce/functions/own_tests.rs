@@ -4,22 +4,28 @@
 #[allow(unused_imports)]
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 #[allow(unused_imports)]
-use crate::app::model_preview::common::color::hsv_interpolate;
+use blam_sim::math::color_math::hsv_interpolate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::has_flag;
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use blam_sim::game::game_time::TICKS_PER_SECOND;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::{ChangeColors, ChangePermutation};
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction, TransitionFunction, ce_options};
+use blam_sim::effects::halo1::options::CeOption;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::options::PeriodicFunction;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::options::TransitionFunction;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::options::ce_options;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::periodic_evaluate;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::transition::transition_evaluate;
+use blam_sim::effects::halo1::transition::transition_evaluate;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::functions::*;
+use blam_sim::effects::halo1::functions::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::core::game::GameId;

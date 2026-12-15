@@ -35,13 +35,16 @@ use super::shader::{PARTICLE_ENTRY, pack_corners, particle_layout};
 use super::systems::{ParticleSet, SystemQuads, view_frame_of};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::common::view::ViewFrame;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, normalize};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart, PartKind, SortPoint};
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
-use crate::app::model_preview::particles::ParticleCorner;
+use blam_sim::effects::particles::ParticleCorner;
 use crate::app::model_preview::next::games::halo3::atmosphere::AtmosphereConstants;
 
 /// The particles' drawable tag ([`DrawableTags::PARTICLES`]).
@@ -206,7 +209,7 @@ impl SetFeed {
     /// Every feed's set run to `time` together with `heap` (Reach, Halo 4:
     /// [`advance_sets_lockstep`](super::systems::advance_sets_lockstep)),
     /// their kept quads dropped: the live clock's lockstep.
-    pub(in crate::app::model_preview) fn advance_together(feeds: &[Arc<SetFeed>], heap: &crate::app::model_preview::particles::collision_heap::CollisionHeap, time: f32, view: &View) {
+    pub(in crate::app::model_preview) fn advance_together(feeds: &[Arc<SetFeed>], heap: &blam_sim::effects::particles::collision_heap::CollisionHeap, time: f32, view: &View) {
         let mut states: Vec<_> = feeds.iter().map(|feed| feed.state.lock().unwrap_or_else(PoisonError::into_inner)).collect();
         if states.iter().all(|state| state.set.time() == time) {
             return;
@@ -338,7 +341,7 @@ impl EffectsLayer {
             // instances are not counted there and keep what was seen.
             for (index, count) in most.iter_mut().enumerate() {
                 if let Some(system) = set.systems().get(index) {
-                    *count = (*count).max(crate::app::model_preview::particles::ParticleField::corner_bound(system));
+                    *count = (*count).max(blam_sim::effects::particles::ParticleField::corner_bound(system));
                 }
             }
             // A camera-attached set's particles come round in front of any
@@ -428,7 +431,7 @@ mod tests {
     use crate::app::model_preview::next::stages::FrameDesc;
     use crate::app::model_preview::next::stages::desc::TargetFormats;
     use crate::app::model_preview::next::stages::executor::plan_frame;
-    use crate::app::model_preview::particles::SpriteShader;
+    use blam_sim::effects::particles::SpriteShader;
     use blam_tags::math::RealPoint3d;
 
     /// Room for twice the corners, in whole triangles; none for none.

@@ -96,7 +96,9 @@ use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, 
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, ShadowBox, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh, shadow_box, shadow_radii, shadow_view};
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, DEPTH_CLEAR, DepthBiasKey, PassState, SamplerState, ShaderId, StencilKey, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::{
@@ -463,7 +465,7 @@ fn runtime_bounding_radius(p: &mut dyn TagProvider, model: &str) -> f32 {
 
 fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<ModelShadow> {
     let object = p.read_tag(group, path).ok()?;
-    let holder = crate::app::model_preview::common::fields::object_block(&object, "model")?;
+    let holder = blam_sim::tag_files::tag_fields::object_block(&object, "model")?;
     let model = holder.read_tag_ref_path("model").filter(|s| !s.is_empty()).map(|s| strip_extension(s, "model"))?;
     drop(object);
     let tag = p.read_tag("model", &model).ok()?;
@@ -1805,7 +1807,7 @@ impl ReachSsao {
             scene.meshes.push(MeshEntry { desc: mesh });
             scene.instances.push(Instance {
                 mesh: MeshId((scene.meshes.len() - 1) as u32),
-                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                 lighting: InstanceLighting::None,
                 cubemap: None,
                 fade: FadeRange::default(),
@@ -1874,7 +1876,7 @@ pub const SINGLE_PASS_APPLY_ENTRY: &str = "fs_single_pass_apply";
 /// Explicit 144's `default_ps`, `g_exposure.w` written in (1: `stops_
 /// exposure`'s w at any stops).
 pub fn single_pass_mask_apply_source() -> String {
-    let exposure_w = crate::app::model_preview::gen3::exposure::stops_exposure(0.0)[3];
+    let exposure_w = blam_sim::render::render_exposure::stops_exposure(0.0)[3];
     format!(
         r"@group(0) @binding(0) var shadow_mask: texture_2d<f32>;
 
@@ -1918,7 +1920,7 @@ pub fn single_pass_mask_apply_stage(mask: TargetRef) -> StageDesc {
 /// One accumulation texel after stage 8 (the CPU reference).
 #[cfg(test)]
 pub fn single_pass_after(image: [f32; 3], mask: [f32; 4]) -> [f32; 3] {
-    let darkness = (mask[0] + mask[3]) * 0.5 * crate::app::model_preview::gen3::exposure::stops_exposure(0.0)[3];
+    let darkness = (mask[0] + mask[3]) * 0.5 * blam_sim::render::render_exposure::stops_exposure(0.0)[3];
     image.map(|c| c * darkness)
 }
 
@@ -2311,7 +2313,7 @@ mod tests {
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::next::cache::shaders::StageSource;
         use crate::app::model_preview::next::camera::projection::DepthConvention;
-        use crate::app::model_preview::next::scene::bounds::Aabb;
+        use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::stages::TargetRef;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloReach) else {
             eprintln!("no Reach kit, skipped");

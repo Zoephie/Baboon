@@ -6,11 +6,11 @@
 //! level at all the game picks `static_per_vertex_color`, which no material
 //! shader compiles. What blends draws `single_pass_single_probe`.
 
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::gen3::shaders::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture,
 };
-use crate::app::model_preview::common::image::Sampler;
+use blam_sim::bitmaps::bitmap_images::Sampler;
 use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::parse::TextureKind;
 

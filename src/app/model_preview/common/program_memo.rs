@@ -352,7 +352,7 @@ mod tests {
         };
         let reader = crate::app::model_preview::load::TagReader::new(&source);
         let tag = reader.load(bsp, "scenario_structure_bsp", *b"sbsp").expect("the BSP");
-        let mut materials: Vec<RenderModelPreviewMaterial> = crate::app::model_preview::common::fields::elements(tag.root(), "materials")
+        let mut materials: Vec<RenderModelPreviewMaterial> = blam_sim::tag_files::tag_fields::elements(tag.root(), "materials")
             .iter()
             .filter_map(|material| material.read_tag_ref_with_group("render method").or_else(|| material.read_tag_ref_with_group("shader")))
             .map(|(group, path)| RenderModelPreviewMaterial { shader_path: path, shader_group: group, ..Default::default() })
@@ -382,7 +382,7 @@ mod tests {
             assert!(old.lit.pixel.is_empty() && new.lit.pixel.is_empty(), "{path}: no text either way");
             for texture in &old.textures {
                 let found = new.textures.iter().find(|t| t.uniform == texture.uniform).unwrap_or_else(|| panic!("{path}: {} unbound", texture.uniform));
-                use crate::app::model_preview::common::image::Image;
+                use blam_sim::bitmaps::bitmap_images::Image;
                 let same = match (&*found.image, &*texture.image) {
                     (Image::Flat(a), Image::Flat(b)) => a.width == b.width && a.height == b.height && a.rgba == b.rgba,
                     (Image::Cube { size: a, faces: fa }, Image::Cube { size: b, faces: fb }) => a == b && fa == fb,

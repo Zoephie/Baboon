@@ -3,8 +3,10 @@
 //! permutation, then node first, and its origin when a name finds none.
 //!
 //! Moved to `blam_sim::effects::halo1::markers`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::markers::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::markers::*;
+
 mod own_tests;

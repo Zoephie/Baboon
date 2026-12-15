@@ -86,7 +86,10 @@ use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnima
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, SHADOW_GENERATE, SHADOW_MAP_FORMAT, ShadowBox, box_transform, follow_moving, invert4};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
@@ -1069,7 +1072,7 @@ mod tests {
             variant: String::new(),
             regions: Default::default(),
             change_colors: [[1.0; 3]; 4],
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             sphere: BoundingSphere { center: [at, 0.0, 0.0], radius: 1.0 },
             parent: None,
             root,
@@ -1089,7 +1092,7 @@ mod tests {
         for k in 0..2u32 {
             scene.instances.push(Instance {
                 mesh: MeshId(0),
-                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                 lighting: InstanceLighting::None,
                 cubemap: None,
                 fade: FadeRange::default(),

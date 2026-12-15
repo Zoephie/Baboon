@@ -16,7 +16,8 @@ use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::scene::Aabb;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshDesc, Scene};
-use crate::app::model_preview::next::scene::bounds::{max_axis_scale, transform_point};
+use blam_sim::math::bounds::max_axis_scale;
+use blam_sim::math::bounds::transform_point;
 
 /// What is under the cursor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -476,7 +477,7 @@ mod tests {
     use blam_tags::render_model::GeometryPartType;
 
     use super::*;
-    use crate::app::model_preview::next::scene::bounds::translation;
+    use blam_sim::math::bounds::translation;
     use crate::app::model_preview::next::scene::{
         Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind,
         PickId, Scene, VertexLayout,

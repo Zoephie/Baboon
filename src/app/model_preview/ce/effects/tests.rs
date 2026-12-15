@@ -1,53 +1,90 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::random::CeRandom;
+use blam_sim::effects::halo1::random::CeRandom;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use blam_sim::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+use blam_sim::math::color_math::RgbInterpolation;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::point_physics::PointPhysics;
+use blam_sim::tag_files::tag_fields::function_slot_of;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
+#[allow(unused_imports)]
+use blam_sim::physics::point_physics::PointPhysics;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::{CeEffectLightDef, CeLight, read_effect_light};
+use blam_sim::effects::halo1::lights::CeEffectLightDef;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::particle_systems::{
-    CePctlDef, CePctlQuad, CeRunningSystem, MOST_SYSTEM_PARTICLES, UnattachedStart, new_unattached,
-    read_pctl_def, unattached_quads, update_unattached,
-};
+use blam_sim::effects::halo1::lights::CeLight;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::blend::FramebufferBlend;
+use blam_sim::effects::halo1::lights::read_effect_light;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::sprite_sheet::{
-    CeSecondaryDraw, CeSecondaryMap, CeSpriteFrame, CeSpriteSheet, read_secondary_map,
-    read_sprite_sheet,
-};
+use blam_sim::effects::halo1::particle_systems::CePctlDef;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::ticks::{CeTicks, PRE_ROLL, STEP};
+use blam_sim::effects::halo1::particle_systems::CePctlQuad;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::argb;
+use blam_sim::effects::halo1::particle_systems::CeRunningSystem;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::perpendicular;
+use blam_sim::effects::halo1::particle_systems::MOST_SYSTEM_PARTICLES;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
+use blam_sim::effects::halo1::particle_systems::UnattachedStart;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::effects::read::*;
+use blam_sim::effects::halo1::particle_systems::new_unattached;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::effects::place::*;
+use blam_sim::effects::halo1::particle_systems::read_pctl_def;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::effects::events::*;
+use blam_sim::effects::halo1::particle_systems::unattached_quads;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::effects::sim::*;
+use blam_sim::effects::halo1::particle_systems::update_unattached;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::effects::draw::sprite_basis as ce_sprite_basis;
+use blam_sim::effects::halo1::blend::FramebufferBlend;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::effects::draw::*;
+use blam_sim::effects::halo1::sprite_sheet::CeSecondaryDraw;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::sprite_sheet::CeSecondaryMap;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::sprite_sheet::CeSpriteFrame;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::sprite_sheet::CeSpriteSheet;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::sprite_sheet::read_secondary_map;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::sprite_sheet::read_sprite_sheet;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::ticks::CeTicks;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::ticks::PRE_ROLL;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::ticks::STEP;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::argb;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::perpendicular;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::unit_or_unchanged;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::effects::read::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::effects::place::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::effects::events::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::effects::sim::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::effects::draw::sprite_basis as ce_sprite_basis;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::effects::draw::*;
 
-use super::*;
-use crate::app::model_preview::ce::options::ParticleOrientation;
+use blam_sim::effects::halo1::options::ParticleOrientation;
 
 /// `effect_update`'s byte: truncated, then its low eight bits.
 #[test]
@@ -191,7 +228,8 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         "the cannon's muzzle flash is read"
     );
     // And a shot lights it, as the held rifle's does.
-    use crate::app::model_preview::ce::firing::{CeShots, fired_input};
+    use blam_sim::effects::halo1::firing::CeShots;
+    use blam_sim::effects::halo1::firing::fired_input;
     let functions = data.ce.attached[0]
         .functions
         .as_ref()
@@ -224,7 +262,7 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
 fn spawned_effects_are_numbered_after_the_objects_own_without_a_copy() {
     let own = [10, 11, 12];
     let spawned = [20, 21];
-    let list = super::sim::Chained::new(&own, &spawned);
+    let list = blam_sim::effects::halo1::effects::sim::Chained::new(&own, &spawned);
     let joined: Vec<i32> = own.iter().chain(&spawned).copied().collect();
     for (index, want) in joined.iter().enumerate() {
         assert_eq!(list.get(index), Some(want));
@@ -232,14 +270,14 @@ fn spawned_effects_are_numbered_after_the_objects_own_without_a_copy() {
     assert_eq!(list.get(joined.len()), None);
     assert_eq!(list.iter().copied().collect::<Vec<_>>(), joined);
     let none: [i32; 0] = [];
-    assert_eq!(super::sim::Chained::new(&none, &spawned).get(1), Some(&21));
+    assert_eq!(blam_sim::effects::halo1::effects::sim::Chained::new(&none, &spawned).get(1), Some(&21));
 }
 
 /// A particle's effect carries its velocity per tick; what it makes inherits
 /// it per second, systems and particles alike.
 #[test]
 fn a_spawned_effect_hands_on_its_velocity_per_second() {
-    let spawn = super::place::CeSpawn {
+    let spawn = blam_sim::effects::halo1::effects::place::CeSpawn {
         scales: [1.0; 2],
         color: [1.0; 3],
         velocity: [0.1, 0.0, -0.2],
@@ -256,7 +294,7 @@ fn a_spawned_effect_hands_on_its_velocity_per_second() {
 /// and a particle's undrawn frames count once per clock time.
 #[test]
 fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
-    use crate::app::model_preview::ce::particle_systems::CeParticleSystemField;
+    use blam_sim::effects::halo1::particle_systems::CeParticleSystemField;
     use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
     use crate::core::game::GameId;
     let Some(root) = kit_root(GameId::HaloCe) else {
@@ -373,7 +411,7 @@ fn create_in_follows_the_water_at_the_location() {
 #[test]
 fn an_events_parts_run_in_the_tags_order() {
     use super::read::CePartRef;
-    use crate::app::model_preview::common::fields::elements;
+    use blam_sim::tag_files::tag_fields::elements;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
     let Some(source) = kit_source(GameId::HaloCe) else {

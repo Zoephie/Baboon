@@ -1567,9 +1567,9 @@ fn the_warthog_normal_map_uploads_as_its_stored_blocks() {
     let reader = TagReader::with_game_shaders(&source, true);
     let path = "objects\\vehicles\\human\\storm_warthog\\bitmaps\\storm_warthog_default\\storm_warthogexterior_normal";
     let (image, texels, _) = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D).expect("the warthog's normal map decodes");
-    let crate::app::model_preview::common::image::Image::Flat(decoded) = &*image else { panic!("a flat map") };
+    let blam_sim::bitmaps::bitmap_images::Image::Flat(decoded) = &*image else { panic!("a flat map") };
     assert_eq!((decoded.width, decoded.height), (1024, 512), "the control: the decode is capped at 1024");
-    assert_eq!(texels, crate::app::model_preview::common::image::ImageTexels::Signed);
+    assert_eq!(texels, blam_sim::bitmaps::bitmap_images::ImageTexels::Signed);
     let blocks = stored_blocks(&image).expect("the decode's stored blocks");
     assert_eq!((blocks.format, blocks.width, blocks.height, blocks.cube), (BitmapFormat::DxnSnorm, 2048, 1024, false));
     assert!(blocks.mips > 1, "every stored level");

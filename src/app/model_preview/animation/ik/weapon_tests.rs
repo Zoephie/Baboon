@@ -4,20 +4,39 @@
 #[allow(unused_imports)]
 use blam_tags::math::Matrix4;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::{MarkerFrame, attach_point, attach_vector};
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{
-    axis_of, cross, dot, matrix_of, minus, place_of, plus, rigid_inverse, scaled,
-    unit_by_reciprocal,
-};
+use blam_sim::objects::object_markers::attach_point;
+#[allow(unused_imports)]
+use blam_sim::objects::object_markers::attach_vector;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::axis_of;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::matrix_of;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::minus;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::place_of;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::plus;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::rigid_inverse;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::scaled;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::unit_by_reciprocal;
 #[allow(unused_imports)]
 use crate::app::model_preview::data::RenderModelPreviewMarker;
 #[allow(unused_imports)]
 use crate::app::model_preview::data::RenderModelPreviewNode;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::animation::ik::weapon::*;
-use crate::app::model_preview::common::math::IDENTITY;
+use blam_sim::animations::animation_ik::weapon::*;
+use blam_sim::math::real_math::IDENTITY;
 
 fn at(x: f32, y: f32, z: f32) -> Matrix4 {
     matrix_of(MarkerFrame::ORIGIN.axes, [x, y, z])

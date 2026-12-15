@@ -1,10 +1,12 @@
 //! A tracer evaluated for a frame.
 
 #[allow(unused_imports)]
-use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
+use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
 use super::definition::TracerPath;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step, profile_count};
-use super::properties::{RANDOM_U_OFFSET, RANDOM_V_OFFSET, TracerState};
+use blam_sim::effects::tracer_properties_halo4::RANDOM_U_OFFSET;
+use blam_sim::effects::tracer_properties_halo4::RANDOM_V_OFFSET;
+use blam_sim::effects::tracer_properties_halo4::TracerState;
 use super::read::H4TracerAt;
 use super::{FunctionValues, length};
 
@@ -26,7 +28,7 @@ impl H4TracerAt {
         &self.scale_by
     }
 
-    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::quads::GlobalSortLayer {
+    pub(crate) fn sort_layer(&self) -> blam_sim::render::render_quads::GlobalSortLayer {
         self.definition.sort_layer
     }
 

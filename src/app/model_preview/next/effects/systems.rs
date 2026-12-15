@@ -15,13 +15,30 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app::model_preview::common::view::ViewFrame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::bounds::{IDENTITY_TRANSFORM, cross, dot, length, max_axis_scale, normalize, transform_point, transform_vector, translation};
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::dot;
+use blam_sim::math::bounds::length;
+use blam_sim::math::bounds::max_axis_scale;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
+use blam_sim::math::bounds::translation;
 use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConstants, compute_scattering};
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
-use crate::app::model_preview::particles::{FieldWorld, ParticleCorner, ParticleDraw, ParticleField, ParticleLook, ParticleSystem, particle_exposure, SimFrame, SpriteShader, lod_amount};
+use blam_sim::effects::particles::FieldWorld;
+use blam_sim::effects::particles::ParticleCorner;
+use blam_sim::effects::particles::ParticleDraw;
+use blam_sim::effects::particles::ParticleField;
+use blam_sim::effects::particles::ParticleLook;
+use blam_sim::effects::particles::ParticleSystem;
+use blam_sim::effects::particles::particle_exposure;
+use blam_sim::effects::particles::SimFrame;
+use blam_sim::effects::particles::SpriteShader;
+use blam_sim::effects::particles::lod_amount;
 
 pub use blam_sim::game::game_time::STILL_TIME;
 
@@ -198,7 +215,7 @@ pub struct ParticleSet {
     pub ground: f32,
     /// A level's structure in the systems' space, which world systems'
     /// colliders meet in place of `ground` (FX-AUDIT); none in the preview.
-    pub(in crate::app::model_preview) surface: Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>>,
+    pub(in crate::app::model_preview) surface: Option<Arc<dyn blam_sim::effects::particles::ParticleSurface>>,
     /// Each owner's function values (`function_values_of_object`); none at rest.
     pub values: HashMap<u8, FunctionValues>,
     /// The pose the systems' markers ride on, where there is one.
@@ -282,9 +299,9 @@ impl SetFlight {
 /// (`particles::collision_heap`): its eye and forward, its vertical field of
 /// view (from the projection), and `field_of_view_scale` as the decorators
 /// take it (`camera_fov_scale`).
-pub(in crate::app::model_preview) fn heap_camera_of(view: &View) -> crate::app::model_preview::particles::collision_heap::HeapCamera {
+pub(in crate::app::model_preview) fn heap_camera_of(view: &View) -> blam_sim::effects::particles::collision_heap::HeapCamera {
     let py = view.projection[1][1].abs();
-    crate::app::model_preview::particles::collision_heap::HeapCamera {
+    blam_sim::effects::particles::collision_heap::HeapCamera {
         position: view.position,
         forward: normalize(view.forward),
         vertical_fov: if py > 0.0 { 2.0 * (1.0 / py).atan() } else { std::f32::consts::FRAC_PI_2 },
@@ -306,8 +323,8 @@ pub const LOCKSTEP_FRAME: f32 = 1.0 / 60.0;
 /// `None` sees each set from its still eye ([`ParticleSet::advance_still`]),
 /// as the level's still picture is run. The heap scores from `view` either
 /// way.
-pub(in crate::app::model_preview) fn advance_sets_lockstep(sets: &mut [&mut ParticleSet], heap: &crate::app::model_preview::particles::collision_heap::CollisionHeap, time: f32, view: &View, eye: Option<[f32; 3]>) {
-    use crate::app::model_preview::particles::PRE_ROLL;
+pub(in crate::app::model_preview) fn advance_sets_lockstep(sets: &mut [&mut ParticleSet], heap: &blam_sim::effects::particles::collision_heap::CollisionHeap, time: f32, view: &View, eye: Option<[f32; 3]>) {
+    use blam_sim::effects::particles::PRE_ROLL;
     if sets.is_empty() {
         return;
     }
@@ -415,7 +432,7 @@ impl ParticleSet {
 
     /// The particles that carry `strip` (`ParticleField::tracks_of`): id and
     /// place, in the set's space.
-    pub(in crate::app::model_preview) fn strip_tracks(&self, strip: &Arc<crate::app::model_preview::gen3::effects::strips::Gen3StripAt>) -> Vec<(u64, [f32; 3])> {
+    pub(in crate::app::model_preview) fn strip_tracks(&self, strip: &Arc<blam_sim::effects::strips::Gen3StripAt>) -> Vec<(u64, [f32; 3])> {
         self.field.tracks_of(&self.systems, strip).into_iter().map(|track| (track.id, track.place)).collect()
     }
 
@@ -571,13 +588,13 @@ impl ParticleSet {
     }
 
     /// The current performance throttle's particle terms (`ParticleThrottle`).
-    pub fn set_throttle(&mut self, throttle: crate::app::model_preview::particles::ParticleThrottle) {
+    pub fn set_throttle(&mut self, throttle: blam_sim::effects::particles::ParticleThrottle) {
         self.field.throttle = throttle;
     }
 
     /// The observer's field-of-view scale for the LOD distance
     /// (`FieldOfViewScale`), from the view the next advance runs for.
-    pub fn set_field_of_view(&mut self, scale: crate::app::model_preview::particles::FieldOfViewScale) {
+    pub fn set_field_of_view(&mut self, scale: blam_sim::effects::particles::FieldOfViewScale) {
         self.field.field_of_view = scale;
     }
 
@@ -645,7 +662,7 @@ impl ParticleSet {
             // Halo 2's lit particles (`add_particle`): twice the system's
             // colour, clamped.
             if system.look.h2_lighting.iter().any(|&on| on) {
-                let tint = crate::app::model_preview::particles::h2_system_color(system.look.h2_lighting, self.h2_radiosity[0], self.h2_radiosity[1]);
+                let tint = blam_sim::effects::particles::h2_system_color(system.look.h2_lighting, self.h2_radiosity[0], self.h2_radiosity[1]);
                 for corner in &mut corners {
                     for k in 0..3 {
                         corner.color[k] = (corner.color[k] * 2.0 * tint[k]).clamp(0.0, 1.0);
@@ -689,14 +706,14 @@ impl ParticleSet {
     /// `Gen3Sprite::System` arm: `ParticleField::live_emitters` with the
     /// owner's values, the pose, the view, the time and the onset), in the
     /// systems' space (the caller carries `to_world` out by `transform`).
-    pub(in crate::app::model_preview) fn live_emitters(&mut self, index: usize, view: &ViewFrame) -> Vec<crate::app::model_preview::particles::LiveEmitter> {
+    pub(in crate::app::model_preview) fn live_emitters(&mut self, index: usize, view: &ViewFrame) -> Vec<blam_sim::effects::particles::LiveEmitter> {
         let Some(system) = self.systems.get(index).filter(|_| self.drawn(index)) else { return Vec::new() };
         let local = self.local_view(view);
         let values = self.values.get(&system.object);
         let (clock, posed) = self.clock();
         let onset = self.onsets.of(system.object, system.scale_name(), values, clock);
         let bones = posed.as_deref().map(Vec::as_slice);
-        let at = crate::app::model_preview::particles::LiveFrame { values, bones, view: &local, time: clock, onset };
+        let at = blam_sim::effects::particles::LiveFrame { values, bones, view: &local, time: clock, onset };
         self.field.live_emitters(index, system, at)
     }
 }
@@ -713,9 +730,10 @@ impl ParticleSet {
 /// the layout has it.
 ///
 /// The scale is MCC's ([`mcc_effect_lod_distance_scale`]) for `game`.
-pub fn level_particle_throttle(reader: &crate::app::model_preview::load::TagReader, scenario: &str, game: crate::core::game::GameId) -> crate::app::model_preview::particles::ParticleThrottle {
-    use crate::app::model_preview::common::fields::{elements, has_flag};
-    use crate::app::model_preview::particles::ParticleThrottle;
+pub fn level_particle_throttle(reader: &crate::app::model_preview::load::TagReader, scenario: &str, game: crate::core::game::GameId) -> blam_sim::effects::particles::ParticleThrottle {
+    use blam_sim::tag_files::tag_fields::elements;
+    use blam_sim::tag_files::tag_fields::has_flag;
+    use blam_sim::effects::particles::ParticleThrottle;
     let Some(tag) = level_throttles_tag(reader, scenario) else { return ParticleThrottle::NONE };
     let Some(first) = elements(tag.root(), "Performance Throttles").into_iter().next() else { return ParticleThrottle::NONE };
     let scale = mcc_effect_lod_distance_scale(game, first.read_real("effect lod distance scale").unwrap_or(1.0));
@@ -769,7 +787,7 @@ pub fn level_throttles_tag(reader: &crate::app::model_preview::load::TagReader, 
 /// holds it (before MCC's video settings); `None` with no throttle tag.
 pub fn level_throttle_real(reader: &crate::app::model_preview::load::TagReader, scenario: &str, field: &str) -> Option<f32> {
     let tag = level_throttles_tag(reader, scenario)?;
-    let first = crate::app::model_preview::common::fields::elements(tag.root(), "Performance Throttles").into_iter().next()?;
+    let first = blam_sim::tag_files::tag_fields::elements(tag.root(), "Performance Throttles").into_iter().next()?;
     first.read_real(field)
 }
 
@@ -811,7 +829,7 @@ mod tests {
     fn a_levels_particle_throttle_is_its_scenarios_first_entry() {
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::particles::ParticleThrottle;
+        use blam_sim::effects::particles::ParticleThrottle;
         use crate::core::game::GameId;
         if let Some(root) = kit_root(GameId::HaloReach) {
             let source = kit_source_at(&root, GameId::HaloReach);
@@ -930,7 +948,7 @@ mod tests {
         assert_eq!((clear.color, clear.add), (start.color, [0.0; 3]), "control: no atmosphere, no fog");
     }
     use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::scene::bounds::scale_translation;
+    use blam_sim::math::bounds::scale_translation;
     use blam_tags::math::RealPoint3d;
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
@@ -1258,7 +1276,7 @@ mod tests {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use crate::app::model_preview::next::level::provider::SourceProvider;
-        use crate::app::model_preview::particles::ParticleField;
+        use blam_sim::effects::particles::ParticleField;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");

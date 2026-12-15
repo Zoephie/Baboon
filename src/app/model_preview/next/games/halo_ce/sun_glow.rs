@@ -59,7 +59,7 @@ use std::sync::Arc;
 
 use super::flares::{CeFlareTag, FlareCamera, FlareSource, FlareTable, occlusion_square};
 use super::materials::image_texture;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -67,7 +67,8 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::reach::screen_fog::{screen_quad_layout, screen_quad_mesh};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart};
 use crate::app::model_preview::next::scene::{

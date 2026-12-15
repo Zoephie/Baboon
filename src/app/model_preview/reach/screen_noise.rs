@@ -1,11 +1,11 @@
 //! What Reach's final composite reads beside its passes: the dark multiplier,
 //! the screen effects' gamma, and the bright and dark noise with its map.
 
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
 
-pub(crate) use crate::app::model_preview::gen3::exposure::REACH_DARK_MULTIPLIER;
+pub(crate) use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
 
 /// `rasterizer_globals`' `default bitmaps` element the final composite's
 /// noise reads: `monochrome noise for screen effect` (its element label).

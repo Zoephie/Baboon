@@ -71,7 +71,7 @@ use blam_tags::material::MaterialAlphaBlendMode;
 use super::materials::{H4ObjectValues, LIT, normal_axis, write_mat3};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::common::quads::GlobalSortLayer;
+use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
@@ -88,7 +88,7 @@ use crate::app::model_preview::next::effects::layer::add_part;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
@@ -392,7 +392,9 @@ pub(super) fn strip_pass(shaders: &mut H4Shaders, material: &H4EffectMaterial, k
 /// profiles and a point-to-point tracer's hold no other vector (a
 /// point-to-point tracer is stateless: no velocity).
 pub(in crate::app::model_preview) fn placed_strip(mut draw: StripDraw, transform: &[f32; 12]) -> StripDraw {
-    use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
+    use blam_sim::math::bounds::normalize;
+    use blam_sim::math::bounds::transform_point;
+    use blam_sim::math::bounds::transform_vector;
     for state in &mut draw.states {
         if state.len() >= 3 {
             let place = transform_point(transform, [0, 1, 2].map(|at| f32::from_bits(state[at])));

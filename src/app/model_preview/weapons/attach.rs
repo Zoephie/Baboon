@@ -3,7 +3,7 @@
 use crate::app::tag_path;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use super::graph::string_id_in;
-use crate::app::model_preview::animation::ik::solve::descendants;
+use blam_sim::animations::animation_ik::solve::descendants;
 use super::unit::UnitWeapons;
 use super::{
     AttachedObject, MarkerFrame, WeaponIk, attach_point, attach_vector, build_render_preview,
@@ -61,12 +61,12 @@ pub(in crate::app::model_preview) fn attach_weapon(
                 attach_point(&parent, &child, frame.position),
             )
         };
-        let holder = crate::app::model_preview::animation::ik::solve::IkHolder::Weapon(owner);
+        let holder = blam_sim::animations::animation_ik::solve::IkHolder::Weapon(owner);
         let node = Some(parent.node.max(0) as usize);
         preview
             .gen3
             .ik_markers
-            .extend(crate::app::model_preview::animation::ik::solve::ik_markers(
+            .extend(blam_sim::animations::animation_ik::solve::ik_markers(
                 &attached.markers, holder, place, node,
             ));
     }

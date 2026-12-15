@@ -493,10 +493,10 @@ impl TextureSource for SlotImage {
         // bitmap stores (`materials::stored_levels`, found by its texels), as
         // the GL slot upload (`upload_dx9_image`) and the game do; the chain
         // below only for an image no bitmap stores.
-        let top = crate::app::model_preview::common::image::Image::Flat(image.clone());
+        let top = blam_sim::bitmaps::bitmap_images::Image::Flat(image.clone());
         if let Some(levels) = crate::app::model_preview::materials::upload_levels(&top, None) {
             for level in levels.iter() {
-                if let crate::app::model_preview::common::image::Image::Flat(level) = level {
+                if let blam_sim::bitmaps::bitmap_images::Image::Flat(level) = level {
                     bytes.extend_from_slice(&level.rgba[..level.width * level.height * 4]);
                     mips += 1;
                 }
@@ -802,8 +802,8 @@ impl MaterialPasses for PlainObjectMaterial {
                     // levels at full size, read linear as the slot upload
                     // reads its decode (H4-WARTHOG); no CPU copy is made.
                     if let Some((key, source)) = crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(
-                        &crate::app::model_preview::common::image::Image::Flat(image.clone()),
-                        crate::app::model_preview::common::image::ImageTexels::Linear,
+                        &blam_sim::bitmaps::bitmap_images::Image::Flat(image.clone()),
+                        blam_sim::bitmaps::bitmap_images::ImageTexels::Linear,
                         false,
                     ) {
                         return MaterialTexture { key, sampler: slot_sampler(image), source };

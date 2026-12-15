@@ -1,10 +1,10 @@
 //! Halo 4's load rules.
 
 use crate::app::model_preview::load::SimRules;
-use crate::app::model_preview::common::image::ImageTexels;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::load::GameRules;
-use crate::app::model_preview::particles::ParticleRules;
+use blam_sim::effects::particles::ParticleRules;
 use crate::app::model_preview::reach::rules::SIMULATION;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
@@ -17,7 +17,7 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         // Halo 4's simulation is Reach's, with terms of its own.
         particles: ParticleRules {
             read_material: Some(super::effects::particles::read_h4_particle_material),
-            read_emitter_terms: Some(super::effects::emitter_terms::read_h4_emitter_terms),
+            read_emitter_terms: Some(blam_sim::effects::particles::emitter_terms_halo4::read_h4_emitter_terms),
             cheap_turbulence_types: true,
             cheap_type_offset: 128,
             cheap_needs_event_duration: false,

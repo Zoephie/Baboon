@@ -4,7 +4,7 @@
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFunction;
 
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::math::function_definitions::tag_function_at;
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use super::screen_noise::REACH_DARK_MULTIPLIER;
 
@@ -33,7 +33,7 @@ pub(crate) fn read_active_camo<T>(
 ) -> Option<T> {
     let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
     let root = globals.root();
-    let camo = crate::app::model_preview::common::fields::elements(root, "active camo")
+    let camo = blam_sim::tag_files::tag_fields::elements(root, "active camo")
         .into_iter()
         .next()?;
     let curve = |name: &str| tag_function_at(&camo.descend(name)?, "function");

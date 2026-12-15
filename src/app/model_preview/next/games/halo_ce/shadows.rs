@@ -50,7 +50,7 @@ use super::materials::{clamp_bilinear, image_texture, put, put_register, solid};
 use super::receivers::{gather, meets_box, place};
 use super::sky_animation::CeSkyAnimation;
 use super::structure::{CeLinkedPass, CeStructureBuilder, SHADOW_BLUR, SHADOW_MAP, STRUCTURE_CULL, by_slot, put_view, structure_layout};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
@@ -573,14 +573,14 @@ mod tests {
         let t = shadow_projection(&m, &placement);
         let rows = m.map_constants();
         let local = [0.2, -0.1, 0.3];
-        let world = crate::app::model_preview::next::scene::bounds::transform_point(&placement, local);
-        let mapped = crate::app::model_preview::next::scene::bounds::transform_point(&t, local);
+        let world = blam_sim::math::bounds::transform_point(&placement, local);
+        let mapped = blam_sim::math::bounds::transform_point(&t, local);
         for k in 0..2 {
             let want = rows[k][0] * world[0] + rows[k][1] * world[1] + rows[k][2] * world[2] + rows[k][3];
             assert!((mapped[k] - want).abs() < 1e-5, "{k}: {} vs {want}", mapped[k]);
         }
         // The object's origin lands at the map's centre.
-        let origin = crate::app::model_preview::next::scene::bounds::transform_point(&t, [0.0; 3]);
+        let origin = blam_sim::math::bounds::transform_point(&t, [0.0; 3]);
         assert!(origin[0].abs() < 1e-6 && origin[1].abs() < 1e-6);
         // The control: the placement alone is not the projection.
         assert!((world[0] - mapped[0]).abs() > 1.0);

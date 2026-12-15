@@ -1186,7 +1186,7 @@ mod tests {
     #[test]
     fn a_card_over_the_ground_leaves_the_ground_where_its_alpha_clips() {
         use crate::app::model_preview::next::gpu::PassState;
-        use crate::app::model_preview::next::scene::bounds::scale_translation;
+        use blam_sim::math::bounds::scale_translation;
         use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MaterialPasses, PartKind, PassRef, Scene, VertexKind, VertexLayout, VisibleSet};
         use crate::app::model_preview::next::stages::executor::plan_frame;
         use crate::app::model_preview::next::stages::executor::tests::{cube, place};

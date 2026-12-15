@@ -93,7 +93,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::systems::ParticleSet;
 use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};

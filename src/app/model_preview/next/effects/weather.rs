@@ -51,26 +51,28 @@ use super::layer::{add_part, placeholder_mesh};
 use super::material::CornerFeed;
 use super::scenery::fog_sprite;
 use super::shader::PARTICLE_ENTRY;
-use crate::app::model_preview::ce::blend::FramebufferBlend;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprites, RunLook, effect_sprite, sprite_records};
 use super::systems::{ParticleSet, view_frame_of};
-use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
-use crate::app::model_preview::effects::marker_name;
+use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::effects::{WeatherEffect, weather_effects};
-use crate::app::model_preview::next::scene::bounds::{Aabb, translation};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::translation;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
-use crate::app::model_preview::particles::{read_particles, sprite_frame};
+use blam_sim::effects::particles::read_particles;
+use blam_sim::effects::particles::sprite_frame;
 #[cfg(test)]
-use crate::app::model_preview::particles::ParticleCorner;
+use blam_sim::effects::particles::ParticleCorner;
 use crate::core::game::GameId;
 use crate::core::shader_translate::SamplerKind;
 
@@ -223,7 +225,7 @@ impl WeatherShelter {
     pub fn from_scene(scene: &Scene) -> Self {
         use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
         use crate::app::model_preview::next::scene::DrawableTags;
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         use crate::app::model_preview::next::scene::mesh::PartKind;
         let mut triangles = Vec::new();
         for instance in &scene.instances {
@@ -482,7 +484,9 @@ pub(in crate::app::model_preview) fn ce_weather_strips(
     frames: &[Vec<[f32; 4]>],
     view: &ViewFrame,
 ) -> Vec<([[f32; 5]; 4], [f32; 4])> {
-    use crate::app::model_preview::ce::options::{CeOption as _, FadeMode, ParticleOrientation};
+    use blam_sim::effects::halo1::options::CeOption as _;
+    use blam_sim::effects::halo1::options::FadeMode;
+    use blam_sim::effects::halo1::options::ParticleOrientation;
     let mode = ParticleOrientation::from_number(usize::from(definition.render_mode)).unwrap_or_default();
     let fade_mode = FadeMode::from_number(usize::from(definition.fade_mode)).unwrap_or_default();
     let mut strips = Vec::with_capacity(sprites.len());
@@ -491,7 +495,7 @@ pub(in crate::app::model_preview) fn ce_weather_strips(
         let direction = if definition.render_direction_source == 1 { particle.acceleration } else { particle.velocity };
         let direction = if direction.iter().all(|&axis| axis == 0.0) { [0.0, 0.0, 1.0] } else { direction };
         let to_particle = normalize_or(std::array::from_fn(|k| sprite.position[k] - view.eye[k]));
-        let (across, up) = crate::app::model_preview::ce::effects::ce_sprite_basis(mode, direction, to_particle, view);
+        let (across, up) = blam_sim::effects::halo1::effects::ce_sprite_basis(mode, direction, to_particle, view);
         let mut fade = sprite.fade;
         if mode != ParticleOrientation::ScreenFacing {
             let normal = normalize_or(cross3(across, up));
@@ -544,7 +548,7 @@ pub(in crate::app::model_preview) fn ce_weather_corners(
     let normal = view.forward.map(|axis| -axis);
     ce_weather_strips(definition, population, sprites, frames, view)
         .into_iter()
-        .flat_map(|(strip, color)| super::scenery::ce_world_corners(strip, color, &crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, normal))
+        .flat_map(|(strip, color)| super::scenery::ce_world_corners(strip, color, &blam_sim::math::bounds::IDENTITY_TRANSFORM, normal))
         .collect()
 }
 

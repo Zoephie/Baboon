@@ -66,19 +66,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_tags::bitmap::SubresourceOrder;
 
-use crate::app::model_preview::antennas::spring::AntennaSprings;
+use blam_sim::objects::antennas::spring::AntennaSprings;
 use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::common::quads::{AntennaQuad, GlobalSortLayer};
+use blam_sim::render::render_quads::AntennaQuad;
+use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, Gen3StripField};
+use blam_sim::effects::strips::Gen3StripAt;
+use blam_sim::effects::strips::Gen3StripField;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::particles::cheap::{CheapField, CheapRenderTexture};
-use crate::app::model_preview::particles::{ParticleDraw, ParticleField, SimFrame};
+use blam_sim::effects::particles::ParticleDraw;
+use blam_sim::effects::particles::ParticleField;
+use blam_sim::effects::particles::SimFrame;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;
@@ -90,7 +94,8 @@ use crate::app::model_preview::next::games::halo3::materials::pass_state;
 use crate::app::model_preview::next::games::halo_ce::materials::image_texture;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, SortPoint,
@@ -1131,7 +1136,7 @@ mod tests {
 pub(super) mod gate {
     use super::*;
     use crate::app::model_preview::common::features::paths::{ANTENNAS as ANTENNA_PATH, GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS, PARTICLES};
-    use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+    use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};

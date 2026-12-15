@@ -60,11 +60,15 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::{TagProvider, TagRef};
 
 use super::level::H2ObjectState;
-use crate::app::model_preview::common::math::unit_unless_under_micro;
+use blam_sim::math::real_math::unit_unless_under_micro;
 use crate::app::model_preview::common::view::posed_on;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
-use crate::app::model_preview::h2::lights::{H2FlareAt, H2FlareSubmitParts};
-use crate::app::model_preview::next::scene::bounds::{max_axis_scale, normalize, transform_point, transform_vector};
+use blam_sim::objects::lights_halo2::H2FlareAt;
+use blam_sim::objects::lights_halo2::H2FlareSubmitParts;
+use blam_sim::math::bounds::max_axis_scale;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
 
 /// The moment an object's flares are worked at (the dynamic lights' too).
 pub const OBJECT_FLARE_TIME: f32 = 0.0;
@@ -277,7 +281,7 @@ mod tests {
         assert_eq!(submit.forward, [0.0, 1.0, 0.0]);
         assert_eq!(submit.radius_scale, 6.0);
         assert_eq!((submit.brightness, submit.scale, submit.color), (1.0, 0.5, [1.0, 0.5, 0.25]));
-        let identity = object_flare_submit(&parts, &crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM);
+        let identity = object_flare_submit(&parts, &blam_sim::math::bounds::IDENTITY_TRANSFORM);
         assert_eq!((identity.position, identity.radius_scale), ([1.0, 0.0, 0.0], 3.0));
         assert_ne!(identity.position, submit.position);
     }

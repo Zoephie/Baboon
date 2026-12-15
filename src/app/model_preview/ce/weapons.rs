@@ -3,12 +3,14 @@
 //! makes them, and `unit_ready_desired_weapon` hangs the first on a marker
 //! the unit's animation graph names.
 
-use crate::app::model_preview::common::fields::{elements, object_block};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::object_block;
 use blam_tags::{TagFile, TagStruct};
 
-use crate::app::model_preview::animation::ik::weapon::{attached_marker_frame, weapon_ik};
-use crate::app::model_preview::common::attached::rename_region;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::animations::animation_ik::weapon::attached_marker_frame;
+use blam_sim::animations::animation_ik::weapon::weapon_ik;
+use blam_sim::objects::object_attachments::rename_region;
+use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::functions::{ChangeColors, read_change_colors};
 use crate::app::model_preview::load::build_render_preview;
 use crate::app::model_preview::load::merge_attached;
@@ -16,7 +18,9 @@ use crate::app::{
     model_preview::{state::ModelRegionSelection, animation::PreviewAnimationEntry, data::{RenderModelPreview, RenderModelPreviewMarker}, load::{TagReader, loose_weapon_paths}},
     editor::object_reference, tag_path,
 };
-use super::functions::{CeObjectFunctions, read_ce_forced_permutation, read_ce_object_functions};
+use blam_sim::effects::halo1::functions::CeObjectFunctions;
+use blam_sim::effects::halo1::functions::read_ce_forced_permutation;
+use blam_sim::effects::halo1::functions::read_ce_object_functions;
 use crate::app::model_preview::weapons::WeaponOption;
 use std::collections::HashMap;
 
@@ -33,7 +37,7 @@ pub(crate) struct CeAttachedObject {
     pub(crate) path: String,
     pub(crate) markers: Vec<RenderModelPreviewMarker>,
     /// Its own origin, where it is held: what a name it lacks finds.
-    pub(crate) origin: super::markers::CeMarker,
+    pub(crate) origin: blam_sim::effects::halo1::markers::CeMarker,
     /// It has no model, so stays hidden (`object_set_visibility`), and
     /// `weapon_effect_new` plays its effects on the unit.
     pub(crate) hidden: bool,

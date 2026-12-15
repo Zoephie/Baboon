@@ -83,7 +83,10 @@ use crate::app::model_preview::next::games::halo3::level_frame::constant_texture
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::effects::sorted::ViewSorted;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialPasses, PassRef, VertexKind, VisibleSet};

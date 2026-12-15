@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::structure::{STRUCTURE_STRIDE, structure_layout};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::{
     DrawableTags, FadeRange, Instance, InstanceLighting, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene,
 };

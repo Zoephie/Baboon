@@ -6,16 +6,18 @@
 pub(in crate::app::model_preview) mod antennas;
 pub(in crate::app::model_preview) mod attached;
 pub(in crate::app::model_preview) mod camo;
-pub(in crate::app::model_preview) mod cloth;
 mod features;
-pub(in crate::app::model_preview) mod ik;
+#[cfg(test)]
+mod ik;
 pub(in crate::app::model_preview) mod light_programs;
 pub(in crate::app::model_preview) mod lighting;
-pub(in crate::app::model_preview) mod lights;
+#[cfg(test)]
+mod lights;
 pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod screen_noise;
-pub(in crate::app::model_preview) mod shadow;
+#[cfg(test)]
+mod shadow;
 pub(in crate::app::model_preview) mod shield;
 
 /// What only a Reach object brings to its preview: its lights and their
@@ -23,8 +25,8 @@ pub(in crate::app::model_preview) mod shield;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ReachFeatures {
     /// Reach's attached `light`s and `cheap_light`s.
-    pub lights: Vec<lights::ReachLight>,
-    pub cheap_lights: Vec<lights::CheapLight>,
+    pub lights: Vec<blam_sim::objects::object_lights_reach::ReachLight>,
+    pub cheap_lights: Vec<blam_sim::objects::object_lights_reach::CheapLight>,
     /// `light_apply`, `_frustum`, `_specular` and `_frustum_specular`, by
     /// `combo` (frustum 1, specular 2), for its screen-space lights.
     pub light_passes: Vec<Option<std::sync::Arc<super::gen3::shaders::Gen3Pass>>>,
@@ -33,7 +35,7 @@ pub(crate) struct ReachFeatures {
     /// `globals`' active camo curves, for a Reach object.
     pub camo: Option<std::sync::Arc<camo::ReachCamo>>,
     /// Whether a Reach object shadows itself, and its map's biases.
-    pub shadow_caster: Option<shadow::ReachShadowCaster>,
+    pub shadow_caster: Option<blam_sim::render::object_shadow_reach::ReachShadowCaster>,
     /// Reach's final composite noise map, for an object with an area screen
     /// effect that adds bright or dark noise.
     pub screen_noise: Option<super::gen3::materials::Gen3Bitmap>,

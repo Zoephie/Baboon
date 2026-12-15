@@ -55,7 +55,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider;
 
 use super::shaders::{ReachExplicit, ReachShaders};
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -548,7 +548,7 @@ impl ReachPlanarFogs {
             let mut push = |mesh: MeshId, n: u32| {
                 scene.instances.push(Instance {
                     mesh,
-                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                    transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                     lighting: InstanceLighting::None,
                     cubemap: None,
                     fade: FadeRange::default(),

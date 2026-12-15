@@ -1136,20 +1136,20 @@ pub(in crate::app::model_preview) struct ModelLightData {
     batches: Vec<(String, u32, u32)>,
     markers: Vec<crate::app::model_preview::data::RenderModelPreviewMarker>,
     /// The object preview's flares of the model (G-H2d) and the rest pose's skinning rows.
-    flares: Vec<crate::app::model_preview::h2::lights::H2FlareAt>,
+    flares: Vec<blam_sim::objects::lights_halo2::H2FlareAt>,
     rows: Option<Arc<[[f32; 4]]>>,
     /// The model's PRT data when its `sh prt` passes draw (F16 H2-MAT):
     /// each placement lights its clusters at its own probe.
     prt: Option<Arc<crate::app::model_preview::h2::prt::H2Prt>>,
     /// The object preview's light volumes and liquids (H2-FX-AUDIT,
     /// `games::halo2::level_volumes`).
-    volumes: Vec<crate::app::model_preview::h2::light_volumes::H2LightVolume>,
-    liquids: Vec<crate::app::model_preview::h2::liquid::H2LiquidAt>,
-    antennas: Vec<crate::app::model_preview::antennas::Antenna>,
+    volumes: Vec<blam_sim::effects::light_volumes_halo2::H2LightVolume>,
+    liquids: Vec<blam_sim::effects::liquid_halo2::H2LiquidAt>,
+    antennas: Vec<blam_sim::objects::antennas::Antenna>,
     /// The lights its effects' `light` parts make (H2-FX-AUDIT,
     /// `dynamic_lights::H2LevelEffectLight`) and its effects' `decal` and
     /// `colony` parts (`games::halo2::effect_decals`).
-    effect_lights: Vec<crate::app::model_preview::h2::lights::H2PointLight>,
+    effect_lights: Vec<blam_sim::objects::lights_halo2::H2PointLight>,
     effect_decals: crate::app::model_preview::h2::effect_decals::H2EffectDecalsFound,
     /// Drawn in a hologram group (H2-HOLO), which no dynamic light lights:
     /// `visibility_collection_submit_object_sections` (MCC halo2_tag_test
@@ -1984,7 +1984,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                     let mesh = push_mesh(out, DECAL_LAYER, &mut local_mesh, decal_mesh(decal, id));
                     let instance = Instance {
                         mesh,
-                        transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                        transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                         lighting: InstanceLighting::None,
                         cubemap: None,
                         fade: FadeRange::default(),
@@ -2059,7 +2059,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 let mesh = push_mesh(out, DECAL_LAYER, &mut local_mesh, decal_mesh(&decal.mesh, id));
                 let instance = Instance {
                     mesh,
-                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                    transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                     lighting: InstanceLighting::None,
                     cubemap: None,
                     fade: FadeRange::default(),
@@ -2158,7 +2158,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 let mesh = push_mesh(out, WATER_LAYER, &mut local_mesh, water_mesh(&water, vec![part]));
                 let instance = Instance {
                     mesh,
-                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                    transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                     lighting: InstanceLighting::None,
                     cubemap: None,
                     fade: FadeRange::default(),
@@ -2300,7 +2300,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 let mesh = push_mesh(out, SKY_LAYER, &mut local_mesh, desc);
                 let instance = Instance {
                     mesh,
-                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                    transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                     lighting: InstanceLighting::None,
                     cubemap: None,
                     fade: FadeRange::default(),
@@ -2405,7 +2405,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             let materials: Vec<String> = provider
                 .read_tag("globals", "globals\\globals")
                 .ok()
-                .map(|tag| crate::app::model_preview::common::fields::elements(tag.root(), "materials").iter().filter_map(|m| m.read_string_id("name")).collect())
+                .map(|tag| blam_sim::tag_files::tag_fields::elements(tag.root(), "materials").iter().filter_map(|m| m.read_string_id("name")).collect())
                 .unwrap_or_default();
             h2_media_planes(&assembly.fog, |path| {
                 provider
@@ -2575,7 +2575,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                             let mesh = push_mesh(out, WEATHER_LAYER, &mut local_mesh, mesh);
                             let instance = Instance {
                                 mesh,
-                                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                                 lighting: InstanceLighting::None,
                                 cubemap: None,
                                 fade: FadeRange::default(),
@@ -2625,7 +2625,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             let mesh = push_mesh(out, LENS_FLARE_LAYER, local_mesh, mesh);
             let instance = Instance {
                 mesh,
-                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                 lighting: InstanceLighting::None,
                 cubemap: None,
                 fade: FadeRange::default(),
@@ -2776,7 +2776,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 for mesh in [square_mesh, halo_mesh] {
                     let instance = Instance {
                         mesh,
-                        transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                        transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                         lighting: InstanceLighting::None,
                         cubemap: None,
                         fade: FadeRange::default(),
@@ -2932,7 +2932,9 @@ fn structure_mesh(
 fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -> Option<crate::app::model_preview::next::effects::scenery::H2LevelWind> {
     use blam_sim::render::render_weather_halo2::halo2_cluster_weather;
     use blam_sim::tag_files::TagProvider as _;
-    use crate::app::model_preview::h2::wind::{H2Wind, WindDefinition, WindEntry};
+    use blam_sim::effects::wind_halo2::H2Wind;
+    use blam_sim::effects::wind_halo2::WindDefinition;
+    use blam_sim::effects::wind_halo2::WindEntry;
     let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
     let scenario = provider.read_tag("scenario", &level.scenario.path).ok()?;
     let mut merges = blam_sim::scenario::scenario::MergeLog::default();
@@ -2940,10 +2942,10 @@ fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -
     let cluster_data: Vec<_> = resources.iter().filter(|r| r.kind.group == "scenario_cluster_data_resource").collect();
     let mut blocks = Vec::new();
     if cluster_data.iter().all(|r| r.per_bsp) {
-        blocks.extend(crate::app::model_preview::common::fields::elements(scenario.root(), "weather palette"));
+        blocks.extend(blam_sim::tag_files::tag_fields::elements(scenario.root(), "weather palette"));
     }
     for r in &cluster_data {
-        blocks.extend(crate::app::model_preview::common::fields::elements(r.tag.root(), "weather palette"));
+        blocks.extend(blam_sim::tag_files::tag_fields::elements(r.tag.root(), "weather palette"));
     }
     if blocks.len() != level.scenario.weather_palette.len() {
         notes.push(format!("wind: {} weather palette entries read, the level merged {}; no wind", blocks.len(), level.scenario.weather_palette.len()));
@@ -3004,7 +3006,9 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
     };
     use blam_sim::tag_files::{TagProvider, TagRef};
     use crate::app::model_preview::next::games::halo2::dynamic_lights::{attachment_marker, attachment_value};
-    use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
+    use blam_sim::math::bounds::normalize;
+    use blam_sim::math::bounds::transform_point;
+    use blam_sim::math::bounds::transform_vector;
     if level.scenario.light_volumes.is_empty() && records.is_empty() {
         return Vec::new();
     }
@@ -5937,7 +5941,7 @@ mod tests {
             let framing = |instance: u32| {
                 let placed = &scene.scene.instances[instance as usize];
                 let bounds = scene.scene.meshes[placed.mesh.0 as usize].desc.bounds;
-                let centre = crate::app::model_preview::next::scene::bounds::transform_point(&placed.transform, bounds.center());
+                let centre = blam_sim::math::bounds::transform_point(&placed.transform, bounds.center());
                 let look = [3.0f32, 0.0, -1.5];
                 let length = (look[0] * look[0] + look[2] * look[2]).sqrt();
                 (centre, FreeCamera { position: point3d([centre[0] - 3.0, centre[1], centre[2] + 1.5]), yaw: 0.0, pitch: (look[2] / length).asin(), fov_y: 0.0, speed: 1.0 })

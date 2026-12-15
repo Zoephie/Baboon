@@ -1,4 +1,4 @@
-use crate::app::model_preview::common::fields::path_elements;
+use blam_sim::tag_files::tag_fields::path_elements;
 use crate::app::model_preview::dx9::passes::{
     Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9Layer, animated_vector,
 };

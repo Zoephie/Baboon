@@ -57,10 +57,14 @@ use std::sync::Arc;
 
 use blam_tags::{TagFunction, TagStruct};
 
-use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
-use crate::app::model_preview::common::named_function::tag_function_at;
-use crate::app::model_preview::effects::{EffectTimes, ONE_TICK};
-use crate::app::model_preview::gen3::effects::screen::{Gen3ScreenSettings, read_h4_screen_settings};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::tag_files::tag_fields::has_flag_labelled;
+use blam_sim::math::function_definitions::tag_function_at;
+use blam_sim::effects::effects::EffectTimes;
+use blam_sim::effects::effects::ONE_TICK;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::read_h4_screen_settings;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
@@ -407,14 +411,15 @@ pub(in crate::app::model_preview) fn h4_level_screen(
     scenario: &str,
     time: f32,
 ) -> Option<H4LevelScreen> {
-    use crate::app::model_preview::effects::{part_frame, read_part_placement};
+    use blam_sim::effects::effects::part_frame;
+    use blam_sim::effects::effects::read_part_placement;
     use crate::app::model_preview::next::games::reach::attached_lights::world_frame;
-    use crate::app::model_preview::next::scene::bounds::transform_point;
+    use blam_sim::math::bounds::transform_point;
     let group = u32::from_be_bytes(*b"sefc");
     let mut placed = Vec::new();
     let mut read: Vec<(String, Option<Arc<H4AreaScreenEffect>>)> = Vec::new();
     super::attached_lights::effect_hosts(objects, flags, source, definitions, &mut |reader, tag, markers, scale_of, to_world| {
-        crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+        blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
             if part.group != group || part.effect.once {
                 return;
             }

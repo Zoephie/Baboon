@@ -1,14 +1,14 @@
 //! A Halo 4 tracer on an object, and reading the tracers an object carries.
 
 #[allow(unused_imports)]
-use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
+use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::definition::{H4TracerDefinition, TracerLod, TracerPath, read_tracer};
 use super::{
     EffectTimes, MarkerFrame, PartFollow, PlacementTurn, elements, for_each_attached_part, has_flag, part_frame,
     read_part_placement,
 };
-use crate::app::model_preview::common::random::indexed_seeds;
+use blam_sim::math::random_math::indexed_seeds;
 use std::sync::Arc;
 
 /// A tracer at a marker of the object it is attached to.

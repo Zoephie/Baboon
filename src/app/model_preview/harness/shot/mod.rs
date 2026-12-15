@@ -537,7 +537,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     if let Some(path) = &options.screen_effect {
         let (center, _) = preview_center_radius(&data.preview);
         let reader = crate::app::model_preview::load::TagReader::new(source);
-        let effect = crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt::blurring_at(&reader, path, center)
+        let effect = blam_sim::effects::screen_effect::Gen3ScreenEffectAt::blurring_at(&reader, path, center)
             .unwrap_or_else(|| panic!("{path}: no blurring definition"));
         Arc::make_mut(&mut frame.preview).gen3.screen_effects.push(effect);
     }

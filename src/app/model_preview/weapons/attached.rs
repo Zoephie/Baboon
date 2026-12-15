@@ -1,7 +1,8 @@
 //! An object held or carried by another, folded into its preview: its own
 //! features by its game's readers, then its geometry, functions and change colors.
 
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::functions::{change_colors_for, read_change_colors};
 use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::load::{
@@ -10,8 +11,8 @@ use crate::app::model_preview::load::{
 use crate::app::model_preview::{
     data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
 };
-use crate::app::model_preview::animation::ik::weapon::attached_marker_frame;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::animations::animation_ik::weapon::attached_marker_frame;
+use blam_sim::objects::object_markers::MarkerFrame;
 use blam_tags::TagFile;
 
 /// The tags of an object attached to another: the object's own, its
@@ -96,7 +97,7 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
     preview: &mut RenderModelPreview,
 ) {
     let LoadCx { reader, object, .. } = *cx;
-    let Some(holder) = crate::app::model_preview::common::fields::object_block(object, "weapons") else {
+    let Some(holder) = blam_sim::tag_files::tag_fields::object_block(object, "weapons") else {
         return;
     };
     for entry in elements(holder, "weapons") {
@@ -109,7 +110,7 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
         let Ok(weapon) = reader.load(&path, "weapon", *b"weap") else {
             continue;
         };
-        let object = crate::app::model_preview::common::fields::object_block(&weapon, "bounding radius");
+        let object = blam_sim::tag_files::tag_fields::object_block(&weapon, "bounding radius");
         if !object.is_some_and(|object| has_flag(object, "flags", "extension of parent")) {
             continue;
         }

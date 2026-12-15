@@ -77,26 +77,39 @@ use blam_tags::math::RealPoint3d;
 use super::layer::{add_part, corner_capacity, placeholder_mesh};
 use super::material::CornerFeed;
 use super::systems::{ParticleSet, SetFlight, affine_inverse, view_frame_of};
-use crate::app::model_preview::ce::blend::FramebufferBlend;
-use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEffectDef, CeEventPlays, CeObjectInputs, CeParticleField, CeParticleLight, def_key, reachable_defs};
+use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::effects::halo1::effects::CeAdvanceTo;
+use blam_sim::effects::halo1::effects::CeEffectDef;
+use blam_sim::effects::halo1::effects::CeEventPlays;
+use blam_sim::effects::halo1::effects::CeObjectInputs;
+use blam_sim::effects::halo1::effects::CeParticleField;
+use blam_sim::effects::halo1::effects::CeParticleLight;
+use blam_sim::effects::halo1::effects::def_key;
+use blam_sim::effects::halo1::effects::reachable_defs;
 use blam_sim::render::render_objects_static_lighting_halo1::light_particle;
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1BspAssembly, Halo1LevelAssembly};
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
-use crate::app::model_preview::ce::particle_systems::CeParticleSystemField;
-use crate::app::model_preview::common::attached::attachment_refs;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::effects::halo1::particle_systems::CeParticleSystemField;
+use blam_sim::objects::object_attachments::attachment_refs;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::common::view::{PlacementTurn, ViewFrame};
-use crate::app::model_preview::gen3::effects::strips::Gen3StripAt;
+use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::effects::projectiles::ProjectilePartAt;
 use crate::app::model_preview::data::RenderModelPreview;
 use crate::app::model_preview::next::camera::{FreeCamera, View};
 use crate::app::model_preview::next::games::halo3::objects::placement_transform;
 use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, MeshOrigin};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, max_axis_scale, normalize, transform_point, transform_vector};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::max_axis_scale;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
-use crate::app::model_preview::particles::{ParticleCorner, ParticleSystem};
-use crate::app::model_preview::ce::sprite_sheet::CeSecondaryDraw;
+use blam_sim::effects::particles::ParticleCorner;
+use blam_sim::effects::particles::ParticleSystem;
+use blam_sim::effects::halo1::sprite_sheet::CeSecondaryDraw;
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprites, CeObjectSprite, RunLook, effect_sprite, sprite_records};
 use super::shader::PARTICLE_ENTRY;
@@ -271,7 +284,7 @@ struct LoadedScenery {
     volumes: Vec<crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt>,
     /// Its started attachments' beams (`beam` parts); a contrail on a still
     /// object draws nothing.
-    beams: Vec<Arc<crate::app::model_preview::gen3::effects::strips::Gen3StripAt>>,
+    beams: Vec<Arc<blam_sim::effects::strips::Gen3StripAt>>,
     /// Halo 4: its started attachments' point-to-point tracers (`trac`
     /// parts, RH-FX); a trailing one on a still object draws nothing.
     tracers: Vec<crate::app::model_preview::h4::tracers::H4TracerAt>,
@@ -282,10 +295,10 @@ struct LoadedScenery {
     functions: Option<SceneryFunctions>,
     /// Halo 3, ODST: its started attachments' water ripple parts (`rwrd`,
     /// H3-RIPPLE), the same attachments as `systems`.
-    ripples: Vec<crate::app::model_preview::gen3::effects::ripples::Gen3RippleAt>,
+    ripples: Vec<blam_sim::effects::ripples::Gen3RippleAt>,
     /// Halo 3, ODST: its started attachments' area screen effects (`sefc`
     /// parts, H3-SCREENFX), the same attachments as `systems`.
-    screens: Vec<crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt>,
+    screens: Vec<blam_sim::effects::screen_effect::Gen3ScreenEffectAt>,
     /// Halo 3, ODST: its started attachments' parts that fire projectiles
     /// (`event_generate_part`'s object case, PROJ), the same attachments as
     /// `systems`.
@@ -303,7 +316,7 @@ struct LoadedScenery {
 struct ProjectileFeatures {
     systems: Vec<Arc<ParticleSystem>>,
     volumes: Vec<crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt>,
-    contrails: Vec<Arc<crate::app::model_preview::gen3::effects::strips::Gen3StripAt>>,
+    contrails: Vec<Arc<blam_sim::effects::strips::Gen3StripAt>>,
     /// Its lens flare parts: the flare, its effect's events and the part's.
     flares: Vec<(String, Arc<blam_sim::effects::effects::EffectTimes>, usize)>,
 }
@@ -328,7 +341,7 @@ struct SceneryFunctions {
 impl SceneryFunctions {
     /// For `object` (its `model`'s variants, damage info), `game`'s rules.
     fn read(game: crate::app::model_preview::functions::RestGame, object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
-        use crate::app::model_preview::common::fields::elements;
+        use blam_sim::tag_files::tag_fields::elements;
         let effect = u32::from_be_bytes(*b"effe");
         Self {
             functions: crate::app::model_preview::functions::read_gen3_object_functions(game, object, model).map(Arc::new),
@@ -341,7 +354,7 @@ impl SceneryFunctions {
     /// Halo 2's: the object's functions with its type's exports
     /// (`read_object_functions`, which takes `h2::function_exports`).
     fn read_halo2(object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
-        use crate::app::model_preview::common::fields::elements;
+        use blam_sim::tag_files::tag_fields::elements;
         let effect = u32::from_be_bytes(*b"effe");
         Self {
             functions: crate::app::model_preview::functions::read_object_functions(object, model).map(Arc::new),
@@ -454,7 +467,7 @@ pub struct EffectSceneryLoader<'a> {
     object_colliders: Option<Arc<dyn super::object_collision::ObjectColliders>>,
     /// Reach and Halo 4: the level view's collision heap
     /// ([`Self::with_collision_heap`]).
-    heap: Option<Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>>,
+    heap: Option<Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>>,
     /// The kit's root folder as the kit names it ([`Self::with_kit_root`]).
     kit_root: Option<std::path::PathBuf>,
     /// What did not load, and why.
@@ -472,7 +485,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// own sets'), scoring into the loader's heap as `key` where it has one;
     /// none where the game's colliders meet no level (REACH-FX-AUDIT: Halo
     /// 4's flag effects).
-    pub(in crate::app::model_preview) fn surface_for(&mut self, level: &Level, to_world: [f32; 12], key: u64) -> Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>> {
+    pub(in crate::app::model_preview) fn surface_for(&mut self, level: &Level, to_world: [f32; 12], key: u64) -> Option<Arc<dyn blam_sim::effects::particles::ParticleSurface>> {
         let collision = self.level_collision(level)?;
         let mut surface = LevelSurface::new(collision, level.active, to_world);
         if let Some(objects) = &self.object_colliders {
@@ -487,7 +500,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// The same loader, its sets' colliders scoring into `heap` (Reach,
     /// Halo 4, REACH-FX-AUDIT): its sets come back unrun, for the caller to
     /// run together ([`advance_sets_lockstep`](super::systems::advance_sets_lockstep)).
-    pub(in crate::app::model_preview) fn with_collision_heap(mut self, heap: Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>) -> Self {
+    pub(in crate::app::model_preview) fn with_collision_heap(mut self, heap: Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>) -> Self {
         self.heap = Some(heap);
         self
     }
@@ -641,7 +654,7 @@ impl<'a> EffectSceneryLoader<'a> {
             // other parts (`read_h3_object_features`).
             let nodes = &data.preview.nodes;
             let own = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
-                crate::app::model_preview::common::marker::own_marker_frame_on(marker, nodes)
+                blam_sim::objects::object_markers::own_marker_frame_on(marker, nodes)
             };
             projectiles = blam_sim::effects::effects::projectiles::read_projectile_parts(&reader, &tag, 0, &data.preview.markers, own);
             if let Some(functions) = &functions {
@@ -661,15 +674,15 @@ impl<'a> EffectSceneryLoader<'a> {
         let read = match crate::app::export::load_referenced_tag_from_source(self.source, path, "projectile", *b"proj") {
             Ok(tag) => {
                 let reader = crate::app::model_preview::load::TagReader::with_game_shaders(self.source, true);
-                let own = crate::app::model_preview::common::marker::own_marker_frame;
+                let own = blam_sim::objects::object_markers::own_marker_frame;
                 let unscaled = |name: &str| name.is_empty();
                 let mut volumes = crate::app::model_preview::gen3::effects::light_volumes::read_h3_light_volumes(&reader, &tag, 0, &[], own);
                 volumes.retain(|volume| unscaled(volume.scale_name()));
-                let strips = crate::app::model_preview::gen3::effects::strips::read_h3_strips(&reader, &tag, 0, &[], own);
+                let strips = blam_sim::effects::strips::read_h3_strips(&reader, &tag, 0, &[], own);
                 let contrails = strips.into_iter().filter(|strip| !strip.is_beam() && unscaled(strip.scale_name())).map(Arc::new).collect();
                 // A child system goes with the system before it that starts it.
                 let mut kept = true;
-                let mut systems = crate::app::model_preview::particles::read_particles(&reader, &tag, 0, &[], own);
+                let mut systems = blam_sim::effects::particles::read_particles(&reader, &tag, 0, &[], own);
                 systems.retain(|system| {
                     if !system.is_child() {
                         kept = unscaled(system.scale_name());
@@ -797,7 +810,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// (FX-AUDIT): the structure, Halo 2's media and winds, the placed
     /// objects, Halo 3's water and Reach's and Halo 4's heap, as each game's
     /// colliders meet them; none where the game's meet no level.
-    fn set_surface(&mut self, level: &Level, to_world: [f32; 12], index: usize) -> Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>> {
+    fn set_surface(&mut self, level: &Level, to_world: [f32; 12], index: usize) -> Option<Arc<dyn blam_sim::effects::particles::ParticleSurface>> {
         let collision = self.level_collision(level)?;
         let mut surface = if self.game == GameId::Halo2 {
             let mut surface = LevelSurface::halo2(collision, level.active, to_world);
@@ -911,7 +924,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// The water ripple parts (`rwrd`) of every read object of `level` that
     /// starts any (Halo 3, ODST: `next::games::halo3::ripples`), at `time`,
     /// each with its `Level::objects` index and its origin in the world.
-    pub fn ripple_parts(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::gen3::effects::ripples::Gen3RippleAt, [f32; 3])> {
+    pub fn ripple_parts(&mut self, level: &Level, time: f32) -> Vec<(usize, blam_sim::effects::ripples::Gen3RippleAt, [f32; 3])> {
         let game = self.game;
         let mut out = Vec::new();
         for Placed { index, placement, loaded, .. } in self.placed(level, time, None) {
@@ -1026,13 +1039,13 @@ pub(in crate::app::model_preview) fn ce_decal_maker(
     collision: Arc<blam_sim::physics::collisions::LevelCollision>,
     active: blam_sim::scenario::scenario_constants::BspMask,
     inputs: Arc<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalInputs>,
-    water: crate::app::model_preview::ce::effects::CeWater,
+    water: blam_sim::effects::halo1::effects::CeWater,
     transform: [f32; 12],
     cache: Arc<crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache>,
-) -> crate::app::model_preview::ce::effects::CeDecalMaker {
+) -> blam_sim::effects::halo1::effects::CeDecalMaker {
     use blam_sim::physics::collision_bsp::CollisionTestFlags;
     use blam_sim::structures::structure_runtime_decals_halo1::halo1_decal_new_from_effect;
-    crate::app::model_preview::ce::effects::CeDecalMaker(Arc::new(move |request, seed| {
+    blam_sim::effects::halo1::effects::CeDecalMaker(Arc::new(move |request, seed| {
         let start = transform_point(&transform, request.start);
         let vector = transform_vector(&transform, request.vector);
         let at = RealPoint3d { x: start[0], y: start[1], z: start[2] };
@@ -1097,7 +1110,7 @@ const CE_SORT_BIAS: f32 = 0.25;
 /// particle the game's two arrays hold (`particles`, 1024, and `particle
 /// system particles`, 512, shared by the whole level), whatever moment the
 /// layer was sized at.
-const CE_PART_CORNERS: u32 = ((crate::app::model_preview::ce::effects::MOST_PARTICLES + crate::app::model_preview::ce::particle_systems::MOST_SYSTEM_PARTICLES) * 6) as u32;
+const CE_PART_CORNERS: u32 = ((blam_sim::effects::halo1::effects::MOST_PARTICLES + blam_sim::effects::halo1::particle_systems::MOST_SYSTEM_PARTICLES) * 6) as u32;
 
 /// The later moments (seconds past the still) a layer probes its sets at,
 /// beside the still itself, to find every part they draw and its reach.
@@ -1176,7 +1189,7 @@ pub(in crate::app::model_preview) struct LevelSurface {
     objects: Option<Arc<dyn super::object_collision::ObjectColliders>>,
     /// Reach's and Halo 4's collision heap of the level view, and this
     /// set's key in it (REACH-FX-AUDIT, `particles::collision_heap`).
-    budget: Option<(Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>, u64)>,
+    budget: Option<(Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>, u64)>,
     /// Halo 4: the Havok ray layer of a particle step
     /// ([`blam_sim::physics::havok_environment_halo4::LAYER_PARTICLE`]),
     /// so the cast meets the instances' Havok shapes through the level's
@@ -1188,7 +1201,7 @@ pub(in crate::app::model_preview) struct LevelSurface {
 impl LevelSurface {
     /// The same surface scoring its budgeted colliders into `heap`, as set
     /// `field` (Reach, Halo 4).
-    pub(in crate::app::model_preview) fn with_budget(self, heap: Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>, field: u64) -> Self {
+    pub(in crate::app::model_preview) fn with_budget(self, heap: Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>, field: u64) -> Self {
         Self { budget: Some((heap, field)), ..self }
     }
 
@@ -1248,37 +1261,37 @@ impl LevelSurface {
     }
 }
 
-impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
+impl blam_sim::effects::particles::ParticleSurface for LevelSurface {
     /// The heap's camera carried into the field (REACH-FX-AUDIT).
-    fn collision_budget(&self) -> Option<crate::app::model_preview::particles::CollisionBudget<'_>> {
+    fn collision_budget(&self) -> Option<blam_sim::effects::particles::CollisionBudget<'_>> {
         let (heap, field) = self.budget.as_ref()?;
         let world = heap.camera()?;
-        let camera = crate::app::model_preview::particles::collision_heap::HeapCamera {
+        let camera = blam_sim::effects::particles::collision_heap::HeapCamera {
             position: transform_point(&self.from_world, world.position),
             forward: normalize(transform_vector(&self.from_world, world.forward)),
             ..world
         };
-        Some(crate::app::model_preview::particles::CollisionBudget { heap, camera, field: *field })
+        Some(blam_sim::effects::particles::CollisionBudget { heap, camera, field: *field })
     }
 
     /// The structure and media hit ([`Self::first_hit_with`]) and the
     /// nearest placed object of `objects`, whichever comes first along the
     /// step (`collision_test_vector` keeps the smallest fraction).
-    fn first_hit_meeting(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool, objects: u32) -> Option<(crate::app::model_preview::particles::SurfaceHit, bool)> {
+    fn first_hit_meeting(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool, objects: u32) -> Option<(blam_sim::effects::particles::SurfaceHit, bool)> {
         let level = if structure || media { self.first_hit_with(from, step, structure, media) } else { None };
         let kinds = super::object_collision::ObjectKinds(objects);
         let Some(placed) = self.objects.as_ref().filter(|_| !kinds.is_empty()) else { return level };
         let start = transform_point(&self.to_world, from);
         let along = transform_vector(&self.to_world, step);
         let Some(hit) = placed.test_vector(start, along, kinds) else { return level };
-        let object = crate::app::model_preview::particles::SurfaceHit {
+        let object = blam_sim::effects::particles::SurfaceHit {
             point: transform_point(&self.from_world, hit.point),
             normal: normalize(transform_vector(&self.from_world, hit.normal)),
             world_up: hit.normal[2],
         };
         let fraction = |point: [f32; 3]| {
             let d: [f32; 3] = std::array::from_fn(|k| point[k] - from[k]);
-            crate::app::model_preview::common::math::dot(d, d)
+            blam_sim::math::real_math::dot(d, d)
         };
         match level {
             Some((l, water)) if fraction(l.point) <= fraction(object.point) => Some((l, water)),
@@ -1299,7 +1312,7 @@ impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
     /// The structure first, then (where it meets none, and the collider
     /// collides with media) the water (`water_physics_test_vector`), all in
     /// the world: the hit and normal carried back.
-    fn first_hit_with(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool) -> Option<(crate::app::model_preview::particles::SurfaceHit, bool)> {
+    fn first_hit_with(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool) -> Option<(blam_sim::effects::particles::SurfaceHit, bool)> {
         // Halo 2: the structure and the media planes are one cast, the
         // nearest hit kept (`collision_test_vector` 0x503440 replaces the
         // result when a plane's fraction is smaller).
@@ -1310,9 +1323,9 @@ impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
             let water = h2.test_vector(&self.collision, self.active, start, along);
             let fraction = |point: [f32; 3]| {
                 let d: [f32; 3] = std::array::from_fn(|k| point[k] - from[k]);
-                crate::app::model_preview::common::math::dot(d, d)
+                blam_sim::math::real_math::dot(d, d)
             };
-            let water = water.map(|(point, normal)| crate::app::model_preview::particles::SurfaceHit {
+            let water = water.map(|(point, normal)| blam_sim::effects::particles::SurfaceHit {
                 point: transform_point(&self.from_world, point),
                 normal: normalize(transform_vector(&self.from_world, normal)),
                 world_up: normal[2],
@@ -1330,7 +1343,7 @@ impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
         let water = self.water.as_ref().filter(|_| media)?;
         let hit = water.test_vector(transform_point(&self.to_world, from), transform_vector(&self.to_world, step))?;
         Some((
-            crate::app::model_preview::particles::SurfaceHit {
+            blam_sim::effects::particles::SurfaceHit {
                 point: transform_point(&self.from_world, hit.point),
                 normal: normalize(transform_vector(&self.from_world, hit.normal)),
                 world_up: hit.normal[2],
@@ -1339,12 +1352,12 @@ impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
         ))
     }
 
-    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<crate::app::model_preview::particles::SurfaceHit> {
+    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<blam_sim::effects::particles::SurfaceHit> {
         self.first_hit_layer(from, step, self.havok_layer)
     }
 
     /// H4-FX-2: a ray of its own layer (Halo 4's swarm avoidance, 27).
-    fn first_hit_on_layer(&self, from: [f32; 3], step: [f32; 3], layer: u8) -> Option<crate::app::model_preview::particles::SurfaceHit> {
+    fn first_hit_on_layer(&self, from: [f32; 3], step: [f32; 3], layer: u8) -> Option<blam_sim::effects::particles::SurfaceHit> {
         self.first_hit_layer(from, step, Some(layer))
     }
 }
@@ -1352,7 +1365,7 @@ impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
 impl LevelSurface {
     /// The cast of [`crate::app::model_preview::particles::ParticleSurface::first_hit`]
     /// on Havok layer `layer` (none: the structure and instances).
-    fn first_hit_layer(&self, from: [f32; 3], step: [f32; 3], layer: Option<u8>) -> Option<crate::app::model_preview::particles::SurfaceHit> {
+    fn first_hit_layer(&self, from: [f32; 3], step: [f32; 3], layer: Option<u8>) -> Option<blam_sim::effects::particles::SurfaceHit> {
         use blam_tags::math::RealVector3d;
         let start = transform_point(&self.to_world, from);
         let along = transform_vector(&self.to_world, step);
@@ -1364,7 +1377,7 @@ impl LevelSurface {
             layer,
         )?;
         let normal = [hit.normal.i, hit.normal.j, hit.normal.k];
-        Some(crate::app::model_preview::particles::SurfaceHit {
+        Some(blam_sim::effects::particles::SurfaceHit {
             point: transform_point(&self.from_world, [hit.point.x, hit.point.y, hit.point.z]),
             normal: normalize(transform_vector(&self.from_world, normal)),
             world_up: normal[2],
@@ -1429,7 +1442,7 @@ pub(in crate::app::model_preview) fn ce_water(
     collision: Arc<blam_sim::physics::collisions::LevelCollision>,
     active: blam_sim::scenario::scenario_constants::BspMask,
     to_world: [f32; 12],
-) -> crate::app::model_preview::ce::effects::CeWater {
+) -> blam_sim::effects::halo1::effects::CeWater {
     let origin = RealPoint3d { x: to_world[9], y: to_world[10], z: to_world[11] };
     let object = collision.cluster_at(active, origin);
     let at = move |point: [f32; 3], test: fn(&Halo1LevelAssembly, ClusterReference, [f32; 3]) -> bool, assembly: &Halo1LevelAssembly, collision: &blam_sim::physics::collisions::LevelCollision, fallback: Option<ClusterReference>| {
@@ -1441,7 +1454,7 @@ pub(in crate::app::model_preview) fn ce_water(
     let a = Arc::clone(&assembly);
     let located = Arc::new(move |point: [f32; 3]| object.is_some_and(|cluster| ce_underwater(&a, cluster, transform_point(&to_world, point))));
     let current = Arc::new(move |point| at(point, ce_in_current, &assembly, &collision, object));
-    crate::app::model_preview::ce::effects::CeWater { underwater, located, current }
+    blam_sim::effects::halo1::effects::CeWater { underwater, located, current }
 }
 
 /// The lights `sets`' effects can make (`light` parts, CE-FX-AUDIT;
@@ -1462,7 +1475,7 @@ pub(in crate::app::model_preview) fn ce_effect_lights(
     looks: &mut crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks,
 ) -> CeEffectLights {
     use blam_sim::scenario::scenario_level_assembly_halo1::halo1_light_definition_read;
-    use crate::app::model_preview::ce::effects::CeParticleField;
+    use blam_sim::effects::halo1::effects::CeParticleField;
     use crate::app::model_preview::common::view::posed_on;
     use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeDynamicLight, CeLiveLight};
     let mut definitions: HashMap<String, Option<blam_sim::scenario::scenario_level_assembly_halo1::Halo1LightDefinition>> = HashMap::new();
@@ -1501,7 +1514,7 @@ pub(in crate::app::model_preview) fn ce_effect_lights(
             let Some(definition) = definition else { continue };
             let (position, forward) = posed_on(place.node, place.position, place.forward, None);
             let forward = normalize(transform_vector(&set.transform, forward));
-            let up = normalize(transform_vector(&set.transform, crate::app::model_preview::common::math::perpendicular(forward)));
+            let up = normalize(transform_vector(&set.transform, blam_sim::math::real_math::perpendicular(forward)));
             let live = Arc::new(CeLiveLight::default());
             live.set(set.effects.light_values_at(&set.preview.ce.effects, &place).get(rank).copied());
             out.lights.push(CeDynamicLight {
@@ -1571,7 +1584,7 @@ pub(in crate::app::model_preview) struct CeEffectLights {
 /// the value it shows.
 pub(in crate::app::model_preview) struct CeLightSlot {
     pub set: usize,
-    pub place: crate::app::model_preview::ce::effects::CeLightPlace,
+    pub place: blam_sim::effects::halo1::effects::CeLightPlace,
     /// Which of the place's lights, newest first.
     pub rank: usize,
     pub live: Arc<crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLiveLight>,
@@ -1670,15 +1683,15 @@ pub struct CeScenerySet {
     pub(in crate::app::model_preview) effects: CeParticleField,
     systems: CeParticleSystemField,
     /// Its contrails (`contrail_new` on its markers, `contrails_update`).
-    contrails: crate::app::model_preview::ce::contrails::CeContrailField,
+    contrails: blam_sim::effects::halo1::contrails::CeContrailField,
     /// What lights what its effects make (a level's structure).
     light: Option<CeParticleLight>,
     /// What its particles land on (a level's structure).
-    surface: Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>>,
+    surface: Option<Arc<dyn blam_sim::effects::particles::ParticleSurface>>,
     /// The level's water.
-    water: Option<crate::app::model_preview::ce::effects::CeWater>,
+    water: Option<blam_sim::effects::halo1::effects::CeWater>,
     /// What makes its effects' decals on the level's structure.
-    decal_maker: Option<crate::app::model_preview::ce::effects::CeDecalMaker>,
+    decal_maker: Option<blam_sim::effects::halo1::effects::CeDecalMaker>,
     ground: f32,
     load: u64,
     time: f32,
@@ -2137,7 +2150,7 @@ impl CeSceneryLayer {
 mod tests {
     use super::*;
     use crate::app::model_preview::next::effects::systems::STILL_TIME;
-    use crate::app::model_preview::next::scene::bounds::translation;
+    use blam_sim::math::bounds::translation;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
 
@@ -2416,7 +2429,7 @@ mod tests {
         assert_eq!((high, high_diffuse), ([0.5; 3], [0.5; 3]), "control: nothing under it is grey");
         assert_ne!(lit, [0.5; 3], "the structure lights a point over it");
         // The structure its point physics meets: front faces, from above.
-        use crate::app::model_preview::particles::ParticleSurface as _;
+        use blam_sim::effects::particles::ParticleSurface as _;
         let surface = LevelSurface::halo1(Arc::new(level.collision.clone()), level.active, IDENTITY_TRANSFORM);
         let above = [origin[0], origin[1], origin[2] + 1.0];
         let down = surface.first_hit(above, [0.0, 0.0, -20.0]).expect("the pool's floor is under the spray");
@@ -2502,7 +2515,7 @@ mod tests {
         let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\salvation\\salvation") else { return };
         // The level's loader takes every attaching object (`HALO3_EFFECT_OBJECTS`), not only effect scenery.
         let sets = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(SceneryObjects::Attached).sets(&level, STILL_TIME, None);
-        let axis_length = |set: &ParticleSet, k: usize| crate::app::model_preview::next::scene::bounds::length([set.transform[3 * k], set.transform[3 * k + 1], set.transform[3 * k + 2]]);
+        let axis_length = |set: &ParticleSet, k: usize| blam_sim::math::bounds::length([set.transform[3 * k], set.transform[3 * k + 1], set.transform[3 * k + 2]]);
         let holo = sets.iter().find(|set| set.name.contains("altar_holo")).expect("salvation's guardian hologram has trails");
         for k in 0..3 {
             assert!((axis_length(holo, k) - 1.0).abs() < 1e-4, "the scale-2 altar's particles run unscaled (axis {k}: {})", axis_length(holo, k));
@@ -2666,7 +2679,7 @@ mod tests {
         let banshee = loader.definition("vehicles\\banshee\\banshee", "vehicle").expect("the banshee loads");
         let preview = banshee.ce.as_ref().expect("the banshee's contrails are read");
         assert!(!preview.ce.contrails.is_empty(), "wingtip contrails");
-        let ribbons = |contrails: Vec<crate::app::model_preview::ce::contrails::CeContrailAt>| -> usize {
+        let ribbons = |contrails: Vec<blam_sim::effects::halo1::contrails::CeContrailAt>| -> usize {
             let mut changed = (**preview).clone();
             changed.ce.contrails = contrails;
             let mut set = CeScenerySet::new("banshee".to_owned(), Arc::new(changed), IDENTITY_TRANSFORM, banshee.ground, 1);
@@ -3445,7 +3458,7 @@ mod tests {
     /// holds, so the colour is the view's exposed one.
     #[test]
     fn reach_level_cannons_and_lasers_draw_their_volumes_and_beams() {
-        use crate::app::model_preview::gen3::exposure::stops_alt_exposure;
+        use blam_sim::render::render_exposure::stops_alt_exposure;
         use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
         use crate::app::model_preview::next::games::reach::level_effects::{ReachLevelParts, VOLUME_RECORD_FLOATS};
         use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -3615,7 +3628,7 @@ mod tests {
             let first = [0, 1, 2].map(|at| f32::from_bits(draw.states[0][at]));
             let near = |p: [f32; 3]| (0..3).map(|k| (p[k] - origin[k]).powi(2)).sum::<f32>().sqrt();
             assert!(near(first) < 30.0, "a profile stands by its lift: {first:?} from {origin:?}");
-            let local = H4PlacedStrip { to_world: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, ..placed };
+            let local = H4PlacedStrip { to_world: blam_sim::math::bounds::IDENTITY_TRANSFORM, ..placed };
             let at_origin = local.draw(&local_frame(&volume.to_world, &frame), STILL_TIME).expect("the same draw in its own space");
             let own = [0, 1, 2].map(|at| f32::from_bits(at_origin.states[0][at]));
             let from_origin = own.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -3633,7 +3646,7 @@ mod tests {
     /// nothing within half a unit.
     #[test]
     fn halo3_colliders_meet_the_level() {
-        use crate::app::model_preview::particles::ParticleSurface;
+        use blam_sim::effects::particles::ParticleSurface;
         let Some((level, _source)) = kit_level(GameId::Halo3, "levels\\multi\\s3d_turf\\s3d_turf") else { return };
         let collision = Arc::new(level.collision.clone());
         // A set two units east of the world: its space is the world's moved.
@@ -3741,6 +3754,6 @@ pub fn h2_media_planes(fog: &blam_sim::scenario::scenario_fog_halo2::Halo2FogLev
 /// entry's, and the entry each cluster names (`halo2_cluster_weather`).
 #[derive(Debug)]
 pub struct H2LevelWind {
-    pub wind: crate::app::model_preview::h2::wind::H2Wind,
+    pub wind: blam_sim::effects::wind_halo2::H2Wind,
     pub clusters: HashMap<(u8, u16), usize>,
 }

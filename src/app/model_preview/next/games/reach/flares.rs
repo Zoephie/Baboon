@@ -73,7 +73,7 @@ pub fn flare_scale_of_colour(base: f32, colour: [f32; 3]) -> f32 {
 
 /// [`reach_flare_tag`] with the curves taken at `scale`.
 pub fn reach_flare_tag_at(path: &str, root: &blam_tags::TagStruct<'_>, scale: f32) -> Halo3FlareTag {
-    use crate::app::model_preview::common::named_function::tag_function_at;
+    use blam_sim::math::function_definitions::tag_function_at;
     let mut tag = Halo3FlareTag::read(path, root);
     let reflection = root.field("reflections").and_then(|f| f.as_block()).and_then(|b| b.iter().next());
     if let Some(reflection) = reflection {

@@ -41,13 +41,17 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, Gen3StripField, StripKind};
+use blam_sim::effects::strips::Gen3StripAt;
+use blam_sim::effects::strips::Gen3StripField;
+use blam_sim::effects::strips::StripKind;
 use crate::app::model_preview::next::games::halo3::objects::{compose, frame};
 use blam_sim::effects::effects::projectiles::{Flight, ProjectilePartAt, contrail_along};
 use blam_sim::effects::particles::PRE_ROLL;
 use crate::app::model_preview::next::effects::systems::fog_corner;
-use crate::app::model_preview::next::scene::bounds::{normalize, transform_vector};
-use crate::app::model_preview::particles::{ParticleDraw, particle_exposure};
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_vector;
+use blam_sim::effects::particles::ParticleDraw;
+use blam_sim::effects::particles::particle_exposure;
 use crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt;
 use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
@@ -58,11 +62,13 @@ use crate::app::model_preview::next::effects::scenery::{ce_world_corners, local_
 use crate::app::model_preview::next::effects::shader::pack_corners;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
 use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConstants, compute_scattering};
-use crate::app::model_preview::next::scene::bounds::{Aabb, transform_point};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::transform_point;
 use crate::app::model_preview::next::scene::material::StorageData;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::particles::{ParticleCorner, SpriteShader};
+use blam_sim::effects::particles::ParticleCorner;
+use blam_sim::effects::particles::SpriteShader;
 
 /// Where a volume's corners reach: anywhere (no bounds to cull by).
 const REACH: f32 = 1.0e5;

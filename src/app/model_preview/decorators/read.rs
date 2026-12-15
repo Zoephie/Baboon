@@ -1,6 +1,8 @@
 //! Reading a decorator set and the meshes its types draw.
 
-use crate::app::model_preview::common::fields::{elements, elements_at, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::elements_at;
+use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::load::TagReader;
 use super::lod::{self, Decimation, DetailLevels, LodRule};
 use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, WindDefinition};

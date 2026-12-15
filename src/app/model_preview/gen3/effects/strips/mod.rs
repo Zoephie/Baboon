@@ -3,8 +3,10 @@
 //! location moves, so one on a still object draws nothing, as in the game.
 //!
 //! Moved to `blam_sim::effects::strips`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::strips::*;
-#[cfg(test)]
+use blam_sim::effects::strips::*;
+
 mod tests;

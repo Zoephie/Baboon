@@ -52,8 +52,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::materials::image_texture;
 use crate::app::model_preview::common::camera::PERSPECTIVE_NEAR_FRACTION;
-use crate::app::model_preview::common::flares::FlareSprite;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::effects::lens_flares::FlareSprite;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
@@ -61,7 +61,8 @@ use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::pass_state;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,

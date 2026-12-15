@@ -19,19 +19,19 @@ features!(super::CeFeatures {
 // Halo CE's features take their inputs from the object's A to D outputs, not
 // from Halo 2's function names; an effect runs at rest only when no event
 // plays it.
-impl Feature for super::antennas::CeAntenna {
+impl Feature for blam_sim::effects::halo1::antennas::CeAntenna {
     const SPRITE: bool = true;
 }
 
-impl Feature for super::lights::CeLight {
+impl Feature for blam_sim::effects::halo1::lights::CeLight {
     const SPRITE: bool = true;
 }
 
-impl Feature for super::widgets::CeLightVolume {
+impl Feature for blam_sim::effects::halo1::widgets::CeLightVolume {
     const SPRITE: bool = true;
 }
 
-impl Feature for super::effects::CeEffectAt {
+impl Feature for blam_sim::effects::halo1::effects::CeEffectAt {
     const SPRITE: bool = true;
 
     /// An event's effect runs only when played, and asks for frames then.
@@ -40,7 +40,7 @@ impl Feature for super::effects::CeEffectAt {
     }
 }
 
-impl Feature for super::contrails::CeContrailAt {
+impl Feature for blam_sim::effects::halo1::contrails::CeContrailAt {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {
@@ -48,7 +48,7 @@ impl Feature for super::contrails::CeContrailAt {
     }
 }
 
-impl Feature for super::widgets::CeLightning {
+impl Feature for blam_sim::effects::halo1::widgets::CeLightning {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {
@@ -56,7 +56,7 @@ impl Feature for super::widgets::CeLightning {
     }
 }
 
-impl Feature for super::widgets::CeGlow {
+impl Feature for blam_sim::effects::halo1::widgets::CeGlow {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {
@@ -64,13 +64,13 @@ impl Feature for super::widgets::CeGlow {
     }
 }
 
-impl Feature for super::flags::CeFlagAt {
+impl Feature for blam_sim::effects::halo1::flags::CeFlagAt {
     fn moves(&self) -> bool {
         true
     }
 }
 
-impl Feature for super::particle_systems::CeParticleSystemAt {
+impl Feature for blam_sim::effects::halo1::particle_systems::CeParticleSystemAt {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {

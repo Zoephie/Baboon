@@ -32,10 +32,10 @@ use super::decorators::{ReachDecoratorsBuilt, decorator_stage, reach_decorators_
 use super::object_frame::{ReachCompositeSettings, reach_composite_stage};
 use super::shaders::ReachShaders;
 use super::stipple::{pattern_shaders, pattern_stages};
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::decorators::{DecoratorSet, INSTANCE_BYTES, InstanceLayout, Placement, baked_light, blocks, pack, placement_light};
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
 use crate::app::model_preview::next::camera::View;

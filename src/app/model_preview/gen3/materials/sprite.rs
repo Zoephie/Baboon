@@ -5,12 +5,19 @@
 //! host's.
 
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::particles::{
-    ParticleAlbedo, ParticleLighting, SpriteShader, color_at_rest, gen3_sort_layer, inline_real,
-    inline_value, parameter, parameter_at_rest, read_albedo_constants,
-};
-use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::common::image::{Sampler, SamplerKind};
+use blam_sim::effects::particles::ParticleAlbedo;
+use blam_sim::effects::particles::ParticleLighting;
+use blam_sim::effects::particles::SpriteShader;
+use blam_sim::effects::particles::color_at_rest;
+use blam_sim::effects::particles::gen3_sort_layer;
+use blam_sim::effects::particles::inline_real;
+use blam_sim::effects::particles::inline_value;
+use blam_sim::effects::particles::parameter;
+use blam_sim::effects::particles::parameter_at_rest;
+use blam_sim::effects::particles::read_albedo_constants;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::bitmaps::bitmap_images::Sampler;
+use blam_sim::bitmaps::bitmap_images::SamplerKind;
 use crate::app::model_preview::gen3::shaders::read_h3_definition;
 use super::{Gen3Bitmap, read_gen3_bitmap, read_resolved_map, resolve_embedded_method};
 use blam_tags::render_method::{
@@ -141,7 +148,7 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
         lod_bias: if reach_method {
             SPRITE_MAPS.map(|name| reach_sprite_lod_bias(reader, shader, resolved.as_ref(), name))
         } else {
-            [crate::app::model_preview::common::image::LodBias::NONE; 4]
+            [blam_sim::bitmaps::bitmap_images::LodBias::NONE; 4]
         },
     })
 }
@@ -152,7 +159,7 @@ const SPRITE_MAPS: [&str; 4] = ["base_map", "alpha_map", "palette", "base_map2"]
 /// Reach's LOD bias for the sprite map `name`: the shader's own parameter's
 /// flags and sharpen mode when it names a bitmap, the bound bitmap's usage
 /// (`reach_lod_bias_with`).
-fn reach_sprite_lod_bias(reader: &TagReader, shader: TagStruct<'_>, resolved: Option<&ResolvedRenderMethod>, name: &str) -> crate::app::model_preview::common::image::LodBias {
+fn reach_sprite_lod_bias(reader: &TagReader, shader: TagStruct<'_>, resolved: Option<&ResolvedRenderMethod>, name: &str) -> blam_sim::bitmaps::bitmap_images::LodBias {
     let own = parameter(shader, name).filter(|own| own.read_tag_ref_path("bitmap").is_some_and(|path| !path.is_empty())).map(|own| {
         (own.read_int_any("bitmap flags").unwrap_or(0) as i16, own.read_int_any("bitmap sharpen mode").unwrap_or(0) as i16)
     });

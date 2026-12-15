@@ -201,7 +201,7 @@ impl FeatureShown {
         selections: &HashMap<String, ModelRegionSelection>,
     ) -> Self {
         #[cfg(test)]
-        crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::FEATURE_SHOWN_CALLS);
+        blam_sim::game::game_counters::bump(&blam_sim::game::game_counters::FEATURE_SHOWN_CALLS);
         let mut lists = Vec::new();
         preview.each_feature(&mut |path, list| lists.push((path, list.shown(selections))));
         Self { lists }
@@ -428,7 +428,7 @@ macro_rules! attached_feature {
             }
 
             fn only_under(&self) -> Option<&(String, String)> {
-                $crate::app::model_preview::common::attached::Attached::only_under(self)
+                blam_sim::objects::object_attachments::Attached::only_under(self)
             }
 
             fn moves(&self) -> bool {
@@ -451,7 +451,7 @@ macro_rules! attached_feature {
 pub(in crate::app::model_preview) use attached_feature;
 
 attached_feature!(
-    sprite crate::app::model_preview::particles::ParticleSystem,
+    sprite blam_sim::effects::particles::ParticleSystem,
     moves: |_at| true,
     inputs: |at| at.scale_names().into_iter().collect()
 );
@@ -461,11 +461,11 @@ attached_feature!(
     inputs: |at| at.scale_names().into_iter().collect()
 );
 
-impl Feature for crate::app::model_preview::antennas::Antenna {
+impl Feature for blam_sim::objects::antennas::Antenna {
     const SPRITE: bool = true;
 
     fn only_under(&self) -> Option<&(String, String)> {
-        super::attached::Attached::only_under(self)
+        blam_sim::objects::object_attachments::Attached::only_under(self)
     }
 
     /// A spring antenna swings tick by tick on the frame's clock: without

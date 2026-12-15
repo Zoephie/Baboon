@@ -181,7 +181,7 @@ pub(in crate::app::model_preview) fn definition(reach: bool, alpha: Gen3VolumePr
         blend: Gen3Blend::AddSrcTimesSrcAlpha,
         bitmap: None,
         sampler: None,
-        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
+        sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Normal,
         own_terms: reach,
         circular: None,
         depth_fade: None,
@@ -576,7 +576,7 @@ fn a_volume_draws_nothing_while_its_scale_reads_off() {
 /// The effect attachments of `object` flagged `force always on`, each its
 /// path and primary scale.
 fn forced_effects(object: &blam_tags::TagFile) -> Vec<(String, String)> {
-    crate::app::model_preview::common::attached::object_attachments(object, &[u32::from_be_bytes(*b"effe")])
+    blam_sim::objects::object_attachments::object_attachments(object, &[u32::from_be_bytes(*b"effe")])
         .into_iter()
         .filter(|attachment| attachment.force_on)
         .map(|attachment| (attachment.path, attachment.scale_by))

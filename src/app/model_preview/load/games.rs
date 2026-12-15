@@ -2,7 +2,7 @@
 //! object, a model and a Halo CE object of its own.
 
 use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::common::stream_kind::VertexStreamKind;
 use crate::app::model_preview::common::streams::VertexStream;
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
@@ -128,9 +128,9 @@ pub(in crate::app::model_preview) fn own_load_start(
     preview: &mut RenderModelPreview,
 ) -> (Vec<RenderModelPreviewMarker>, [f32; 3]) {
     let own = |frame: &MarkerFrame| (frame.axes, frame.position);
-    preview.gen3.ik_markers = crate::app::model_preview::animation::ik::solve::ik_markers(
+    preview.gen3.ik_markers = blam_sim::animations::animation_ik::solve::ik_markers(
         &preview.markers,
-        crate::app::model_preview::animation::ik::solve::IkHolder::Unit,
+        blam_sim::animations::animation_ik::solve::IkHolder::Unit,
         own,
         None,
     );
@@ -241,10 +241,10 @@ pub(in crate::app::model_preview) fn decode_own_animation(
 pub(in crate::app::model_preview) fn read_pose_solvers(
     graphs: &[&TagFile],
     group: &blam_tags::animation::AnimationGroup<'_>,
-) -> Vec<std::sync::Arc<dyn crate::app::model_preview::animation::ik::solve::PoseSolver>> {
-    const READERS: [crate::app::model_preview::animation::ik::solve::PoseSolverReader; 2] = [
-        crate::app::model_preview::h4::ik::read_h4_ik_set_solver,
-        crate::app::model_preview::reach::ik::read_reach_ik_chains,
+) -> Vec<std::sync::Arc<dyn blam_sim::animations::animation_ik::solve::PoseSolver>> {
+    const READERS: [blam_sim::animations::animation_ik::solve::PoseSolverReader; 2] = [
+        blam_sim::animations::ik_sets_halo4::read_h4_ik_set_solver,
+        blam_sim::animations::ik_chains_reach::read_reach_ik_chains,
     ];
     READERS
         .iter()

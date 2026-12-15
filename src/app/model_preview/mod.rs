@@ -3,6 +3,7 @@
 //! general editor presentation belong elsewhere.
 
 pub(in crate::app) mod animation;
+#[cfg(test)]
 mod antennas;
 pub(in crate::app) mod campaign_evolved;
 mod ce;
@@ -11,7 +12,8 @@ mod common;
 mod data;
 mod decorators;
 pub(in crate::app) mod dx9;
-pub(in crate::app) mod effects;
+#[cfg(test)]
+mod effects;
 mod frame;
 pub(in crate::app) mod functions;
 #[cfg(test)]

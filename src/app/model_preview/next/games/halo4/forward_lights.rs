@@ -76,7 +76,9 @@ use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Hal
 use super::materials::{H4LevelGlobals, SPOTLIGHT};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawableTags, Instance, PickId, Scene, VertexKind, VisibleSet};
@@ -576,7 +578,7 @@ mod tests {
         let globals = H4ForwardGlobals::wrap(Arc::new(Level), &spots);
         let original = Instance {
             mesh: crate::app::model_preview::next::scene::MeshId(0),
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
             cubemap: None,
             fade: Default::default(),

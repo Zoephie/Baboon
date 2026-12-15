@@ -40,9 +40,9 @@ impl<'a, F> LoadCx<'a, F> {
     /// [`named`](crate::app::model_preview::common::attached::named)).
     pub(in crate::app::model_preview) fn named<T, I>(&self, found: I) -> impl Iterator<Item = T> + use<'a, T, F, I>
     where
-        T: crate::app::model_preview::common::attached::Attached,
+        T: blam_sim::objects::object_attachments::Attached,
         I: IntoIterator<Item = T>,
     {
-        crate::app::model_preview::common::attached::named(found, self.name)
+        blam_sim::objects::object_attachments::named(found, self.name)
     }
 }

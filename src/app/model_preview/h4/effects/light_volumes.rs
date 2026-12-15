@@ -28,7 +28,7 @@ pub(in crate::app::model_preview) fn read_h4_definition(
         .map_err(|error| reader.note(format!("Halo 4 light volume material not drawn: {error}")))
         .ok()?;
     let appearance = element.read_int_any("appearance flags").unwrap_or(0) as u32;
-    let sort_layer = crate::app::model_preview::common::quads::held_sort_layer(material.sort_layer);
+    let sort_layer = blam_sim::render::render_quads::held_sort_layer(material.sort_layer);
     read_material_definition(element, sort_layer, (Box::new(resolved), appearance))
 }
 
@@ -181,7 +181,7 @@ impl Gen3LightVolumeAt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::common::fields::elements;
+    use blam_sim::tag_files::tag_fields::elements;
     use crate::app::model_preview::gen3::effects::light_volumes::read_definition;
     use crate::app::model_preview::gen3::effects::light_volumes::tests::{
         at, definition, fixed, has_no_reach_parts, own_row, reading, view,

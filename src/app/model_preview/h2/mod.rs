@@ -3,25 +3,23 @@
 //! shader passes, which Halo CE's share, are in `dx9`.
 
 pub(in crate::app::model_preview) mod attached;
-mod attachments;
-pub(in crate::app::model_preview) mod cloth;
-pub(super) mod contrails;
+#[cfg(test)]
+mod contrails;
 pub(in crate::app::model_preview) mod effect_decals;
-pub(super) mod effect_part;
 mod features;
 pub(in crate::app::model_preview) mod frame;
-pub(in crate::app::model_preview) mod function_exports;
-pub(super) mod light_volumes;
-pub(super) mod lights;
-pub(super) mod liquid;
+#[cfg(test)]
+mod light_volumes;
+#[cfg(test)]
+mod lights;
 pub(in crate::app::model_preview) mod overlays;
-pub(in crate::app::model_preview) mod particles;
+#[cfg(test)]
+mod particles;
 pub(in crate::app) mod prt;
 pub(in crate::app::model_preview) mod prt_stream;
 pub(in crate::app::model_preview) mod gel_mask;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod shader;
-pub(in crate::app::model_preview) mod wind;
 
 /// What a Halo 2 material carries beside the shader it names.
 #[derive(Debug, Clone, Default)]
@@ -55,13 +53,13 @@ pub(crate) struct H2Features {
     /// hologram shader.
     pub hologram_control: Option<String>,
     /// Halo 2 lens flares, on the markers of the object and what it holds.
-    pub flares: Vec<super::h2::lights::H2FlareAt>,
+    pub flares: Vec<blam_sim::objects::lights_halo2::H2FlareAt>,
     /// Halo 2 sphere lights on the object and what it holds.
-    pub point_lights: Vec<super::h2::lights::H2PointLight>,
-    pub gel_lights: Vec<super::h2::lights::H2GelLight>,
-    pub light_volumes: Vec<super::h2::light_volumes::H2LightVolume>,
-    pub contrails: Vec<super::h2::contrails::H2ContrailAt>,
-    pub liquids: Vec<super::h2::liquid::H2LiquidAt>,
+    pub point_lights: Vec<blam_sim::objects::lights_halo2::H2PointLight>,
+    pub gel_lights: Vec<blam_sim::objects::lights_halo2::H2GelLight>,
+    pub light_volumes: Vec<blam_sim::effects::light_volumes_halo2::H2LightVolume>,
+    pub contrails: Vec<blam_sim::effects::contrails_halo2::H2ContrailAt>,
+    pub liquids: Vec<blam_sim::effects::liquid_halo2::H2LiquidAt>,
     /// The `decal` parts (and count of `colony` parts) of the effects the
     /// object's own attachments run, for a level to place (H2-FX-AUDIT).
     pub effect_decals: super::h2::effect_decals::H2EffectDecalsFound,

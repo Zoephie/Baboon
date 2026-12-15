@@ -61,7 +61,9 @@ use blam_tags::{RenderModel, TagStruct};
 use crate::app::model_preview::data::{ModelVariantPreview, RenderModelPreviewNode, RenderModelPreviewVertex};
 use crate::app::model_preview::functions::{DeviceRestValues, FunctionValues, ObjectFunctions, halo3_rest_inputs};
 use crate::app::model_preview::load::{preview_node_world_transforms, preview_skeleton_nodes, read_model_variants};
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM, transform_point};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::transform_point;
 use crate::app::model_preview::next::scene::instance::{DistanceFade, DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 use crate::app::model_preview::next::scene::mesh::MeshId;
 use crate::app::model_preview::next::scene::object::{
@@ -1079,7 +1081,7 @@ pub fn nearest_cluster_cubemap(lists: &ClusterCubemaps, cluster: u16, at: [f32; 
 /// A world sphere from a definition's bounds under `transform`.
 fn world_sphere(transform: &[f32; 12], definition: Option<&Halo3ObjectDefinition>) -> BoundingSphere {
     let (offset, radius) = definition.map_or(([0.0; 3], 0.0), |d| (d.bounding_offset, d.bounding_radius));
-    let scale = crate::app::model_preview::next::scene::bounds::max_axis_scale(transform);
+    let scale = blam_sim::math::bounds::max_axis_scale(transform);
     BoundingSphere { center: transform_point(transform, offset), radius: radius * scale }
 }
 

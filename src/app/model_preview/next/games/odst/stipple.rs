@@ -36,7 +36,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::{
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::gpu::{SamplerState, ShaderId, StencilKey, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
@@ -266,7 +266,7 @@ impl OdstEntries {
 }
 
 impl MaterialPasses for OdstEntries {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.inner.lod_biases()
     }
 

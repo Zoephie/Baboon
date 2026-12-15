@@ -9,6 +9,6 @@ features!(super::ReachFeatures {
     skip light_passes, shield, camo, shadow_caster, screen_noise
 });
 
-attached_feature!(super::lights::ReachLight, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
+attached_feature!(blam_sim::objects::object_lights_reach::ReachLight, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
 
-attached_feature!(super::lights::CheapLight, moves: |at| at.animates(), inputs: |at| at.inputs().collect());
+attached_feature!(blam_sim::objects::object_lights_reach::CheapLight, moves: |at| at.animates(), inputs: |at| at.inputs().collect());

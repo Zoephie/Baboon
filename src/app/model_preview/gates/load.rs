@@ -263,7 +263,7 @@ const FLAG_ONLY_SET: &[LoadGate] = &[(
 /// without an error, which the option gate's own table cannot see.
 #[test]
 fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
-    use crate::app::model_preview::common::fields::name_reads;
+    use blam_sim::tag_files::tag_fields::name_reads;
     let mut resolved = std::collections::BTreeSet::new();
     let mut unresolved = std::collections::BTreeMap::new();
     let mut loaded = 0;

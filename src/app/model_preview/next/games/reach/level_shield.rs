@@ -39,7 +39,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::object_shield::{EffectShieldSource, ReachShieldMaterial, shield_mesh};
 use super::objects::ReachObjectMeshes;
-use crate::app::model_preview::common::named_function::NamedFunction;
+use blam_sim::math::function_definitions::NamedFunction;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
@@ -76,12 +76,13 @@ pub struct EffectShieldPart {
 /// location (`effect_location_get_next_instance` once), placed as the
 /// part places it.
 pub(in crate::app::model_preview) fn effect_shield_parts(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<EffectShieldPart> {
-    use crate::app::model_preview::effects::{part_frame, read_part_placement};
+    use blam_sim::effects::effects::part_frame;
+    use blam_sim::effects::effects::read_part_placement;
     use crate::app::model_preview::functions::object_value;
     use super::attached_lights::{effect_markers, world_frame};
     let markers = effect_markers(objects, index, tag, reader);
     let mut out = Vec::new();
-    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
         if part.group != SHIELD_GROUP || part.effect.once || !started(objects, index, &part.effect.scale_by, object_value) {
             return;
         }
@@ -108,7 +109,7 @@ pub(in crate::app::model_preview) fn effect_shield_parts(objects: &Halo3LevelObj
 /// `object_initialize_damage_sections`): that section's third-person
 /// parameters or nothing, never an earlier section's.
 fn always_shield(reader: &TagReader, tag: &blam_tags::TagFile) -> Option<(Arc<crate::app::model_preview::reach::shield::ReachShield>, String)> {
-    let model = crate::app::model_preview::common::fields::object_block(tag, "model")?.read_tag_ref_path("model").filter(|path| !path.is_empty())?;
+    let model = blam_sim::tag_files::tag_fields::object_block(tag, "model")?.read_tag_ref_path("model").filter(|path| !path.is_empty())?;
     let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let path = crate::app::model_preview::gen3::shield::shield_impact_path(&model)?;
     let shield = crate::app::model_preview::reach::shield::read_reach_shield_at(reader, &path)?;
@@ -274,7 +275,7 @@ impl CamoEffect {
         let tag = reader.load(path, "camo", *b"cmoe").ok()?;
         let root = tag.root();
         Some(Self {
-            children: crate::app::model_preview::common::fields::has_flag(root, "Flags", "also apply to object children"),
+            children: blam_sim::tag_files::tag_fields::has_flag(root, "Flags", "also apply to object children"),
             active: NamedFunction::read(root, "Active Camo Amount"),
             shadow: NamedFunction::read(root, "Shadow Amount"),
         })
@@ -301,7 +302,7 @@ impl CamoEffect {
         let scalar = |function: &Option<NamedFunction>, salt: u32| -> f32 {
             function.as_ref().map_or(0.0, |function| {
                 let input = lookup(&function.input, CAMO_UNNAMED_INPUT);
-                let range = lookup(&function.range, crate::app::model_preview::common::random::hashed_real(time, salt));
+                let range = lookup(&function.range, blam_sim::math::random_math::hashed_real(time, salt));
                 function.function.evaluate(input, range)
             })
         };
@@ -351,7 +352,7 @@ pub(in crate::app::model_preview) fn level_camo(objects: &Halo3LevelObjects, sou
         let Some(group) = object_group_tag(&definition.tag.group) else { continue };
         let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
         let mut found = Vec::new();
-        crate::app::model_preview::effects::for_each_attached_part(&reader, &tag, |part| {
+        blam_sim::effects::effects::for_each_attached_part(&reader, &tag, |part| {
             if part.group != CAMO_GROUP || part.effect.once || !started(objects, index, &part.effect.scale_by, object_value) {
                 return;
             }

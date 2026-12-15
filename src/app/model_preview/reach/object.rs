@@ -1,6 +1,6 @@
 //! A Reach object's own features, read when it opens.
 
-use crate::app::model_preview::common::marker::own_marker_frame_on;
+use blam_sim::objects::object_markers::own_marker_frame_on;
 use crate::app::model_preview::{
     data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
 };
@@ -21,7 +21,7 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
         preview.reach.camo =
             super::camo::ReachCamo::read(reader).map(std::sync::Arc::new);
         preview.reach.shadow_caster =
-            super::shadow::reach_shadow_caster(model_tag, model);
+            blam_sim::render::object_shadow_reach::reach_shadow_caster(model_tag, model);
     }
     let (markers, center) = crate::app::model_preview::load::own_load_start(preview);
     // Its own markers carry their nodes' binds, which a `use parent position

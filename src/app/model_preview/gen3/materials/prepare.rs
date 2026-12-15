@@ -480,7 +480,7 @@ fn parameter_texture(
         mips,
         sampler,
         frames,
-        lod_bias: crate::app::model_preview::common::image::LodBias::NONE,
+        lod_bias: blam_sim::bitmaps::bitmap_images::LodBias::NONE,
     })
 }
 
@@ -490,14 +490,14 @@ fn parameter_texture(
 /// 0x20, else 10 (bias −0.5); the submit (haloreach.dll 0x1802637F4) moves
 /// a self-illum bitmap's (usage 5) by the window height
 /// ([`LodBias::at`](crate::app::model_preview::common::image::LodBias::at)).
-pub(in crate::app::model_preview) fn reach_lod_bias(reader: &TagReader, method: &RenderMethod, name: &str, bitmap: &str) -> crate::app::model_preview::common::image::LodBias {
+pub(in crate::app::model_preview) fn reach_lod_bias(reader: &TagReader, method: &RenderMethod, name: &str, bitmap: &str) -> blam_sim::bitmaps::bitmap_images::LodBias {
     let own = method.parameters.iter().find(|parameter| parameter.parameter_name == name && !parameter.bitmap_path.is_empty());
     reach_lod_bias_with(reader, own.map(|parameter| (parameter.bitmap_flags, parameter.bitmap_sharpen_mode)), bitmap)
 }
 
 /// [`reach_lod_bias`] from the parameter's own `(bitmap flags, bitmap
 /// sharpen mode)` when it names a bitmap of its own.
-pub(in crate::app::model_preview) fn reach_lod_bias_with(reader: &TagReader, own: Option<(i16, i16)>, bitmap: &str) -> crate::app::model_preview::common::image::LodBias {
+pub(in crate::app::model_preview) fn reach_lod_bias_with(reader: &TagReader, own: Option<(i16, i16)>, bitmap: &str) -> blam_sim::bitmaps::bitmap_images::LodBias {
     const SHARPEN: i16 = 0x20;
     let mode = match own {
         Some((flags, sharpen)) if flags & SHARPEN != 0 => (sharpen & 0xF) as u8,
@@ -508,7 +508,7 @@ pub(in crate::app::model_preview) fn reach_lod_bias_with(reader: &TagReader, own
         .ok()
         .and_then(|tag| tag.root().read_enum_name("Usage"))
         .is_some_and(|usage| usage.eq_ignore_ascii_case("self-illum map"));
-    crate::app::model_preview::common::image::LodBias { mode, by_height }
+    blam_sim::bitmaps::bitmap_images::LodBias { mode, by_height }
 }
 
 /// The bitmap (path, image, the sampler its parameter bakes) a user texture
@@ -558,7 +558,7 @@ pub(in crate::app::model_preview) fn parameter_bitmaps(
     let values = Values {
         resolved: Some(&resolved),
         method,
-        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
+        sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Normal,
     };
     uniforms
         .iter()
@@ -626,7 +626,7 @@ pub(in crate::app::model_preview) fn parameter_textures(
     let values = Values {
         resolved: Some(&resolved),
         method,
-        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
+        sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Normal,
     };
     uniforms
         .iter()

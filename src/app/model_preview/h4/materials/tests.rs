@@ -97,7 +97,7 @@ fn h2amp_foam_colour_maps_take_their_mip_range_as_lod_clamps() {
     assert!(foam_01.iter().filter(|(name, _, _)| name.starts_with("color_map")).all(|(_, s, _)| s.mips == [None, Some(3)]), "color_map2 sets the same range");
     // The LOD bias (`2 − 0.25 × mode`): sharpen mode 12 under flag 0x20 is
     // −1; the control, the normal map without the flag, keeps mode 8 (none).
-    let bias = |list: &[(String, Sampler, u8)], name: &str| list.iter().find(|(known, _, _)| known == name).map(|(_, _, mode)| crate::app::model_preview::common::image::LodBias { mode: *mode, by_height: false }.at(0)).expect("the texture");
+    let bias = |list: &[(String, Sampler, u8)], name: &str| list.iter().find(|(known, _, _)| known == name).map(|(_, _, mode)| blam_sim::bitmaps::bitmap_images::LodBias { mode: *mode, by_height: false }.at(0)).expect("the texture");
     assert_eq!(bias(&foam_01, "color_map"), -1.0, "foam_01's color_map sharpens");
     assert_eq!(bias(&foam_01, "normal_map"), 0.0, "control: the normal map sets no sharpen mode");
     assert_eq!(color_map(&foam_03).mips, [None, None], "control: foam_03 sets no range");

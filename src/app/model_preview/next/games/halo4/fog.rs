@@ -39,7 +39,9 @@ use blam_sim::sky_atm::atmosphere_fog_halo4::{Halo4FogFunctionTables, Halo4Scree
 use super::level_frame::{BILINEAR_CLAMP, FOG_TABLE_TARGET, H4Exposure, h4_level_frame_value};
 use super::materials::{normal_axis, write_mat3};
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
+use blam_sim::math::real_math::Rows;
+use blam_sim::math::real_math::rows4_inverse;
+use blam_sim::math::real_math::rows_product;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -47,7 +49,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::constant_texture
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, MeshDesc, MeshPart, PartKind, PassRef, VertexKind};

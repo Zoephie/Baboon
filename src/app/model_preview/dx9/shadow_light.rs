@@ -2,7 +2,7 @@
 //! the light's view of the model, which Halo 2 draws and Halo 3 and ODST
 //! borrow.
 
-use crate::app::model_preview::common::math::cross;
+use blam_sim::math::real_math::cross;
 use crate::app::model_preview::dx9::passes::{DEFAULT_LIGHTS, light_direction};
 use crate::app::model_preview::{data::RenderModelPreview, frame::ModelGpuFrame};
 

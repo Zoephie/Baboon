@@ -20,7 +20,7 @@ fn descendants_survive_a_parent_cycle_and_a_parent_past_the_end() {
         nodes: vec![node(-1), node(2), node(1), node(9), node(0)],
         ..Default::default()
     };
-    let descendants = crate::app::model_preview::animation::ik::solve::descendants;
+    let descendants = blam_sim::animations::animation_ik::solve::descendants;
     assert_eq!(descendants(&preview.nodes, 0), vec![4]);
     // 1 and 2 loop: below 1 is 2 alone, never 1 again.
     assert_eq!(descendants(&preview.nodes, 1), vec![2]);

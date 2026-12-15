@@ -3,8 +3,10 @@
 //! `widgets` block and drawn as screen-facing sprites.
 //!
 //! Moved to `blam_sim::effects::halo1::widgets`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::widgets::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::widgets::*;
+
 mod lightning_tests;

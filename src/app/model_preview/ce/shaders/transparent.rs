@@ -1,16 +1,23 @@
 //! The transparent generic and chicago shaders' passes, with their stages, fades and maps.
 
 use crate::app::model_preview::dx9::passes::PassVisibility;
-use super::animation::{
-    CeColorAnimation, CeMapAnimation, CeModelAnimation, color_channel, function_source,
-    identity_map_rows, nonzero, read_map_animation,
-};
+use blam_sim::effects::halo1::shader_animation::CeColorAnimation;
+use blam_sim::effects::halo1::shader_animation::CeMapAnimation;
+use blam_sim::effects::halo1::shader_animation::CeModelAnimation;
+use blam_sim::effects::halo1::shader_animation::color_channel;
+use blam_sim::effects::halo1::shader_animation::function_source;
+use blam_sim::effects::halo1::shader_animation::identity_map_rows;
+use blam_sim::effects::halo1::shader_animation::nonzero;
+use blam_sim::effects::halo1::shader_animation::read_map_animation;
 use super::base::{
     ALPHA_REFERENCE, CHICAGO_FILE, CeShaderSource, CeTranslated, GENERIC_FILE, ShaderFlags,
     flat, shader_directory, source_error, texture,
 };
-use super::options::{ChicagoFunction, FirstMapType};
-use crate::app::model_preview::ce::options::{CeOption, FadeMode, PeriodicFunction};
+use blam_sim::effects::halo1::shader_options::ChicagoFunction;
+use blam_sim::effects::halo1::shader_options::FirstMapType;
+use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::effects::halo1::options::FadeMode;
+use blam_sim::effects::halo1::options::PeriodicFunction;
 use super::glass::{decal_bias, glass_passes};
 use super::model::layer_extension;
 use super::special::{meter_pass, plasma_pass, water_passes};
@@ -18,7 +25,7 @@ use super::{
     CeNumeric, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage,
     FramebufferBlend, Image, SamplerKind, TagReader, argb, has_flag,
 };
-use crate::app::model_preview::common::fields;
+use blam_sim::tag_files::tag_fields as fields;
 use blam_tags::{TagBlock, TagFieldData, TagStruct};
 use std::collections::HashSet;
 use std::sync::Arc;

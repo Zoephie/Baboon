@@ -70,7 +70,7 @@ use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::debug_frame::{ClusterPaletteKind, DebugColour};
 use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene};
 
 // ---------------------------------------------------------------------------

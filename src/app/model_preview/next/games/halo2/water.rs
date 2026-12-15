@@ -520,7 +520,7 @@ impl WaterPass {
                 if let Some(texture) = signed_texture(image) {
                     out.push((unit.slot, addressed(unit.slot, texture)));
                 }
-            } else if self.address.iter().any(|(s, _)| *s == unit.slot) && matches!(&**image, crate::app::model_preview::common::image::Image::Flat(_)) {
+            } else if self.address.iter().any(|(s, _)| *s == unit.slot) && matches!(&**image, blam_sim::bitmaps::bitmap_images::Image::Flat(_)) {
                 out.push((unit.slot, addressed(unit.slot, super::materials::flipbook_texture(image, unit.mips.as_ref(), InterfaceTextureKind::D2))));
             }
         }
@@ -616,8 +616,8 @@ pub fn named_registers(psh: &str) -> Vec<(String, u32)> {
 /// biases each signed byte by 128 (`blam_tags::bitmap` `v8u8`), so the
 /// bytes come back by subtracting it; blue 0 and alpha 1, as an `R8G8`
 /// texture samples. Its chain is the box filter of the signed values.
-pub fn signed_texture(image: &Arc<crate::app::model_preview::common::image::Image>) -> Option<MaterialTexture> {
-    use crate::app::model_preview::common::image::Image;
+pub fn signed_texture(image: &Arc<blam_sim::bitmaps::bitmap_images::Image>) -> Option<MaterialTexture> {
+    use blam_sim::bitmaps::bitmap_images::Image;
     let Image::Flat(flat) = &**image else { return None };
     if !flat.whole() {
         return None;
@@ -641,13 +641,14 @@ struct SignedSource {
     /// dropped once converted the next took its address, so every image
     /// shared one key and the cache bound the first for all (F16: the
     /// ripples stood still in the app).
-    _image: Arc<crate::app::model_preview::common::image::Image>,
+    _image: Arc<blam_sim::bitmaps::bitmap_images::Image>,
 }
 
 impl SignedSource {
     /// The top level as signed pairs, and its size.
     fn top(&self) -> Result<(Vec<[i8; 2]>, usize, usize), String> {
-        use crate::app::model_preview::common::image::{Image, ImageTexels};
+        use blam_sim::bitmaps::bitmap_images::Image;
+        use blam_sim::bitmaps::bitmap_images::ImageTexels;
         use crate::app::model_preview::next::cache::textures::OwnedTexture;
         if let Some(blocks) = &self.blocks
             && let OwnedTexture::Raw { bytes, width, height, .. } = blocks.viewed_as(ImageTexels::Signed).load()?
@@ -1260,7 +1261,7 @@ mod tests {
     /// animations, and each unit's image (size, the red and green range).
     #[test]
     fn kit_water_bump_diagnostic() {
-        use crate::app::model_preview::common::image::Image;
+        use blam_sim::bitmaps::bitmap_images::Image;
         use crate::app::model_preview::dx9::passes::Dx9TextureSource;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
@@ -1351,7 +1352,7 @@ mod tests {
     /// keeps its water under both.
     #[test]
     fn kit_the_ocean_mask_clamps_at_the_tunnel() {
-        use crate::app::model_preview::common::image::Image;
+        use blam_sim::bitmaps::bitmap_images::Image;
         use crate::app::model_preview::dx9::passes::Dx9TextureSource;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {

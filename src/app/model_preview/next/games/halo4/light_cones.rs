@@ -156,7 +156,7 @@ fn read_definition(shaders: &mut H4Shaders, source: &TagSource, path: &str) -> R
         decal: false,
         decal_modulates_specular: false,
         after_lighting: false,
-        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
+        sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,
@@ -370,7 +370,7 @@ pub fn h4_light_cones_layer(
             let made = reader
                 .load(&r.path, "curve_scalar", *b"crvs")
                 .ok()
-                .and_then(|t| t.root().descend("function").and_then(|holder| crate::app::model_preview::common::named_function::tag_function_at(&holder, "function")))
+                .and_then(|t| t.root().descend("function").and_then(|holder| blam_sim::math::function_definitions::tag_function_at(&holder, "function")))
                 .map(Arc::new);
             if made.is_none() {
                 out.notes.push(format!("light cone intensity curve {} did not read: taken as 1", r.path));
@@ -384,7 +384,7 @@ pub fn h4_light_cones_layer(
         scene.meshes.push(MeshEntry { desc: cone_quad(material, cone.position, radius) });
         scene.instances.push(Instance {
             mesh: MeshId(scene.meshes.len() as u32 - 1),
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting: InstanceLighting::None,
             cubemap: None,
             fade: FadeRange::default(),

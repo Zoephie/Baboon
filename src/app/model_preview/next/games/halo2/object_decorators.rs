@@ -27,7 +27,7 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderCache;
 use crate::app::model_preview::next::games::halo3::object_decorators::{draw_from_direct_view, shown_types};
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, InstanceLighting, MeshEntry, MeshId, PickId, Scene, VisibleSet};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::core::source::TagSource;

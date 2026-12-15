@@ -14,15 +14,18 @@ pub(in crate::app::model_preview) mod grading;
 mod features;
 pub(super) mod flares;
 pub(in crate::app::model_preview) mod holograms;
-pub(in crate::app::model_preview) mod ik;
+#[cfg(test)]
+mod ik;
 pub(in crate::app::model_preview) mod light_programs;
 pub(super) mod lighting;
-pub(super) mod lights;
+#[cfg(test)]
+mod lights;
 pub(in crate::app::model_preview) mod matrices;
 pub(in crate::app::model_preview) mod materials;
 pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod rules;
-pub(super) mod shadow;
+#[cfg(test)]
+mod shadow;
 pub(super) mod shield;
 pub(super) mod tracers;
 pub(super) mod weapons;
@@ -33,8 +36,8 @@ pub(super) mod weapons;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H4Features {
     /// Halo 4's attached `light`s and `cheap_light`s.
-    pub lights: Vec<super::h4::lights::H4Light>,
-    pub cheap_lights: Vec<super::h4::lights::H4CheapLight>,
+    pub lights: Vec<blam_sim::objects::object_lights_halo4::H4Light>,
+    pub cheap_lights: Vec<blam_sim::objects::object_lights_halo4::H4CheapLight>,
     /// Explicit 187 and 204's screen-space passes, by (physically correct,
     /// technique).
     pub light_passes:
@@ -47,7 +50,7 @@ pub(crate) struct H4Features {
     /// A Halo 4 object's shield impact.
     pub shield: Option<std::sync::Arc<super::h4::shield::H4Shield>>,
     /// Whether a Halo 4 object shadows itself, and how.
-    pub shadow_caster: Option<super::h4::shadow::H4ShadowCaster>,
+    pub shadow_caster: Option<blam_sim::render::object_shadow_halo4::H4ShadowCaster>,
     /// Halo 4's point-to-point tracers.
     pub tracers: Vec<super::h4::tracers::H4TracerAt>,
     /// Halo 4's final composite colour grading: the default camera fx

@@ -47,10 +47,11 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::common::image::{Image, ImageTexels};
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::h3::vision::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3Vision, H3VisionConstants, inverted};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -644,7 +645,7 @@ mod tests {
             let reader = crate::app::model_preview::load::TagReader::new(&source);
             let looking = camera_view_frame(&frame.camera);
             let ahead = std::array::from_fn(|k| looking.eye[k] + looking.forward[k] * 0.25);
-            let effect = crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt::sucking_at(&reader, "objects\\characters\\odst_recon\\fx\\stamina_effect\\stamina_effect", ahead).expect("the stamina effect sucks");
+            let effect = blam_sim::effects::screen_effect::Gen3ScreenEffectAt::sucking_at(&reader, "objects\\characters\\odst_recon\\fx\\stamina_effect\\stamina_effect", ahead).expect("the stamina effect sucks");
             let blur = crate::app::model_preview::h3::vision::read_h3_motion_blur(&reader).expect("the globals' motion blur");
             {
                 let preview = Arc::make_mut(&mut frame.preview);

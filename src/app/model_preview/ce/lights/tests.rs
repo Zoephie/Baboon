@@ -1,36 +1,50 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use blam_sim::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{
-    elements, function_slot_of, has_flag, has_flag_in_any,
-};
+use blam_sim::math::color_math::RgbInterpolation;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::flares::{FlareSprite, OcclusionOffset};
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::function_slot_of;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag_in_any;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::FlareSprite;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::OcclusionOffset;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::periodic_evaluate;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::transition::transition_evaluate;
+use blam_sim::effects::halo1::transition::transition_evaluate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::argb;
+use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
+use blam_sim::math::real_math::UNSET;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::light::*;
+use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::flare::*;
+use blam_sim::math::real_math::dot;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::point::*;
+use blam_sim::math::real_math::lerp;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::effect::*;
+use blam_sim::effects::halo1::lights::light::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::flare::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::point::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::effect::*;
 
-use super::*;
-use crate::app::model_preview::ce::functions::mark_outputs_read;
-use crate::app::model_preview::ce::options::{PeriodicFunction, TransitionFunction};
+use blam_sim::effects::halo1::functions::mark_outputs_read;
+use blam_sim::effects::halo1::options::PeriodicFunction;
+use blam_sim::effects::halo1::options::TransitionFunction;
 use std::sync::Arc;
 
 /// A view from 10 units down -y, looking along +y.
@@ -389,7 +403,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
         .iter()
         .find(|weapon| weapon.object == 1)
         .expect("the hidden gun's triggers are read");
-    let mut shots = crate::app::model_preview::ce::firing::CeShots::new();
+    let mut shots = blam_sim::effects::halo1::firing::CeShots::new();
     let shot = shots
         .entry((data.geometry_id, 1))
         .or_default()

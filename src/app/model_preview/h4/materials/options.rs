@@ -1,7 +1,7 @@
 //! A Halo 4 shader's entry points, blend and sampler options, as read off the tag.
 
 use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
-use crate::app::model_preview::common::image::mcc_sampler_filter;
+use blam_sim::bitmaps::bitmap_images::mcc_sampler_filter;
 use super::{Gen3Blend, Gen3Pass, Program, Sampler, Stage, elements};
 use blam_tags::material::{MaterialAlphaBlendMode, MaterialShader};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};

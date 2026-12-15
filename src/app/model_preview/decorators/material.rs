@@ -8,7 +8,7 @@
 //! their `hlsl_include` tags, Halo 4's from the source its
 //! `material_shader` carries.
 
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::dx9::passes::Dx9Layer;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::gen3::shaders::{
@@ -160,7 +160,7 @@ fn game_material(
         decal: false,
         decal_modulates_specular: false,
         after_lighting: false,
-        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
+        sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,

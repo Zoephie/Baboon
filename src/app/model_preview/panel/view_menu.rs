@@ -241,7 +241,7 @@ pub(in crate::app::model_preview) fn object_bounding_sphere(
     if !is_object_family_group(tag.header.group_tag, game) {
         return None;
     }
-    let holder = crate::app::model_preview::common::fields::object_block(tag, "bounding radius")?;
+    let holder = blam_sim::tag_files::tag_fields::object_block(tag, "bounding radius")?;
     let radius = holder.read_real("bounding radius")?;
     let offset = holder.read_point3d("bounding offset");
     (radius > 0.0).then_some(BoundingSphere {

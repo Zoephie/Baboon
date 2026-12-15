@@ -765,7 +765,7 @@ impl H2LevelPassMaterial {
         match self.placement {
             // Where the instance is this frame: a moving one (a turning
             // gear, `Scene::moving`) where its motion puts it.
-            H2Placement::Instance => draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM),
+            H2Placement::Instance => draw.scene.placed(draw.instance).unwrap_or(blam_sim::math::bounds::IDENTITY_TRANSFORM),
             H2Placement::Sky { scale, rotation, movement } => sky_transform(scale, rotation, movement, draw.view.position),
         }
     }
@@ -1065,7 +1065,7 @@ mod tests {
     /// sky follows the camera at movement 1 and stays put at 0.
     #[test]
     fn placements_are_bone_rows() {
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         let t = [0.0, 2.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 10.0, 0.0, 3.0];
         let rows = bone_rows(&t);
         let p = [1.0, 1.0, 1.0];

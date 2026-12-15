@@ -553,7 +553,8 @@ mod tests {
         use super::super::fog::fog_quad;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
-        use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+        use blam_sim::math::bounds::Aabb;
+        use blam_sim::math::bounds::IDENTITY_TRANSFORM;
         use crate::app::model_preview::next::scene::{
             FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, VertexLayout,
         };
@@ -762,7 +763,7 @@ mod tests {
             scene.meshes.push(MeshEntry { desc: fog_quad(&[MaterialId(0)]) });
             scene.instances.push(Instance {
                 mesh: MeshId(0),
-                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                 lighting: InstanceLighting::None,
                 cubemap: None,
                 fade: FadeRange::default(),

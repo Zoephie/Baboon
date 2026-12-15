@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
         return (marker.position, marker.axes);
     };
     let transform_axis = |axis: [f32; 3]| {
-        let transformed = crate::app::model_preview::common::math::rotate_by_rows(matrix, axis);
+        let transformed = blam_sim::math::real_math::rotate_by_rows(matrix, axis);
         let length = transformed.iter().map(|v| v * v).sum::<f32>().sqrt();
         if length > 0.0001 {
             transformed.map(|v| v / length)
@@ -35,7 +35,7 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
         }
     };
     (
-        crate::app::model_preview::common::math::transform_point(matrix, marker.position),
+        blam_sim::math::real_math::transform_point(matrix, marker.position),
         marker.axes.map(transform_axis),
     )
 }

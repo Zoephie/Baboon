@@ -51,19 +51,23 @@ use super::structure::{
     CeEnvironmentLook, CeLinkedPass, CeStructureBuilder, CeStructureMaterial, STRUCTURE_CULL, TEXSCALE, UvAnimation, by_slot, normalization, put_component,
     put_view, structure_layout, texture_or, wrap,
 };
-use crate::app::model_preview::ce::markers::CeObjectMarkers;
-use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::effects::halo1::options::PeriodicFunction;
 use crate::app::model_preview::ce::shaders::periodic_evaluate;
-use crate::app::model_preview::common::color::{RgbInterpolation, rgb_colors_interpolate};
-use crate::app::model_preview::common::fields::has_flag;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::math::color_math::RgbInterpolation;
+use blam_sim::math::color_math::rgb_colors_interpolate;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_game_image;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
@@ -446,7 +450,7 @@ impl MaterialPasses for CeLightReceiverMaterial {
 /// `globals\globals`' `rasterizer data` texture `name`, decoded as `kind`.
 pub(super) fn rasterizer_data_map(reader: &TagReader, name: &str, kind: SamplerKind) -> Result<Arc<Image>, String> {
     let globals = reader.load("globals\\globals", "globals", *b"matg").map_err(|error| error.to_string())?;
-    let data = crate::app::model_preview::common::fields::elements(globals.root(), "rasterizer data");
+    let data = blam_sim::tag_files::tag_fields::elements(globals.root(), "rasterizer data");
     let first = data.first().ok_or("globals has no rasterizer data")?;
     let path = first.read_tag_ref_path(name).filter(|path| !path.is_empty()).ok_or_else(|| format!("rasterizer data has no {name}"))?;
     decode_game_image(reader, &path, kind, 0).ok_or_else(|| format!("{path} did not decode"))

@@ -1,6 +1,7 @@
 //! How a Halo 4 unit holds a weapon.
 
-use crate::app::model_preview::common::fields::{elements, holder_of};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::holder_of;
 use crate::app::model_preview::weapons::string_id_in;
 use blam_tags::TagFile;
 

@@ -46,7 +46,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use crate::app::model_preview::gen3::exposure::probe_of_lighting;
+use blam_sim::render::render_exposure::probe_of_lighting;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -56,7 +56,9 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::EntryName;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::particles::{ParticleAlbedo, ParticleCorner, SpriteShader};
+use blam_sim::effects::particles::ParticleAlbedo;
+use blam_sim::effects::particles::ParticleCorner;
+use blam_sim::effects::particles::SpriteShader;
 
 /// The entry point particle materials answer.
 pub const PARTICLE_ENTRY: EntryName = EntryName("fx_particles");
@@ -796,7 +798,7 @@ mod tests {
     /// control: a Halo 3 look (no bias) writes zeros there.
     #[test]
     fn the_block_carries_each_maps_lod_bias() {
-        use crate::app::model_preview::common::image::LodBias;
+        use blam_sim::bitmaps::bitmap_images::LodBias;
         let lighting = [[0.0; 4]; 10];
         let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([1920, 1080]);
         let mut look = SpriteShader::plain(Gen3Blend::AlphaBlend);
@@ -1003,7 +1005,7 @@ mod tests {
     #[test]
     fn the_distortion_push_is_the_games_on_both_sides_in_the_object_view() {
         use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position};
-        use crate::app::model_preview::particles::screen_lean;
+        use blam_sim::effects::particles::screen_lean;
         const SIZE: [u32; 2] = [1000, 760];
         let fit = 300.0;
         let camera = ModelGpuCamera {

@@ -4,8 +4,10 @@
 //! animate, occlusion comes in two sizes, and the pixel shader adds a highlight.
 //!
 //! Moved to `blam_sim::objects::lights_halo2`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::objects::lights_halo2::*;
-#[cfg(test)]
+use blam_sim::objects::lights_halo2::*;
+
 mod tests;

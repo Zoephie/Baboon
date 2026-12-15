@@ -40,7 +40,7 @@
 //!   orientation under `FrontFace::Cw`) and, under direct depth, no GL z
 //!   fix-up.
 
-use crate::app::model_preview::common::image::LodBias;
+use blam_sim::bitmaps::bitmap_images::LodBias;
 use crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -724,9 +724,9 @@ pub fn halo3_global(name: &str, view: &View, globals: &Halo3ViewGlobals) -> Opti
         "Position_Compression_Scale" => v4([1.0; 4]),
         "Position_Compression_Offset" => v4([0.0; 4]),
         "UV_Compression_Scale_Offset" | "screenspace_xform" => v4([1.0, 1.0, 0.0, 0.0]),
-        "g_exposure" | "v_exposure" if globals.reach_exposure => v4(crate::app::model_preview::gen3::exposure::stops_exposure(globals.camera_fx.stops())),
+        "g_exposure" | "v_exposure" if globals.reach_exposure => v4(blam_sim::render::render_exposure::stops_exposure(globals.camera_fx.stops())),
         "g_alt_exposure" | "v_alt_exposure" if globals.reach_exposure => {
-            v4(crate::app::model_preview::gen3::exposure::stops_alt_exposure(globals.camera_fx.stops()))
+            v4(blam_sim::render::render_exposure::stops_alt_exposure(globals.camera_fx.stops()))
         }
         "g_exposure" | "v_exposure" => v4(globals.camera_fx.g_exposure()),
         "g_alt_exposure" | "v_alt_exposure" => v4(globals.camera_fx.g_alt_exposure()),
@@ -1666,7 +1666,7 @@ impl MethodValues<'_> {
             return Some(found.clone());
         }
         if name == "Nodes" {
-            let rows = instance.map_or_else(|| node_rows(&crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM), |i| node_rows(&i.transform));
+            let rows = instance.map_or_else(|| node_rows(&blam_sim::math::bounds::IDENTITY_TRANSFORM), |i| node_rows(&i.transform));
             return Some(BlockValue::Floats(rows.to_vec()));
         }
         if name.contains("lighting_constant_") || name.starts_with("k_ps_dominant_light") {
@@ -1730,7 +1730,7 @@ fn animated(base: Option<&BlockValue>, animations: &[Gen3Animation], name: &str,
 }
 
 impl MaterialPasses for Halo3LevelMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         params_lod_biases(&self.params)
     }
 
@@ -2376,7 +2376,7 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
             let (path, _, _) = bitmaps.get(&animation.uniform)?;
             let count = reader
                 .load(path, "bitmap", *b"bitm")
-                .map_or(0, |tag| crate::app::model_preview::common::fields::elements(tag.root(), "bitmaps*").len());
+                .map_or(0, |tag| blam_sim::tag_files::tag_fields::elements(tag.root(), "bitmaps*").len());
             (count > 1).then_some(MethodFrame { animation, count })
         })
         .collect();
@@ -2481,7 +2481,7 @@ impl Halo3LayerMethodMaterial {
 }
 
 impl MaterialPasses for Halo3LayerMethodMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         params_lod_biases(&self.params)
     }
 
@@ -2572,7 +2572,7 @@ impl Halo3LayerMaterials {
             MethodRef::Decal { system, decal } => {
                 let what = format!("{system}#{decal}");
                 let tag = self.reader.load(system, "decal_system", *b"decs").map_err(|e| format!("{system}: {e}"))?;
-                let decals = crate::app::model_preview::common::fields::elements(tag.root(), "decals");
+                let decals = blam_sim::tag_files::tag_fields::elements(tag.root(), "decals");
                 let element = decals.get(usize::from(decal)).ok_or_else(|| format!("{what}: no such decal"))?;
                 // The layout names it `actual shader?`; the `?` is part of the name.
                 let shader = element
@@ -2723,7 +2723,7 @@ fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod, gam
                 values.insert(format!("UserParameter_{name}"), BlockValue::Int(i32::from(*v)));
             }
             ParameterSource::Inline(ResolvedValue::Bitmap(binding)) => {
-                let (filter, anisotropy) = filter(crate::app::model_preview::common::image::mcc_sampler_filter(game, binding.filter_mode));
+                let (filter, anisotropy) = filter(blam_sim::bitmaps::bitmap_images::mcc_sampler_filter(game, binding.filter_mode));
                 let sampler = SamplerState {
                     address: [address(binding.address_mode_x), address(binding.address_mode_y), wgpu::AddressMode::Repeat],
                     filter,
@@ -3202,11 +3202,11 @@ mod tests {
     /// the transform's point.
     #[test]
     fn node_rows_transform_like_the_instance() {
-        let t = crate::app::model_preview::next::scene::bounds::scale_translation(2.0, [10.0, 20.0, 30.0]);
+        let t = blam_sim::math::bounds::scale_translation(2.0, [10.0, 20.0, 30.0]);
         let rows = node_rows(&t);
         let p = [1.0f32, 2.0, 3.0, 1.0];
         let moved: Vec<f32> = rows.iter().map(|r| r.iter().zip(p).map(|(a, b)| a * b).sum()).collect();
-        assert_eq!(moved, crate::app::model_preview::next::scene::bounds::transform_point(&t, [1.0, 2.0, 3.0]).to_vec());
+        assert_eq!(moved, blam_sim::math::bounds::transform_point(&t, [1.0, 2.0, 3.0]).to_vec());
     }
 
     /// The pass's view-projection is the camera's with clip y turned over
@@ -3250,7 +3250,8 @@ mod tests {
     /// keeps it through a view update; Halo 3's own state does not (control).
     #[test]
     fn reachs_layer_state_answers_reachs_exposure() {
-        use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
+        use blam_sim::render::render_exposure::stops_alt_exposure;
+        use blam_sim::render::render_exposure::stops_exposure;
         use crate::app::model_preview::next::camera::FreeCamera;
         let view = FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
         let state = Halo3LevelState::default();
@@ -3354,12 +3355,12 @@ mod tests {
         let mut scene = Halo3Scene::default();
         scene.scene.meshes.push(cube(MaterialId(0), crate::app::model_preview::next::scene::PartKind::Opaque, 1.0));
         scene.scene.materials.push(material([1.0; 4]));
-        scene.scene.instances.push(place(0, crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, 0));
+        scene.scene.instances.push(place(0, blam_sim::math::bounds::IDENTITY_TRANSFORM, 0));
         let layer = Halo3Layer {
             name: "test",
             meshes: vec![cube(MaterialId(0), crate::app::model_preview::next::scene::PartKind::Opaque, 2.0)],
             materials: vec![material([0.0, 1.0, 0.0, 1.0])],
-            instances: vec![place(0, crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, 9)],
+            instances: vec![place(0, blam_sim::math::bounds::IDENTITY_TRANSFORM, 9)],
             stages: vec![(Halo3Slot::Water, draw_stage("water", vec![TargetRef::Hdr], PassFilter::All, EntryName("water"), DrawOrder::StateSorted))],
             ..Default::default()
         };
@@ -3484,7 +3485,7 @@ mod tests {
         };
         let instance = |cluster: Option<(u8, u16)>, cubemap: Option<u16>| Instance {
             mesh: MeshId(0),
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting: InstanceLighting::None,
             cubemap,
             fade: FadeRange::default(),

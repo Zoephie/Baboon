@@ -45,7 +45,6 @@ pub(in crate::app::model_preview) use games::{
     resolve_own_shader, rules, shadow_passes, vertex_streams,
 };
 mod rules;
-mod sim_rules;
 pub(in crate::app::model_preview) use rules::{
     GameRules, ObjectControls, OwnViewSettings, SectionControls, SimRules,
 };

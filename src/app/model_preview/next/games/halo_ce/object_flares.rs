@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use super::object_sprites::draws_object_sprites;
 use super::sprite_quads::{OcclusionFactor, QuadFlare, QuadPatch, QuadSprite, flare_quad};
-use crate::app::model_preview::ce::lights::CeLight;
-use crate::app::model_preview::common::flares::FlareSprite;
+use blam_sim::effects::halo1::lights::CeLight;
+use blam_sim::effects::lens_flares::FlareSprite;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::scene::EntryName;

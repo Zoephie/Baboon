@@ -1,68 +1,88 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::tag_files::tag_fields::has_flag_labelled;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
+#[allow(unused_imports)]
+use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::ViewFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectTimes, OpenEffect, for_each_attached_effect, part_runs_by,
-};
+use blam_sim::effects::effects::EffectTimes;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::OpenEffect;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::for_each_attached_effect;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::part_runs_by;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
+use blam_sim::effects::strips::Gen3StripAt;
+#[allow(unused_imports)]
+use blam_sim::effects::strips::read_carried_strips;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::materials::Gen3Bitmap;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::exposure::{probe_of_lighting, stops_alt_exposure, stops_exposure};
+use blam_sim::render::render_exposure::probe_of_lighting;
+#[allow(unused_imports)]
+use blam_sim::render::render_exposure::stops_alt_exposure;
+#[allow(unused_imports)]
+use blam_sim::render::render_exposure::stops_exposure;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::TextureImage;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
+use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Sampler;
+use blam_sim::bitmaps::bitmap_images::Sampler;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
+use blam_sim::math::real_math::clamped_unit;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::minus;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::rules::*;
+use blam_sim::effects::particles::rules::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::property::*;
+use blam_sim::effects::particles::property::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::seeds::*;
+use blam_sim::effects::particles::seeds::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::shader::*;
+use blam_sim::effects::particles::shader::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::look::*;
+use blam_sim::effects::particles::look::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::emitter::*;
+use blam_sim::effects::particles::emitter::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::movement::*;
+use blam_sim::effects::particles::movement::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::system::*;
+use blam_sim::effects::particles::system::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::sim::*;
+use blam_sim::effects::particles::sim::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::vertices::*;
+use blam_sim::effects::particles::vertices::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::live::*;
+use blam_sim::effects::particles::live::*;
 
 use crate::app::export::load_referenced_tag_from_source;
-use super::*;
-use crate::app::model_preview::common::random::Random;
+use blam_sim::effects::particles::*;
+use blam_sim::math::random_math::Random;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source};
 use crate::core::game::GameId;
 use blam_tags::TagFunction;
@@ -1002,7 +1022,7 @@ fn reachs_volumes_fill_their_boxes_and_a_plane_heads_along_x() {
 /// WP13a-03 removed the copy of the map, this removes the repeated read).
 #[test]
 fn a_system_step_reads_the_frames_values_once_per_system() {
-    use crate::app::model_preview::common::clock::frame_steps;
+    use blam_sim::game::game_clock::frame_steps;
     use super::rules::PRE_ROLL;
     use std::cell::Cell;
 
@@ -1720,7 +1740,7 @@ fn a_shape_draws_from_the_generator_the_game_does() {
             let mut state = start;
             (0..16).find(|_| {
                 let there = state == end.0;
-                state = crate::app::model_preview::common::random::lcg_step(state);
+                state = blam_sim::math::random_math::lcg_step(state);
                 there
             })
         };
@@ -1747,7 +1767,7 @@ fn a_shape_draws_from_the_generator_the_game_does() {
 /// The control: the globe from the same draws heads straight out.
 #[test]
 fn halo4_orbits_head_around_their_centre() {
-    use crate::app::model_preview::common::random::Random;
+    use blam_sim::math::random_math::Random;
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     for seed in 1..20 {
         let mut system = Random(seed);
@@ -1853,7 +1873,7 @@ fn a_looping_event_bursts_its_starting_count_every_pass() {
         ..test_emitter(EmissionShape::Sprayer)
     };
     let mut system = ParticleSystem::for_test(0, "", vec![Arc::new(emitter)]);
-    system.times = Arc::new(crate::app::model_preview::effects::EffectTimes::of_events(&[([0.0; 2], [1.0; 2])], false));
+    system.times = Arc::new(blam_sim::effects::effects::EffectTimes::of_events(&[([0.0; 2], [1.0; 2])], false));
     let system = Arc::new(system);
     let at = |time: f32| {
         let mut field = ParticleField::default();
@@ -1941,7 +1961,8 @@ fn s3d_turf_steam_probe() {
 /// shader's sine of that is NaN, and so was every corner.
 #[test]
 fn s3d_turf_vent_steam_is_drawn() {
-    use crate::app::model_preview::common::math::{cross, dot};
+    use blam_sim::math::real_math::cross;
+    use blam_sim::math::real_math::dot;
     use crate::app::model_preview::next::effects::systems::STILL_TIME;
     use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
     use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
@@ -1980,8 +2001,8 @@ fn s3d_turf_vent_steam_is_drawn() {
     for frame in 1..=180 {
         set.advance_to(STILL_TIME + frame as f32 / 60.0, eye);
     }
-    let forward = crate::app::model_preview::common::math::unit_or_unchanged([origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]]);
-    let right = crate::app::model_preview::common::math::unit_or_unchanged(cross(forward, [0.0, 0.0, 1.0]));
+    let forward = blam_sim::math::real_math::unit_or_unchanged([origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]]);
+    let right = blam_sim::math::real_math::unit_or_unchanged(cross(forward, [0.0, 0.0, 1.0]));
     let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
     let quads = set.quads(&view);
     let corners: Vec<_> = quads.iter().flat_map(|q| q.corners.iter()).collect();
@@ -2303,15 +2324,15 @@ fn a_world_oriented_system_on_its_own_marker_moves_by_the_node_origin() {
     let bones: [[f32; 4]; 3] = [[0.0, -1.0, 0.0, 5.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
     let mut system = ParticleSystem::for_test(0, "", Vec::new());
     system.position = [1.0, 2.0, 0.0];
-    let (place, axes) = super::sim::location(&system, Some(&bones));
+    let (place, axes) = blam_sim::effects::particles::sim::location(&system, Some(&bones));
     assert_eq!((place, axes[0]), ([3.0, 1.0, 0.0], [0.0, 1.0, 0.0]));
     system.follow = PartFollow::World { anchor: None };
-    let (place, axes) = super::sim::location(&system, Some(&bones));
+    let (place, axes) = blam_sim::effects::particles::sim::location(&system, Some(&bones));
     assert_eq!((place, axes[0]), ([3.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
     system.follow = PartFollow::World {
         anchor: Some([1.0, 0.0, 0.0]),
     };
-    let (place, axes) = super::sim::location(&system, Some(&bones));
+    let (place, axes) = blam_sim::effects::particles::sim::location(&system, Some(&bones));
     assert_eq!((place, axes[0]), ([5.0, 3.0, 0.0], [1.0, 0.0, 0.0]));
 }
 
@@ -2331,7 +2352,7 @@ fn a_world_oriented_system_on_its_own_marker_moves_by_the_node_origin() {
 #[test]
 fn an_upturned_placements_world_sparks_fall_down_the_world() {
     use crate::app::model_preview::next::effects::systems::field_world_of;
-    use crate::app::model_preview::next::scene::bounds::transform_vector;
+    use blam_sim::math::bounds::transform_vector;
     let transform = [
         0.9364663, 0.33423495, -0.10638564, 0.20005822, -0.75809395, -0.62070143, -0.2881104,
         0.55998266, -0.7767959, 10.702675, -4.1337395, 5.98931,
@@ -2410,7 +2431,7 @@ fn an_upturned_placements_world_sparks_fall_down_the_world() {
 #[test]
 fn a_leaning_placements_drips_land_straight_below() {
     use crate::app::model_preview::next::effects::systems::{affine_inverse, field_world_of};
-    use crate::app::model_preview::next::scene::bounds::transform_point;
+    use blam_sim::math::bounds::transform_point;
     let transform = [
         -0.3919189, 0.9151457, 0.09438217, -0.91737473, -0.396483, 0.034998164, 0.06944934,
         -0.07286737, 0.9949207, 10.333533, -5.2124267, 4.84061,
@@ -2656,7 +2677,7 @@ impl ParticleSurface for FloorAtZero {
 /// [`FloorAtZero`] scoring into a collision heap (REACH-FX-AUDIT).
 #[derive(Debug)]
 struct BudgetedFloor {
-    heap: super::collision_heap::CollisionHeap,
+    heap: blam_sim::effects::particles::collision_heap::CollisionHeap,
 }
 
 impl ParticleSurface for BudgetedFloor {
@@ -2708,7 +2729,7 @@ fn a_budgeted_collider_meets_only_the_seven_the_heap_picked() {
 /// asks for scenery, scoring into a collision heap.
 #[derive(Debug)]
 struct BudgetedScenery {
-    heap: super::collision_heap::CollisionHeap,
+    heap: blam_sim::effects::particles::collision_heap::CollisionHeap,
 }
 
 impl ParticleSurface for BudgetedScenery {
@@ -2835,7 +2856,7 @@ fn a_halo2_wind_blows_by_the_periodic_noise() {
         wind.update(&mut particles, state, 0.1, surface);
         (particles[0].velocity, particles[0].rotation_rate)
     };
-    let k = (crate::app::model_preview::h2::wind::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
+    let k = (blam_sim::effects::wind_halo2::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
     let (velocity, spin) = run(&Breeze([2.0, 0.0, 0.0]), false);
     assert!(k != 0.0 && (velocity[0] - 2.0 * k * 3.0).abs() < 1e-6 && velocity[1] == 0.0);
     assert!((spin - k * 90.0 / 360.0).abs() < 1e-6);
@@ -2853,7 +2874,7 @@ fn a_reach_wind_spins_whole_and_blows_no_velocity() {
     let reach = ParticleWind::fixed(3.0, 0.5, 90.0).as_reach();
     let mut particles = vec![Particle { velocity: [0.0; 3], position: [0.0; 3], ..test_particle() }];
     reach.update(&mut particles, state, 0.1, &Breeze([0.0; 3]));
-    let k = (crate::app::model_preview::h2::wind::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
+    let k = (blam_sim::effects::wind_halo2::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
     assert_eq!(particles[0].velocity, [0.0; 3]);
     assert!((particles[0].rotation_rate - k * 90.0).abs() < 1e-6);
     let mut halo2 = vec![Particle { velocity: [0.0; 3], position: [0.0; 3], ..test_particle() }];
@@ -2948,7 +2969,7 @@ fn halo2_lit_particles_take_the_effects_samples() {
 fn a_halo3_collider_meets_the_object_types_its_flags_name() {
     use crate::app::model_preview::next::effects::object_collision::ObjectKinds;
     use blam_sim::objects::object_placement::ObjectType;
-    let kinds = |flags: &[&str]| ObjectKinds(super::movement::halo3_collider_objects(|name: &str| flags.contains(&name)));
+    let kinds = |flags: &[&str]| ObjectKinds(blam_sim::effects::particles::movement::halo3_collider_objects(|name: &str| flags.contains(&name)));
     let scenery = kinds(&["collide with scenery"]);
     assert!(scenery.contains(ObjectType::Scenery));
     assert!(!scenery.contains(ObjectType::Machine) && !scenery.contains(ObjectType::Crate), "scenery is the scenery bit alone");
@@ -3011,12 +3032,12 @@ fn kit_halo4_swarm_avoids_on_layer_27_unless_disabled() {
             if !flagged("swarm") {
                 continue;
             }
-            let own = super::movement::read_flock(&reader, emitter, flagged, &mut super::seeds::SeedAllocator::counting()).expect("the swarm reads");
+            let own = blam_sim::effects::particles::movement::read_flock(&reader, emitter, flagged, &mut blam_sim::effects::particles::seeds::SeedAllocator::counting()).expect("the swarm reads");
             let disabled = flagged("disable swarm collision");
             println!("{path}: swarm avoids {:?} (disable swarm collision {disabled})", own.avoids());
             assert_eq!(own.avoids(), if disabled { (false, None) } else { (true, Some(27)) });
             let off = |wanted: &str| wanted == "disable swarm collision" || flagged(wanted);
-            let control = super::movement::read_flock(&reader, emitter, off, &mut super::seeds::SeedAllocator::counting()).expect("the swarm reads");
+            let control = blam_sim::effects::particles::movement::read_flock(&reader, emitter, off, &mut blam_sim::effects::particles::seeds::SeedAllocator::counting()).expect("the swarm reads");
             assert_eq!(control.avoids(), (false, None), "control: disable swarm collision");
             read += 1;
         }

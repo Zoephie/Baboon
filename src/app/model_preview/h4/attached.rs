@@ -6,7 +6,7 @@ use crate::app::model_preview::gen3::attached::{
 };
 use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 use std::sync::Arc;
 
 /// What a Halo 4 object brings of its own so far: its lights, cheap lights
@@ -35,7 +35,7 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     }
     // A weapon opened on its own has no parent to hold it.
     let lone_weapon = name.is_none() && object.group().tag == u32::from_be_bytes(*b"weap");
-    let (lights, cheap) = crate::app::model_preview::h4::lights::read_h4_lights(
+    let (lights, cheap) = blam_sim::objects::object_lights_halo4::read_h4_lights(
         reader,
         object,
         owner,
@@ -46,7 +46,7 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     preview.h4.lights.extend(cx.named(lights));
     preview.h4.cheap_lights.extend(cx.named(cheap));
     crate::app::model_preview::h4::light_programs::read_h4_light_passes(reader, preview);
-    let particles = crate::app::model_preview::particles::read_particles(reader, object, owner, markers, frame);
+    let particles = blam_sim::effects::particles::read_particles(reader, object, owner, markers, frame);
     preview
         .particles
         .extend(cx.named(particles).map(Arc::new));

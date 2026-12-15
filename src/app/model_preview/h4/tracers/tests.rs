@@ -1,12 +1,19 @@
 #[allow(unused_imports)]
-use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
+use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
 use crate::app::export::load_referenced_tag_from_source;
-use super::properties::{
-    INVALID, MOST_PROFILES, ORIGIN_FADED, PROFILE_RANDOM, TRACER_RANDOM, TRACER_SEED_1,
-    TRACER_SEED_2, TracerInput, TracerProperty, TracerState, state_named,
-};
+use blam_sim::effects::tracer_properties_halo4::INVALID;
+use blam_sim::effects::tracer_properties_halo4::MOST_PROFILES;
+use blam_sim::effects::tracer_properties_halo4::ORIGIN_FADED;
+use blam_sim::effects::tracer_properties_halo4::PROFILE_RANDOM;
+use blam_sim::effects::tracer_properties_halo4::TRACER_RANDOM;
+use blam_sim::effects::tracer_properties_halo4::TRACER_SEED_1;
+use blam_sim::effects::tracer_properties_halo4::TRACER_SEED_2;
+use blam_sim::effects::tracer_properties_halo4::TracerInput;
+use blam_sim::effects::tracer_properties_halo4::TracerProperty;
+use blam_sim::effects::tracer_properties_halo4::TracerState;
+use blam_sim::effects::tracer_properties_halo4::state_named;
 use super::*;
-use crate::app::model_preview::common::random::indexed_seeds;
+use blam_sim::math::random_math::indexed_seeds;
 use crate::app::model_preview::harness::kit::{kit_source, tags_under};
 use crate::core::game::GameId;
 use blam_tags::TagFunction;
@@ -358,11 +365,11 @@ fn appearance_flags_are_the_definitions_options_at_their_places() {
         .iter()
         .filter_map(serde_json::Value::as_str)
         .collect();
-    for (name, bit) in super::properties::APPEARANCE_FLAGS {
+    for (name, bit) in blam_sim::effects::tracer_properties_halo4::APPEARANCE_FLAGS {
         let place = options.iter().position(|option| *option == name);
         assert_eq!(place.map(|place| 1u32 << place), Some(bit), "{name}");
     }
-    assert_eq!(options.len(), super::properties::APPEARANCE_FLAGS.len(), "every option is read");
+    assert_eq!(options.len(), blam_sim::effects::tracer_properties_halo4::APPEARANCE_FLAGS.len(), "every option is read");
 }
 
 /// With `BLAM_TEST_H4EK`: the beam hole's tracer reads, draws its

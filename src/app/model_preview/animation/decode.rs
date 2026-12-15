@@ -3,7 +3,7 @@
 use crate::app::{TagEntry, TagSource};
 use crate::app::{export::load_referenced_tag_from_source, model_preview::load::preview_model_tag};
 use super::graph::{inherited_animation_order, load_graph_chain};
-use super::pose::DecodedAnimationPose;
+use blam_sim::animations::animation_pose::DecodedAnimationPose;
 use blam_tags::paths::tag_ref_path;
 use blam_tags::{Animation, AnimationGraph, JmaKind, Skeleton, TagFile};
 
@@ -218,7 +218,7 @@ pub(in crate::app::model_preview) fn decode_held_animation(
     // Reach's data-driven board lays the state's blend screens over an
     // action: at rest, aiming and looking ahead.
     if !matches!(kind, JmaKind::Jmo | JmaKind::Jmr) {
-        crate::app::model_preview::animation::blend_screens::lay_blend_screens(
+        blam_sim::animations::blend_screens_reach::lay_blend_screens(
             jmad,
             animation,
             &skeleton,

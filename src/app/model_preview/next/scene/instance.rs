@@ -1,7 +1,9 @@
 //! Instances of meshes: structure, instanced geometry, sky, decals, water,
 //! decorators; and the games' fade rules. Owned by B-2.
 
-use super::bounds::{BoundingSphere, length, sub};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::length;
+use blam_sim::math::bounds::sub;
 use super::mesh::MeshId;
 use crate::app::model_preview::next::camera::View;
 
@@ -531,7 +533,7 @@ mod tests {
         scene.meshes.push(MeshEntry { desc });
         let at = |fade: FadeRange| Instance {
             mesh: MeshId(0),
-            transform: super::super::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting: InstanceLighting::None,
             cubemap: None,
             fade,

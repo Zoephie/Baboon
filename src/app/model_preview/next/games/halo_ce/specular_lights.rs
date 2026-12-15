@@ -54,7 +54,7 @@ use super::structure::{
     CeEnvironmentLook, CeLinkedPass, CeStructureBuilder, CeStructureMaterial, STRUCTURE_CULL, TEXSCALE, UvAnimation, by_slot, normalization, put_component, put_view,
     structure_layout, texture_or, wrap,
 };
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};

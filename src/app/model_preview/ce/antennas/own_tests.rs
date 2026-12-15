@@ -8,28 +8,42 @@ use blam_tags::TagFile;
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use crate::app::model_preview::antennas::{ANTENNA_TRIM, AntennaSprite, aimed, antenna_sprite, vertex_rest_offset};
+use blam_sim::objects::antennas::ANTENNA_TRIM;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, object_block};
+use blam_sim::objects::antennas::AntennaSprite;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::objects::antennas::aimed;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, nonzero_unit};
+use blam_sim::objects::antennas::antenna_sprite;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::quads::AntennaQuad;
+use blam_sim::objects::antennas::vertex_rest_offset;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::object_block;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::nonzero_unit;
+#[allow(unused_imports)]
+use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::markers::CeObjectMarkers;
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::argb;
+use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::antennas::*;
+use blam_sim::effects::halo1::antennas::*;
 
 use crate::app::model_preview::ce::lights::tests::VIEW;
 

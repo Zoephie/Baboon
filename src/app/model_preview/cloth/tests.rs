@@ -1,18 +1,28 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag, object_block};
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::object_block;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::posed_on;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::marker_name;
+use blam_sim::effects::effects::marker_name;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, minus, unit_or_unchanged};
+use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::random::lcg_step;
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::minus;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::unit_or_unchanged;
+#[allow(unused_imports)]
+use blam_sim::math::random_math::lcg_step;
 #[allow(unused_imports)]
 use crate::app::model_preview::cloth::rules::*;
 #[allow(unused_imports)]
@@ -27,7 +37,7 @@ use crate::app::model_preview::cloth::geometry::*;
 use crate::app::model_preview::cloth::sim::*;
 
 use super::*;
-use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use blam_sim::game::game_time::TICKS_PER_SECOND;
 
 #[test]
 fn a_grid_hangs_down_from_its_first_row() {

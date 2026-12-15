@@ -16,7 +16,7 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
 use super::debug_frame::engine_point;
 use crate::app::model_preview::next::scene::Scene;
-use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+use blam_sim::math::bounds::BoundingSphere;
 use crate::app::model_preview::next::scene::cull::ultimate_parents;
 use crate::app::model_preview::next::scene::instance::PickId;
 
@@ -115,7 +115,7 @@ mod tests {
     };
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use super::{AttachedBounds, OBJECT_BOUNDING_SPHERE_MOTION_DISTANCE, attached_sphere};
-    use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+    use blam_sim::math::bounds::BoundingSphere;
     use crate::app::model_preview::next::scene::instance::{FadeRange, PickId};
     use crate::app::model_preview::next::scene::object::{FunctionSlot, ModelId, ObjectId, ObjectInstance, ObjectLighting, RegionMask};
     use crate::app::model_preview::next::scene::{DrawableTags, Scene};
@@ -207,7 +207,7 @@ mod tests {
     }
 
     fn object(at: [f32; 3], radius: f32, attachments: Vec<u32>, pick: u32) -> ObjectInstance {
-        let mut transform = crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+        let mut transform = blam_sim::math::bounds::IDENTITY_TRANSFORM;
         transform[9..12].copy_from_slice(&at);
         ObjectInstance {
             model: ModelId(0),

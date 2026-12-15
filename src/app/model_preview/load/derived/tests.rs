@@ -755,8 +755,8 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
     crate::app::model_preview::load::merge::merge_attached(
         &mut dst,
         two_material_triangle(),
-        crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
-        crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
+        blam_sim::objects::object_markers::MarkerFrame::ORIGIN,
+        blam_sim::objects::object_markers::MarkerFrame::ORIGIN,
         1,
         "gun",
         None,
@@ -811,7 +811,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
         variant: Some(variant),
         instances: 0b110,
     };
-    let origin = crate::app::model_preview::common::marker::MarkerFrame::ORIGIN;
+    let origin = blam_sim::objects::object_markers::MarkerFrame::ORIGIN;
     let mut dst = empty_preview();
     merge_attached(&mut dst, other, origin, origin, 1, "gun", Some(&chosen));
     let drawn: Vec<_> = dst

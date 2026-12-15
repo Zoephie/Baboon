@@ -607,7 +607,7 @@ fn append_instances_to_preview(
         };
         let scale = placement.scale;
         let axes = [placement.forward, placement.left, placement.up].map(vector3_to_array);
-        let turned = |vector: [f32; 3]| crate::app::model_preview::common::math::basis_apply(&axes, vector);
+        let turned = |vector: [f32; 3]| blam_sim::math::real_math::basis_apply(&axes, vector);
         let direction = |vector: [f32; 3]| turned(vector).map(|value| value * scale.signum());
         let origin = point3_to_array(placement.position);
         // Each vertex the triangles name is added once, numbered from 0 in

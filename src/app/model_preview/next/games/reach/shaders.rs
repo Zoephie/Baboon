@@ -374,11 +374,11 @@ mod tests {
         let mut shaders = ReachShaders::new(&source);
         let mut methods: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
         let mut bsps = 0;
-        for bsp in crate::app::model_preview::common::fields::elements(scenario.root(), "structure bsps") {
+        for bsp in blam_sim::tag_files::tag_fields::elements(scenario.root(), "structure bsps") {
             let Some(path) = bsp.read_tag_ref_path("structure bsp") else { continue };
             let Ok(sbsp) = reader.load(&path, "scenario_structure_bsp", *b"sbsp") else { continue };
             bsps += 1;
-            for material in crate::app::model_preview::common::fields::elements(sbsp.root(), "materials") {
+            for material in blam_sim::tag_files::tag_fields::elements(sbsp.root(), "materials") {
                 let Some((group, method_path)) = material.read_tag_ref_with_group("render method") else { continue };
                 if let Some(found) = method(&reader, group, &method_path) {
                     let options = found.options.iter().map(|option| (*option).max(0) as usize).collect();

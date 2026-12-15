@@ -2,34 +2,35 @@
 //! lights and shader passes the preview draws for it.
 
 pub(in crate::app::model_preview) mod animation;
-pub(in crate::app::model_preview) mod antennas;
-pub(super) mod blend;
-pub(super) mod contrails;
+#[cfg(test)]
+mod antennas;
+#[cfg(test)]
+mod contrails;
 pub(in crate::app::model_preview) mod draw;
-pub(super) mod effects;
+#[cfg(test)]
+mod effects;
 mod features;
-pub(super) mod firing;
-pub(super) mod flags;
+#[cfg(test)]
+mod flags;
 pub(super) mod flag_geometry;
 pub(in crate::app::model_preview) mod frame;
-pub(super) mod functions;
-pub(super) mod lights;
-pub(super) mod options;
-pub(in crate::app::model_preview) mod markers;
+#[cfg(test)]
+mod functions;
+#[cfg(test)]
+mod lights;
+#[cfg(test)]
+mod markers;
 pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod overlays;
 pub(super) mod panel;
-pub(super) mod particle_systems;
-pub(super) mod random;
+#[cfg(test)]
+mod particle_systems;
 pub(in crate::app::model_preview) mod render_model;
 pub(in crate::app::model_preview) mod rules;
 pub(super) mod shaders;
-pub(in crate::app::model_preview) mod simulations;
-pub(super) mod sprite_sheet;
-pub(super) mod ticks;
-pub(super) mod transition;
 pub(super) mod weapons;
-pub(super) mod widgets;
+#[cfg(test)]
+mod widgets;
 
 /// What a Halo CE material carries beside the shader it names.
 #[derive(Debug, Clone, Default)]
@@ -54,19 +55,19 @@ impl crate::app::model_preview::data::RenderModelPreviewMaterial {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CeFeatures {
     /// Halo CE: the lens flares of the object and what it holds.
-    pub lights: Vec<super::ce::lights::CeLight>,
+    pub lights: Vec<blam_sim::effects::halo1::lights::CeLight>,
     /// Halo CE: the antennas among the object's widgets.
-    pub antennas: Vec<antennas::CeAntenna>,
+    pub antennas: Vec<blam_sim::effects::halo1::antennas::CeAntenna>,
     /// Halo CE effects the object's attachments hang on it, then those it
     /// names for its events.
-    pub effects: Vec<super::ce::effects::CeEffectAt>,
+    pub effects: Vec<blam_sim::effects::halo1::effects::CeEffectAt>,
     /// Halo CE weapons whose triggers the panel fires: the opened one, or
     /// the one the opened unit holds.
-    pub firing: Vec<super::ce::firing::CeWeaponFiring>,
-    pub contrails: Vec<super::ce::contrails::CeContrailAt>,
-    pub light_volumes: Vec<super::ce::widgets::CeLightVolume>,
-    pub lightning: Vec<super::ce::widgets::CeLightning>,
-    pub glows: Vec<super::ce::widgets::CeGlow>,
-    pub flags: Vec<super::ce::flags::CeFlagAt>,
-    pub particle_systems: Vec<super::ce::particle_systems::CeParticleSystemAt>,
+    pub firing: Vec<blam_sim::effects::halo1::firing::CeWeaponFiring>,
+    pub contrails: Vec<blam_sim::effects::halo1::contrails::CeContrailAt>,
+    pub light_volumes: Vec<blam_sim::effects::halo1::widgets::CeLightVolume>,
+    pub lightning: Vec<blam_sim::effects::halo1::widgets::CeLightning>,
+    pub glows: Vec<blam_sim::effects::halo1::widgets::CeGlow>,
+    pub flags: Vec<blam_sim::effects::halo1::flags::CeFlagAt>,
+    pub particle_systems: Vec<blam_sim::effects::halo1::particle_systems::CeParticleSystemAt>,
 }

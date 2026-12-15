@@ -2,7 +2,8 @@
 
 use super::load::Gen3VolumeDefinition;
 use super::{Gen3Blend, high16_over_65535, lcg_step};
-use crate::app::model_preview::particles::{EditableProperty, PropertyInput};
+use blam_sim::effects::particles::EditableProperty;
+use blam_sim::effects::particles::PropertyInput;
 use blam_tags::TagStruct;
 
 /// `c_light_volume::k_random_seed_count`.
@@ -278,7 +279,7 @@ impl VolumeProperties {
             blend: Gen3Blend::Additive,
             bitmap: None,
             sampler: None,
-            sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
+            sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Normal,
             own_terms: false,
             circular: None,
             depth_fade: None,

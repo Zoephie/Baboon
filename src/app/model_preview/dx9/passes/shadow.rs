@@ -3,8 +3,8 @@
 
 use crate::app::model_preview::common::glsl::fill;
 use super::Dx9VertexStage;
-use super::layer::Dx9Layer;
-use super::lights::SHADOW_BIAS;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::render::render_lights_dx9::SHADOW_BIAS;
 use super::pass::{Dx9Compare, Dx9Depth, Dx9DrawPass, PASS_GLSL_VERSION, identity_rows};
 
 /// A pass of the self shadow's: no blend, bias or textures, culling by the

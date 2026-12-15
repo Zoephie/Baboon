@@ -36,7 +36,9 @@ use blam_sim::tag_files::TagRef;
 
 use crate::app::model_preview::common::view::posed_on;
 use crate::app::model_preview::h2::effect_decals::H2EffectDecal;
-use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
 
 /// The decal array's datums (`decals_initialize` `0x7DA090`: `0x400`).
 pub const MOST_DECALS: usize = 0x400;

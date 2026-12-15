@@ -179,7 +179,9 @@ pub(super) fn scaled_sphere(
     root_skinning: Option<[[f32; 4]; 3]>,
     scaled_skinning: Option<[[f32; 4]; 3]>,
 ) -> ([f32; 3], f32) {
-    use crate::app::model_preview::common::math::{IDENTITY, place_of, rigid_inverse};
+    use blam_sim::math::real_math::IDENTITY;
+    use blam_sim::math::real_math::place_of;
+    use blam_sim::math::real_math::rigid_inverse;
     use blam_tags::math::Matrix4;
     let rows = |rows: [[f32; 4]; 3]| Matrix4 {
         m: [rows[0], rows[1], rows[2], [0.0, 0.0, 0.0, 1.0]],

@@ -45,14 +45,17 @@
 use blam_sim::objects::object_placement::ObjectType;
 
 use super::lights::ReachScreenLight;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, compose};
-use crate::app::model_preview::next::scene::bounds::{cross, normalize};
-use crate::app::model_preview::reach::lights::{ReachLightMethod, ReachLitLight, read_reach_lights};
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::normalize;
+use blam_sim::objects::object_lights_reach::ReachLightMethod;
+use blam_sim::objects::object_lights_reach::ReachLitLight;
+use blam_sim::objects::object_lights_reach::read_reach_lights;
 use crate::core::source::TagSource;
 
 /// `light_new_attached`'s marker buffer: at most 8 markers of a name.
@@ -160,8 +163,8 @@ pub(in crate::app::model_preview) fn world_frame(marker: &RenderModelPreviewMark
 /// attachment readers' marker list.
 pub(in crate::app::model_preview) fn attachment_markers(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile) -> Vec<RenderModelPreviewMarker> {
     let mut names: Vec<String> = Vec::new();
-    for (_, _, attachment) in crate::app::model_preview::common::attached::attachment_refs(tag) {
-        let marker = crate::app::model_preview::effects::marker_name(attachment, "marker");
+    for (_, _, attachment) in blam_sim::objects::object_attachments::attachment_refs(tag) {
+        let marker = blam_sim::effects::effects::marker_name(attachment, "marker");
         let marker = if marker.is_empty() { "root".to_owned() } else { marker };
         if !names.iter().any(|known| known.eq_ignore_ascii_case(&marker)) {
             names.push(marker);
@@ -177,9 +180,9 @@ pub(in crate::app::model_preview) fn attachment_markers(objects: &Halo3LevelObje
 pub(in crate::app::model_preview) fn effect_markers(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<RenderModelPreviewMarker> {
     let mut markers = attachment_markers(objects, index, tag);
     let mut names: Vec<String> = Vec::new();
-    crate::app::model_preview::effects::for_each_attached_effect(reader, tag, |open| {
+    blam_sim::effects::effects::for_each_attached_effect(reader, tag, |open| {
         for location in &open.locations {
-            let name = crate::app::model_preview::effects::marker_name(*location, "marker name");
+            let name = blam_sim::effects::effects::marker_name(*location, "marker name");
             if !name.is_empty() && !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
                 names.push(name);
             }
@@ -336,7 +339,7 @@ fn simple_light_of(lit: &ReachLitLight, up: [f32; 3]) -> super::lights::ReachSim
 /// exposes every colour by `g_exposure.r`, so a cheap light's carries the
 /// ratio.
 pub fn cheap_exposure_ratio() -> f32 {
-    let [scaled, _, whole, _] = crate::app::model_preview::gen3::exposure::stops_exposure(0.0);
+    let [scaled, _, whole, _] = blam_sim::render::render_exposure::stops_exposure(0.0);
     whole / scaled
 }
 
@@ -378,7 +381,7 @@ fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tag
     let cheap_group = u32::from_be_bytes(*b"gldf");
     let markers = effect_markers(objects, index, tag, reader);
     let mut out = Vec::new();
-    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
         if part.group != cheap_group || part.effect.once {
             return;
         }
@@ -397,7 +400,7 @@ fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tag
             return;
         }
         let Some(age) = part.times.age(part.event, OBJECT_FUNCTION_TIME) else { return };
-        let Some(light) = crate::app::model_preview::reach::lights::read_cheap_light(reader, &part.path) else { return };
+        let Some(light) = blam_sim::objects::object_lights_reach::read_cheap_light(reader, &part.path) else { return };
         for marker in part.effect.locations(&markers, &part.marker, &world_frame) {
             let placed = light.placed_at(marker.position);
             // No object scale reaches it (`lit` takes its input as the
@@ -422,14 +425,15 @@ fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tag
 /// attachment's primary scale is unset or on, and an event effect waits on
 /// its event, which a level at rest never sends.
 fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader, level: Option<&blam_sim::scenario::scenario_zone_state::Level>) -> Vec<(ReachLitLight, [f32; 3])> {
-    use crate::app::model_preview::effects::{part_frame, read_part_placement};
+    use blam_sim::effects::effects::part_frame;
+    use blam_sim::effects::effects::read_part_placement;
     use crate::app::model_preview::functions::object_value;
     use crate::app::model_preview::next::games::halo3::lights::EffectLightClock;
-    use crate::app::model_preview::reach::lights::ReachLight;
+    use blam_sim::objects::object_lights_reach::ReachLight;
     let light_group = u32::from_be_bytes(*b"ligh");
     let markers = effect_markers(objects, index, tag, reader);
     let mut out = Vec::new();
-    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
         if part.group != light_group || part.effect.once {
             return;
         }
@@ -441,8 +445,8 @@ fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags
             }
         }
         let Ok(effect) = reader.load(&part.effect.path, "effect", *b"effe") else { return };
-        let reuse = !crate::app::model_preview::common::fields::has_flag(effect.root(), "flags", "do not re-use parts when looping");
-        let every_pass = crate::app::model_preview::common::fields::has_flag(part.part, "flags", "create even when event loops back to self");
+        let reuse = !blam_sim::tag_files::tag_fields::has_flag(effect.root(), "flags", "do not re-use parts when looping");
+        let every_pass = blam_sim::tag_files::tag_fields::has_flag(part.part, "flags", "create even when event loops back to self");
         let clock = EffectLightClock { times: std::sync::Arc::clone(&part.times), event: part.event, first_only: reuse && !every_pass && part.times.loops_back_to_itself(part.event) };
         let (offset, yaw, pitch) = read_part_placement(part.part);
         for marker in part.effect.locations(&markers, &part.marker, &world_frame) {
@@ -454,11 +458,11 @@ fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags
             // part makes its effect deterministic, so the preview's stand-in
             // stream draws it), the origin moved off what that sphere meets.
             if let Some(level) = level
-                && crate::app::model_preview::common::fields::has_flag(part.part, "flags", "offset origin away from geometry (lights)")
+                && blam_sim::tag_files::tag_fields::has_flag(part.part, "flags", "offset origin away from geometry (lights)")
             {
                 let bounds = part.part.read_real_bounds("radius modifier bounds");
-                let seed = crate::app::model_preview::effects::effect_seed(effect.root(), &part.effect.path) ^ (part.event as u32).wrapping_mul(0x9E37_79B9);
-                let radius = crate::app::model_preview::common::random::Random(seed).range(bounds.lower, bounds.upper);
+                let seed = blam_sim::effects::effects::effect_seed(effect.root(), &part.effect.path) ^ (part.event as u32).wrapping_mul(0x9E37_79B9);
+                let radius = blam_sim::math::random_math::Random(seed).range(bounds.lower, bounds.upper);
                 let (center, _, _) = crate::app::model_preview::next::effects::unobstructed::level_unobstructed_point(&level.collision, level.active, place.position, radius);
                 place.position = center;
             }
@@ -485,11 +489,11 @@ fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// `always on for weapon` (the reader keeps no flags, so the tag is asked).
 fn always_on_for_weapon(reader: &TagReader, object: &blam_tags::TagFile, scale: &str) -> bool {
     let light = u32::from_be_bytes(*b"ligh");
-    crate::app::model_preview::common::attached::attachments_of(object, light).any(|(path, attachment)| {
+    blam_sim::objects::object_attachments::attachments_of(object, light).any(|(path, attachment)| {
         attachment.read_string_id("primary scale").unwrap_or_default() == scale
             && reader
                 .load(&path, "light", *b"ligh")
-                .is_ok_and(|tag| crate::app::model_preview::common::fields::has_flag(tag.root(), "flags", "always on for weapon"))
+                .is_ok_and(|tag| blam_sim::tag_files::tag_fields::has_flag(tag.root(), "flags", "always on for weapon"))
     })
 }
 
@@ -689,7 +693,8 @@ pub(in crate::app::model_preview) mod tests {
     /// fade is the instance fade alone, at any distance.
     #[test]
     fn cheap_lights_expose_whole_and_fade_near_the_eye() {
-        use crate::app::model_preview::reach::lights::{ReachLightMethod, ReachLitLight};
+        use blam_sim::objects::object_lights_reach::ReachLightMethod;
+        use blam_sim::objects::object_lights_reach::ReachLitLight;
         use crate::app::model_preview::next::games::reach::lights::light_fade;
         assert_eq!(cheap_exposure_ratio(), 8.0);
         let lit = ReachLitLight {
@@ -775,8 +780,8 @@ pub(in crate::app::model_preview) mod tests {
     /// 0) still shines at 25 s.
     #[test]
     fn kit_effect_lights_expire_after_their_lifetime() {
-        use crate::app::model_preview::common::marker::MarkerFrame;
-        use crate::app::model_preview::reach::lights::ReachLight;
+        use blam_sim::objects::object_markers::MarkerFrame;
+        use blam_sim::objects::object_lights_reach::ReachLight;
         let Some(root) = crate::app::model_preview::harness::kit::kit_root(blam_tags::game::GameId::HaloReach) else { return };
         let source = crate::app::model_preview::harness::kit::kit_source_at(&root, blam_tags::game::GameId::HaloReach);
         let reader = TagReader::new(&source);

@@ -275,7 +275,8 @@ pub fn distortion_shaders() -> Vec<ShaderStage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::common::image::{Image, ImageTexels};
+    use blam_sim::bitmaps::bitmap_images::Image;
+    use blam_sim::bitmaps::bitmap_images::ImageTexels;
     use crate::app::model_preview::gen3::shaders::Gen3Blend;
     use crate::app::model_preview::materials::TextureImage;
     use crate::app::model_preview::next::camera::FreeCamera;
@@ -284,13 +285,14 @@ mod tests {
     use crate::app::model_preview::next::effects::shader::{DISTORTION_PC_RANGE, pack_corners, screen_constants};
     use crate::app::model_preview::next::effects::systems::view_frame_of;
     use crate::app::model_preview::next::gpu::readback::half_to_f32;
-    use crate::app::model_preview::next::scene::bounds::Aabb;
+    use blam_sim::math::bounds::Aabb;
     use crate::app::model_preview::next::scene::material::StorageData;
     use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene, VertexKind};
     use crate::app::model_preview::next::stages::FrameDesc;
     use crate::app::model_preview::next::stages::desc::TargetFormats;
     use crate::app::model_preview::next::stages::executor::plan_frame;
-    use crate::app::model_preview::particles::{ParticleCorner, SpriteShader};
+    use blam_sim::effects::particles::ParticleCorner;
+    use blam_sim::effects::particles::SpriteShader;
     use blam_tags::math::RealPoint3d;
 
     /// Both apply programs validate in naga with their constants written in.

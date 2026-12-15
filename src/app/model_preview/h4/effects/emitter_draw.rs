@@ -1,6 +1,6 @@
 //! One Halo 4 emitter's draw: its live particles packed as the card holds them.
 
-use crate::app::model_preview::particles::LiveEmitter;
+use blam_sim::effects::particles::LiveEmitter;
 use crate::app::model_preview::h4::effects::particles::pack_particle_state;
 
 /// One Halo 4 emitter's draw: its particles packed as the card holds them,

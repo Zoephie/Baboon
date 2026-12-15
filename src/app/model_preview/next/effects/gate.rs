@@ -32,7 +32,7 @@ use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
 use crate::app::model_preview::next::harness::device;
 use crate::app::model_preview::next::harness::shot::shoot_into;
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};

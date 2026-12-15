@@ -19,7 +19,7 @@ use super::materials::{reach_read_method, reach_skinned_layout};
 use super::object_sprites::put_target;
 use super::shaders::ReachShaders;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenShader;
+use blam_sim::effects::screen_effect::Gen3ScreenShader;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::sampler_groups;

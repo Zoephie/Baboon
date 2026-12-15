@@ -68,8 +68,9 @@ use blam_tags::material::MaterialAlphaBlendMode;
 use super::layer::{EffectsLayer, SetFeed, add_part};
 use super::shader::{PARTICLE_ENTRY, particle_layout};
 use super::systems::{ParticleSet, view_frame_of};
-use crate::app::model_preview::common::image::{Image, ImageTexels};
-use crate::app::model_preview::common::quads::GlobalSortLayer;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
+use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::effects::emitter_draw::H4EmitterDraw;
@@ -86,7 +87,13 @@ use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, normalize, transform_point, transform_vector, translation};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
+use blam_sim::math::bounds::translation;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
@@ -996,7 +1003,7 @@ impl H4Feed {
 /// What every slot of one particle tag's systems shares: the render (the GL
 /// preview's resolve of the particle), the pass and its textures.
 struct SharedPass {
-    render: Arc<dyn crate::app::model_preview::particles::ParticleMaterial>,
+    render: Arc<dyn blam_sim::effects::particles::ParticleMaterial>,
     constants: ParticleConstants,
     pass: ParticlePass,
     state: PassState,
@@ -1317,7 +1324,7 @@ impl H4ParticleParts {
                 // gen3 quads take `corner_bound`, or a play draws nothing.
                 for (index, counts) in most.iter_mut().enumerate() {
                     let Some(system) = set.systems().get(index).filter(|_| set.own_material(index)) else { continue };
-                    let (emitters, bound) = crate::app::model_preview::particles::ParticleField::emitter_bound(system);
+                    let (emitters, bound) = blam_sim::effects::particles::ParticleField::emitter_bound(system);
                     if counts.len() < emitters {
                         counts.resize(emitters, 0);
                     }
@@ -1784,7 +1791,7 @@ mod tests {
     /// `NO_FAR_FADE` is what an unset system gets, not what a set one gets.
     #[test]
     fn a_systems_far_fade_reaches_its_block() {
-        use crate::app::model_preview::particles::far_fade;
+        use blam_sim::effects::particles::far_fade;
         let draw = H4EmitterDraw { to_world: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]], states: Vec::new(), near: [1.0, 0.0], black_or_white: false };
         let beams = far_fade(25.0, 40.0);
         assert_eq!(beams, [25.0, 40.0]);
@@ -1808,7 +1815,7 @@ mod tests {
     /// was lost and the two tied in tag order, so the key is f64.
     #[test]
     fn sort_biases_order_systems_as_the_engine_does() {
-        use crate::app::model_preview::common::quads::layered_distance;
+        use blam_sim::render::render_quads::layered_distance;
         use crate::app::model_preview::next::stages::sort::{SortKey, back_to_front};
         let view = free_view(DepthConvention::Direct);
         let place: [f32; 3] = std::array::from_fn(|k| view.position[k] + 8.0 * view.forward[k]);
@@ -1937,7 +1944,7 @@ mod gate {
     use crate::app::model_preview::common::view::camera_view_frame;
     use crate::app::model_preview::frame::ModelGpuFrame;
     use crate::app::model_preview::functions::FunctionValues;
-    use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+    use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
     use crate::app::model_preview::h4::lighting::h4_frame_values;
     use crate::app::model_preview::harness::kit::kit_source;

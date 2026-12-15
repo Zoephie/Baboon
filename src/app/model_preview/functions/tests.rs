@@ -12,7 +12,9 @@ use crate::app::model_preview::functions::halo3::halo3_test_functions;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::controls::*;
 
-use crate::app::model_preview::h2::function_exports::{DEVICE_EXPORTS, OBJECT_EXPORTS, TypeExports};
+use blam_sim::objects::function_exports_halo2::DEVICE_EXPORTS;
+use blam_sim::objects::function_exports_halo2::OBJECT_EXPORTS;
+use blam_sim::objects::function_exports_halo2::TypeExports;
 use super::*;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
@@ -29,7 +31,7 @@ fn identity() -> Arc<TagFunction> {
 
 #[test]
 fn an_events_function_goes_by_its_field_and_a_region_name_does_not() {
-    use crate::app::model_preview::effects::is_event_function;
+    use blam_sim::effects::effects::is_event_function;
     assert!(is_event_function("firing effect: firing"));
     assert!(is_event_function(
         "transition effect (generic): human_explosion_large"

@@ -71,7 +71,7 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::reach::screen_fog::{screen_quad_layout, screen_quad_mesh};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PartKind, PassRef, VertexKind, VisibleSet};

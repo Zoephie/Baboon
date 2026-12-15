@@ -8,7 +8,7 @@
 //! come from their 360 tag builds, checked against MCC's `reach_tag_test` and
 //! `halo4_tag_test`. See `docs/decorator-preview-plan.md`.
 
-use crate::app::model_preview::common::math::length;
+use blam_sim::math::real_math::length;
 use super::Placement;
 use crate::core::game::GameId;
 

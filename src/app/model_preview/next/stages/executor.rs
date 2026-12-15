@@ -50,7 +50,11 @@ use crate::app::model_preview::next::gpu::{
     Filter, Gpu, GpuTexture, PassState, PipelineDesc, PipelineKey, PipelineState, SamplerState, SceneTargets, TargetSetId,
     VertexLayoutId, with_error_scope,
 };
-use crate::app::model_preview::next::scene::bounds::{dot, length, normalize, transform_point, transform_vector};
+use blam_sim::math::bounds::dot;
+use blam_sim::math::bounds::length;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::material::DrawContext;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshId, PassRef, Scene, SortPlane, VertexKind, VisibleSet};
@@ -1689,7 +1693,8 @@ pub(crate) mod tests {
     use crate::app::model_preview::next::camera::FreeCamera;
     use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
     use crate::app::model_preview::next::gpu::ShaderId;
-    use crate::app::model_preview::next::scene::bounds::{Aabb, scale_translation};
+    use blam_sim::math::bounds::Aabb;
+    use blam_sim::math::bounds::scale_translation;
     use crate::app::model_preview::next::scene::instance::{FadeRange, Instance, InstanceLighting, PickId};
     use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialPasses, SortLayer, VertexKind};
     use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart, PartKind, SortPoint, VertexLayout};
@@ -2233,7 +2238,8 @@ mod gpu_gates {
     use crate::app::model_preview::next::camera::FreeCamera;
     use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
     use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, TextureKind, read_back_rgba8, with_error_scope};
-    use crate::app::model_preview::next::scene::bounds::{Aabb, scale_translation};
+    use blam_sim::math::bounds::Aabb;
+    use blam_sim::math::bounds::scale_translation;
     use crate::app::model_preview::next::scene::cull::cull;
     use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialPasses, MaterialTexture};
     use crate::app::model_preview::next::scene::{EntryName, VertexKind};

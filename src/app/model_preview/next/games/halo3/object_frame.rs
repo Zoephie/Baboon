@@ -39,11 +39,12 @@ use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
 use super::self_shadow::Halo3SelfShadow;
 use super::shaders::Halo3Shaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
-use crate::app::model_preview::common::quads::{GlobalSortLayer, layered_distance};
+use blam_sim::render::render_quads::GlobalSortLayer;
+use blam_sim::render::render_quads::layered_distance;
 use crate::app::model_preview::common::view::{camera_view_frame, posed_on};
 use crate::app::model_preview::data::{BatchSortPosition, RenderModelPreviewMaterial, RenderModelPreviewVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, plain_frame_values, view_projection};
 use crate::app::model_preview::gen3::shield_quantities::{gen3_bound_sphere, gen3_shield_quantities, gen3_shield_showing, object_shield_of};
 use crate::app::model_preview::load::TagReader;
@@ -51,7 +52,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart,
     PartKind, PickId, RegionMask, Scene, SortPoint, VisibleSet,
@@ -1205,12 +1206,12 @@ mod tests {
         // The regions as the preview names them, each at its first permutation.
         let preview_regions = {
             let tag = crate::app::export::load_referenced_tag_from_source(&source, &model.render_model, "render_model", *b"mode").expect("the Chief reads");
-            let regions = crate::app::model_preview::common::fields::elements(tag.root(), "regions");
+            let regions = blam_sim::tag_files::tag_fields::elements(tag.root(), "regions");
             regions
                 .into_iter()
                 .map(|region| {
                     let name = region.read_string_id("name").unwrap_or_default();
-                    let permutations = crate::app::model_preview::common::fields::elements(region, "permutations")
+                    let permutations = blam_sim::tag_files::tag_fields::elements(region, "permutations")
                         .into_iter()
                         .map(|permutation| permutation.read_string_id("name").unwrap_or_default())
                         .collect();
@@ -1306,10 +1307,10 @@ mod tests {
         };
         let render_model = "levels\\multi\\salvation\\sky\\sky".to_owned();
         let tag = crate::app::export::load_referenced_tag_from_source(&source, &render_model, "render_model", *b"mode").expect("the sky reads");
-        let regions: Vec<(String, Vec<String>)> = crate::app::model_preview::common::fields::elements(tag.root(), "regions")
+        let regions: Vec<(String, Vec<String>)> = blam_sim::tag_files::tag_fields::elements(tag.root(), "regions")
             .into_iter()
             .map(|region| {
-                let permutations = crate::app::model_preview::common::fields::elements(region, "permutations").into_iter().map(|p| p.read_string_id("name").unwrap_or_default()).collect();
+                let permutations = blam_sim::tag_files::tag_fields::elements(region, "permutations").into_iter().map(|p| p.read_string_id("name").unwrap_or_default()).collect();
                 (region.read_string_id("name").unwrap_or_default(), permutations)
             })
             .collect();

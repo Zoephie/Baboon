@@ -1,6 +1,6 @@
 //! Reading a model's variants and instance groups off its tags.
 
-use crate::app::model_preview::common::fields::read_named_string_exact;
+use blam_sim::tag_files::tag_fields::read_named_string_exact;
 use std::collections::HashMap;
 use crate::app::model_preview::data::ModelVariantPreview;
 use blam_tags::{TagFile, TagStruct};
@@ -285,13 +285,13 @@ pub(in crate::app::model_preview) fn read_variant_instances(
         return Vec::new();
     };
     let groups: Vec<InstanceGroup> =
-        crate::app::model_preview::common::fields::elements(root, "instance groups")
+        blam_sim::tag_files::tag_fields::elements(root, "instance groups")
             .iter()
             .map(|group| InstanceGroup {
                 choose_all: group
                     .field("choice")
                     .is_some_and(|choice| choice.enum_is("choose all members")),
-                members: crate::app::model_preview::common::fields::elements(*group, "member list")
+                members: blam_sim::tag_files::tag_fields::elements(*group, "member list")
                     .iter()
                     .map(|member| InstanceGroupMember {
                         subgroup: usize::try_from(member.read_int_any("subgroup").unwrap_or(-1))

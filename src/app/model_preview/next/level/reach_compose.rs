@@ -115,12 +115,12 @@ use crate::app::model_preview::next::games::reach::objects::{ReachObjectMeshes, 
 use crate::app::model_preview::next::games::reach::decorators::{decorator_stage, reach_decorators_layer};
 use crate::app::model_preview::next::games::reach::screen_fog::{ReachScreenFog, SCREEN_FOG_TAGS, fog_table_stage, screen_fog_stage, screen_quad_mesh};
 use crate::app::model_preview::next::games::reach::shaders::{ReachExplicit, ReachShaders};
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, RegionMask, Scene, SortPoint,
 };
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
-use crate::app::model_preview::gen3::exposure::stops_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
 
 /// The pick kind of the composed sky (B-8's kinds are 3–6, the rig's 10–12).
@@ -209,7 +209,7 @@ pub struct ReachPart {
     /// the live clock (REACH-FX-AUDIT, `particles::collision_heap`). The
     /// feeds are the composed level's, shared by its views, so one heap
     /// stands for them all.
-    pub(in crate::app::model_preview) collision_heap: Option<Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>>,
+    pub(in crate::app::model_preview) collision_heap: Option<Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>>,
     /// The same started attachments' light volumes and beams (RH-FX), whose
     /// exposure, fog and clock follow the view.
     pub effect_parts: Option<Arc<crate::app::model_preview::next::games::reach::level_effects::ReachLevelParts>>,
@@ -431,7 +431,7 @@ impl ReachPart {
     /// one per view, the screen fog's atmosphere index the cluster's.
     /// The area screen effects' sample from the frame's view, where the
     /// level has any and a view is set.
-    fn screen_settings(&self) -> Option<crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings> {
+    fn screen_settings(&self) -> Option<blam_sim::effects::screen_effect::Gen3ScreenSettings> {
         let screen = self.screen_effects.as_ref()?;
         let view = self.view.lock().ok().and_then(|held| *held)?;
         Some(screen.settings(&view))
@@ -1355,7 +1355,8 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         };
         let faded = apply_instance_fades(&mut out.scene, &out.origins, level, &found, lod);
         let instance_order = {
-            use crate::app::model_preview::common::fields::{elements, has_flag};
+            use blam_sim::tag_files::tag_fields::elements;
+            use blam_sim::tag_files::tag_fields::has_flag;
             use crate::app::model_preview::next::games::reach::instance_order::ReachInstanceOrder;
             let reader = crate::app::model_preview::load::TagReader::new(&tag_source);
             // Sapien `0x140A564E0`: the throttle's flag masks decorator-type groups.
@@ -1505,7 +1506,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         use crate::app::model_preview::next::stages::desc::TargetRef;
         // REACH-FX-AUDIT: one collision heap for the view, its sets run
         // together (`particles::collision_heap`).
-        let heap = Arc::new(crate::app::model_preview::particles::collision_heap::CollisionHeap::default());
+        let heap = Arc::new(blam_sim::effects::particles::collision_heap::CollisionHeap::default());
         let object_colliders: Arc<dyn crate::app::model_preview::next::effects::object_collision::ObjectColliders> =
             Arc::new(crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game));
         let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_collision_heap(Arc::clone(&heap)).with_object_collision(object_colliders);
@@ -2221,7 +2222,7 @@ mod tests {
             let index = *desc.indices.get((part.index_start + k) as usize)? as usize;
             let p = crate::app::model_preview::next::games::reach::water::reach_water_vertex_position(desc, index)
                 .unwrap_or_else(|| super::super::scene_build::mesh_vertex_position(desc, index));
-            Some(crate::app::model_preview::next::scene::bounds::transform_point(&instance.transform, p))
+            Some(blam_sim::math::bounds::transform_point(&instance.transform, p))
         };
         let (a, b, c) = (at(0)?, at(1)?, at(2)?);
         let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
@@ -2591,7 +2592,7 @@ mod tests {
         let parallax = sky_camera_parallax(&mut provider, corvette).expect("the corvette sky attaches to the camera");
         assert!((parallax - 0.6).abs() < 1e-6, "{parallax}");
         assert_eq!(sky_camera_parallax(&mut provider, "levels\\multi\\forge_halo\\sky_halo\\sky_halo"), None, "control: forge_halo's sky");
-        let start = crate::app::model_preview::next::scene::bounds::translation([1.0, 2.0, 3.0]);
+        let start = blam_sim::math::bounds::translation([1.0, 2.0, 3.0]);
         let (root, camera) = ([1.0, 2.0, 3.0], [11.0, 2.0, -7.0]);
         assert_eq!(&sky_follow_transform(start, root, 0.0, camera)[9..], &[11.0, 2.0, -7.0]);
         assert_eq!(&sky_follow_transform(start, root, 1.0, camera)[9..], &[1.0, 2.0, 3.0]);

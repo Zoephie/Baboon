@@ -7,7 +7,7 @@
 //! random (`HIWORD(lcg) % sprites`). The instance keeps four bits of the
 //! frame, and the game draws `frame % count` of the sequence.
 
-use crate::app::model_preview::common::random::Random;
+use blam_sim::math::random_math::Random;
 use crate::app::model_preview::decorators::Layout;
 use super::HaloCeCollection;
 use super::shading::detail_object_color;

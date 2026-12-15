@@ -9,7 +9,7 @@ use super::{
     Dx9VertexStage, Image, PASS_GLSL_VERSION,
     SamplerKind, TagReader, has_flag, translate_fx,
 };
-use crate::app::model_preview::common::fields;
+use blam_sim::tag_files::tag_fields as fields;
 use std::sync::Arc;
 
 /// What `globals` gives every object's active camouflage.

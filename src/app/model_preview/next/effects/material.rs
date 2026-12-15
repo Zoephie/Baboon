@@ -30,8 +30,10 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
 use super::distortion::{DISTORTION_ENTRY, distortion_state, frame_copy_sampler};
 use super::shader::{PARTICLE_ENTRY, fragment_stage, particle_layout, stage_ids, vertex_stage};
-use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
-use crate::app::model_preview::common::quads::GlobalSortLayer;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
+use blam_sim::bitmaps::bitmap_images::Sampler;
+use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -42,7 +44,8 @@ use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::particles::{ParticleAlbedo, SpriteShader};
+use blam_sim::effects::particles::ParticleAlbedo;
+use blam_sim::effects::particles::SpriteShader;
 
 /// Why a look is drawn by neither the particle stage nor the distortion
 /// stage, or `None` where one draws it: Halo 2's frame distortion reads a

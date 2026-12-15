@@ -515,7 +515,8 @@ mod level_tests {
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at, visible_level};
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level, load_level_with};
     use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
-    use crate::app::model_preview::next::scene::bounds::{Aabb, transform_point};
+    use blam_sim::math::bounds::Aabb;
+    use blam_sim::math::bounds::transform_point;
     use crate::app::model_preview::next::stages::run_frame;
     use crate::core::game::GameId;
 

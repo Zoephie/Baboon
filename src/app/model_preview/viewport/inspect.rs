@@ -190,7 +190,9 @@ fn projected_face(
 /// the triangle faces the eye as the picture's front faces do: counter-clockwise
 /// on screen with y up, which is a positive determinant here.
 fn ray_hit(origin: [f32; 3], direction: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<(f32, bool)> {
-    use crate::app::model_preview::common::math::{cross, dot, minus as sub};
+    use blam_sim::math::real_math::cross;
+    use blam_sim::math::real_math::dot;
+    use blam_sim::math::real_math::minus as sub;
     let (e1, e2) = (sub(b, a), sub(c, a));
     let p = cross(direction, e2);
     let determinant = dot(e1, p);

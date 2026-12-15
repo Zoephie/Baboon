@@ -1,6 +1,8 @@
 //! Physics models as preview geometry: each shape tessellated and placed by its parent bone.
 
-use crate::app::model_preview::common::math::{cross, length, minus};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::length;
+use blam_sim::math::real_math::minus;
 use crate::app::{
     model_preview::{data::{BatchOutline, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}, common::model_glsl::MAX_PREVIEW_BONES},
     export::physics_jms_for_game,

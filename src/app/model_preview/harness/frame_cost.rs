@@ -31,7 +31,7 @@ use crate::app::model_preview::common::camera::PreviewCamera;
 use crate::app::model_preview::load::PreviewLoadSettings;
 use crate::app::model_preview::selection::default_variant_index;
 use crate::app::model_preview::selection::reset_model_preview_selection;
-use super::counters;
+use blam_sim::game::game_counters as counters;
 use super::kit::{kit_root, tags_under, try_kit_preview_with};
 use crate::app::model_preview::common::features::FeatureShown;
 use crate::app::tests::counting_alloc::ALLOCATIONS;
@@ -39,7 +39,7 @@ use crate::core::game::GameId;
 use eframe::egui;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
-use crate::app::model_preview::common::time::timing_log;
+use blam_sim::game::game_time::timing_log;
 
 /// How many frames each target runs, at 60 a second.
 fn frames() -> usize {

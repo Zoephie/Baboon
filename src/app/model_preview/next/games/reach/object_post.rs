@@ -45,13 +45,13 @@ use super::object_frame::ReachObjectScene;
 use super::object_screen_shaders::ReachScreenShaders;
 use super::object_sprites::{position, put_target};
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::gen3_screen_settings;
+use blam_sim::effects::screen_effect::gen3_screen_settings;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId, VertexKind,
@@ -531,7 +531,7 @@ mod gate {
     use super::super::object_sprites::gate::{DRAWN_MATCH, FEATURE_PIXELS, LEFT_OUT, draw, drawn_match, matches};
     use crate::app::model_preview::common::features::paths::GEN3_SCREEN_EFFECTS;
     use crate::app::model_preview::frame::ModelGpuFrame;
-    use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+    use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};

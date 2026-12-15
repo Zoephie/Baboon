@@ -39,8 +39,10 @@
 //! `ripple maps` (every kit water's ripples use index 0).
 //!
 //! Moved to `blam_sim::effects::halo1::shader_water`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::shader_water::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::shader_water::*;
+
 mod own_tests;

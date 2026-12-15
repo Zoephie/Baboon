@@ -4,8 +4,10 @@
 //! `reach::antennas`; Halo CE's own in `ce::antennas`.
 //!
 //! Moved to `blam_sim::objects::antennas`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::objects::antennas::*;
-#[cfg(test)]
+use blam_sim::objects::antennas::*;
+
 mod own_tests;

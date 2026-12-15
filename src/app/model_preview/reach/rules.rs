@@ -4,7 +4,7 @@ use crate::app::model_preview::load::SimRules;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::gen3::shaders::{Gen3Clock, RenderMethodDialect};
 use crate::app::model_preview::load::GameRules;
-use crate::app::model_preview::particles::ParticleRules;
+use blam_sim::effects::particles::ParticleRules;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,

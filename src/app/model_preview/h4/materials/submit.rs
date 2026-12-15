@@ -847,7 +847,7 @@ mod tests {
         let function = texture.frame_index_function.unwrap();
         let bitmap = read(&format!("{}.bitmap", texture.bitmap.replace('\\', "/")));
         let count =
-            crate::app::model_preview::common::fields::elements(bitmap.root(), "bitmaps*").len();
+            blam_sim::tag_files::tag_fields::elements(bitmap.root(), "bitmaps*").len();
         assert!(count > 1, "{count}");
         let mut submit = H4Submit::new(baked, 1, 8, None);
         submit.add_frames("selfillum_mapTexture".to_owned(), function, count);

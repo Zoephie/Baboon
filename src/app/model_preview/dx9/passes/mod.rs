@@ -7,26 +7,21 @@
 
 
 #[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use super::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 use crate::core::shader_translate::SamplerKind;
 
-mod layer;
-pub(in crate::app::model_preview) use layer::*;
-mod lights;
-pub(in crate::app::model_preview) use lights::*;
+pub(in crate::app::model_preview) use blam_sim::render::render_layers_dx9::*;
+pub(in crate::app::model_preview) use blam_sim::render::render_lights_dx9::*;
 mod shadow;
 pub(in crate::app::model_preview) use shadow::*;
-mod blend;
-pub(in crate::app::model_preview) use blend::*;
+pub(in crate::app::model_preview) use blam_sim::render::render_blend_dx9::*;
 mod pass;
 pub(in crate::app::model_preview) use pass::*;
-mod animation;
-pub(in crate::app::model_preview) use animation::*;
-mod globals;
-pub(in crate::app::model_preview) use globals::*;
+pub(in crate::app::model_preview) use blam_sim::render::pass_animation_dx9::*;
+pub(in crate::app::model_preview) use blam_sim::render::render_globals_dx9::*;
 #[cfg(test)]
 mod tests;

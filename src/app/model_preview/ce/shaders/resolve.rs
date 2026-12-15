@@ -8,13 +8,14 @@ use crate::app::model_preview::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SlotBitmap, TextureSlot,
     cached_bitmap, decode_game_image,
 };
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use blam_tags::TagFile;
 use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
-use crate::app::model_preview::common::fields::scale_or_one;
-use super::options::{CeDetailFunction, CeDetailMask};
-use crate::app::model_preview::ce::options::CeOption;
+use blam_sim::tag_files::tag_fields::scale_or_one;
+use blam_sim::effects::halo1::shader_options::CeDetailFunction;
+use blam_sim::effects::halo1::shader_options::CeDetailMask;
+use blam_sim::effects::halo1::options::CeOption;
 use blam_tags::TagStruct;
 use std::collections::HashMap;
 

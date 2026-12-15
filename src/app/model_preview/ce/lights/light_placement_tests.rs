@@ -2,53 +2,77 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use blam_sim::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{
-    elements, function_slot_of, has_flag, has_flag_in_any,
-};
+use blam_sim::math::color_math::RgbInterpolation;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::flares::{FlareSprite, OcclusionOffset};
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::function_slot_of;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag_in_any;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::FlareSprite;
+#[allow(unused_imports)]
+use blam_sim::effects::lens_flares::OcclusionOffset;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::periodic_evaluate;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::transition::transition_evaluate;
+use blam_sim::effects::halo1::transition::transition_evaluate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::argb;
+use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
+use blam_sim::math::real_math::UNSET;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::light::*;
+use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::flare::*;
+use blam_sim::math::real_math::dot;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::point::*;
+use blam_sim::math::real_math::lerp;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::effect::*;
+use blam_sim::effects::halo1::lights::light::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attachments_of;
+use blam_sim::effects::halo1::lights::flare::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::point::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::effect::*;
+#[allow(unused_imports)]
+use blam_sim::objects::object_attachments::attachments_of;
 #[allow(unused_imports)]
 use blam_tags::TagFile;
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::markers::{CeFound, CeMarker, CeObjectMarkers};
+use blam_sim::effects::halo1::markers::CeFound;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::flare::{BrightnessScale, CeFlare, CoronaRotation};
+use blam_sim::effects::halo1::markers::CeMarker;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::point::read_light_tag;
+use blam_sim::effects::halo1::lights::flare::BrightnessScale;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::flare::CeFlare;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::flare::CoronaRotation;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::options::CeOption;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::options::PeriodicFunction;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::lights::point::read_light_tag;
 #[allow(unused_imports)]
 use std::sync::Arc;
 
 use crate::app::model_preview::{state::ModelRegionSelection, data::RenderModelPreviewMarker};
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::lights::light::*;
+use blam_sim::effects::halo1::lights::light::*;
 use std::collections::HashMap;
 
 fn markers(names: &[(&str, f32)]) -> CeObjectMarkers {

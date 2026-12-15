@@ -37,9 +37,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::object_frame::CompositeSettings;
 use super::object_screen_shaders::{Halo3ScreenShaders, is_screen_shader_stage};
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::effects::screen::{Gen3ScreenSettings, Gen3ScreenShader, gen3_screen_settings};
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::Gen3ScreenShader;
+use blam_sim::effects::screen_effect::gen3_screen_settings;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, StageKind, TargetDesc, TargetRef, TargetSet};
 

@@ -8,8 +8,8 @@
 
 use blam_tags::{TagFile, TagStruct};
 
-use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::common::math::rows_product;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::math::real_math::rows_product;
 use blam_tags::RenderModel;
 use crate::app::model_preview::load::preview_mesh_order;
 use blam_tags::render_model::RenderMesh;

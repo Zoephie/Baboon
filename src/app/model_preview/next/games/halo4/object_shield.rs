@@ -61,7 +61,7 @@ use crate::app::model_preview::next::games::reach::materials::mapped_pose;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialId, MaterialPasses, MeshDesc, MeshId, MeshPart, PartKind, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};

@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use blam_tags::bitmap::SubresourceOrder;
 
 use super::stages::{LinkedStages, PIXEL_VARYINGS, link, object_vertex_stage};
-use crate::app::model_preview::common::image::{Image, ImageTexels};
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9Address, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull,
     Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource, normalization_face,
@@ -30,7 +31,8 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::next_level;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey, PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::{cross, normalize};
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
@@ -107,7 +109,7 @@ pub(in crate::app::model_preview) struct CeObjectValues {
 /// the game offsets each datum).
 #[derive(Debug, Clone)]
 pub(in crate::app::model_preview) struct CeObjectFunctionState {
-    pub functions: crate::app::model_preview::ce::functions::CeObjectFunctions,
+    pub functions: blam_sim::effects::halo1::functions::CeObjectFunctions,
     pub inputs: [f32; 4],
     pub clock_offset: f32,
 }
@@ -456,7 +458,7 @@ pub(in crate::app::model_preview) fn image_texture(image: &Arc<Image>) -> Materi
     // `hcex_tex_2d_copytohw` creates it (H4-WARTHOG); the capped decode only
     // for what has none.
     if let Some((key, source)) =
-        crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, crate::app::model_preview::common::image::ImageTexels::Linear, true)
+        crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear, true)
     {
         return MaterialTexture { key, sampler, source };
     }
@@ -914,7 +916,7 @@ impl CePassMaterial {
         let transform = if values.sky {
             sky_transform(view.position)
         } else {
-            draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM)
+            draw.scene.placed(draw.instance).unwrap_or(blam_sim::math::bounds::IDENTITY_TRANSFORM)
         };
         for (row, values) in object_rows(&transform).iter().enumerate() {
             put(&mut bytes, block, "u_object", row as u32, values);
@@ -1017,7 +1019,7 @@ impl CePassMaterial {
                 .instances
                 .get(draw.instance as usize)
                 .and_then(|instance| draw.scene.meshes.get(instance.mesh.0 as usize))
-                .map_or(view.position, |mesh| crate::app::model_preview::next::scene::bounds::transform_point(&transform, mesh.desc.bounds.center()));
+                .map_or(view.position, |mesh| blam_sim::math::bounds::transform_point(&transform, mesh.desc.bounds.center()));
             let constants = source.fog(view).object_fog_constants(center);
             for (register, value) in registers.iter().zip(constants) {
                 put_register(&mut bytes, block, *register, value);

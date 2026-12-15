@@ -2,14 +2,15 @@
 //! tessellated and appended to the model.
 
 use blam_tags::{TagFile, TagStruct};
-use crate::app::model_preview::common::fields::{elements, object_block};
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::object_block;
 use crate::app::model_preview::{
     data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex}, load::TagReader,
 };
-use super::markers::CeObjectMarkers;
-use crate::app::model_preview::common::point_physics::PointPhysics;
-use super::options::CeOption;
-use super::flags::*;
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::physics::point_physics::PointPhysics;
+use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::effects::halo1::flags::*;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::flags::*;
 

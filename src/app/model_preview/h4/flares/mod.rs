@@ -4,18 +4,21 @@
 //! `rasterizer_globals`' explicit shader 46 `lens_flare` (`lens_flare_render_internal`,
 //! X360 0x83AE8330, MCC 0x1408CF390). See `docs/h4-preview-research/lights.md` §4.
 
-use crate::app::model_preview::common::fields::{elements, has_flag};
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::math::function_definitions::tag_function_at;
 use crate::app::model_preview::common::view::posed_on;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::functions::object_value;
-use crate::app::model_preview::gen3::effects::flares::rotation_function;
-use crate::app::model_preview::common::flares::OcclusionOffset;
+use blam_sim::effects::lens_flares_gen3::rotation_function;
+use blam_sim::effects::lens_flares::OcclusionOffset;
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
-use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
-use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::math::{dot, unit_unless_under_micro};
+use blam_sim::objects::object_attachments::attached;
+use blam_sim::objects::object_attachments::ObjectAttachment;
+use blam_sim::objects::object_attachments::object_attachments;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::math::real_math::dot;
+use blam_sim::math::real_math::unit_unless_under_micro;
 use crate::core::shader_translate::SamplerKind;
 
 mod read;

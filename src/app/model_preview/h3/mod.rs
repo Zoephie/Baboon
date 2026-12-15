@@ -5,10 +5,7 @@
 //! shares with Reach and Halo 4 is in `gen3`.
 
 pub(in crate::app::model_preview) mod attached;
-pub(in crate::app::model_preview) mod cloth;
 mod features;
-pub(crate) mod leaves;
-pub(crate) mod lights;
 pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod shadow;
@@ -23,8 +20,8 @@ pub(crate) struct H3Features {
     /// What each object in the preview (the opened one, 0, and those
     /// attached) gives its own shield impact.
     pub object_shields: Vec<super::gen3::shaders::Gen3ObjectShield>,
-    pub lights: Vec<super::h3::lights::H3Light>,
-    pub leaves: Vec<std::sync::Arc<super::h3::leaves::H3LeavesAt>>,
+    pub lights: Vec<blam_sim::objects::object_lights_halo3::H3Light>,
+    pub leaves: Vec<std::sync::Arc<blam_sim::effects::leaves_halo3::H3LeavesAt>>,
     /// ODST's VISR, for an object with an effect that turns it on.
     pub vision: Option<std::sync::Arc<super::h3::vision::H3Vision>>,
     /// ODST's motion blur, for an object with an effect that moves the view.

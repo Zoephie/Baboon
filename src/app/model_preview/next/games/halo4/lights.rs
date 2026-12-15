@@ -63,9 +63,11 @@ use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Hal
 use super::level_frame::{H4Bitmap, H4Exposure, h4_level_frame_value};
 use super::materials::{normal_axis, write_mat3, ALBEDO_TARGET, NORMAL_TARGET};
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
+use blam_sim::math::real_math::Rows;
+use blam_sim::math::real_math::rows4_inverse;
+use blam_sim::math::real_math::rows_product;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::h4::lights::H4LitLight;
+use blam_sim::objects::object_lights_halo4::H4LitLight;
 use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -424,7 +426,7 @@ impl H4ScreenLight {
         };
         if let Some(fades) = self.fades {
             let distance = (0..3).map(|k| (light.position[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
-            let fade = crate::app::model_preview::h4::lights::cheap_light_fade(fades, distance);
+            let fade = blam_sim::objects::object_lights_halo4::cheap_light_fade(fades, distance);
             light.color = light.color.map(|channel| channel * fade);
         }
         light

@@ -62,7 +62,7 @@ use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::MAT4_IDENTITY;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
 use crate::app::model_preview::next::scene::{
@@ -545,7 +545,7 @@ impl ReachLights {
             scene.meshes.push(MeshEntry { desc: screen_triangle(MaterialId((scene.materials.len() - 1) as u32)) });
             scene.instances.push(Instance {
                 mesh: MeshId((scene.meshes.len() - 1) as u32),
-                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
                 lighting: InstanceLighting::None,
                 cubemap: None,
                 fade: FadeRange::default(),

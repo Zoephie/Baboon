@@ -1,17 +1,22 @@
 //! Reach's antennas: a widget's line of sprites whose far end its spring
 //! moves, read as `antenna_new` and `widgets_new` read them.
 
-use crate::app::model_preview::common::marker::markers_named;
+use blam_sim::objects::object_markers::markers_named;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use crate::app::model_preview::antennas::{
-    Antenna, AntennaCurve, AntennaSpring, AntennaSprite, AntennaVertex, antenna_sprite,
-};
-use crate::app::model_preview::common::attached::Attached as _;
-use crate::app::model_preview::common::fields::{argb, elements, object_block};
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::antennas::Antenna;
+use blam_sim::objects::antennas::AntennaCurve;
+use blam_sim::objects::antennas::AntennaSpring;
+use blam_sim::objects::antennas::AntennaSprite;
+use blam_sim::objects::antennas::AntennaVertex;
+use blam_sim::objects::antennas::antenna_sprite;
+use blam_sim::objects::object_attachments::Attached as _;
+use blam_sim::tag_files::tag_fields::argb;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::object_block;
+use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
@@ -105,7 +110,7 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())
         .and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok())
-        .map(|tag| crate::app::model_preview::common::point_physics::PointPhysics::read(&tag));
+        .map(|tag| blam_sim::physics::point_physics::PointPhysics::read(&tag));
     let reach = AntennaSpring {
         strength: root.read_real("spring strength coefficient").unwrap_or(0.0),
         length: total_length,

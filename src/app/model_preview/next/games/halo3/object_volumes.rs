@@ -49,9 +49,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::common::features::paths::GEN3_LIGHT_VOLUMES;
-use crate::app::model_preview::common::quads::GlobalSortLayer;
+use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -61,7 +61,7 @@ use crate::app::model_preview::next::effects::material::map_texture;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo_ce::sprite_quads::{QUADS_PER_SLOT, QuadLook, QuadSprite, quad_records, quad_state, quad_wgsl};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -90,7 +90,7 @@ pub(in crate::app::model_preview) fn origin_sort_offset(forward: [f32; 3], origi
 
 /// A volume's quads as the shared quad records: each profile's corners and
 /// colour, under `blend`.
-pub(in crate::app::model_preview) fn volume_records(quads: &[crate::app::model_preview::common::quads::AntennaQuad], image: &Arc<crate::app::model_preview::common::image::Image>, blend: Gen3Blend) -> Vec<u8> {
+pub(in crate::app::model_preview) fn volume_records(quads: &[blam_sim::render::render_quads::AntennaQuad], image: &Arc<blam_sim::bitmaps::bitmap_images::Image>, blend: Gen3Blend) -> Vec<u8> {
     let mut floats = Vec::with_capacity(quads.len().min(QUADS_PER_SLOT) * 6 * 32);
     for quad in quads.iter().take(QUADS_PER_SLOT) {
         let sprite = QuadSprite { image: Arc::clone(image), look: QuadLook::Widget(blend), corners: quad.corners, colors: [quad.color; 4], flare: None };
@@ -274,8 +274,8 @@ impl Halo3ObjectVolumes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::common::image::Image;
-    use crate::app::model_preview::common::quads::AntennaQuad;
+    use blam_sim::bitmaps::bitmap_images::Image;
+    use blam_sim::render::render_quads::AntennaQuad;
     use crate::app::model_preview::materials::TextureImage;
     use crate::app::model_preview::next::games::halo_ce::sprite_quads::RECORD_FLOATS;
 

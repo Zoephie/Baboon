@@ -216,7 +216,7 @@ impl StructureMaterial {
 /// pass's own entry in mode 16; every other method answers for the pass's
 /// own entry.
 impl MaterialPasses for StructureMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.game.as_ref().map_or_else(Vec::new, |game| game.lod_biases())
     }
 
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(bound[0].0, "UserParameterTexture_g_direction_lut");
         assert!(!super::super::materials::is_stand_in(&bound[0].1), "a stand-in: {keys:?}");
         let lut = material.parameter_texture("UserParameterTexture_g_direction_lut").expect("the LUT is a parameter texture");
-        let crate::app::model_preview::common::image::Image::Flat(image) = &*lut.image else { panic!("a flat LUT") };
+        let blam_sim::bitmaps::bitmap_images::Image::Flat(image) = &*lut.image else { panic!("a flat LUT") };
         assert_eq!((image.width, image.height), (92, 1));
         let tag = crate::app::export::load_referenced_tag_from_source(&source, "rasterizer\\direction_lut_1002", "bitmap", *b"bitm").unwrap();
         let expected = blam_sim::scenario::scenario_lightmap_reach::direction_lut_read(&tag).unwrap()[16];
@@ -772,7 +772,8 @@ mod tests {
     /// binds the stand-in: `(failures, allowed)`, a failure being one the
     /// game binds a bitmap for, by material and entry.
     fn parameter_texture_fallthroughs(level: &str) -> Option<(Vec<String>, Vec<String>)> {
-        use crate::app::model_preview::common::fields::{elements, object_block};
+        use blam_sim::tag_files::tag_fields::elements;
+        use blam_sim::tag_files::tag_fields::object_block;
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
         use crate::app::model_preview::load::TagReader;
         use crate::core::game::GameId;

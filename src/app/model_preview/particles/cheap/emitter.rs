@@ -1,8 +1,8 @@
 //! Cheap particle emitters: the emitter tag, its spawn maths, the definitions and their markers on an object.
 
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
-use crate::app::model_preview::particles::rules::particle_game_time;
-use crate::app::model_preview::common::random::Random;
+use blam_sim::effects::particles::rules::particle_game_time;
+use blam_sim::math::random_math::Random;
 use crate::app::model_preview::common::view::PartFollow;
 use super::library::{CheapLibrary, CheapTexels};
 use super::{
@@ -140,7 +140,7 @@ impl CheapEmitterTag {
 /// What tool's `c_function_definition_editor` makes of a constant: function
 /// type 1, clamped to `value` at both ends.
 pub(super) fn constant_function(value: f32) -> Option<TagFunction> {
-    crate::app::model_preview::common::named_function::clamped_function(
+    blam_sim::math::function_definitions::clamped_function(
         blam_tags::tag_function::FunctionType::Constant,
         value,
     )

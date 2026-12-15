@@ -550,7 +550,7 @@ impl MaterialPasses for H2ShadowApplyMaterial {
             return Vec::new();
         }
         // A moving instance (a turning gear) where it is this frame.
-        let transform = draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM);
+        let transform = draw.scene.placed(draw.instance).unwrap_or(blam_sim::math::bounds::IDENTITY_TRANSFORM);
         self.block_for(&transform, self.shared.caster_of(draw.instance))
     }
 
@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(s.depth_compare.function(), wgpu::CompareFunction::Equal);
         assert!(!s.depth_write);
         // No caster: alpha 0 in c1.
-        let bytes = material.block_for(&crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, None);
+        let bytes = material.block_for(&blam_sim::math::bounds::IDENTITY_TRANSFORM, None);
         let c1 = block.members.iter().find(|m| m.name == "c1").unwrap();
         let at = c1.offset as usize - HEADER_BYTES + 12;
         assert_eq!(f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), 0.0);

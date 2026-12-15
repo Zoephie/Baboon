@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::load::TagReader;
 use super::dialect::RenderMethodDialect;
-use super::blend::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use super::{Stage, elements, has_flag, has_flag_labelled};
 use blam_tags::TagStruct;
 use blam_tags::render_method::BlendDialect;

@@ -11,7 +11,7 @@ use super::projection::View;
 #[cfg(test)]
 use crate::app::model_preview::common::camera::PreviewCamera;
 #[cfg(test)]
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 
 /// An orbit about a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,7 +68,7 @@ impl OrbitCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::bounds::plane_distance;
+    use blam_sim::math::bounds::plane_distance;
 
     #[test]
     fn the_orbit_frames_its_bounds() {

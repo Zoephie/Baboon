@@ -20,7 +20,13 @@
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::mat_row;
 use crate::app::model_preview::next::scene::SortPlane;
-use crate::app::model_preview::next::scene::bounds::{Plane, cross, dot, length, normalize, plane_distance, sub};
+use blam_sim::math::bounds::Plane;
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::dot;
+use blam_sim::math::bounds::length;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::plane_distance;
+use blam_sim::math::bounds::sub;
 use crate::app::model_preview::next::scene::material::SortLayer;
 
 /// One transparent element's sort key.

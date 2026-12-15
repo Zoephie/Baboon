@@ -4,8 +4,9 @@ use crate::app::model_preview::{
     common::model_glsl::MAX_PREVIEW_BONES, data::{ModelPreviewData, RenderModelPreviewNode},
     state::ModelPreviewState,
 };
-use super::playback::{PreviewAnimationEntry, sampled_frames};
-use super::pose::blend_transforms;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::sampled_frames;
+use blam_sim::animations::animation_pose::blend_transforms;
 use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion, RealVector3d};
 
 /// Which nodes a variant's `muted nodes` hold: each named node and its whole
@@ -295,7 +296,7 @@ pub(in crate::app::model_preview) fn skin_point(
         let Some(matrix) = node_rows(rows, (index + 0.5) as usize) else {
             continue;
         };
-        let placed = crate::app::model_preview::common::math::transform_point(matrix, position);
+        let placed = blam_sim::math::real_math::transform_point(matrix, position);
         for axis in 0..3 {
             result[axis] += weight * placed[axis];
         }

@@ -5,8 +5,10 @@
 //! 204 `pointphysicallycorrect`, added into the light.
 //!
 //! Moved to `blam_sim::objects::object_lights_halo4`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::objects::object_lights_halo4::*;
-#[cfg(test)]
+use blam_sim::objects::object_lights_halo4::*;
+
 mod own_tests;

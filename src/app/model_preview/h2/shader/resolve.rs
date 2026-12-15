@@ -3,7 +3,7 @@
 
 use super::decorator_stage::{DecoratorSlot, decorator_vertex_source, is_decorator_vertex_shader};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::common::fields::has_flag;
+use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
 use crate::app::model_preview::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SLOT_PARAMETERS,
@@ -14,7 +14,7 @@ use crate::app::{model_preview::load::TagReader, tag_path};
 use crate::app::model_preview::h2::shader::{
     H2Map, h2_pass_needs_frame_texture, prepare_draw_pass_stored, resolve_h2_layer_passes,
 };
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::core::shader_translate::SamplerKind;
 use super::template::Dx9ParameterValue;
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ pub(in crate::app::model_preview) struct H2ResolveCaches {
     pub(in crate::app::model_preview) templates: HashMap<String, Option<Arc<H2TemplateDefaults>>>,
     /// The kit's `global shader`, read at most once; see
     /// [`prepare_h2_camo_passes`].
-    pub(in crate::app::model_preview) camo_shader: crate::app::model_preview::common::lazy::Tried<Arc<TagFile>>,
+    pub(in crate::app::model_preview) camo_shader: blam_sim::tag_files::lazy::Tried<Arc<TagFile>>,
     /// Decorator vertex stages, translated, by vertex shader and slot.
     pub(in crate::app::model_preview) decorator_stages: HashMap<(String, DecoratorSlot), Result<Arc<str>, String>>,
     /// Pass maps' stored levels ([`h2_stored_mips`]), by path and shape.

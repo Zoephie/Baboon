@@ -4,8 +4,10 @@
 //! aiming and looking dead ahead. See `docs/reach-preview-research/blend_screens.md`.
 //!
 //! Moved to `blam_sim::animations::blend_screens_reach`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::animations::blend_screens_reach::*;
-#[cfg(test)]
+use blam_sim::animations::blend_screens_reach::*;
+
 mod own_tests;

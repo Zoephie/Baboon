@@ -47,7 +47,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::gen3::effects::strips::Gen3StripField;
+use blam_sim::effects::strips::Gen3StripField;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -59,11 +59,14 @@ use crate::app::model_preview::next::effects::shader::{ReachParticleFog, depth_t
 use crate::app::model_preview::next::effects::systems::view_frame_of;
 use crate::app::model_preview::next::games::halo3::level_volumes::{LevelBeam, LevelPart, LevelVolume};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, normalize, transform_point, transform_vector};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::particles::ParticleDraw;
+use blam_sim::effects::particles::ParticleDraw;
 
 use super::object_sprites::{QuadBlend, STRIP_CORNERS, quad_state};
 
@@ -367,7 +370,7 @@ fn volume_floats(volume: &LevelVolume, view: &View, stops: f32, time: f32) -> Ve
 }
 
 /// A beam's triangles seen from `view` at `stops`, in the world (module doc).
-fn beam_corners(beam: &LevelBeam, view: &View, stops: f32, time: f32) -> Vec<crate::app::model_preview::particles::ParticleCorner> {
+fn beam_corners(beam: &LevelBeam, view: &View, stops: f32, time: f32) -> Vec<blam_sim::effects::particles::ParticleCorner> {
     let local = local_frame(&beam.to_world, &view_frame_of(view));
     let draw = ParticleDraw { values: beam.values.as_deref(), bones: None, view: &local, lighting: &beam.lighting, time, onset: 0.0, stops, diffuse: [0.0; 3] };
     // A beam is worked out whole: the field keeps nothing for it.
@@ -439,8 +442,8 @@ impl MaterialPasses for ReachVolumeMaterial {
 }
 
 /// `gen3_sort_layer`'s layer as the renderer's.
-fn sort_layer_of(layer: crate::app::model_preview::common::quads::GlobalSortLayer) -> SortLayer {
-    use crate::app::model_preview::common::quads::GlobalSortLayer;
+fn sort_layer_of(layer: blam_sim::render::render_quads::GlobalSortLayer) -> SortLayer {
+    use blam_sim::render::render_quads::GlobalSortLayer;
     match layer {
         GlobalSortLayer::PrePass => SortLayer::PRE,
         GlobalSortLayer::PostPass => SortLayer::POST,
@@ -566,7 +569,7 @@ pub fn effect_probe_lighting(
     created: Option<u32>,
 ) -> Option<[[f32; 4]; 10]> {
     let probe = effect_probe(objects, assembly, level, created?)?;
-    Some(crate::app::model_preview::gen3::exposure::pack_probe_lighting(&probe))
+    Some(blam_sim::render::render_exposure::pack_probe_lighting(&probe))
 }
 
 /// [`effect_probe_lighting`]'s light itself, for the object `created`
@@ -576,8 +579,8 @@ pub(in crate::app::model_preview) fn effect_probe(
     assembly: &blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly,
     level: &blam_sim::scenario::scenario_zone_state::Level,
     created: u32,
-) -> Option<crate::app::model_preview::gen3::exposure::ProbeParticleLight> {
-    use crate::app::model_preview::gen3::exposure::ProbeParticleLight;
+) -> Option<blam_sim::render::render_exposure::ProbeParticleLight> {
+    use blam_sim::render::render_exposure::ProbeParticleLight;
     let object = objects.objects.iter().find(|object| object.created == created)?;
     let root = objects.objects.get(object.root as usize).map_or(object.created, |root| root.created);
     let sample = assembly.object_lights.get(root as usize)?;

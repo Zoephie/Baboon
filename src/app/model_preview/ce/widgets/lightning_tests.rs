@@ -2,39 +2,51 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::random::CeRandom;
+use blam_sim::effects::halo1::random::CeRandom;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use blam_sim::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{
-    elements, function_slot, function_slot_of, has_flag, object_block,
-};
+use blam_sim::math::color_math::RgbInterpolation;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::function_slot;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::function_slot_of;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::object_block;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::blend::FramebufferBlend;
+use blam_sim::effects::halo1::blend::FramebufferBlend;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::argb;
+use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, nonzero_unit};
+use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::quads::AntennaQuad;
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::nonzero_unit;
+#[allow(unused_imports)]
+use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::widgets::light_volume::*;
+use blam_sim::effects::halo1::widgets::light_volume::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::widgets::lightning::*;
+use blam_sim::effects::halo1::widgets::lightning::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::widgets::glow::*;
+use blam_sim::effects::halo1::widgets::glow::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::markers::CeObjectMarkers;
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
 #[allow(unused_imports)]
 use blam_tags::TagFile;
 #[allow(unused_imports)]
@@ -42,7 +54,7 @@ use std::sync::Arc;
 
 use crate::app::model_preview::materials::TextureImage;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::widgets::lightning::*;
+use blam_sim::effects::halo1::widgets::lightning::*;
 
 fn marker(x: f32, octaves: u32, ends: bool) -> LightningMarker {
     LightningMarker {

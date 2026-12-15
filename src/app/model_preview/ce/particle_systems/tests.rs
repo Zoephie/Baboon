@@ -1,30 +1,43 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::random::CeRandom;
+use blam_sim::effects::halo1::random::CeRandom;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{
-    elements, function_slot_of, has_flag, has_flag_after,
-};
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::function_slot_of;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag_after;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::blend::FramebufferBlend;
+use blam_sim::effects::halo1::blend::FramebufferBlend;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::sprite_sheet::{
-    CeSecondaryDraw, CeSecondaryMap, CeSpriteSheet, read_secondary_map, read_sprite_sheet,
-};
+use blam_sim::effects::halo1::sprite_sheet::CeSecondaryDraw;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
+use blam_sim::effects::halo1::sprite_sheet::CeSecondaryMap;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::point_physics::PointPhysics;
+use blam_sim::effects::halo1::sprite_sheet::CeSpriteSheet;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::particle_systems::read::*;
+use blam_sim::effects::halo1::sprite_sheet::read_secondary_map;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::particle_systems::sim::*;
+use blam_sim::effects::halo1::sprite_sheet::read_sprite_sheet;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::particle_systems::draw::*;
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::unit_or_unchanged;
+#[allow(unused_imports)]
+use blam_sim::physics::point_physics::PointPhysics;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::particle_systems::read::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::particle_systems::sim::*;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::particle_systems::draw::*;
 
-use super::*;
 
 #[test]
 fn states_end_go_round_or_come_back_as_the_flags_say() {
@@ -111,7 +124,8 @@ fn a_jet_works_out_its_axis_after_adding_the_system_velocity() {
 /// nothing there and draws no sprite, so the sheet hands back no corners.
 #[test]
 fn a_sideways_sprite_0_seen_from_behind_draws_nothing_as_in_the_game() {
-    use crate::app::model_preview::ce::sprite_sheet::{CeSpriteFrame, SpritePlaced};
+    use blam_sim::effects::halo1::sprite_sheet::CeSpriteFrame;
+    use blam_sim::effects::halo1::sprite_sheet::SpritePlaced;
     let frame = CeSpriteFrame {
         rect: [0.0, 1.0, 0.0, 1.0],
         registration: [0.5, 0.5],

@@ -82,7 +82,10 @@ use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4}
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, DepthBiasKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, Plane, SphereTest, sphere_test};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::Plane;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::mesh::{VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{
@@ -285,7 +288,7 @@ pub fn poisson_constants(resolution: u32) -> ([f32; 4], Vec<[f32; 4]>) {
 pub fn gobo_aspect(source: &crate::core::source::TagSource, light: &Halo4DynamicLight) -> f32 {
     let Some(gobo) = light.definition.gobo.as_ref() else { return 1.0 };
     let Ok(tag) = crate::app::export::load_referenced_tag_from_source(source, gobo.path.as_str(), "bitmap", *b"bitm") else { return 1.0 };
-    let first = crate::app::model_preview::common::fields::elements(tag.root(), "bitmaps").into_iter().next();
+    let first = blam_sim::tag_files::tag_fields::elements(tag.root(), "bitmaps").into_iter().next();
     let size = first.map(|image| (image.read_int_any("width").unwrap_or(0), image.read_int_any("height").unwrap_or(0)));
     match size {
         Some((width, height)) if width > 0 && height > 0 => height as f32 / width as f32,
@@ -793,7 +796,7 @@ mod tests {
     #[test]
     fn the_layer_mirrors_what_the_lights_reach() {
         use crate::app::model_preview::next::scene::PickId;
-        use crate::app::model_preview::next::scene::bounds::Aabb;
+        use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::scene::mesh::VertexAttribute;
         let layout = VertexLayout { stride: 16, attributes: vec![VertexAttribute { location: 0, format: VertexFormat::Float32x4, offset: 0 }] };
         let mut scene = Scene::default();

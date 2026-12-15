@@ -1,7 +1,6 @@
 //! What a frame draws: meshes, their instances, objects, materials and
 //! constant sets, as plain data. Owned by B-2.
 
-pub mod bounds;
 pub mod constants;
 pub mod cull;
 pub mod instance;
@@ -9,7 +8,7 @@ pub mod material;
 pub mod mesh;
 pub mod object;
 
-pub use bounds::Aabb;
+pub use blam_sim::math::bounds::Aabb;
 pub use constants::ConstantSets;
 pub use cull::{VisibilityRegionView, VisibleSet, cull};
 pub use instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};

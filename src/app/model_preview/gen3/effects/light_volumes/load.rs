@@ -38,7 +38,7 @@ pub(crate) struct Gen3VolumeDefinition {
     /// None for Reach's `circular`, which samples no map.
     pub(super) bitmap: Option<Gen3Bitmap>,
     pub(super) sampler: Option<Sampler>,
-    pub(super) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
+    pub(super) sort_layer: blam_sim::render::render_quads::GlobalSortLayer,
     /// Reach's and Halo 4's: its own colour, exposure and level of detail.
     pub(super) own_terms: bool,
     /// Reach's `albedo` `circular`: `center_offset` and `falloff`.
@@ -236,7 +236,7 @@ pub(in crate::app::model_preview) fn read_definition(
         blend,
         sampler,
         bitmap,
-        sort_layer: crate::app::model_preview::particles::gen3_sort_layer(shader),
+        sort_layer: blam_sim::effects::particles::gen3_sort_layer(shader),
         own_terms,
         circular,
         depth_fade,
@@ -259,7 +259,7 @@ pub(in crate::app::model_preview) fn read_definition(
 /// game's reader resolves the material, which only its drawing reads.
 pub(in crate::app::model_preview) fn read_material_definition(
     element: TagStruct<'_>,
-    sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
+    sort_layer: blam_sim::render::render_quads::GlobalSortLayer,
     material: (Box<dyn Extension>, u32),
 ) -> Option<Gen3VolumeDefinition> {
     let flagged = |wanted: &str| has_flag(element, "flags", wanted);

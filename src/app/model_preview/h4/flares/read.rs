@@ -6,10 +6,13 @@ use super::{
     rotation_function, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
-use crate::app::model_preview::common::attached::{MemoByPath, Placement, placed_at_markers};
-use crate::app::model_preview::common::flares::{
-    CoronaRotation, FlareColorCurve, bitmap_aspect, block_function,
-};
+use blam_sim::objects::object_attachments::MemoByPath;
+use blam_sim::objects::object_attachments::Placement;
+use blam_sim::objects::object_attachments::placed_at_markers;
+use blam_sim::effects::lens_flares::CoronaRotation;
+use blam_sim::effects::lens_flares::FlareColorCurve;
+use blam_sim::effects::lens_flares::bitmap_aspect;
+use blam_sim::effects::lens_flares::block_function;
 use crate::app::model_preview::common::view::ViewFrame;
 use std::sync::Arc;
 

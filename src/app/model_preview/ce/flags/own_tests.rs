@@ -2,22 +2,28 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, length};
+use blam_sim::math::real_math::cross;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::length;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::posed_on;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::clock::{SimClock, frame_steps};
+use blam_sim::game::game_clock::SimClock;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::markers::CeObjectMarkers;
+use blam_sim::game::game_clock::frame_steps;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::point_physics::PointPhysics;
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::options::{CeOption, ce_options};
+use blam_sim::physics::point_physics::PointPhysics;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::random::CeRandom;
+use blam_sim::effects::halo1::options::CeOption;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::options::ce_options;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::random::CeRandom;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::flags::*;
+use blam_sim::effects::halo1::flags::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::flag_geometry::*;
 

@@ -141,7 +141,7 @@ pub trait MaterialPasses: Send + Sync {
     /// passes take no bias. Read by the level walk test
     /// (`debug_frame::lod_bias_walk`).
     #[cfg_attr(not(test), allow(dead_code))]
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         Vec::new()
     }
 

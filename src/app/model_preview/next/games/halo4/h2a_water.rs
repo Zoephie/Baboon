@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::level_frame::{H4Exposure, h4_level_frame_value};
 use super::materials::H4LevelGlobals;
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
@@ -41,7 +41,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::constant_texture
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::VertexLayout;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialId, MaterialPasses, MeshDesc, MeshPart, PartKind, PassRef, VertexKind, VisibleSet};

@@ -10,8 +10,10 @@
 //! `sub_49BFE0`) fills in for the game is filled in here.
 //!
 //! Moved to `blam_sim::effects::halo1::particle_systems`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::particle_systems::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::particle_systems::*;
+
 mod tests;

@@ -20,7 +20,13 @@
 use crate::app::model_preview::common::camera::{
     ModelGpuCamera, eye_position, rotate_view_vector, unrotate_view_vector,
 };
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, Plane, cross, dot, length, normalize, sub};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::Plane;
+use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::dot;
+use blam_sim::math::bounds::length;
+use blam_sim::math::bounds::normalize;
+use blam_sim::math::bounds::sub;
 
 /// A 4x4 matrix, column major: `m[column][row]`.
 pub type Mat4 = [[f32; 4]; 4];
@@ -185,7 +191,7 @@ pub fn reversed_infinite_projection(fov_y: f32, aspect: f32, near: f32) -> [[f32
 mod tests {
     use super::*;
     use crate::app::model_preview::common::camera::clip_position;
-    use crate::app::model_preview::next::scene::bounds::plane_distance;
+    use blam_sim::math::bounds::plane_distance;
 
     fn looking_down_x() -> View {
         let position = [0.0, 0.0, 0.0];

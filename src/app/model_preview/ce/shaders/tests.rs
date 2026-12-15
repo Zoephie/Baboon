@@ -5,8 +5,10 @@ use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
-use crate::app::model_preview::ce::options::{CeOption, FadeMode, PeriodicFunction};
-use super::options::ChicagoFunction;
+use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::effects::halo1::options::FadeMode;
+use blam_sim::effects::halo1::options::PeriodicFunction;
+use blam_sim::effects::halo1::shader_options::ChicagoFunction;
 use std::sync::Arc;
 
 /// With `BLAM_TEST_HCEEK`: every `ShaderModel` the game can ask for links

@@ -7,8 +7,10 @@
 //! are as Xbox maps have them baked, against their fields.
 //!
 //! Moved to `blam_sim::effects::halo1::functions`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::functions::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::functions::*;
+
 mod own_tests;

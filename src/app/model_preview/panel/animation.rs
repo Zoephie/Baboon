@@ -3,10 +3,10 @@
 use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_button};
 use crate::app::ui_kit::railed_slider;
 use crate::app::ui_kit::style::{BUTTON_HEIGHT, subtle_dark, text_dark};
-use crate::app::model_preview::{
-    common::time::TICKS_PER_SECOND, state::ModelPreviewState,
-    animation::{PreviewAnimationEntry, PreviewAnimationPlayback},
-};
+use blam_sim::game::game_time::TICKS_PER_SECOND;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::animation::PreviewAnimationEntry;
+use crate::app::model_preview::animation::PreviewAnimationPlayback;
 use crate::app::ui_kit::picker::{PickerButton, PickerSearch, searchable_picker};
 use super::layout::PreviewPanel;
 use super::section::{

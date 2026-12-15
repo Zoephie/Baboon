@@ -5,7 +5,9 @@
 //! panel presentation belong elsewhere.
 
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
-use crate::app::model_preview::common::math::{cross, length, minus};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::length;
+use blam_sim::math::real_math::minus;
 use crate::app::{
     model_preview::data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, model_preview_data},
     TagEntry, export::owning_model_skeleton,

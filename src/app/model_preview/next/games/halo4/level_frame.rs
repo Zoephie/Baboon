@@ -990,7 +990,7 @@ mod tests {
         };
         let instance = |pick: u32, cluster| Instance {
             mesh: crate::app::model_preview::next::scene::MeshId(0),
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
             cubemap: None,
             fade: Default::default(),
@@ -1047,7 +1047,7 @@ mod tests {
         let level = H4LevelLighting { bsps: HashMap::new(), instances: vec![None], sharpen_falloff: None, analytic: vec![Some(sun)], exposure: Arc::new(exposure) };
         let instance = Instance {
             mesh: crate::app::model_preview::next::scene::MeshId(0),
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
             cubemap: None,
             fade: Default::default(),

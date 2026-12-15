@@ -119,14 +119,15 @@ use super::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::view::camera_view_frame;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::common::stream_kind::VertexStreamKind;
 use crate::app::model_preview::dx9::sort::{posed_sort_point, sort_points};
 use crate::app::model_preview::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, Dx9Light, SHADOWED_LIGHT};
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
-use crate::app::model_preview::h2::lights::{has_specular, overbrighten};
+use blam_sim::objects::lights_halo2::has_specular;
+use blam_sim::objects::lights_halo2::overbrighten;
 use crate::app::model_preview::load::has_vertex_stream;
 use crate::app::model_preview::materials::TextureSlot;
 use crate::app::model_preview::next::camera::View;
@@ -134,7 +135,8 @@ use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_sta
 use crate::app::model_preview::next::effects::systems::ParticleSet;
 use crate::app::model_preview::next::gpu::DEPTH_CLEAR;
 use crate::app::model_preview::next::gpu::pipeline::StencilKey;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::mesh::{StreamDesc, layout_id_with};
 use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind,

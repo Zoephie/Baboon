@@ -1,9 +1,9 @@
 use crate::app::{
     model_preview::data::RenderModelPreviewMarker, export::load_referenced_tag_from_source,
 };
-use crate::app::model_preview::common::random::Random;
+use blam_sim::math::random_math::Random;
 use super::*;
-use crate::app::model_preview::particles::SimFrame;
+use blam_sim::effects::particles::SimFrame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::sync::Arc;

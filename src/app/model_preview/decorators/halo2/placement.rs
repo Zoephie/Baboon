@@ -8,7 +8,7 @@
 //! - `compressed position`: the place within its 8-unit cell, 10 bits across
 //!   each way and 12 up.
 
-use crate::app::model_preview::common::random::Random;
+use blam_sim::math::random_math::Random;
 use crate::app::model_preview::decorators::Layout;
 use super::Halo2Set;
 

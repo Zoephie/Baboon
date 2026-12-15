@@ -46,7 +46,7 @@ use super::{H2Map, prepare_draw_pass_stored, resolve_h2_layer_passes};
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, PASS_GLSL_VERSION, animation_function};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::decode_image;
 use crate::core::shader_translate::SamplerKind;
 use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
@@ -1118,13 +1118,13 @@ mod tests {
         for unit in &prt.pass.textures {
             let what = match &unit.source {
                 Dx9TextureSource::Image(Some(image)) => match &**image {
-                    crate::app::model_preview::common::image::Image::Cube { size, faces } => {
+                    blam_sim::bitmaps::bitmap_images::Image::Cube { size, faces } => {
                         let texels = faces.iter().map(|f| f.len() / 4).sum::<usize>().max(1);
                         let sum: [f32; 4] = std::array::from_fn(|c| faces.iter().flat_map(|f| f.as_chunks::<4>().0.iter().map(move |t| f32::from(t[c]))).sum::<f32>() / texels as f32 / 255.0);
                         format!("cube {size} mean {sum:?}")
                     }
-                    crate::app::model_preview::common::image::Image::Flat(flat) => format!("flat {}x{}", flat.width, flat.height),
-                    crate::app::model_preview::common::image::Image::Volume { .. } => "volume".to_owned(),
+                    blam_sim::bitmaps::bitmap_images::Image::Flat(flat) => format!("flat {}x{}", flat.width, flat.height),
+                    blam_sim::bitmaps::bitmap_images::Image::Volume { .. } => "volume".to_owned(),
                 },
                 other => format!("{other:?}"),
             };
@@ -1132,8 +1132,8 @@ mod tests {
         }
         assert!((prt.pass.texture_rows[3][0] - 0.6).abs() < 1e-6, "PRT_SCALE is the shader's prt_diffuse_scale: {:?}", prt.pass.texture_rows[3]);
         assert!((prt.pass.texture_rows[3][0] - 1.0).abs() > 0.1, "control: not the template's default");
-        let mean = |image: &crate::app::model_preview::common::image::Image| -> [f32; 3] {
-            let crate::app::model_preview::common::image::Image::Flat(flat) = image else { panic!("a 2D map") };
+        let mean = |image: &blam_sim::bitmaps::bitmap_images::Image| -> [f32; 3] {
+            let blam_sim::bitmaps::bitmap_images::Image::Flat(flat) = image else { panic!("a 2D map") };
             let texels = flat.rgba.len() / 4;
             std::array::from_fn(|c| flat.rgba.as_chunks::<4>().0.iter().map(|t| f32::from(t[c])).sum::<f32>() / texels as f32 / 255.0)
         };

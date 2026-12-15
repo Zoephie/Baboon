@@ -4,10 +4,10 @@
 #[allow(unused_imports)]
 use blam_tags::TagFile;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::has_flag;
+use blam_sim::tag_files::tag_fields::has_flag;
 
 #[allow(unused_imports)]
-use crate::app::model_preview::common::point_physics::*;
+use blam_sim::physics::point_physics::*;
 
 #[test]
 fn a_point_on_the_floor_bounces_by_its_elasticity() {
@@ -31,8 +31,8 @@ fn a_point_on_the_floor_bounces_by_its_elasticity() {
 #[derive(Debug)]
 struct Plane([f32; 3]);
 
-impl crate::app::model_preview::particles::ParticleSurface for Plane {
-    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<crate::app::model_preview::particles::SurfaceHit> {
+impl blam_sim::effects::particles::ParticleSurface for Plane {
+    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<blam_sim::effects::particles::SurfaceHit> {
         let n = self.0;
         let at = (0..3).map(|k| from[k] * n[k]).sum::<f32>();
         let along = (0..3).map(|k| step[k] * n[k]).sum::<f32>();
@@ -40,7 +40,7 @@ impl crate::app::model_preview::particles::ParticleSurface for Plane {
             return None;
         }
         let t = at / -along;
-        Some(crate::app::model_preview::particles::SurfaceHit { point: std::array::from_fn(|k| from[k] + step[k] * t), normal: n, world_up: n[2] })
+        Some(blam_sim::effects::particles::SurfaceHit { point: std::array::from_fn(|k| from[k] + step[k] * t), normal: n, world_up: n[2] })
     }
 }
 

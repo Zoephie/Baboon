@@ -2,15 +2,16 @@
 
 use crate::app::model_preview::load::SimRules;
 use crate::app::model_preview::load::GameRules;
-use crate::app::model_preview::particles::{OwnParticleSystem, ParticleRules};
+use blam_sim::effects::particles::OwnParticleSystem;
+use blam_sim::effects::particles::ParticleRules;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,
     sim: SimRules {
         particles: ParticleRules {
             own_system: Some(OwnParticleSystem {
-                read: super::particles::read_h2_system_parts,
-                baked_lod: super::particles::h2_baked_lod_of,
+                read: blam_sim::effects::particles_halo2::read_h2_system_parts,
+                baked_lod: blam_sim::effects::particles_halo2::h2_baked_lod_of,
             }),
             // H2-FX-AUDIT: an event's delay is rolled as it starts (`sub_7D1C00`,
             // MCC halo2_mcc_tool, when its bounds differ) and its duration as it

@@ -5,9 +5,13 @@
 
 use crate::app::model_preview::common::camera::camera_light;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::exposure::{DEFAULT_DUAL_VMF, DEFAULT_LIGHT_COLOR, DEFAULT_LIGHT_DIRECTION, stops_alt_exposure, stops_exposure};
+use blam_sim::render::render_exposure::DEFAULT_DUAL_VMF;
+use blam_sim::render::render_exposure::DEFAULT_LIGHT_COLOR;
+use blam_sim::render::render_exposure::DEFAULT_LIGHT_DIRECTION;
+use blam_sim::render::render_exposure::stops_alt_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::common::math::unit_or_unchanged;
+use blam_sim::math::real_math::unit_or_unchanged;
 
 /// What `setup_object_lighting_for_pass` (the 360's 0x826DD650) gives an
 /// object's static lighting pass.
@@ -254,7 +258,8 @@ pub(in crate::app::model_preview) fn reach_frame_value(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::gen3::exposure::{probe_lightmap_tint, probe_particle_light};
+    use blam_sim::render::render_exposure::probe_lightmap_tint;
+    use blam_sim::render::render_exposure::probe_particle_light;
     use super::*;
 
     /// Foliage reads the vMF in its vertex stage; both stages name the same four.

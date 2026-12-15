@@ -7,7 +7,8 @@
 //! eye looking along +Y.
 
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use crate::app::model_preview::common::math::{cross, perpendicular};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::perpendicular;
 use crate::app::model_preview::h2::H2MaterialLook;
 use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
 use crate::app::model_preview::data::{

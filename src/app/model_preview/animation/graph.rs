@@ -2,7 +2,7 @@
 
 use crate::app::{TagEntry, TagSource};
 use crate::app::{export::load_referenced_tag_from_source, model_preview::load::preview_model_tag};
-use super::playback::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_tags::paths::tag_ref_path;
 use blam_tags::{Animation, TagFile};
 

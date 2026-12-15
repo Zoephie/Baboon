@@ -2,7 +2,9 @@
 //! own constants: the scene's depth to read, the additive state they draw
 //! under, and the scene textures each pass names.
 
-use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
+use blam_sim::math::real_math::Rows;
+use blam_sim::math::real_math::rows4_inverse;
+use blam_sim::math::real_math::rows_product;
 
 type Matrix = Rows<4>;
 

@@ -68,7 +68,8 @@ use crate::app::model_preview::next::games::halo3::transparents::pick_kind;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId,
@@ -234,7 +235,7 @@ fn read_definition(shaders: &mut H4Shaders, source: &TagSource, path: &str, deca
         decal: true,
         decal_modulates_specular: false,
         after_lighting: post_lighting,
-        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
+        sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,
@@ -334,7 +335,7 @@ impl H4DecalMaterial {
 }
 
 impl MaterialPasses for H4DecalMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         self.definition.gen3.textures.iter().map(|texture| (texture.uniform.clone(), texture.lod_bias)).collect()
     }
 

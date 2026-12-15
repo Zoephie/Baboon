@@ -29,7 +29,10 @@
 use std::collections::HashMap;
 
 use super::Scene;
-use super::bounds::{BoundingSphere, Plane, SphereTest, sphere_test};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::Plane;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::sphere_test;
 use super::instance::DrawableTags;
 use crate::app::model_preview::next::camera::View;
 
@@ -214,7 +217,8 @@ mod tests {
 
     use super::*;
     use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::scene::bounds::{Aabb, translation};
+    use blam_sim::math::bounds::Aabb;
+    use blam_sim::math::bounds::translation;
     use crate::app::model_preview::next::scene::instance::{FadeRange, Instance, InstanceLighting, PickId};
     use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshId, VertexLayout};
     use crate::app::model_preview::next::scene::object::{FunctionSlot, ModelId, ObjectId, ObjectInstance, ObjectLighting, RegionMask};

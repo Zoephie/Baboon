@@ -7,8 +7,8 @@
 use crate::app::model_preview::cloth::ClothGame;
 use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
-use crate::app::model_preview::common::attached::named;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_attachments::named;
+use blam_sim::objects::object_markers::MarkerFrame;
 use std::sync::Arc;
 
 /// Without Game Shaders an object brings its cloth alone
@@ -51,11 +51,11 @@ pub(in crate::app::model_preview) fn read_gen3_particles_and_strips<
         frame,
         name,
     } = *cx;
-    let particles = crate::app::model_preview::particles::read_particles(reader, object, owner, markers, frame);
+    let particles = blam_sim::effects::particles::read_particles(reader, object, owner, markers, frame);
     let particles: Vec<_> = named(particles, name).map(Arc::new).collect();
-    let carried = crate::app::model_preview::particles::carried_strips(&particles);
+    let carried = blam_sim::effects::particles::carried_strips(&particles);
     preview.particles.extend(particles);
-    let strips = super::effects::strips::read_h3_strips(reader, object, owner, markers, frame);
+    let strips = blam_sim::effects::strips::read_h3_strips(reader, object, owner, markers, frame);
     preview
         .gen3
         .strips
@@ -124,7 +124,7 @@ pub(in crate::app::model_preview) fn read_gen3_screen_effects<
         ..
     } = *cx;
     let screens =
-        super::effects::screen::read_h3_screen_effects(reader, object, owner, markers, frame);
+        blam_sim::effects::screen_effect::read_h3_screen_effects(reader, object, owner, markers, frame);
     preview.gen3.screen_effects.extend(screens);
     super::effects::screen_materials::add_screen_shader_materials(preview);
 }

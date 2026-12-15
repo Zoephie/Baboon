@@ -553,7 +553,7 @@ mod tests {
         use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SceneTargets};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+        use blam_sim::math::bounds::IDENTITY_TRANSFORM;
         use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId, Scene, VisibleSet};
         use crate::app::model_preview::next::stages::desc::{ClearValues, StageKind, TargetRef, TargetSet};
         use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, run_frame};

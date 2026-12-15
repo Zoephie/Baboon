@@ -52,7 +52,8 @@ use crate::app::model_preview::next::host::layers::{Layer, LevelLayers};
 use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::scene::bounds::{transform_point, transform_vector};
+use blam_sim::math::bounds::transform_point;
+use blam_sim::math::bounds::transform_vector;
 use crate::app::model_preview::next::scene::instance::Picked as PickKind;
 use crate::app::model_preview::next::scene::{DrawableTags, Instance, Scene, VisibleSet};
 use crate::app::model_preview::next::stages::FrameDesc;
@@ -665,7 +666,7 @@ pub fn layer_toggles(ui: &mut egui::Ui, layers: &mut LevelLayers) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
     use crate::app::model_preview::next::scene::{FadeRange, InstanceLighting, MeshId, PickId};
     use crate::app::model_preview::next::stages::{StageDesc, StageView};
     use crate::app::model_preview::next::editor::subjects::ObjectType;

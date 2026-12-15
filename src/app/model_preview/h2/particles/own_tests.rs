@@ -6,26 +6,63 @@ use blam_tags::bitmap::BitmapDefinition;
 #[allow(unused_imports)]
 use blam_tags::TagStruct;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::{
-    AlbedoConstants, Billboard, EmissionShape, Emitter, MOST_FRAMES, ParticleAlbedo, ParticleAxis,
-    ParticleController, ParticleLook, ParticleProperty, ParticleTrigger, ParticleUpdate,
-    SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_h2_flock, read_movement, sprite_corner,
-    sprite_frame,
-};
+use blam_sim::effects::particles::AlbedoConstants;
 #[allow(unused_imports)]
-use crate::app::model_preview::particles::{H2_LOD, baked_lod_with};
+use blam_sim::effects::particles::Billboard;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::EmissionShape;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::Emitter;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::MOST_FRAMES;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::ParticleAlbedo;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::ParticleAxis;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::ParticleController;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::ParticleLook;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::ParticleProperty;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::ParticleTrigger;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::ParticleUpdate;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::SeedAllocator;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::SpriteShader;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::plate_aspect;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::read_collider_of;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::read_h2_flock;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::read_movement;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::sprite_corner;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::sprite_frame;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::H2_LOD;
+#[allow(unused_imports)]
+use blam_sim::effects::particles::baked_lod_with;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
 use std::sync::Arc;
 
-use crate::app::model_preview::particles::lod_amount;
+use blam_sim::effects::particles::lod_amount;
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::particles::*;
+use blam_sim::effects::particles_halo2::*;
 
 /// H2-FX-AUDIT, kit: `particle_physics\default` (flags physics, collide
 /// with structure, swarm, wind) runs physics, the collider and the swarm,

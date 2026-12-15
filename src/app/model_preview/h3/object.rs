@@ -1,6 +1,6 @@
 //! A Halo 3 or ODST object's own features, read when it opens.
 
-use crate::app::model_preview::common::marker::own_marker_frame_on;
+use blam_sim::objects::object_markers::own_marker_frame_on;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
@@ -75,7 +75,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         preview.h3.motion_blur = crate::app::model_preview::h3::vision::read_h3_motion_blur(reader);
     }
     let middle = crate::app::model_preview::common::camera::preview_center(preview);
-    let leaves = crate::app::model_preview::h3::leaves::read_h3_leaves(reader, model_tag, &markers, middle);
+    let leaves = blam_sim::effects::leaves_halo3::read_h3_leaves(reader, model_tag, &markers, middle);
     // Framed by a null model alone, the eye sits among the leaves and
     // one passing the lens fills the view.
     for corner in leaves.iter().flat_map(|system| system.emission_corners()) {

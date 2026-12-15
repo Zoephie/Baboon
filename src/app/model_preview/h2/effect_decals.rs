@@ -36,10 +36,13 @@ use std::sync::Arc;
 
 use blam_sim::structures::structure_runtime_decals_halo2::DecalRandom;
 
-use crate::app::model_preview::common::fields::has_flag;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::tag_files::tag_fields::has_flag;
+use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
-use crate::app::model_preview::effects::{EffectTimes, ONE_TICK, for_each_attached_part, part_markers};
+use blam_sim::effects::effects::EffectTimes;
+use blam_sim::effects::effects::ONE_TICK;
+use blam_sim::effects::effects::for_each_attached_part;
+use blam_sim::effects::effects::part_markers;
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFile;
 

@@ -5,8 +5,10 @@
 //! build's symbols. Halo 2's are its descendant, in `h2::contrails`.
 //!
 //! Moved to `blam_sim::effects::halo1::contrails`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::halo1::contrails::*;
-#[cfg(test)]
+use blam_sim::effects::halo1::contrails::*;
+
 mod own_tests;

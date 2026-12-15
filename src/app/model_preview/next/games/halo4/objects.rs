@@ -46,7 +46,7 @@ use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, 
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::gpu::SamplerState;
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
     EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint,
@@ -566,7 +566,7 @@ mod tests {
     fn instance(lighting: InstanceLighting) -> Instance {
         Instance {
             mesh: MeshId(0),
-            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             lighting,
             cubemap: None,
             fade: Default::default(),

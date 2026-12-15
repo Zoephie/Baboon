@@ -70,8 +70,11 @@ use super::sky_animation::{CeSkyAnimation, SkyAnimationRead, animation_weights, 
 use crate::app::model_preview::next::level::picking::skinned_vertex_position;
 use blam_tags::math::RealPoint3d;
 use super::shadows::{CasterInput, CeShadowMapMaterial, object_may_cast_shadow, shadow_map_source};
-use crate::app::model_preview::ce::functions::{CeObjectFunctions, read_ce_modifier_shader, read_ce_object_functions};
-use crate::app::model_preview::ce::markers::{CeMarker, CeObjectMarkers};
+use blam_sim::effects::halo1::functions::CeObjectFunctions;
+use blam_sim::effects::halo1::functions::read_ce_modifier_shader;
+use blam_sim::effects::halo1::functions::read_ce_object_functions;
+use blam_sim::effects::halo1::markers::CeMarker;
+use blam_sim::effects::halo1::markers::CeObjectMarkers;
 use crate::app::model_preview::data::RenderModelPreviewMaterial;
 
 use super::level_view::CeLevelView;
@@ -79,7 +82,7 @@ use super::materials::{CeLighting, CeObjectValues, CePassMaterial, DECAL, OPAQUE
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use super::object_frame::object_vertices;
 use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, fallback_map};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::TextureSlot;
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview};
 use crate::app::model_preview::dx9::sort::sort_points;
@@ -90,7 +93,8 @@ use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::games::halo3::objects::placement_transform;
 use crate::app::model_preview::next::gpu::pipeline::CompareKey;
 use crate::app::model_preview::next::level::provider::SourceProvider;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::{
     DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene,
     SortPoint,
@@ -429,7 +433,7 @@ impl<'a> CeObjectBuilder<'a> {
     }
 
     fn make_shadow_mesh(&mut self, scene: &mut Scene, path: &str, variant: Option<i32>) -> Option<MeshId> {
-        use crate::app::model_preview::common::fields::has_flag_in_any;
+        use blam_sim::tag_files::tag_fields::has_flag_in_any;
         let loaded = self.model(path)?;
         let preview = &*loaded.preview;
         let source = Arc::clone(self.shadow_source.get_or_insert_with(|| Arc::from(shadow_map_source())));
@@ -638,7 +642,7 @@ fn function_state(facts: &DefinitionFacts, level: &Level, placement: &Placement,
             _ => {}
         }
     }
-    let clock_offset = 57.0 * index as f32 / crate::app::model_preview::common::time::TICKS_PER_SECOND;
+    let clock_offset = 57.0 * index as f32 / blam_sim::game::game_time::TICKS_PER_SECOND;
     Some(Arc::new(CeObjectFunctionState { functions, inputs, clock_offset }))
 }
 
@@ -1110,7 +1114,7 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
 mod tests {
     use super::*;
     use crate::app::model_preview::next::games::halo_ce::materials::sky_transform;
-    use crate::app::model_preview::next::scene::bounds::transform_point;
+    use blam_sim::math::bounds::transform_point;
     use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 
     /// A placement's `desired permutation` picks each region's `-<n>`
@@ -1403,7 +1407,7 @@ mod tests {
     fn animated_scenery_is_bounded_picked_and_shadowed_posed() {
         use crate::app::model_preview::next::level::picking::{pick, skinned_vertex_position};
         use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
-        use crate::app::model_preview::next::scene::bounds::transform_point;
+        use blam_sim::math::bounds::transform_point;
         let Some((level, _source, built)) = a10() else { return };
         let ce = built.ce.as_ref().expect("a CE part");
         let scene = &built.scene;

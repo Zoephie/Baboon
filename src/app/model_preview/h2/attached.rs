@@ -5,8 +5,8 @@ use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::{
     data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
 };
-use crate::app::model_preview::common::attached::named;
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_attachments::named;
+use blam_sim::objects::object_markers::MarkerFrame;
 use blam_tags::TagFile;
 use std::sync::Arc;
 
@@ -39,18 +39,18 @@ pub(in crate::app::model_preview) fn read_h2_features<
     // brings none.
     if name.is_none() {
         preview.antennas =
-            crate::app::model_preview::antennas::read_antennas(reader, object, markers, frame, None);
+            blam_sim::objects::antennas::read_antennas(reader, object, markers, frame, None);
         // The object's own effects' decal parts, which only a level places.
         preview.h2.effect_decals = super::effect_decals::read_h2_effect_decals(reader, object, markers, frame);
     }
     // Particle systems carry the held object's event effects (`firing
     // effect` and the rest), which its owner's panel plays by name.
-    let particles = crate::app::model_preview::particles::read_particles(reader, object, owner, markers, frame);
+    let particles = blam_sim::effects::particles::read_particles(reader, object, owner, markers, frame);
     preview
         .particles
         .extend(named(particles, name).map(Arc::new));
     extend_h2_volumes_and_contrails(cx, preview);
-    let liquids = super::liquid::read_h2_liquids(reader, object, owner, markers, frame);
+    let liquids = blam_sim::effects::liquid_halo2::read_h2_liquids(reader, object, owner, markers, frame);
     preview.h2.liquids.extend(named(liquids, name));
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
     crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview);
@@ -69,11 +69,11 @@ fn extend_h2_flares<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
         frame,
         name,
     } = *cx;
-    let super::lights::H2LightsFound {
+    let blam_sim::objects::lights_halo2::H2LightsFound {
         flares,
         points,
         gels,
-    } = super::lights::read_h2_flares(reader, object, owner, markers, frame);
+    } = blam_sim::objects::lights_halo2::read_h2_flares(reader, object, owner, markers, frame);
     preview.h2.flares.extend(named(flares, name));
     preview.h2.point_lights.extend(named(points, name));
     preview.h2.gel_lights.extend(named(gels, name));
@@ -93,9 +93,9 @@ fn extend_h2_volumes_and_contrails<F: Fn(&RenderModelPreviewMarker) -> (MarkerFr
         name,
     } = *cx;
     let volumes =
-        super::light_volumes::read_h2_light_volumes(reader, object, owner, markers, frame);
+        blam_sim::effects::light_volumes_halo2::read_h2_light_volumes(reader, object, owner, markers, frame);
     preview.h2.light_volumes.extend(named(volumes, name));
-    let contrails = super::contrails::read_h2_contrails(reader, object, owner, markers, frame);
+    let contrails = blam_sim::effects::contrails_halo2::read_h2_contrails(reader, object, owner, markers, frame);
     preview.h2.contrails.extend(named(contrails, name));
 }
 
@@ -120,7 +120,7 @@ pub(in crate::app::model_preview) fn read_h2_extension_weapon_features<
     if !reader.game_shaders() {
         return;
     }
-    let particles = crate::app::model_preview::particles::read_particles(reader, weapon, owner, markers, frame);
+    let particles = blam_sim::effects::particles::read_particles(reader, weapon, owner, markers, frame);
     preview
         .particles
         .extend(named(particles, within).map(Arc::new));
@@ -136,7 +136,7 @@ pub(in crate::app::model_preview) fn read_h2_object_features(
     preview: &mut RenderModelPreview,
 ) {
     let markers = std::mem::take(&mut preview.markers);
-    let frame = crate::app::model_preview::common::marker::own_marker_frame;
+    let frame = blam_sim::objects::object_markers::own_marker_frame;
     let cx = crate::app::model_preview::load::LoadCx::own(reader, model_tag, &markers, &frame);
     read_h2_features(&cx, preview);
     preview.markers = markers;

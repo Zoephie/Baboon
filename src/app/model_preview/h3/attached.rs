@@ -7,7 +7,7 @@ use crate::app::model_preview::gen3::attached::{
 };
 use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 use std::sync::Arc;
 
 /// What hangs on a Halo 3 or ODST object brought into the preview: its
@@ -51,11 +51,11 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
             crate::app::model_preview::gen3::shaders::Gen3BoundSphere::read(object, frame),
         ));
 
-    let lights = crate::app::model_preview::h3::lights::read_h3_lights(reader, object, owner, markers, frame);
+    let lights = blam_sim::objects::object_lights_halo3::read_h3_lights(reader, object, owner, markers, frame);
     let flares =
-        crate::app::model_preview::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
+        blam_sim::effects::lens_flares_gen3::read_h3_flares(reader, object, owner, markers, frame);
     read_gen3_light_volumes(cx, preview);
-    preview.gen3.ripples.extend(crate::app::model_preview::gen3::effects::ripples::read_h3_ripples(reader, object, markers, frame));
+    preview.gen3.ripples.extend(blam_sim::effects::ripples::read_h3_ripples(reader, object, markers, frame));
     read_gen3_particles_and_strips(cx, preview);
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo3, [0.0; 3]);
     // `object_create_attachments` makes every object but a projectile its
@@ -63,7 +63,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     // `submit_object_attachments` draws them for every visible object, so an
     // attached object's antennas hang on it.
     if object.header.group_tag.to_be_bytes() != *b"proj" {
-        preview.antennas.extend(crate::app::model_preview::antennas::read_antennas(
+        preview.antennas.extend(blam_sim::objects::antennas::read_antennas(
             reader, object, markers, frame, name,
         ));
     }
@@ -90,6 +90,6 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     preview
         .gen3
         .flares
-        .extend(super::lights::light_flares(&lights));
+        .extend(blam_sim::objects::object_lights_halo3::light_flares(&lights));
     preview.h3.lights.extend(lights);
 }

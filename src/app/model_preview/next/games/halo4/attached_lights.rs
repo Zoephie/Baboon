@@ -31,7 +31,9 @@
 
 use blam_sim::objects::object_placement::ObjectType;
 
-use crate::app::model_preview::h4::lights::{H4Light, H4LitLight, read_h4_lights};
+use blam_sim::objects::object_lights_halo4::H4Light;
+use blam_sim::objects::object_lights_halo4::H4LitLight;
+use blam_sim::objects::object_lights_halo4::read_h4_lights;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::device_animation::{DeviceAnimation, DeviceFunctions};
@@ -171,7 +173,7 @@ pub(in crate::app::model_preview) fn h4_effect_cheap_lights(
     effect_hosts(objects, flags, source, definitions, &mut |reader, tag, markers, scale_of, to_world| {
         effect_cheap_parts(reader, tag, markers, scale_of, &mut |mut light, fades| {
             if let Some(to_world) = to_world {
-                light.position = crate::app::model_preview::next::scene::bounds::transform_point(to_world, light.position);
+                light.position = blam_sim::math::bounds::transform_point(to_world, light.position);
             }
             out.push((light, fades));
         });
@@ -192,11 +194,12 @@ pub(in crate::app::model_preview) fn h4_effect_marker_lights(
     source: &TagSource,
     definitions: &std::path::Path,
 ) -> Vec<H4LitLight> {
-    use crate::app::model_preview::next::scene::bounds::{transform_point, transform_vector};
+    use blam_sim::math::bounds::transform_point;
+    use blam_sim::math::bounds::transform_vector;
     let mut out = Vec::new();
     effect_hosts(objects, flags, source, definitions, &mut |reader, tag, markers, scale_of, to_world| {
         effect_parts_lasting(reader, tag, markers, scale_of, *b"ligh", &mut |part, _, place| {
-            let Some(light) = crate::app::model_preview::h4::lights::read_marker_light(reader, &part.path) else { return };
+            let Some(light) = blam_sim::objects::object_lights_halo4::read_marker_light(reader, &part.path) else { return };
             let (mut position, mut forward, mut up) = (place.position, place.axes[0], place.axes[2]);
             if let Some(to_world) = to_world {
                 position = transform_point(to_world, position);
@@ -246,7 +249,7 @@ pub(in crate::app::model_preview) fn effect_hosts(
         let Ok(object) = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::app::model_preview::next::games::halo4::engine_game(reader.source.game()), path) else { continue };
         let Ok(effect) = reader.load(path, "effect", *b"effe") else { continue };
         let names: Vec<String> = std::iter::once(String::new())
-            .chain(crate::app::model_preview::common::fields::elements(effect.root(), "locations").into_iter().map(|location| crate::app::model_preview::effects::marker_name(location, "marker name")))
+            .chain(blam_sim::tag_files::tag_fields::elements(effect.root(), "locations").into_iter().map(|location| blam_sim::effects::effects::marker_name(location, "marker name")))
             .collect();
         let markers = super::effects::flag_markers(&names);
         let to_world = super::effects::flag_transform(flag.position, flag.facing);
@@ -267,7 +270,7 @@ fn effect_cheap_parts(
     found: &mut dyn FnMut(H4LitLight, [f32; 3]),
 ) {
     effect_parts_lasting(reader, tag, markers, scale_of, *b"gldf", &mut |part, age, place| {
-        let Some(light) = crate::app::model_preview::h4::lights::read_cheap_light(reader, &part.path) else { return };
+        let Some(light) = blam_sim::objects::object_lights_halo4::read_cheap_light(reader, &part.path) else { return };
         // `function input`: the age, else the effect's scale A or B (an
         // attachment's primary and secondary scale; 1 at a flag).
         let input = if light.reads_age() { age } else { scale_of(&part.effect.scale_by) };
@@ -288,12 +291,13 @@ pub(in crate::app::model_preview) fn effect_parts_lasting(
     markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
     scale_of: &dyn Fn(&str) -> f32,
     group: [u8; 4],
-    found: &mut dyn FnMut(&crate::app::model_preview::effects::EffectPart<'_>, f32, &crate::app::model_preview::common::marker::MarkerFrame),
+    found: &mut dyn FnMut(&blam_sim::effects::effects::EffectPart<'_>, f32, &blam_sim::objects::object_markers::MarkerFrame),
 ) {
-    use crate::app::model_preview::effects::{part_frame, read_part_placement};
+    use blam_sim::effects::effects::part_frame;
+    use blam_sim::effects::effects::read_part_placement;
     use crate::app::model_preview::next::games::reach::attached_lights::world_frame;
     let wanted = u32::from_be_bytes(group);
-    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
         if part.group != wanted || part.effect.once {
             return;
         }
@@ -502,7 +506,7 @@ mod tests {
         let unturned = super::super::effects::flag_transform(burner.position, [0.0; 3]);
         let local: [f32; 3] = std::array::from_fn(|c| (0..3).map(|i| unturned[3 * c + i] * lights[0].forward[i]).sum());
         let to_world = super::super::effects::flag_transform(burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
-        let expected = crate::app::model_preview::next::scene::bounds::transform_vector(&to_world, local);
+        let expected = blam_sim::math::bounds::transform_vector(&to_world, local);
         assert!((0..3).any(|k| (expected[k] - lights[0].forward[k]).abs() > 1e-2), "the control: the quarter turn moves this forward");
         assert!((0..3).all(|k| (turned[0].forward[k] - expected[k]).abs() < 1e-3), "the light turns with its flag: {:?} vs {expected:?}", turned[0].forward);
         let lift = flag("levels\\multi\\ca_warhouse\\fx\\ca_gravlift_warhouse_01a", [0.0; 3], [0.0; 3]);

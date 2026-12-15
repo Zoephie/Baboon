@@ -57,7 +57,7 @@ use blam_tags::bitmap::SubresourceOrder;
 
 use super::shaders::{DEPTH_BIAS_MEMBER, H2_ATTRIBUTES, H2Stages, pass_stages};
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass, Dx9Light,
@@ -608,9 +608,9 @@ fn unit_texture_with(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image
 /// [`super::water::SIGNED_FORMATS`]), so a bump map read through a
 /// dependent read (`water_pool`'s `bumpenv` texbem) ripples about 0, not
 /// about ½ (H2-TUNNEL); everything else is linear.
-fn stored_texels(image: &Image) -> crate::app::model_preview::common::image::ImageTexels {
+fn stored_texels(image: &Image) -> blam_sim::bitmaps::bitmap_images::ImageTexels {
     use blam_tags::bitmap::BitmapFormat as F;
-    use crate::app::model_preview::common::image::ImageTexels;
+    use blam_sim::bitmaps::bitmap_images::ImageTexels;
     match crate::app::model_preview::gen3::materials::stored_blocks(image).map(|blocks| blocks.format) {
         Some(F::V8u8 | F::Q8w8v8u8 | F::V16u16) => ImageTexels::Signed,
         _ => ImageTexels::Linear,
@@ -1021,7 +1021,7 @@ impl MaterialPasses for H2PassMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::common::image::ImageTexels;
+    use blam_sim::bitmaps::bitmap_images::ImageTexels;
     use crate::app::model_preview::materials::generated_mips;
     use crate::app::model_preview::next::games::halo3::materials::next_level;
     use crate::app::model_preview::dx9::passes::Dx9Depth;
@@ -1320,7 +1320,7 @@ mod tests {
     /// the bitmap's wrap; a frame target keeps its own sampler.
     #[test]
     fn kit_signed_bumps_read_signed() {
-        use crate::app::model_preview::common::image::ImageTexels;
+        use blam_sim::bitmaps::bitmap_images::ImageTexels;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
             eprintln!("kit_signed_bumps_read_signed: kit skipped (no Halo 2 kit)");

@@ -48,7 +48,8 @@ use blam_tags::render_method::RenderMethod;
 
 use super::shaders::ReachShaders;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
+use blam_sim::render::render_exposure::stops_alt_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Value};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -63,7 +64,7 @@ use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
 use crate::core::hlsl::emit::Stage;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, TextureOrigin, UniformBlock, ValueType, WgpuInterface, texture_binding_name};
 
 /// The material's lit pass (see the module doc): opaque parts into the
@@ -1754,7 +1755,7 @@ impl ReachMaterial {
 }
 
 impl MaterialPasses for ReachMaterial {
-    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
         crate::app::model_preview::gen3::shaders::kept_lod_biases(&self.gen3.values)
     }
 

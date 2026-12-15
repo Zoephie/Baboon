@@ -261,7 +261,7 @@ fn resolve_one_material(
         sort_layer: shader
             .root()
             .descend("render_method")
-            .map_or(crate::app::model_preview::common::quads::GlobalSortLayer::Normal, crate::app::model_preview::particles::gen3_sort_layer),
+            .map_or(blam_sim::render::render_quads::GlobalSortLayer::Normal, blam_sim::effects::particles::gen3_sort_layer),
     };
     let mut textures = MaterialTextures {
         used_shader_parameters_only: resolved.is_none(),
@@ -422,7 +422,7 @@ pub(in crate::app::model_preview) fn decode_image(
             path,
             &tag,
             index,
-            crate::app::model_preview::common::image::ImageTexels::Linear,
+            blam_sim::bitmaps::bitmap_images::ImageTexels::Linear,
         )
         .filter(|blocks| !blocks.cube)
         {
@@ -495,7 +495,7 @@ fn lazy_from_tag(
 /// cube where the GPU reads it (H4-WARTHOG); a gen3 read replaces this with
 /// its own texels.
 fn register_cube_blocks(source: &TagSource, path: &str, tag: &blam_tags::TagFile, index: usize, image: &Image) {
-    if let Some(blocks) = crate::app::model_preview::gen3::materials::stored_blocks_of(source, path, tag, index, crate::app::model_preview::common::image::ImageTexels::Linear)
+    if let Some(blocks) = crate::app::model_preview::gen3::materials::stored_blocks_of(source, path, tag, index, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear)
         .filter(|blocks| blocks.cube)
         && let Image::Cube { faces, .. } = image
     {

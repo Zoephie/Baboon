@@ -57,7 +57,8 @@ use blam_sim::render::render_water_halo2::Halo2Water;
 use super::level::{bone_rows, engine_bank, view_axes};
 use super::materials::{h2_pass_state, pass_textures, write_member};
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, link_translated};
-use crate::app::model_preview::common::math::{cross, perpendicular};
+use blam_sim::math::real_math::cross;
+use blam_sim::math::real_math::perpendicular;
 use crate::app::model_preview::decorators::{ClassKind, Halo2Set, Record, bake_halo_2, read_halo_2_set};
 use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9DrawPass, Dx9Layer};
 use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
@@ -448,7 +449,7 @@ impl MaterialPasses for H2TranslatedMaterial {
         if entry != self.entry {
             return Vec::new();
         }
-        let transform = draw.scene.placed(draw.instance).unwrap_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM);
+        let transform = draw.scene.placed(draw.instance).unwrap_or(blam_sim::math::bounds::IDENTITY_TRANSFORM);
         self.block_for(draw.view, &transform, draw.scene.constants.view.time, draw.instance)
     }
 

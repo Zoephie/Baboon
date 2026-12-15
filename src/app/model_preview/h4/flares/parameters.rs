@@ -6,7 +6,7 @@ use super::read::{
 };
 #[cfg(test)]
 use super::read::{FEWEST_SAMPLES, MINIMUM_VISIBLE};
-use crate::app::model_preview::common::flares::corona_rotation;
+use blam_sim::effects::lens_flares::corona_rotation;
 use super::{
     FunctionValues, OcclusionOffset, dot, object_value, posed_on, unit_unless_under_micro,
 };

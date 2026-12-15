@@ -8,8 +8,11 @@ use crate::app::{
 use crate::app::model_preview::load::OwnClip;
 use super::decode::decode_held_animation;
 use super::graph::list_model_animations;
-use super::playback::{PreviewAnimationEntry, PreviewAnimationPlayback};
-use super::pose::{DecodedAnimationPose, PreviewAnimationPose, PreviewNodeTransform};
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
+use blam_sim::animations::animation_pose::DecodedAnimationPose;
+use blam_sim::animations::animation_pose::PreviewAnimationPose;
+use blam_sim::animations::animation_pose::PreviewNodeTransform;
 use super::skinning::held_layers;
 use eframe::egui;
 use std::collections::HashMap;

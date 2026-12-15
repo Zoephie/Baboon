@@ -34,9 +34,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::camera_fx::{CameraFxValues, ScreenFx};
-use crate::app::model_preview::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::effects::screen::{Gen3ScreenEffectAt, Gen3ScreenSettings, gen3_screen_settings};
+use blam_sim::effects::screen_effect::Gen3ScreenEffectAt;
+use blam_sim::effects::screen_effect::Gen3ScreenSettings;
+use blam_sim::effects::screen_effect::gen3_screen_settings;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
 
@@ -81,7 +83,7 @@ impl Halo3LevelScreen {
         let global = reader
             .load(scenario, "scenario", *b"scnr")
             .ok()
-            .and_then(|tag| crate::app::model_preview::gen3::effects::screen::read_global_screen_effect(&reader, tag.root()));
+            .and_then(|tag| blam_sim::effects::screen_effect::read_global_screen_effect(&reader, tag.root()));
         Self::new(placements, global)
     }
 

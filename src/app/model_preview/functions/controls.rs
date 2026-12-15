@@ -25,7 +25,7 @@ pub(in crate::app::model_preview) fn function_names<'a>(
     }
     names
         .into_iter()
-        .partition(|name| crate::app::model_preview::effects::is_event_function(name))
+        .partition(|name| blam_sim::effects::effects::is_event_function(name))
 }
 
 /// Turns on each event effect pressed last frame. Run every frame, whether

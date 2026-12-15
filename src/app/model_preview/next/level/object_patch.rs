@@ -51,7 +51,11 @@ use crate::app::model_preview::next::editor::placement_index::{PlacementIndex, h
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::effects::scenery::placement_transform_of;
 use crate::app::model_preview::next::games::halo3::objects::{compose, inverse};
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, max_axis_scale, sphere_test, transform_point};
+use blam_sim::math::bounds::BoundingSphere;
+use blam_sim::math::bounds::SphereTest;
+use blam_sim::math::bounds::max_axis_scale;
+use blam_sim::math::bounds::sphere_test;
+use blam_sim::math::bounds::transform_point;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::{DrawableTags, PickId, Scene};
@@ -1045,8 +1049,8 @@ mod tests {
         c.parent = Some(ParentRef { name: 0, ..Default::default() });
         let placements = vec![a, b, c];
         let t = |p: &Placement| placement_transform_of(game, p);
-        let up = compose(&t(&placements[0]), &crate::app::model_preview::next::scene::bounds::translation([0.0, 0.0, 1.0]));
-        let child = compose(&t(&placements[0]), &crate::app::model_preview::next::scene::bounds::translation([2.0, 0.0, 0.0]));
+        let up = compose(&t(&placements[0]), &blam_sim::math::bounds::translation([0.0, 0.0, 1.0]));
+        let child = compose(&t(&placements[0]), &blam_sim::math::bounds::translation([2.0, 0.0, 0.0]));
         let scene = Scene {
             meshes: vec![mesh()],
             instances: vec![

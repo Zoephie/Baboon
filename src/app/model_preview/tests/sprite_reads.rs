@@ -10,16 +10,19 @@ use blam_tags::TagFile;
 use blam_tags::bitmap::BitmapDefinition;
 
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::antennas::{ANTENNA_TRIM, antenna_sprite};
-use crate::app::model_preview::ce::contrails::sequence_ranges;
-use crate::app::model_preview::ce::sprite_sheet::{CeSpriteFrame, read_sheet_layout};
-use crate::app::model_preview::ce::widgets::glow::glow_sprite;
-use crate::app::model_preview::ce::widgets::light_volume::sequence_first_image;
-use crate::app::model_preview::h2::particles::read_h2_frames;
-use crate::app::model_preview::h3::leaves::leaf_plate_sprites;
+use blam_sim::objects::antennas::ANTENNA_TRIM;
+use blam_sim::objects::antennas::antenna_sprite;
+use blam_sim::effects::halo1::contrails::sequence_ranges;
+use blam_sim::effects::halo1::sprite_sheet::CeSpriteFrame;
+use blam_sim::effects::halo1::sprite_sheet::read_sheet_layout;
+use blam_sim::effects::halo1::widgets::glow::glow_sprite;
+use blam_sim::effects::halo1::widgets::light_volume::sequence_first_image;
+use blam_sim::effects::particles_halo2::read_h2_frames;
+use blam_sim::effects::leaves_halo3::leaf_plate_sprites;
 use crate::app::model_preview::h4::effects::particles::sprite_placement;
 use crate::app::model_preview::harness::kit::kit_source;
-use crate::app::model_preview::particles::look::{plate_frames, sprite_corner};
+use blam_sim::effects::particles::look::plate_frames;
+use blam_sim::effects::particles::look::sprite_corner;
 use crate::core::game::GameId;
 
 /// `path`'s bitmap in `game`'s kit, or none where the kit is not set up.

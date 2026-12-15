@@ -68,7 +68,8 @@ use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::gen3_texture;
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::host::object_view::FramePass;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind,
@@ -108,8 +109,8 @@ const QUAD_VERTICES: u32 = 12;
 
 /// The map's sampler (`rasterizer_draw_screen_facing_lens_flare`: clamped,
 /// bilinear; `gen3_apply_sampler`'s `LINEAR_MIPMAP_NEAREST`).
-const FLARE_SAMPLER: crate::app::model_preview::common::image::Sampler =
-    crate::app::model_preview::common::image::Sampler { address: [BitmapAddressMode::Clamp; 2], filter: BitmapFilterMode::Bilinear, mips: [None; 2] };
+const FLARE_SAMPLER: blam_sim::bitmaps::bitmap_images::Sampler =
+    blam_sim::bitmaps::bitmap_images::Sampler { address: [BitmapAddressMode::Clamp; 2], filter: BitmapFilterMode::Bilinear, mips: [None; 2] };
 
 /// One reflection's block for a frame, as explicit 46 and the resolve read
 /// it.

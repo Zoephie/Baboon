@@ -182,7 +182,7 @@ pub(in crate::app::model_preview) fn collision_material_color(name: &str) -> [u8
     }
     // A second hash byte varies the shade, so neighbouring hues still part.
     let value = if (hash >> 16) & 1 == 0 { 0.92 } else { 0.72 };
-    crate::app::model_preview::common::color::hsv_to_rgb([hue / 360.0, 0.6, value])
+    blam_sim::math::color_math::hsv_to_rgb([hue / 360.0, 0.6, value])
         .map(|channel| (channel * 255.0).round() as u8)
 }
 

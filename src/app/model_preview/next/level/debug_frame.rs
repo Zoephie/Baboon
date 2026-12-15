@@ -53,7 +53,7 @@ use blam_tags::math::{RealPoint3d, RealVector3d};
 use super::scene_build::LevelScene;
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::camera::free::{FREE_CAMERA_FOV_Y, FREE_CAMERA_NEAR};
-use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+use blam_sim::math::bounds::BoundingSphere;
 use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster, instance_sphere};
 use crate::app::model_preview::next::scene::instance::Picked as PickedKind;
 use crate::app::model_preview::next::effects::systems::STILL_TIME;
@@ -539,7 +539,7 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
                 // The observer's field-of-view scale for the LOD distance
                 // (Halo 4's reference, `FieldOfViewScale`).
                 {
-                    use crate::app::model_preview::particles::FieldOfViewScale;
+                    use blam_sim::effects::particles::FieldOfViewScale;
                     let field_of_view = FieldOfViewScale(observer_lod_scale(camera, FieldOfViewScale::HALO4_REFERENCE));
                     for feed in &effects.layer.feeds {
                         feed.with_set(|set| set.set_field_of_view(field_of_view));
@@ -625,7 +625,7 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
     // The observer's field-of-view scale for the LOD distance, against the
     // game's reference (`FieldOfViewScale`): Halo 3 and ODST 70°, Reach
     // and Halo 4 78° (MCC's suggested field of view).
-    use crate::app::model_preview::particles::FieldOfViewScale;
+    use blam_sim::effects::particles::FieldOfViewScale;
     let field_of_view = if scene.halo4.is_some() {
         FieldOfViewScale(observer_lod_scale(camera, FieldOfViewScale::HALO4_REFERENCE))
     } else if scene.reach.is_some() {
@@ -1267,7 +1267,7 @@ mod level_shot {
         // correct interpolation reproduces), not their mean.
         let weights = {
             use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
-            use crate::app::model_preview::next::scene::bounds::transform_point;
+            use blam_sim::math::bounds::transform_point;
             let ndc = [(px as f32 + 0.5) / size[0] as f32 * 2.0 - 1.0, 1.0 - (py as f32 + 0.5) / size[1] as f32 * 2.0];
             let (o, d) = camera_ray(camera, size, ndc);
             let c: [[f32; 3]; 3] = std::array::from_fn(|k| transform_point(&placed.transform, mesh_vertex_position(desc, tri[k] as usize)));
@@ -1480,7 +1480,7 @@ mod level_shot {
         if let Ok(spec) = std::env::var("BABOON_LEVEL_PICK") {
             use crate::app::model_preview::next::level::picking::ray_triangle;
             use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
-            use crate::app::model_preview::next::scene::bounds::transform_point;
+            use blam_sim::math::bounds::transform_point;
             let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
             let ndc = [(v[0] + 0.5) / size[0] as f32 * 2.0 - 1.0, 1.0 - (v[1] + 0.5) / size[1] as f32 * 2.0];
             let (o, d) = camera_ray(&camera, size, ndc);
@@ -2539,7 +2539,7 @@ mod tests {
         use crate::app::model_preview::next::scene::{FadeRange, Instance, InstanceLighting, MeshId};
         Instance {
             mesh: MeshId(0),
-            transform: crate::app::model_preview::next::scene::bounds::translation(at),
+            transform: blam_sim::math::bounds::translation(at),
             lighting: InstanceLighting::None,
             cubemap: None,
             fade: FadeRange::default(),
@@ -2785,7 +2785,7 @@ mod glass_floor {
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
-    use crate::app::model_preview::next::scene::bounds::transform_point;
+    use blam_sim::math::bounds::transform_point;
     use crate::app::model_preview::next::cache::shaders::ShaderStage;
     use crate::app::model_preview::next::gpu::ShaderId;
     use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
@@ -3107,7 +3107,7 @@ mod sky_transparents {
     use crate::app::model_preview::next::games::halo3::level_frame::{SKY_TRANSPARENT, SKY_TRANSPARENTS_STAGE, TRANSPARENT};
     use crate::app::model_preview::next::games::halo3::sky::SKY_TAGS;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-    use crate::app::model_preview::next::scene::bounds::transform_point;
+    use blam_sim::math::bounds::transform_point;
     use crate::app::model_preview::next::scene::PartKind;
     use crate::app::model_preview::next::stages::desc::TargetFormats;
     use crate::app::model_preview::next::stages::executor::{plan_frame, vertex_kind};
@@ -3205,7 +3205,7 @@ mod zz_docks_probe {
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
     use crate::app::model_preview::next::level::picking::ray_triangle;
     use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
-    use crate::app::model_preview::next::scene::bounds::transform_point;
+    use blam_sim::math::bounds::transform_point;
     use crate::app::model_preview::next::stages::executor::vertex_kind;
     use crate::core::game::GameId;
 
@@ -3457,7 +3457,8 @@ mod bsp_switch {
 mod halo2_object_location {
     use super::*;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-    use crate::app::model_preview::next::scene::bounds::{SphereTest, sphere_test};
+    use blam_sim::math::bounds::SphereTest;
+    use blam_sim::math::bounds::sphere_test;
 
     #[test]
     fn cyclotrons_elevator_draws_while_any_of_it_is_on_screen() {
@@ -3650,7 +3651,7 @@ mod live_post {
 #[cfg(test)]
 mod lod_bias_walk {
     use super::DebugColour;
-    use crate::app::model_preview::common::image::LodBias;
+    use blam_sim::bitmaps::bitmap_images::LodBias;
     use crate::app::model_preview::gen3::shaders::LOD_BIAS_SUFFIX;
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};

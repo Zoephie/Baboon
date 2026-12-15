@@ -107,7 +107,7 @@ impl ObjectLoad<'_> {
         };
         // Under the names the Effects card lists them by.
         if let Some(rules) = data.shield.as_mut() {
-            let effects = crate::app::model_preview::effects::object_effects(reader, model_tag);
+            let effects = blam_sim::effects::effects::object_effects(reader, model_tag);
             let listed: Vec<String> = effects.iter().map(|effect| effect.scale_by.clone()).collect();
             rules.adopt_names(&listed, |path| effects.iter().find(|effect| effect.path.eq_ignore_ascii_case(path)).map(|effect| effect.scale_by.clone()));
         }

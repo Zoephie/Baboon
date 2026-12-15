@@ -1,27 +1,34 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::perpendicular;
+use blam_sim::math::real_math::perpendicular;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+use blam_sim::tag_files::tag_fields::elements;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::function_slot_of;
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, unit_by_reciprocal};
+use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::times::*;
+use blam_sim::math::real_math::dot;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::parts::*;
+use blam_sim::math::real_math::unit_by_reciprocal;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::object::*;
+use blam_sim::effects::effects::times::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::events::*;
+use blam_sim::effects::effects::parts::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::placement::*;
+use blam_sim::effects::effects::object::*;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::events::*;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::placement::*;
 
 use crate::app::model_preview::data::RenderModelPreviewMarker;
-use super::*;
 use blam_tags::{TagFieldData, TagFile};
 
 fn location() -> MarkerFrame {
@@ -710,7 +717,7 @@ fn kit_halo3_effect_parts_naming_effects_play_nothing() {
 #[test]
 #[allow(clippy::neg_cmp_op_on_partial_ord, reason = "the negated compare is meant: NaN takes the other branch")]
 fn kit_halo3_event_durations_roll_from_the_effect_seed() {
-    use crate::app::model_preview::common::random::Random;
+    use blam_sim::math::random_math::Random;
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
     use crate::core::game::GameId;
     let Some(root) = kit_root(GameId::Halo3) else { return };
@@ -720,7 +727,7 @@ fn kit_halo3_event_durations_roll_from_the_effect_seed() {
     let seed = effect_seed(tag.root(), path);
     let rolled = EffectTimes::read(tag.root(), true).rolled(tag.root(), seed, true);
     let plain = EffectTimes::read(tag.root(), true);
-    let origin = -crate::app::model_preview::particles::PRE_ROLL;
+    let origin = -blam_sim::effects::particles::PRE_ROLL;
     let mut random = Random(seed);
     let first = random.range(0.2, 2.5);
     // The first pass, from the effect's making.
@@ -799,7 +806,7 @@ fn kit_reach_deterministic_effects_and_location_draws() {
     let vent = reach_effect("objects\\levels\\multi\\35_island\\covy_heat_vent\\fx\\gravlift").expect("kit");
     assert!(!must_be_deterministic(vent.root(), scrub, &reach_is_a), "a light volume part is not deterministic");
     let draws = event_draws(elements(vent.root(), "events")[0], vent.root(), false, scrub);
-    assert_eq!(draws.part_draws, vec![super::rolls::PartDraw::Location { cone: false }]);
+    assert_eq!(draws.part_draws, vec![blam_sim::effects::effects::rolls::PartDraw::Location { cone: false }]);
 }
 
 /// With `BLAM_TEST_H2EK` (H2-FX-AUDIT): Halo 2's rules roll an event's delay

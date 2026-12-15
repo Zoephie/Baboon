@@ -1,6 +1,6 @@
 //! What a Halo 4 object reads of itself when it opens.
 
-use crate::app::model_preview::common::marker::own_marker_frame;
+use blam_sim::objects::object_markers::own_marker_frame;
 use crate::app::model_preview::load::{LoadCx, feature_into};
 use crate::app::model_preview::{
     data::{ModelPreviewData, RenderModelPreviewMarker}, load::TagReader,
@@ -12,7 +12,7 @@ use blam_tags::TagFile;
 pub(in crate::app::model_preview) fn read_h4_bounding_sphere(
     object: &TagFile,
 ) -> Option<([f32; 3], f32)> {
-    let holder = crate::app::model_preview::common::fields::object_block(object, "bounding radius")?;
+    let holder = blam_sim::tag_files::tag_fields::object_block(object, "bounding radius")?;
     let radius = holder.read_real("bounding radius")?;
     let offset = match holder
         .field("bounding offset")
@@ -29,9 +29,9 @@ pub(in crate::app::model_preview) fn read_h4_bounding_sphere(
 /// four the object has (`object_get_change_color` answers for each index
 /// below the block's count).
 pub(in crate::app::model_preview) fn read_h4_change_color_count(object: &TagFile) -> u8 {
-    let holder = crate::app::model_preview::common::fields::object_block(object, "change colors");
+    let holder = blam_sim::tag_files::tag_fields::object_block(object, "change colors");
     let count = holder.map_or(0, |holder| {
-        crate::app::model_preview::common::fields::elements(holder, "change colors").len()
+        blam_sim::tag_files::tag_fields::elements(holder, "change colors").len()
     });
     count.min(4) as u8
 }
@@ -52,7 +52,7 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
         preview.h4.change_color_count = super::object::read_h4_change_color_count(model_tag);
         preview.h4.camo = super::camo::H4Camo::read(reader).map(std::sync::Arc::new);
         preview.h4.shield = super::shield::read_h4_shield(reader, model);
-        preview.h4.shadow_caster = super::shadow::h4_shadow_caster(model_tag);
+        preview.h4.shadow_caster = blam_sim::render::object_shadow_halo4::h4_shadow_caster(model_tag);
     }
     // The unit's markers its IK sets and chains place.
     let (markers, center) = crate::app::model_preview::load::own_load_start(preview);

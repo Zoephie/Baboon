@@ -139,7 +139,7 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
         // list their own and are drawn natively), and the entry points each
         // template compiles (its `entry points` element with a pass).
         let Ok(rmdf) = reader.load(&family, "render_method_definition", *b"rmdf") else { continue };
-        let listed: Vec<String> = crate::app::model_preview::common::fields::elements(rmdf.root(), "vertex_types")
+        let listed: Vec<String> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "vertex_types")
             .into_iter()
             .filter_map(|element| element.read_enum_option("vertex type"))
             .collect();
@@ -154,7 +154,7 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
                 .map(|(index, _)| index)
                 .collect()
         };
-        let indices: Vec<(String, usize)> = crate::app::model_preview::common::fields::elements(rmdf.root(), "entry_points")
+        let indices: Vec<(String, usize)> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "entry_points")
             .into_iter()
             .filter_map(|entry| Some((entry.read_enum_option("entry point")?, usize::try_from(entry.read_int_any("entry point")?).ok()?)))
             .collect();
@@ -460,7 +460,7 @@ fn sweep_template_routing(game: GameId, limit: usize) -> Option<(usize, BTreeMap
         };
         // The engine's entry point index of each entry the definition lists.
         let Ok(rmdf) = reader.load(&family, "render_method_definition", *b"rmdf") else { continue };
-        let indices: Vec<(String, usize)> = crate::app::model_preview::common::fields::elements(rmdf.root(), "entry_points")
+        let indices: Vec<(String, usize)> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "entry_points")
             .into_iter()
             .filter_map(|entry| Some((entry.read_enum_option("entry point")?, usize::try_from(entry.read_int_any("entry point")?).ok()?)))
             .collect();

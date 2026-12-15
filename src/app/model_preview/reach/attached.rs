@@ -7,7 +7,7 @@ use crate::app::model_preview::gen3::attached::{
 };
 use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 
 /// What hangs on a Reach object brought into the preview, or on the one
 /// opened (`name` none): its flares, lights and cheap lights, and the
@@ -27,17 +27,17 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
         return;
     }
     let flares =
-        crate::app::model_preview::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
+        blam_sim::effects::lens_flares_gen3::read_h3_flares(reader, object, owner, markers, frame);
     preview.gen3.flares.extend(cx.named(flares));
     let (lights, cheap) =
-        super::lights::read_reach_lights(reader, object, owner, markers, frame);
+        blam_sim::objects::object_lights_reach::read_reach_lights(reader, object, owner, markers, frame);
     preview.reach.lights.extend(cx.named(lights));
     preview.reach.cheap_lights.extend(cx.named(cheap));
     read_gen3_light_volumes(cx, preview);
     // Its effects' water ripple parts (`rwrd`: Reach's `event_generate_part`
     // 360 `0x82EB4FB8` makes them as Halo 3's does), which the level view
     // turns into ripples (`next::games::reach::ripples`).
-    preview.gen3.ripples.extend(crate::app::model_preview::gen3::effects::ripples::read_h3_ripples(reader, object, markers, frame));
+    preview.gen3.ripples.extend(blam_sim::effects::ripples::read_h3_ripples(reader, object, markers, frame));
     read_reach_cheap_emitters(cx, preview);
     read_gen3_particles_and_strips(cx, preview);
     read_gen3_screen_effects(cx, preview);

@@ -332,9 +332,9 @@ impl H4LevelStrips {
 
 /// A part's bounds from the starting view, grown so a turning camera's
 /// profiles stay inside: the volume's billboards turn about their places.
-fn grown(bounds: crate::app::model_preview::next::scene::bounds::Aabb) -> crate::app::model_preview::next::scene::bounds::Aabb {
+fn grown(bounds: blam_sim::math::bounds::Aabb) -> blam_sim::math::bounds::Aabb {
     let reach = (0..3).map(|axis| bounds.max[axis] - bounds.min[axis]).fold(1.0f32, f32::max);
-    crate::app::model_preview::next::scene::bounds::Aabb { min: bounds.min.map(|v| v - reach), max: bounds.max.map(|v| v + reach) }
+    blam_sim::math::bounds::Aabb { min: bounds.min.map(|v| v - reach), max: bounds.max.map(|v| v + reach) }
 }
 
 #[cfg(test)]
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(placed.members[1].1, [0.0, 1.0, 0.0], "the direction turns without moving");
         assert_eq!(placed.members[2].1, [2.0], "a scalar stays");
         assert_eq!(placed.origin, [0.0, 1.0, 10.0]);
-        let identity = crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+        let identity = blam_sim::math::bounds::IDENTITY_TRANSFORM;
         assert_eq!(placed_strip(draw.clone(), &identity), draw, "control: the identity leaves it");
     }
 }

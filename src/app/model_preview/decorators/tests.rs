@@ -156,7 +156,7 @@ fn strips_disagree(
         let Some(geometry) = blam_tags::render_model::extract_decorator_subparts(&tag) else {
             continue;
         };
-        let placements: Vec<String> = crate::app::model_preview::common::fields::elements(tag.root(), "instance placements")
+        let placements: Vec<String> = blam_sim::tag_files::tag_fields::elements(tag.root(), "instance placements")
             .iter()
             .map(|element| element.read_string_id("name").unwrap_or_default())
             .collect();

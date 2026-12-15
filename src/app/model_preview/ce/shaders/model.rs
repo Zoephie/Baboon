@@ -1,8 +1,11 @@
 //! The model shaders' passes (`soso`, `senv`).
 
-use super::animation::{CeModelAnimation, color_channel, read_model_animation};
-use super::options::{CeDetailFunction, CeDetailMask};
-use crate::app::model_preview::ce::options::CeOption;
+use blam_sim::effects::halo1::shader_animation::CeModelAnimation;
+use blam_sim::effects::halo1::shader_animation::color_channel;
+use blam_sim::effects::halo1::shader_animation::read_model_animation;
+use blam_sim::effects::halo1::shader_options::CeDetailFunction;
+use blam_sim::effects::halo1::shader_options::CeDetailMask;
+use blam_sim::effects::halo1::options::CeOption;
 use super::base::{
     ALPHA_REFERENCE, AMBIENT, COMMON_FILE, FIRST_LIGHT_COLOR, FIRST_LIGHT_DIRECTION, GREY,
     REFLECTION_TINT, SECOND_LIGHT_COLOR, SECOND_LIGHT_DIRECTION, ShaderFlags, WHITE, flat,
@@ -14,7 +17,7 @@ use super::{
     Dx9DrawPass, Dx9VertexStage, Image, PASS_GLSL_VERSION, PassAnimation, SamplerKind, TagReader,
     TranslatedFxShader, translate_fx,
 };
-use crate::app::model_preview::common::fields;
+use blam_sim::tag_files::tag_fields as fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 

@@ -7,8 +7,9 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::common::fields::{elements, ref_path};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::tag_files::tag_fields::ref_path;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};

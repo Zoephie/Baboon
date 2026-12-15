@@ -1,20 +1,24 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::common::color::rgb_colors_interpolate;
+use blam_sim::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{
-    elements, has_flag, has_flag_in_any,
-};
+use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
+use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
+use blam_sim::tag_files::tag_fields::has_flag_in_any;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
+#[allow(unused_imports)]
+use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 #[allow(unused_imports)]
 use crate::app::model_preview::dx9::passes::{Dx9Layer, Dx9Light};
 #[allow(unused_imports)]
-use crate::app::model_preview::effects::{for_each_attached_part, part_markers};
+use blam_sim::effects::effects::for_each_attached_part;
+#[allow(unused_imports)]
+use blam_sim::effects::effects::part_markers;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::FunctionValues;
 #[allow(unused_imports)]
@@ -22,34 +26,41 @@ use crate::app::model_preview::functions::object_input;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
+use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::color::RgbInterpolation;
+use blam_sim::math::color_math::RgbInterpolation;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::flares::FlareSprite;
+use blam_sim::effects::lens_flares::FlareSprite;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::flares::OcclusionOffset;
+use blam_sim::effects::lens_flares::OcclusionOffset;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
+use blam_sim::math::real_math::UNSET;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::random::lcg_step;
+use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::effect_part::{H2EffectLight, H2EffectPart};
+use blam_sim::math::real_math::dot;
+#[allow(unused_imports)]
+use blam_sim::math::real_math::lerp;
+#[allow(unused_imports)]
+use blam_sim::math::random_math::lcg_step;
+#[allow(unused_imports)]
+use blam_sim::effects::effect_parts_halo2::H2EffectLight;
+#[allow(unused_imports)]
+use blam_sim::effects::effect_parts_halo2::H2EffectPart;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::place::*;
+use blam_sim::objects::lights_halo2::place::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::flares::*;
+use blam_sim::objects::lights_halo2::flares::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::light::*;
+use blam_sim::objects::lights_halo2::light::*;
 
-use crate::app::model_preview::effects::EffectTimes;
-use super::*;
+use blam_sim::effects::effects::EffectTimes;
 use std::sync::Arc;
-use crate::app::model_preview::common::flares::CoronaRotation;
+use blam_sim::effects::lens_flares::CoronaRotation;
 
 /// What every kind of attachment reads for its `scale by`: full with no
 /// name, the object's value, and with none an idle object's input.
@@ -558,7 +569,7 @@ fn a_corona_turns_by_its_named_rotation_function() {
     };
     let to_light = [5.0, -2.0, 0.0];
     let forward = [-1.0, 0.0, 0.0];
-    let turn = |function| super::flares::corona_rotation(function, 1.0, to_light, forward, &view);
+    let turn = |function| blam_sim::objects::lights_halo2::flares::corona_rotation(function, 1.0, to_light, forward, &view);
     assert_eq!(turn(CoronaRotation::None), 0.0);
     assert_ne!(turn(CoronaRotation::Translation), 0.0);
 }
@@ -578,7 +589,7 @@ fn halo2_effect_lights_follow_the_level_clock() {
     let mut made = point(lasting.clone());
     made.effect = Some(effect);
     assert!(made.effect_made() && !point(light()).effect_made());
-    let moved = crate::app::model_preview::next::scene::bounds::scale_translation(1.0, [10.0, 0.0, 0.0]);
+    let moved = blam_sim::math::bounds::scale_translation(1.0, [10.0, 0.0, 0.0]);
     let level = |point: H2PointLight| H2LevelEffectLight {
         point,
         values: Some(Arc::new(values(1.0))),

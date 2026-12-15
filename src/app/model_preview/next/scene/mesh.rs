@@ -6,7 +6,8 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use super::bounds::{Aabb, BoundingSphere};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::BoundingSphere;
 use super::material::MaterialId;
 use crate::app::model_preview::next::gpu::VertexLayoutId;
 use crate::app::model_preview::next::gpu::pipeline::VertexBufferDesc;

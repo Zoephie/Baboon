@@ -535,7 +535,7 @@ impl Default for ScreenFx {
 impl ScreenFx {
     /// What `settings` give the frame (Halo 3's and ODST's definitions have
     /// no `exposure deboost`, so their stops are the boost).
-    pub(in crate::app::model_preview) fn from_settings(settings: &crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings) -> Self {
+    pub(in crate::app::model_preview) fn from_settings(settings: &blam_sim::effects::screen_effect::Gen3ScreenSettings) -> Self {
         Self { exposure_boost: settings.stops(), hue_saturation: settings.color_matrix(), contrast: settings.gamma() }
     }
 
@@ -2830,7 +2830,7 @@ mod tests {
     /// `pow(l, γ)/l` about its mean.
     #[test]
     fn the_composite_colours_by_the_screen_only_when_it_has_one() {
-        use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+        use blam_sim::effects::screen_effect::Gen3ScreenSettings;
         let plain = CameraFxValues::default().post_chain();
         let StageSource::Wgsl(source) = &plain.composite.stage.source else { panic!("wgsl") };
         assert!(!source.contains("hue_saturation"), "no screen effect: the composite unchanged");

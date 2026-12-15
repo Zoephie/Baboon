@@ -480,7 +480,7 @@ mod tests {
         let mut decals: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
         let mut bsps = 0;
         let root_struct = scenario.root();
-        for bsp in crate::app::model_preview::common::fields::elements(root_struct, "structure bsps") {
+        for bsp in blam_sim::tag_files::tag_fields::elements(root_struct, "structure bsps") {
             let Some(path) = bsp.read_tag_ref_path("structure bsp") else {
                 continue;
             };
@@ -488,7 +488,7 @@ mod tests {
                 continue;
             };
             bsps += 1;
-            for material in crate::app::model_preview::common::fields::elements(sbsp.root(), "materials") {
+            for material in blam_sim::tag_files::tag_fields::elements(sbsp.root(), "materials") {
                 let Some((group, method_path)) = material.read_tag_ref_with_group("render method") else {
                     continue;
                 };
@@ -498,14 +498,14 @@ mod tests {
                 }
             }
         }
-        for palette in crate::app::model_preview::common::fields::elements(root_struct, "decal palette") {
+        for palette in blam_sim::tag_files::tag_fields::elements(root_struct, "decal palette") {
             let Some(path) = palette.read_tag_ref_path("reference") else {
                 continue;
             };
             let Ok(system) = reader.load(&path, "decal_system", *b"decs") else {
                 continue;
             };
-            for (at, decal) in crate::app::model_preview::common::fields::elements(system.root(), "decals").into_iter().enumerate() {
+            for (at, decal) in blam_sim::tag_files::tag_fields::elements(system.root(), "decals").into_iter().enumerate() {
                 // The layout names it `actual shader?`; the `?` is part of the name.
                 let field = decal.field("actual shader?").or_else(|| decal.field("actual shader"));
                 let Some(shader) = field.and_then(|field| field.as_struct()) else {

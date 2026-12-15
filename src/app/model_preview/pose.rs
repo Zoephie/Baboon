@@ -20,7 +20,7 @@
 //! hinge's turn about up, measured from left.
 
 use crate::app::model_preview::data::RenderModelPreviewNode;
-use super::common::fields::elements;
+use blam_sim::tag_files::tag_fields::elements;
 use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
 use crate::core::game::GameId;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
@@ -476,7 +476,7 @@ pub(in crate::app::model_preview) fn apply(
     edit: &PoseEdit,
 ) {
     #[cfg(test)]
-    crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::POSE_APPLY_CALLS);
+    blam_sim::game::game_counters::bump(&blam_sim::game::game_counters::POSE_APPLY_CALLS);
     if !edit.is_posed() {
         return;
     }
@@ -734,7 +734,7 @@ fn refine(
                     if norm(from) < 1e-6 || norm(to) < 1e-6 {
                         continue;
                     }
-                    let cross = super::common::math::cross(from, to);
+                    let cross = blam_sim::math::real_math::cross(from, to);
                     let sine = cross.iter().zip(&axis).map(|(a, b)| a * b).sum::<f32>();
                     let cosine = from.iter().zip(&to).map(|(a, b)| a * b).sum::<f32>();
                     let axis = RealVector3d {

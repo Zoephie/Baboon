@@ -3,8 +3,10 @@
 //! of settings, which the final composite applies before the tone curve.
 //!
 //! Moved to `blam_sim::effects::screen_effect`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-pub use blam_sim::effects::screen_effect::*;
-#[cfg(test)]
+use blam_sim::effects::screen_effect::*;
+
 mod own_tests;

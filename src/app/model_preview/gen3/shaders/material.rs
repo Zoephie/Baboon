@@ -1,11 +1,11 @@
 //! A material's passes and what they bind: textures, values and the shield.
 
-use super::animation::Gen3Animation;
+use blam_sim::render::parameter_animation_gen3::Gen3Animation;
 use super::dialect::{Gen3Dialect, RenderMethodDialect};
-use super::blend::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use super::pass::Gen3Pass;
 use super::{Image, ImageTexels, Sampler};
-use crate::app::model_preview::common::extension::Extension;
+use blam_sim::tag_files::extension::Extension;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,7 +31,7 @@ pub(crate) struct Gen3Texture {
     pub(crate) frames: Vec<Arc<Image>>,
     /// The sampler's LOD bias (`<uniform>_lod_bias`); [`LodBias::NONE`] but
     /// for Halo 4, H2AMP and Reach materials.
-    pub(crate) lod_bias: crate::app::model_preview::common::image::LodBias,
+    pub(crate) lod_bias: blam_sim::bitmaps::bitmap_images::LodBias,
 }
 
 impl Gen3Texture {
@@ -57,7 +57,7 @@ impl Gen3Texture {
             mips,
             sampler,
             frames: Vec::new(),
-            lod_bias: crate::app::model_preview::common::image::LodBias::NONE,
+            lod_bias: blam_sim::bitmaps::bitmap_images::LodBias::NONE,
         }
     }
 }
@@ -83,7 +83,7 @@ pub(crate) struct Gen3Material {
     pub(crate) decal_modulates_specular: bool,
     pub(crate) after_lighting: bool,
     /// `sort layer`, for what blends.
-    pub(crate) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
+    pub(crate) sort_layer: blam_sim::render::render_quads::GlobalSortLayer,
     /// `static_prt_ambient`, `_linear` and `_quadratic`.
     pub(crate) prt: [Option<Arc<Gen3Pass>>; 3],
     pub(crate) camo: Option<Arc<Gen3Pass>>,
@@ -203,21 +203,21 @@ pub(crate) const LOD_BIAS_SUFFIX: &str = "_lod_bias";
 const LOD_BIAS_MODE: &str = "#mode";
 
 /// Keep `bias` for the texture `uniform` in `values` ([`LOD_BIAS_MODE`]).
-pub(crate) fn keep_lod_bias(values: &mut Gen3Values, uniform: &str, bias: crate::app::model_preview::common::image::LodBias) {
+pub(crate) fn keep_lod_bias(values: &mut Gen3Values, uniform: &str, bias: blam_sim::bitmaps::bitmap_images::LodBias) {
     values.insert(format!("{uniform}{LOD_BIAS_SUFFIX}{LOD_BIAS_MODE}"), Gen3Value::Floats([f32::from(bias.mode), f32::from(u8::from(bias.by_height)), 0.0, 0.0]));
 }
 
 /// The bias kept for the block member `member` (`<uniform>_lod_bias`).
-pub(crate) fn kept_lod_bias(values: &Gen3Values, member: &str) -> Option<crate::app::model_preview::common::image::LodBias> {
+pub(crate) fn kept_lod_bias(values: &Gen3Values, member: &str) -> Option<blam_sim::bitmaps::bitmap_images::LodBias> {
     match values.get(&format!("{member}{LOD_BIAS_MODE}"))? {
-        Gen3Value::Floats([mode, by_height, ..]) => Some(crate::app::model_preview::common::image::LodBias { mode: *mode as u8, by_height: *by_height != 0.0 }),
+        Gen3Value::Floats([mode, by_height, ..]) => Some(blam_sim::bitmaps::bitmap_images::LodBias { mode: *mode as u8, by_height: *by_height != 0.0 }),
         _ => None,
     }
 }
 
 /// Every bias kept in `values`, by texture uniform.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn kept_lod_biases(values: &Gen3Values) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+pub(crate) fn kept_lod_biases(values: &Gen3Values) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
     values
         .keys()
         .filter_map(|key| {
@@ -282,7 +282,7 @@ impl Gen3BoundSphere {
         object: &blam_tags::TagFile,
         frame: &dyn Fn(
             &crate::app::model_preview::data::RenderModelPreviewMarker,
-        ) -> (crate::app::model_preview::common::marker::MarkerFrame, usize),
+        ) -> (blam_sim::objects::object_markers::MarkerFrame, usize),
     ) -> Option<Self> {
         let fields = crate::app::editor::object_struct(object)?;
         let offset = fields.read_point3d("bounding offset");
@@ -317,7 +317,7 @@ impl Gen3ObjectShield {
             object,
             unit: matches!(&group, b"bipd" | b"vehi" | b"gint"),
             impact_effect: model.is_some_and(|model| {
-                crate::app::model_preview::common::fields::has_flag(
+                blam_sim::tag_files::tag_fields::has_flag(
                     model,
                     "flags",
                     "has shield impact effect",
@@ -362,7 +362,7 @@ mod scene_tests {
             decal: false,
             decal_modulates_specular: false,
             after_lighting: false,
-            sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
+            sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Invalid,
             prt: [None, None, None],
             camo: None,
             shadow_generate: None,

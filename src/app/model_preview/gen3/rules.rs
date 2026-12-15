@@ -2,7 +2,7 @@
 //! [`GameRules`](crate::app::model_preview::load::GameRules).
 
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::common::image::ImageTexels;
+use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use super::effects::light_volumes::Gen3VolumeDefinition;
 use super::shaders::{Gen3Clock, RenderMethodDialect};
 use blam_tags::TagStruct;

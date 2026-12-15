@@ -3,10 +3,12 @@
 
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
-use crate::app::model_preview::h4::lights::{
-    GOBO_SPECULAR, H4LightKind, POINT_PHYSICALLY_CORRECT, SMALLEST, TECHNIQUE_SPECULAR,
-    TECHNIQUE_SPOT,
-};
+use blam_sim::objects::object_lights_halo4::GOBO_SPECULAR;
+use blam_sim::objects::object_lights_halo4::H4LightKind;
+use blam_sim::objects::object_lights_halo4::POINT_PHYSICALLY_CORRECT;
+use blam_sim::objects::object_lights_halo4::SMALLEST;
+use blam_sim::objects::object_lights_halo4::TECHNIQUE_SPECULAR;
+use blam_sim::objects::object_lights_halo4::TECHNIQUE_SPOT;
 use crate::core::hlsl::emit::Stage;
 use std::collections::HashMap;
 use std::sync::Arc;

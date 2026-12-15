@@ -21,13 +21,14 @@ use super::decals::{decal_alpha_reference, decal_branch, decal_entry, decal_stat
 use super::level_view::CeLevelView;
 use super::materials::{image_texture, solid};
 use super::structure::CeStructureBuilder;
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::layer::placeholder_mesh;
 use crate::app::model_preview::next::effects::scenery::CeScenerySet;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use blam_sim::math::bounds::Aabb;
+use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PartKind,
