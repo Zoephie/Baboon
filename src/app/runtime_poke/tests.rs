@@ -883,7 +883,7 @@ fn a_remote_address_becomes_a_pointer_only_when_it_fits() {
 #[cfg(windows)]
 #[test]
 fn process_memory_reads_writes_and_reports_a_read_only_page_as_not_writable() {
-    use windows::Win32::System::Memory::{
+    use ::windows::Win32::System::Memory::{
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, VirtualAlloc, VirtualFree,
     };
 

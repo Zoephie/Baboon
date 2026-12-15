@@ -30,37 +30,53 @@ impl Baboon {
             self.apply_commands(ctx);
             return;
         }
-        self.prepare_root_frame(ctx);
-
-        let menu = self.menu_state(ctx);
-        let active = self.model.kits[self.model.active].id;
-        draw_menu_bar(&cx!(self, ctx), ui, &menu, &mut self.views[active]);
-        draw_status_bar(
-            &cx!(self, ctx),
-            ui,
-            self.export.container_dump_job.as_ref(),
-            self.tag_ops.folder_refactor.as_ref(),
-            self.shell.available_update(),
-        );
-        // Terminal panel — rendered AFTER status so it sits above it.
-        let active = self.model.kits[self.model.active].id;
-        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.views[active]);
-        set_window_work_area(ctx, ui.available_rect_before_wrap());
-
-        // Before the kits draw: their folders can't reach the model to say
-        // whether a drag from another kit can be copied in.
-        crate::app::import::note_kit_drops(&self.model, ctx);
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(chrome_bar()).inner_margin(egui::Margin {
-                top: 6, ..egui::Margin::ZERO
-            }))
-            .show(ui, |ui| {
-                self.draw_workspace_tiles(ui, ctx);
+        self.prepare_app_frame(ctx);
+        // The window drawn in the root viewport, while it is open. Once it
+        // closes with others still open, the root stays hidden and only hosts
+        // them.
+        match self.windows.root_window() {
+            Some(window) => {
+                // The root's title is set by command, and only when it changes.
+                let title = self.window_title(window);
+                if let Some(open) = self.windows.get_mut(window)
+                    && open.title != title
+                {
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Title(title.clone()));
+                    open.title = title;
+                }
+                self.draw_window(ui, window);
+            }
+            None => {
+                egui::CentralPanel::default().show(ui, |_ui| {});
+            }
+        }
+        // Every other window, each in a viewport of its own, drawn inside this
+        // pass so it can reach the application as the root's does. Where egui
+        // cannot open native windows (headless tests) it would draw them inside
+        // the root, sharing one pass and its widget ids with it; they keep their
+        // state there but are not drawn.
+        let native_windows = !ctx.embed_viewports();
+        for window in self.windows.ids().into_iter().filter(|_| native_windows) {
+            let Some(viewport) = self.windows.get(window).map(|open| open.viewport) else {
+                continue;
+            };
+            if viewport == egui::ViewportId::ROOT {
+                continue;
+            }
+            let mut builder = egui::ViewportBuilder::default()
+                .with_title(self.window_title(window))
+                .with_inner_size(crate::app::shell::window_state::DEFAULT_INNER_SIZE)
+                .with_min_inner_size(crate::app::shell::window_state::MIN_INNER_SIZE);
+            if let Some(at) = self.windows.get(window).and_then(|open| open.open_at) {
+                builder = builder.with_position(at);
+            }
+            if let Some(size) = self.windows.get(window).and_then(|open| open.open_size) {
+                builder = builder.with_inner_size(size);
+            }
+            ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+                self.draw_window(ui, window);
             });
-        crate::app::browser::drag_move::draw_drag_label(ctx);
-        crate::app::editor::draw_sound_mini_player(&cx!(self, ctx), &self.audio);
-        self.draw_auxiliary_windows(ctx);
-        crate::app::ui_kit::autoscroll::draw_blocker(ui);
+        }
         // The draws' commands land first: some of them queue the very requests
         // processed next (the tag pane sends its sound player's plays this way),
         // and the next frame's draws have to see those requests settled, or
@@ -68,11 +84,12 @@ impl Baboon {
         self.apply_commands(ctx);
         self.process_frame_requests(ctx);
         self.apply_commands(ctx);
+        self.raise_requested_windows();
         // A field typed into and then not drawn on this pass -- its section
         // collapsed, its pane switched to another sub-tab or block element,
         // its tab closed or hidden -- never sees its box lose focus, so it
         // commits here instead of keeping the edit to itself.
-        if self.commit_drafts(DraftFlush::NotDrawnOn(ctx.cumulative_pass_nr())) {
+        if self.commit_drafts(DraftFlush::NotDrawnOn(crate::app::ui_kit::frame_pass(ctx))) {
             ctx.request_repaint();
         }
     }
@@ -225,7 +242,10 @@ impl Baboon {
                 self.begin_extract_all_container_tags(ctx.clone())
             }
             DeferredFileAction::PokeCurrentTag => self.begin_poke_current_tag(&ctx.clone()),
-            DeferredFileAction::Close(action) => self.request_close_action(action, ctx),
+            DeferredFileAction::Close(action) => {
+                let action = self.scope_close_to_active_window(action);
+                self.request_close_action(action, ctx);
+            }
             DeferredFileAction::CloseCurrentTab
                 if self.model.prefs.enable_chimp
                     && self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp =>
@@ -298,7 +318,29 @@ impl Baboon {
         crate::app::ui_kit::forget_icon_images(ctx);
     }
 
-    fn prepare_root_frame(&mut self, ctx: &egui::Context) {
+    /// Close All Tabs closes the tabs of the window it was picked in: for a
+    /// kit whose tabs are in more than one window, the tabs in the active one,
+    /// as their group. Any other close is left as it is.
+    pub(in crate::app) fn scope_close_to_active_window(&self, action: PendingCloseAction) -> PendingCloseAction {
+        let PendingCloseAction::AllTabs { kit } = action else {
+            return action;
+        };
+        let trees = &self.views[kit].tag_trees;
+        if trees.iter().filter(|(_, tree)| !tree.is_empty()).count() <= 1 {
+            return action;
+        }
+        let window = self.windows.active_id();
+        let keys = self.window_tabs(window).into_iter()
+            .find(|(tabs_kit, _)| *tabs_kit == kit)
+            .map(|(_, keys)| keys)
+            .unwrap_or_default();
+        PendingCloseAction::TabGroup { kit, keys, keep: None }
+    }
+
+    /// What a frame sets up once, for every window: zoom, theme and visuals,
+    /// the preferences free functions read, the entry index, and the kits'
+    /// layout in the windows.
+    fn prepare_app_frame(&mut self, ctx: &egui::Context) {
         ctx.set_zoom_factor(self.model.prefs.ui_scale);
         self.handle_pixels_per_point_change(ctx);
         self.maybe_refresh_entry_index(&ctx.clone());
@@ -312,6 +354,95 @@ impl Baboon {
         set_combo_scroll_cycle_enabled(ctx, self.model.prefs.scroll_to_cycle_dropdowns);
         apply_scroll_speed(ctx, self.model.prefs.scroll_speed);
         set_zoom_speed(ctx, self.model.prefs.zoom_speed);
+        // Kits opened or closed since the last frame, in every window.
+        self.sync_kit_tree();
+        self.close_empty_windows();
+        // Last frame's drag off a window, for the window under it to show.
+        self.shell.cross_drag_shown = self.shell.cross_drag.take();
+    }
+
+    /// One window's frame: it becomes the active window when it has the
+    /// keyboard or is pressed in, takes its own input (each OS window gets
+    /// its own keys, drops and wheel), then draws its menu bar, status bar,
+    /// terminal and kits. The active window also draws the app's dialogs.
+    pub(in crate::app) fn draw_window(&mut self, ui: &mut egui::Ui, window: WindowId) {
+        let ctx = &ui.ctx().clone();
+        let screen_rect = ctx.input(|input| input.viewport().inner_rect);
+        if let Some(open) = self.windows.get_mut(window) {
+            open.screen_rect = screen_rect;
+        }
+        let focused = ctx.input(|input| input.viewport().focused) == Some(true);
+        let pressed = ctx.input(|input| input.pointer.any_pressed());
+        if (focused || pressed) && self.windows.active_id() != window {
+            self.activate_window(window);
+        }
+        if window != self.windows.root_window().unwrap_or(window)
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            self.request_window_close(window, ctx);
+        }
+        self.take_window_input(ctx);
+
+        let menu = self.menu_state(ctx);
+        let active = self.model.kits[self.model.active].id;
+        draw_menu_bar(&cx!(self, ctx), ui, &menu, &mut self.views[active]);
+        draw_status_bar(
+            &cx!(self, ctx),
+            ui,
+            self.export.container_dump_job.as_ref(),
+            self.tag_ops.folder_refactor.as_ref(),
+            self.shell.available_update(),
+        );
+        // Terminal panel — rendered AFTER status so it sits above it.
+        let active = self.model.kits[self.model.active].id;
+        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.views[active]);
+        set_window_work_area(ctx, ui.available_rect_before_wrap());
+
+        // Before the kits draw: their folders can't reach the model to say
+        // whether a drag from another kit can be copied in.
+        crate::app::import::note_kit_drops(&self.model, ctx);
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(chrome_bar()).inner_margin(egui::Margin {
+                top: 6, ..egui::Margin::ZERO
+            }))
+            .show(ui, |ui| {
+                self.draw_workspace_tiles(ui, ctx, window);
+            });
+        self.paint_drop_target(ctx, window);
+        crate::app::browser::drag_move::draw_drag_label(ctx);
+        if self.windows.active_id() == window {
+            crate::app::editor::draw_sound_mini_player(&cx!(self, ctx), &self.audio);
+        }
+        self.draw_auxiliary_windows(ctx, window);
+        end_wheel_gesture(ctx);
+        crate::app::ui_kit::autoscroll::draw_blocker(ui);
+    }
+
+    /// Make `window` the one actions land on, and its front kit the active
+    /// kit, so the menus, shortcuts and save prompt act on what it shows.
+    pub(in crate::app) fn activate_window(&mut self, window: WindowId) {
+        self.windows.activate(window);
+        // A dialog opened from here on shows in this window.
+        self.dialogs.opening_window = self.windows.active_id();
+        let Some(open) = self.windows.get(window) else {
+            return;
+        };
+        if let Some(index) = open.front_kit().and_then(|kit| self.model.kit_index(kit)) {
+            self.focus_kit(index);
+        }
+    }
+
+    /// The app's setup and one window's input, as a frame of the root window
+    /// takes them, for tests that drive a frame's input by hand.
+    #[cfg(test)]
+    pub(in crate::app) fn prepare_root_frame(&mut self, ctx: &egui::Context) {
+        self.prepare_app_frame(ctx);
+        self.take_window_input(ctx);
+    }
+
+    /// One window's input, read in its viewport: the browser's keys, the
+    /// shortcuts, files dropped on it, and a drag ending on Sapien's window.
+    fn take_window_input(&mut self, ctx: &egui::Context) {
         // Opened before any pane draws and settled after the last one, so a
         // dropdown can only claim a gesture on the frame it began.
         begin_wheel_gesture(ctx);
@@ -361,12 +492,19 @@ impl Baboon {
         self.track_kit_tool_drop(ctx);
     }
 
-    fn draw_auxiliary_windows(&mut self, ctx: &egui::Context) {
-        self.diff_expanded_mod_export_rows(ctx);
-        // Walk any expanded rows whose fields are not known yet before the
-        // window reads them.
-        self.refresh_ref_jump_occurrences(ctx);
-        self.dialogs.draw(&cx!(self, ctx), &app_reads!(self));
+    /// The app's dialogs that show in `window` (each in the window it was
+    /// opened from), and the lock a folder operation holds over every window.
+    /// The active window also draws a folder merge's review.
+    fn draw_auxiliary_windows(&mut self, ctx: &egui::Context, window: WindowId) {
+        let active = self.windows.active_id();
+        if window == active {
+            self.diff_expanded_mod_export_rows(ctx);
+            // Walk any expanded rows whose fields are not known yet before the
+            // window reads them.
+            self.refresh_ref_jump_occurrences(ctx);
+        }
+        let open_windows = self.windows.ids();
+        self.dialogs.draw_in(&cx!(self, ctx), &app_reads!(self), window, active, &open_windows);
         // While a review is open, it is what the user sees and answers; the
         // lock returns once the operation runs.
         let reviewing = self.tag_ops.folder_merge.as_ref()
@@ -380,13 +518,12 @@ impl Baboon {
         }
         let phase = self.tag_ops.folder_refactor.as_ref().map(|progress| progress.phase.as_str());
         if let Some(merge) = &mut self.tag_ops.folder_merge
-            && reviewing {
+            && reviewing && window == active {
                 crate::app::tag_ops::folder_merge_review::draw(ctx, merge, phase);
                 if merge.items_preview.is_some() {
                     ctx.request_repaint_after(PROGRESS_REPAINT);
                 }
             }
-        end_wheel_gesture(ctx);
     }
 
 }

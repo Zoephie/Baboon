@@ -85,15 +85,46 @@ pub(in crate::app::model_preview) fn object_variant(
     chosen.cloned()
 }
 
-/// What a `.model`'s variants attach, such as the warthog's turret: every one
-/// goes in once, drawn only under the variants that name it.
+/// The variant a placed object is made as, by index into `variants`, as
+/// Halo 2 MCC Sapien picks it: the placement's name, else the object's
+/// `default model variant` (`0x9C76D0`); a name finds its variant or none
+/// ("unknown variant name"), and no name at all is the first variant, or
+/// none when the model has no variants (`model_find_variant`, `0x61E300`:
+/// `(count > 0) - 1`). Letter case is ignored, as names are string ids.
+/// Halo 3 is the same (Ares `object_lookup_variant_index_from_name`,
+/// `model_find_variant_by_name`); Reach and Halo 4 retry the object's
+/// default for an unknown name, which their level objects do themselves
+/// (`Halo3ObjectDefinition::variant_index`), not through this.
+pub(in crate::app::model_preview) fn placed_variant_index(variants: &[ModelVariantPreview], wanted: &str, object_default: Option<&str>) -> Option<usize> {
+    let name = Some(wanted).filter(|name| !name.is_empty()).or(object_default.filter(|name| !name.is_empty()));
+    match name {
+        Some(name) => variants.iter().position(|variant| variant.name.eq_ignore_ascii_case(name)),
+        None => (!variants.is_empty()).then_some(0),
+    }
+}
+
+/// What a `.model`'s variants attach, such as the warthog's turret. With
+/// `only` (a placed object's variant, [`placed_variant_index`]) that
+/// variant's alone, as the game creates only the chosen variant's children
+/// (`model_variant_create_children`; H2-HOLO: 05a's `holo_gen_static`, made
+/// as `default`, gained the `texture_camera` variant's `holo_cam`). With
+/// none, every one goes in once, drawn only under the variants that name it
+/// (the object view's variant picker).
 pub(in crate::app::model_preview) fn attach_variant_objects(
     reader: &TagReader,
     model: &TagFile,
     variants: &mut [ModelVariantPreview],
     preview: &mut RenderModelPreview,
+    only: Option<Option<usize>>,
 ) -> Vec<AttachedObject> {
-    let per_variant = variant_objects(model);
+    let mut per_variant = variant_objects(model);
+    if let Some(chosen) = only {
+        for (index, listed) in per_variant.iter_mut().enumerate() {
+            if Some(index) != chosen {
+                listed.clear();
+            }
+        }
+    }
     let mut objects: Vec<VariantObject> = Vec::new();
     for entry in per_variant.iter().flatten() {
         if !objects.contains(entry) {
@@ -116,8 +147,8 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
         else {
             continue;
         };
-        let parent = MarkerFrame::find(preview, &entry.parent_marker);
-        let child = MarkerFrame::find(&attached, &entry.child_marker);
+        let parent = MarkerFrame::find(&preview.markers, &entry.parent_marker);
+        let child = MarkerFrame::find(&attached.markers, &entry.child_marker);
         // Two children of one name (a tag on two markers, or two tags in
         // different folders) keep their regions and effects apart.
         let base = tag_path::name(&entry.path);
@@ -164,4 +195,55 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
         }
     }
     attached_objects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::harness::kit::{kit_root, try_kit_preview_with};
+    use crate::app::model_preview::load::PreviewLoadSettings;
+    use crate::core::game::GameId;
+
+    /// H2-HOLO: a placed object takes only its own variant's children
+    /// (`object_create_children`, H2 MCC Sapien `0x9CB360`). 05a's projector
+    /// (`holo_gen_static`, no variant named: the first, `default`, which has
+    /// none) is its render model's 674 vertices alone. The controls: placed
+    /// as `texture_camera` it gets that variant's `holo_cam` (21 more); the
+    /// Halo 2 warthog placed plainly gets its `default` variant's chaingun
+    /// turret, as `troop` nothing; and the object view (no placement) keeps
+    /// every variant's.
+    #[test]
+    fn a_placed_object_takes_only_its_variants_children() {
+        let Some(root) = kit_root(GameId::Halo2) else { return };
+        let load = |path: &str, extension: &str, group: [u8; 4], variant: Option<&str>| {
+            let settings = PreviewLoadSettings { variant_children: variant.map(str::to_owned), ..PreviewLoadSettings::default() };
+            try_kit_preview_with(&root, GameId::Halo2, path, extension, group, &settings).unwrap_or_else(|error| panic!("{error}"))
+        };
+        let projector = |variant| load("objects\\gear\\covenant\\military\\holo_generator\\holo_gen_static\\holo_gen_static", "scenery", *b"scen", variant);
+        let placed = projector(Some(""));
+        assert_eq!((placed.preview.vertices.len(), placed.attached.len()), (674, 0), "the default variant's object alone");
+        let camera = projector(Some("texture_camera"));
+        assert_eq!((camera.preview.vertices.len(), camera.attached.len()), (674 + 21, 1), "the control: its variant's holo_cam");
+        assert_eq!(projector(None).preview.vertices.len(), 674 + 21, "the object view keeps every variant's children");
+        let warthog = |variant| load("objects\\vehicles\\warthog\\warthog", "vehicle", *b"vehi", variant);
+        assert_eq!(warthog(Some("")).attached.len(), 1, "the control: the default variant's chaingun");
+        assert_eq!(warthog(Some("troop")).attached.len(), 0, "troop names none");
+    }
+
+    /// `0x9C76D0` / `0x61E300`: the placement's name, else the object's
+    /// default, found by name (case ignored) or none; no name at all, the
+    /// first variant. The controls: a name the model lacks is none, not a
+    /// fallback; no variants, none.
+    #[test]
+    fn a_placed_variant_is_found_as_sapien_finds_it() {
+        let variant = |name: &str| ModelVariantPreview { name: name.to_owned(), regions: Default::default(), hidden_regions: Default::default(), muted_nodes: Vec::new() };
+        let variants = [variant("blue"), variant("default"), variant("texture_camera")];
+        assert_eq!(placed_variant_index(&variants, "TEXTURE_CAMERA", None), Some(2));
+        assert_eq!(placed_variant_index(&variants, "", None), Some(0), "no name: the first, not `default`");
+        assert_eq!(placed_variant_index(&variants, "", Some("default")), Some(1));
+        assert_eq!(placed_variant_index(&variants, "texture_camera", Some("default")), Some(2), "the placement's name first");
+        assert_eq!(placed_variant_index(&variants, "missing", None), None);
+        assert_eq!(placed_variant_index(&variants, "", Some("missing")), None);
+        assert_eq!(placed_variant_index(&[], "", None), None);
+    }
 }

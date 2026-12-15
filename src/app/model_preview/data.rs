@@ -78,11 +78,7 @@ pub(crate) struct RenderModelPreview {
     pub ce: ce::CeFeatures,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RenderModelPreviewRegion {
-    pub name: String,
-    pub permutations: Vec<String>,
-}
+pub(crate) use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 
 /// A render model's instance placements: pieces the instance mesh draws one
 /// subpart at a time, which a variant chooses by group rather than by region.
@@ -129,9 +125,8 @@ pub(crate) struct RenderModelPreviewVertex {
     pub node_weights: [f32; 4],
 }
 
-// SAFETY: `repr(C)`, twenty-two `f32`s at their natural alignment, nothing
+// Its layout: `repr(C)`, twenty-two `f32`s at their natural alignment, nothing
 // between or after them (the size is checked below).
-unsafe impl super::gl::buffer::GpuBytes for RenderModelPreviewVertex {}
 const _: () = assert!(std::mem::size_of::<RenderModelPreviewVertex>() == 22 * 4);
 
 /// The shader one material draws with, as named by the render_model.
@@ -254,33 +249,7 @@ pub(crate) enum ModelErrorShape {
     Face(Vec<ModelErrorPoint>),
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RenderModelPreviewMarker {
-    pub name: String,
-    pub node_index: i16,
-    pub position: [f32; 3],
-    pub axes: [[f32; 3]; 3],
-    pub scale: f32,
-    /// The region and permutation it belongs to, if it belongs to only one:
-    /// `render_model_get_markers_by_group_index` skips it under any other.
-    pub only_under: Option<(String, String)>,
-}
-
-/// One skeleton node, carried so animation playback can run forward
-/// kinematics and skinning without going back to the tag. Parent-before-child
-/// order (the tag's own), which the FK pass relies on.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RenderModelPreviewNode {
-    pub name: String,
-    pub parent: i16,
-    /// Parent-local bind pose.
-    pub bind_rotation: [f32; 4],
-    pub bind_translation: [f32; 3],
-    /// Inverse of the accumulated bind-pose world transform, as three rows of
-    /// an affine matrix — what turns a bind-space vertex into node-local
-    /// space before the animated world transform takes it back out.
-    pub inverse_bind: [[f32; 4]; 3],
-}
+pub(crate) use blam_sim::models::render_model_markers::{RenderModelPreviewMarker, RenderModelPreviewNode};
 
 pub(super) static NEXT_MODEL_GEOMETRY_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -305,6 +274,7 @@ pub(super) fn model_preview_data(
         change_colors: Default::default(),
         ce: Default::default(),
         object_functions: None,
+        shield: None,
         weapons: None,
         attached: Vec::new(),
         scenario_bsps: Vec::new(),
@@ -357,6 +327,9 @@ pub(in crate::app) struct ModelPreviewData {
     pub(in crate::app) ce: super::ce::object::CeObjectData,
     /// Halo 2 and later: the functions of an opened object.
     pub(in crate::app) object_functions: Option<super::functions::ObjectFunctions>,
+    /// Halo 3 and ODST: what the object's model says of its shield, which a
+    /// play of its shield effects runs (`functions::shield`).
+    pub(in crate::app) shield: Option<super::functions::ShieldRules>,
     /// Halo 2 and later units: what they can hold.
     pub(in crate::app) weapons: Option<super::weapons::UnitWeapons>,
     /// Halo 2 and later units: what they hold.

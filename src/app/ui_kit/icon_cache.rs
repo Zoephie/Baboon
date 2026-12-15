@@ -88,7 +88,7 @@ pub(super) fn icon_texture(
     key: IconKey,
     svg: impl FnOnce() -> String,
 ) -> egui::load::SizedTexture {
-    let pass = ctx.cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(ctx);
     let cached = ctx.data_mut(|data| {
         let entry = data.get_temp_mut_or_default::<IconTextures>(cache_id()).0.get_mut(&key)?;
         entry.last_used = pass;

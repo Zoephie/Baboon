@@ -6,7 +6,7 @@ use blam_tags::TagFunction;
 
 use crate::app::model_preview::common::named_function::tag_function_at;
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
-use super::composite::REACH_DARK_MULTIPLIER;
+use super::screen_noise::REACH_DARK_MULTIPLIER;
 
 /// `active camo[0]`'s third person curves.
 #[derive(Debug)]

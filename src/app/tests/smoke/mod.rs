@@ -64,6 +64,9 @@ struct Case {
     /// Every one must be painted by the last frame, and at least one must
     /// not be painted by `base` alone.
     expect: &'static [&'static str],
+    /// Drawn only on a GPU (the wgpu renderer's level panel): skipped,
+    /// and said so, on a machine with no adapter, as every GPU test is.
+    needs_gpu: bool,
 }
 
 const fn case(
@@ -81,7 +84,20 @@ const fn case(
         base,
         open,
         expect,
+        needs_gpu: false,
     }
+}
+
+/// A [`case`] that needs a GPU ([`Case::needs_gpu`]).
+const fn gpu_case(
+    name: &'static str,
+    fields: &'static [&'static str],
+    sources: &'static [&'static str],
+    base: Step,
+    open: Step,
+    expect: &'static [&'static str],
+) -> Case {
+    Case { needs_gpu: true, ..case(name, fields, sources, base, open, expect) }
 }
 
 // ---------------------------------------------------------------------------
@@ -153,6 +169,9 @@ fn the_content_explorer_keeps_its_height_with_long_lists() {
 }
 
 fn run_case(case: &Case) -> Result<(), String> {
+    if case.needs_gpu && crate::app::model_preview::next::harness::device::gpu_for(case.name).is_none() {
+        return Ok(());
+    }
     let (painted, status) = painted_after(&[case.base, case.open]);
     if std::env::var_os("BABOON_SMOKE_DUMP").is_some() {
         eprintln!("[smoke] {}: status `{status}`; painted {painted:?}", case.name);

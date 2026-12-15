@@ -40,6 +40,8 @@ pub(in crate::app::model_preview) fn read_h2_features<
     if name.is_none() {
         preview.antennas =
             crate::app::model_preview::antennas::read_antennas(reader, object, markers, frame, None);
+        // The object's own effects' decal parts, which only a level places.
+        preview.h2.effect_decals = super::effect_decals::read_h2_effect_decals(reader, object, markers, frame);
     }
     // Particle systems carry the held object's event effects (`firing
     // effect` and the rest), which its owner's panel plays by name.

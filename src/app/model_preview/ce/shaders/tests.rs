@@ -2,7 +2,7 @@ use super::glass::decal_bias;
 use crate::core::source::TagSource;
 use super::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::gl::glslang::{assert_links_under_glslang, glslang_missing};
+use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
 use crate::app::model_preview::ce::options::{CeOption, FadeMode, PeriodicFunction};
@@ -117,10 +117,7 @@ fn every_transparent_shader_links_with_its_stage() {
                 tag.root(),
                 **group,
                 &mut |_, kind| match kind {
-                    SamplerKind::Cube => Some(Arc::new(Image::Cube {
-                        size: 1,
-                        faces: std::array::from_fn(|_| vec![0; 4]),
-                    })),
+                    SamplerKind::Cube => Some(Arc::new(Image::cube_of(1, std::array::from_fn(|_| vec![0; 4])))),
                     SamplerKind::Volume => None,
                     SamplerKind::Texture2D => Some(flat(WHITE)),
                 },

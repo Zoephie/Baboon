@@ -1014,6 +1014,31 @@ fn record_part(
     }
 }
 
+/// [`load_referenced_tag_from_source`] for a reader that only looks: a loose
+/// tag comes from the tag store, shared with every other reader of it
+/// (`core::source::store`, TAG-LOAD step 2), rather than parsed again.
+pub(in crate::app) fn load_referenced_tag_shared(
+    source: &TagSource,
+    reference: &str,
+    extension: &str,
+    group_tag: [u8; 4],
+) -> anyhow::Result<std::sync::Arc<TagFile>> {
+    match source {
+        TagSource::LooseFolder { root, .. } => {
+            let path = resolve_tag_path(root, reference, extension);
+            let entry = TagEntry {
+                key: file_entry_key(&path),
+                display_path: format!("{reference}.{extension}"),
+                group_tag: u32::from_be_bytes(group_tag),
+                group_name: Some(crate::core::source::intern_group_name(extension)),
+                location: TagEntryLocation::LooseFile(path.clone()),
+            };
+            crate::core::source::read_entry_shared(source, &entry).map_err(|error| anyhow::anyhow!("{error:#}"))
+        }
+        _ => load_referenced_tag_from_source(source, reference, extension, group_tag).map(std::sync::Arc::new),
+    }
+}
+
 pub(in crate::app) fn load_referenced_tag_from_source(
     source: &TagSource,
     reference: &str,

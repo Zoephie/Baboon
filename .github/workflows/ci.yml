@@ -11,6 +11,10 @@ env:
   # into the binary — no runtime libopus needed). Its bundled CMakeLists targets
   # an old CMake; allow the runners' modern CMake (4.x) to configure it.
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  # The GPU tests run on a developer's own GPU, not here: the runners have a
+  # software (WARP) or virtual adapter at best, where they hung for hours or
+  # tested the emulator. Linux's runner had no adapter and skipped them anyway.
+  BABOON_SKIP_GPU_TESTS: "1"
 
 jobs:
   build:

@@ -78,7 +78,7 @@ fn foundation_controls_id(ui: &Ui, label: &str) -> egui::Id {
     let row = ui.data(|data| data.get_temp::<egui::Id>(row_path_key()));
     let base = ui.scope_id().with(("foundation_field_controls", label, row));
     // One past the pass, so the stored default matches no pass.
-    let pass = ui.ctx().cumulative_pass_nr() + 1;
+    let pass = crate::app::ui_kit::frame_pass(ui.ctx()) + 1;
     let occurrence = ui.data_mut(|data| {
         let seen = data.get_temp_mut_or_default::<(u64, u32)>(base);
         *seen = if seen.0 == pass { (pass, seen.1 + 1) } else { (pass, 0) };

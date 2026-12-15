@@ -10,12 +10,17 @@ use blam_tags::material::{
 use std::sync::Arc;
 
 use crate::app::model_preview::gen3::shaders::{
-    Gen3Material, Gen3MaterialExtension, Gen3Pass, Gen3Texture, Gen3Value, Gen3Values,
+    Gen3Material, Gen3MaterialExtension, Gen3Texture, Gen3Value, Gen3Values,
 };
 
 /// `e_material_extern`s 35 to 41: a hologram's key, fill and rim light
 /// directions (odd) and the scalars beside them (even).
 const HOLOGRAM_EXTERNS: std::ops::RangeInclusive<u8> = 35..=41;
+
+/// `_render_method_extern_texture_dynamic_environment_map_0`: the extern
+/// the bake pushes at a bitmap parameter's register when the material sets
+/// its bitmap flag 0x40 (`bitmap_flags::DYNAMIC_CUBEMAP`).
+const DYNAMIC_CUBEMAP_EXTERN: u8 = 26;
 
 /// A transform the bake left no constant for: no scale, no offset.
 const IDENTITY_TRANSFORM: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
@@ -49,7 +54,41 @@ pub(crate) enum H4Draw {
 /// (`srf_char_hair`) clip below near-white under w = 1 and above it under
 /// w = −1, so one material's opaque and blended halves meet.
 pub(crate) fn blend_constant(state_mode: MaterialAlphaBlendMode) -> [f32; 4] {
+    blend_constant_in_view(state_mode, false)
+}
+
+/// `c_rasterizer_states::set_alpha_blend_mode` (MCC halo4_tag_test
+/// `0x1408576D0`): from `(0, 1, 0, 1)` (`0x141966530`), with the player
+/// view's fog on (`submit_default_atmosphere`'s parameters `+384`,
+/// `atmosphere`) x is 1 under `additive`, `multiply`, `alpha_blend`,
+/// `double_multiply`, `pre_multiplied_alpha`, `maximum`, `multiply_add`,
+/// `add_src_times_dstalpha`, `add_src_times_srcalpha`, `inv_alpha_blend`,
+/// `alpha_blend_constant`, `minimum` and `alpha_blend_additive_transparent`,
+/// and y 0 under `additive`, `add_src_times_srcalpha` and
+/// `alpha_blend_additive_transparent` (an additive draw adds no inscatter:
+/// the single-pass and particle VS scale theirs by y). z and w as
+/// [`blend_constant`]. Written to the VS's and the PS's constant (ids
+/// `0x1A0000`, `0x210008`).
+pub(crate) fn blend_constant_in_view(state_mode: MaterialAlphaBlendMode, atmosphere: bool) -> [f32; 4] {
     use MaterialAlphaBlendMode as Mode;
+    let (x, y) = if atmosphere {
+        match state_mode {
+            Mode::Additive | Mode::AddSrcTimesSrcAlpha | Mode::AlphaBlendAdditiveTransparent => (1.0, 0.0),
+            Mode::Multiply
+            | Mode::AlphaBlend
+            | Mode::DoubleMultiply
+            | Mode::PreMultipliedAlpha
+            | Mode::Maximum
+            | Mode::MultiplyAdd
+            | Mode::AddSrcTimesDstAlpha
+            | Mode::InvAlphaBlend
+            | Mode::AlphaBlendConstant
+            | Mode::Minimum => (1.0, 1.0),
+            _ => (0.0, 1.0),
+        }
+    } else {
+        (0.0, 1.0)
+    };
     let z = if matches!(state_mode, Mode::Multiply | Mode::DoubleMultiply | Mode::MultiplyAdd) {
         1.0
     } else {
@@ -60,7 +99,7 @@ pub(crate) fn blend_constant(state_mode: MaterialAlphaBlendMode) -> [f32; 4] {
     } else {
         1.0
     };
-    [0.0, 1.0, z, w]
+    [x, y, z, w]
 }
 
 /// `ps_material_object_parameters` for an object's change colours
@@ -125,7 +164,6 @@ impl HologramKind {
 /// screen pass, its per-draw state, and its bitmaps.
 #[derive(Debug)]
 pub(crate) struct H4ScreenMaterial {
-    pub(crate) pass: Arc<Gen3Pass>,
     pub(crate) submit: H4Submit,
     pub(crate) values: Gen3Values,
     pub(crate) textures: Vec<Gen3Texture>,
@@ -183,6 +221,27 @@ impl H4Submit {
             post: None,
             frames: Vec::new(),
         }
+    }
+
+    /// The material's bitmaps as the postprocess binds them (parameter,
+    /// bitmap path, sampler state).
+    pub(crate) fn textures(&self) -> &[blam_tags::material::BakedTexture] {
+        &self.baked.textures
+    }
+
+    /// Whether the pixel sampler `uniform` binds the level's dynamic cubemap
+    /// in place of its own bitmap: its parameter carries bitmap flag 0x40, so
+    /// the bake pushed extern 26 at its register. MCC H2A sapien.exe
+    /// `sub_140C274C0` (the extern switch, cases 25/26) binds it through
+    /// `sub_140C259C0` (360 debug name `MaterialSubmitDynamicCubemap`).
+    /// ca_relic's scorpion and warthog `srf_pbr` materials name the near-white
+    /// `sk_test_cubemap` with this flag set: the game never shows it.
+    pub(crate) fn takes_dynamic_cubemap(&self, uniform: &str) -> bool {
+        self.baked.externs.iter().filter(|e| e[0] == DYNAMIC_CUBEMAP_EXTERN).any(|&[_, register, _, _]| {
+            self.baked.textures.iter().any(|texture| {
+                !texture.vertex && texture.sampler == register & 0x1F && format!("{}Texture", texture.parameter).eq_ignore_ascii_case(uniform)
+            })
+        })
     }
 
     /// The sampler `uniform` shows the image a queued function picks, of
@@ -312,6 +371,29 @@ impl H4Submit {
         values
     }
 
+    /// The phases `draw`'s functions run for and the blend state the game
+    /// sets for it.
+    fn phases_and_state(&self, draw: H4Draw) -> (u8, MaterialAlphaBlendMode) {
+        match draw {
+            H4Draw::Albedo => (self.albedo_phases, self.alpha_blend_mode),
+            H4Draw::Lit => (self.lit_phases, self.alpha_blend_mode),
+            H4Draw::Fringe => (
+                // `single_pass_single_probe`, the fringe's entry.
+                blam_tags::material::entry_point_phase_mask(super::options::ENTRY_SINGLE_PASS_SINGLE_PROBE),
+                MaterialAlphaBlendMode::AlphaBlend,
+            ),
+            H4Draw::HologramOpaque => (self.lit_phases, MaterialAlphaBlendMode::Opaque),
+            H4Draw::HologramBlend => (self.lit_phases, MaterialAlphaBlendMode::AlphaBlendMax),
+            H4Draw::HologramPostBloom => (self.lit_phases, self.alpha_blend_mode),
+        }
+    }
+
+    /// The blend state the game sets for `draw` (`set_alpha_blend_mode`'s
+    /// argument, [`blend_constant_in_view`]).
+    pub(crate) fn blend_state(&self, draw: H4Draw) -> MaterialAlphaBlendMode {
+        self.phases_and_state(draw).1
+    }
+
     /// What this draw sets over the bake: `SetMaterialVertexConstants`,
     /// `SetMaterialPixelConstants` and `SetMaterialTextureTransformConstants`
     /// (MCC 0x1408CA980), each only when the bake queued functions of its
@@ -324,23 +406,12 @@ impl H4Submit {
         node: [[f32; 4]; 3],
     ) -> Gen3Values {
         let baked = &self.baked;
-        let (phases, state) = match draw {
-            H4Draw::Albedo => (self.albedo_phases, self.alpha_blend_mode),
-            H4Draw::Lit => (self.lit_phases, self.alpha_blend_mode),
-            H4Draw::Fringe => (
-                // `single_pass_single_probe`, the fringe's entry.
-                blam_tags::material::entry_point_phase_mask(super::options::ENTRY_SINGLE_PASS_SINGLE_PROBE),
-                MaterialAlphaBlendMode::AlphaBlend,
-            ),
-            H4Draw::HologramOpaque => (self.lit_phases, MaterialAlphaBlendMode::Opaque),
-            H4Draw::HologramBlend => (self.lit_phases, MaterialAlphaBlendMode::AlphaBlendMax),
-            H4Draw::HologramPostBloom => (self.lit_phases, self.alpha_blend_mode),
-        };
+        let (phases, state) = self.phases_and_state(draw);
         let mut values = Gen3Values::new();
-        values.insert(
-            "ps_material_blend_constant".to_owned(),
-            Gen3Value::Floats(blend_constant(state)),
-        );
+        // `set_alpha_blend_mode` writes the VS's constant and the PS's.
+        for name in ["ps_material_blend_constant", "vs_material_blend_constant"] {
+            values.insert(name.to_owned(), Gen3Value::Floats(blend_constant(state)));
+        }
         let queued = |flag: u16| baked.flags & flag != 0;
         if queued(postprocess_flags::VERTEX_CONSTANT_FUNCTIONS) {
             let mut vertex = registers(&baked.real_vertex_vectors, VERTEX_REGISTERS.1);
@@ -468,25 +539,6 @@ pub(crate) fn hologram_rows(
 }
 
 impl Gen3MaterialExtension for H4Submit {
-    /// The sampler's frame-index function, on the object's values.
-    fn frame(
-        &self,
-        uniform: &str,
-        values: Option<&crate::app::model_preview::functions::FunctionValues>,
-        time: f32,
-        owner: u8,
-    ) -> Option<usize> {
-        H4Submit::frame(
-            self,
-            uniform,
-            &DrawnObject {
-                values,
-                time,
-                owner,
-            },
-        )
-    }
-
     fn moves(&self) -> bool {
         H4Submit::moves(self)
     }
@@ -702,6 +754,59 @@ mod tests {
         assert_eq!(blend_constant(Mode::DoubleMultiply), [0.0, 1.0, 1.0, 1.0]);
         assert_eq!(blend_constant(Mode::MultiplyAdd), [0.0, 1.0, 1.0, 1.0]);
         assert_eq!(blend_constant(Mode::Opaque), [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// With the view's fog on (`set_alpha_blend_mode`, MCC `0x1408576D0`)
+    /// an alpha-blended draw keeps its inscatter (y 1) and an additive one
+    /// adds none (y 0); the opaque states keep `(0, 1, z, w)`. The control:
+    /// with no fog every state's x is 0 and y 1.
+    #[test]
+    fn the_fogged_blend_constant_drops_the_additive_inscatter() {
+        use MaterialAlphaBlendMode as Mode;
+        assert_eq!(blend_constant_in_view(Mode::AlphaBlend, true), [1.0, 1.0, 0.0, -1.0]);
+        assert_eq!(blend_constant_in_view(Mode::Additive, true), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::AddSrcTimesSrcAlpha, true), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::AlphaBlendAdditiveTransparent, true), [1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(blend_constant_in_view(Mode::Multiply, true), [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::Opaque, true), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::OpaqueAlphaBlend, true), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::AlphaBlendMax, true), [0.0, 1.0, 0.0, 1.0]);
+        for mode in [Mode::AlphaBlend, Mode::Additive, Mode::Multiply, Mode::AlphaBlendAdditiveTransparent] {
+            assert_eq!(blend_constant_in_view(mode, false), blend_constant(mode));
+            assert_eq!(blend_constant(mode)[..2], [0.0, 1.0]);
+        }
+    }
+
+    /// The draw writes the VS's blend constant beside the PS's (the
+    /// single-pass VS scales its inscatter by `vs_material_blend_constant.y`;
+    /// left unset it was 0 and the fogged falls only darkened). The control:
+    /// the PS's was already written.
+    #[test]
+    fn the_draw_writes_both_blend_constants() {
+        let baked = BakedMaterial { alpha_blend_mode: MaterialAlphaBlendMode::AlphaBlend, ..Default::default() };
+        let submit = H4Submit::new(baked, 1, 23, None);
+        let object = DrawnObject { values: None, time: 0.0, owner: 0 };
+        let drawn = submit.draw_values(H4Draw::Lit, &object, IDENTITY);
+        let expected = Gen3Value::Floats(blend_constant(MaterialAlphaBlendMode::AlphaBlend));
+        assert_eq!(drawn.get("ps_material_blend_constant"), Some(&expected));
+        assert_eq!(drawn.get("vs_material_blend_constant"), Some(&expected));
+        assert_eq!(submit.blend_state(H4Draw::Fringe), MaterialAlphaBlendMode::AlphaBlend);
+    }
+
+    /// F15 H2A-VEH: the scorpion chassis' `reflection_map` (bitmap flag
+    /// 0x40) takes the level's dynamic cubemap, its other samplers their
+    /// own bitmaps. The control: the warthog wheel's `reflection_map`
+    /// (flag 0, its own `ca_canyon_reactors_cubemap`) keeps its bitmap.
+    #[test]
+    fn h2amp_flagged_reflection_maps_take_the_dynamic_cubemap() {
+        let Some(root) = kit_root(GameId::Halo2Amp) else { return };
+        let submit = |path: &str| H4Submit::new(bake_kit_material(&root, path), 1, 23, None);
+        let chassis = submit("objects/vehicles/h2a_scorpion/materials/h2a_scorpion_chassis.material");
+        assert!(chassis.takes_dynamic_cubemap("reflection_mapTexture"), "the chassis' flagged reflection map");
+        assert!(!chassis.takes_dynamic_cubemap("color_mapTexture"), "its colour map keeps its bitmap");
+        let wheel = submit("objects/vehicles/h2a_warthog/materials/storm_warthog_default/h2a_warthog_wheel.material");
+        assert!(wheel.textures().iter().any(|t| t.parameter == "reflection_map"), "the wheel binds a reflection map");
+        assert!(!wheel.takes_dynamic_cubemap("reflection_mapTexture"), "control: flag 0 keeps its own cube");
     }
 
     /// The colours the object has come through packed to bytes; the rest

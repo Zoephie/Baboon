@@ -842,7 +842,7 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     // Borrowed: every visible cell runs this every frame.
     let (key, display_path) = (entry.key.as_str(), entry.display_path.as_str());
 
-    let frame = ui.ctx().cumulative_pass_nr();
+    let frame = crate::app::ui_kit::frame_pass(ui.ctx());
     let (cached, covered) = library
         .thumbnails
         .lock()
@@ -1906,13 +1906,13 @@ mod tests {
         let mut kit = Kit::empty(KitId(1), TagNameIndex::default());
         let mut view = KitView::for_test(&kit);
         let taken = std::mem::replace(
-            &mut view.tag_tree,
-            egui_tiles::Tree::empty(tag_tree_id(kit.id)),
+            view.tag_trees.home_tree_mut(),
+            egui_tiles::Tree::empty(tag_tree_id(kit.id, crate::app::shell::WindowId(0))),
         );
 
         // The bug: opening during the walk lands in the placeholder.
         KitMut::new(&mut kit, &mut view).open_tag_pane(KEY);
-        view.tag_tree = taken;
+        *view.tag_trees.home_tree_mut() = taken;
         KitMut::new(&mut kit, &mut view).sync_open_tabs();
         assert!(
             kit.open_tabs.is_empty(),
@@ -1924,15 +1924,15 @@ mod tests {
         let mut app = Baboon::for_test();
         let kit = app.model.kits[0].id;
         let taken = std::mem::replace(
-            &mut app.views[kit].tag_tree,
-            egui_tiles::Tree::empty(tag_tree_id(kit)),
+            app.views[kit].tag_trees.home_tree_mut(),
+            egui_tiles::Tree::empty(tag_tree_id(kit, crate::app::shell::WindowId(0))),
         );
         app.commands.send(BrowserCommand::LibraryCell {
             kit,
             library: Library::Bitmaps,
             action: CellAction::Open(KEY.to_owned()),
         });
-        app.views[kit].tag_tree = taken;
+        *app.views[kit].tag_trees.home_tree_mut() = taken;
         app.apply_commands(&egui::Context::default());
 
         assert_eq!(app.model.kits[0].open_tabs, vec![KEY.to_owned()]);

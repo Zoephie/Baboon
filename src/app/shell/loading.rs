@@ -274,6 +274,73 @@ pub(in crate::app) fn paint_loading_rings_sized(
     paint_loading_art(ui, rect, false);
 }
 
+/// The title's and each progress line's height under the rings, and the gap
+/// between the rings and the title.
+const CAPTION_TITLE_HEIGHT: f32 = 20.0;
+const CAPTION_LINE_HEIGHT: f32 = 17.0;
+const CAPTION_GAP: f32 = 8.0;
+
+/// Where [`paint_loading_rings_captioned`] put its parts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app) struct CaptionedRings {
+    /// The rings (empty when the container is too small for any).
+    pub rings: egui::Rect,
+    /// The title's centre; each further line one line height below.
+    pub title_at: egui::Pos2,
+}
+
+/// The rings-only indicator (as [`paint_loading_rings`] draws it over a
+/// model that is still loading) with `title` and then `lines` under it, the
+/// group centred in `container`. Painted, not laid out: a view paints it
+/// under its own picture, which covers it once shown.
+pub(in crate::app) fn paint_loading_rings_captioned(
+    ui: &Ui,
+    container: egui::Rect,
+    title: &str,
+    lines: &[String],
+) -> CaptionedRings {
+    let text_space = CAPTION_GAP + CAPTION_TITLE_HEIGHT + CAPTION_LINE_HEIGHT * lines.len() as f32;
+    let size = LOADING_SPINNER_SIZE
+        .min(container.width())
+        .min(container.height() - text_space)
+        .max(0.0);
+    let top = container.center().y - (size + text_space) * 0.5;
+    let rings = egui::Rect::from_center_size(
+        egui::pos2(container.center().x, top + size * 0.5),
+        Vec2::splat(size),
+    );
+    if size > 0.0 {
+        paint_loading_art(ui, rings, false);
+    }
+    let painter = ui.painter_at(container);
+    let title_at = egui::pos2(
+        container.center().x,
+        top + size + CAPTION_GAP + CAPTION_TITLE_HEIGHT * 0.5,
+    );
+    painter.text(
+        title_at,
+        egui::Align2::CENTER_CENTER,
+        title,
+        egui::FontId::proportional(14.0),
+        text_dark(),
+    );
+    for (n, line) in lines.iter().enumerate() {
+        let at = title_at
+            + Vec2::new(
+                0.0,
+                (CAPTION_TITLE_HEIGHT + CAPTION_LINE_HEIGHT) * 0.5 + CAPTION_LINE_HEIGHT * n as f32,
+            );
+        painter.text(
+            at,
+            egui::Align2::CENTER_CENTER,
+            line,
+            egui::FontId::proportional(12.5),
+            subtle_dark(),
+        );
+    }
+    CaptionedRings { rings, title_at }
+}
+
 /// Draw a loading illustration and its copy as one centered content group.
 /// This is intended for a pane or viewport, not compact toolbar activity.
 pub(in crate::app) fn centered_loading_state(ui: &mut Ui, title: &str, detail: &str) {

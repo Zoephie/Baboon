@@ -11,7 +11,7 @@ fn navigation_id() -> egui::Id { egui::Id::unique("singleline_tab_navigation") }
 pub(in crate::app) fn install_text_focus(ctx: &egui::Context) {
     ctx.on_begin_pass("baboon_text_tab_focus", Arc::new(|ui| {
         let ctx = ui.ctx();
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::app::ui_kit::frame_pass(ctx);
         let focus = ctx.memory(|memory| memory.focused());
         let (tab, pointer) = ctx.input(|input| (
             input.events.iter().any(|event| matches!(event, egui::Event::Key {
@@ -51,7 +51,7 @@ fn all_text(length: usize) -> egui::text::CCursorRange {
 pub(super) fn singleline_tab_focus(ui: &Ui, output: &mut egui::text_edit::TextEditOutput) {
     let id = output.response.id;
     let length = output.galley.text().chars().count();
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(ui.ctx());
     ui.data_mut(|data| data.get_temp_mut_or_default::<Fields>(fields_id()).insert(id, (length, pass)));
     let pending = ui.data(|data| data.get_temp::<TabNavigation>(navigation_id()));
     if output.response.gained_focus() && pending.is_some_and(|pending|

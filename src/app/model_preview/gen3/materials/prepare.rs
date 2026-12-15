@@ -60,7 +60,15 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
     ) {
         material.shield = gen3_shield(reader, caches);
     }
-    let passes = material_passes(&material);
+    // A level load translates nothing here (LOAD-PERF E3): the level's own
+    // passes bind their textures and values by name from what this binds,
+    // which is every parameter the method's options declare rather than
+    // those a translation of each entry reflects.
+    let passes = if crate::app::model_preview::common::program_memo::reflection_only() {
+        vec![Arc::new(parameter_pass(reader, values))]
+    } else {
+        material_passes(&material)
+    };
     let clock = animation_clock(reader, compiled.screen);
     material.animations = parameter_animations(method, clock);
     for pass in &passes {
@@ -71,6 +79,61 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
         }
     }
     Ok(material)
+}
+
+/// Every user parameter the resolved method declares, as a translation
+/// names them (`UserParameter_<n>`, a bitmap's `UserParameter_<n>_xform`
+/// and `UserParameterTexture_<n>`), in the options' order, as one pass with
+/// no text (LOAD-PERF E3). A texture's shape is its bitmap's (a cube map or
+/// a volume), which a sampler of the kit's sources declares alike. With
+/// `environment_maps` (Reach), the rasterizer's two dynamic cube maps too,
+/// which [`default_environment_maps`] binds by name.
+fn parameter_pass(reader: &TagReader, values: &Values<'_>) -> Gen3Pass {
+    use crate::core::hlsl::parse::{Scalar, Type};
+    let mut uniforms = Vec::new();
+    let mut textures = Vec::new();
+    for parameter in values.resolved.map_or(&[][..], |resolved| resolved.parameters.as_slice()) {
+        let name = &parameter.name;
+        if parameter.parameter_type == RenderMethodParameterType::Bitmap {
+            let uniform = format!("UserParameterTexture_{name}");
+            let kind = bitmap_shape(reader, values, &uniform);
+            textures.push((uniform, kind));
+            uniforms.push((format!("UserParameter_{name}_xform"), Type::Vector(Scalar::Float, 4)));
+        } else {
+            uniforms.push((format!("UserParameter_{name}"), Type::Vector(Scalar::Float, 4)));
+        }
+    }
+    // The material's own parameters the options do not declare (a water's
+    // bump maps, scaled by its own animated parameters): their transform,
+    // as [`gen3_xform`] reads it from the material (the textures bind
+    // only through the options, as a translation's did).
+    for parameter in &values.method.parameters {
+        let xform = format!("UserParameter_{}_xform", parameter.parameter_name);
+        let bitmap = parameter.parameter_type.is_none_or(|kind| kind.get() == RenderMethodParameterType::Bitmap);
+        if bitmap && !uniforms.iter().any(|(name, _)| *name == xform) {
+            uniforms.push((xform, Type::Vector(Scalar::Float, 4)));
+        }
+    }
+    if reader.rules().gen3.environment_maps {
+        for name in ["GlobalTexture_dynamic_environment_map_0", "GlobalTexture_dynamic_environment_map_1"] {
+            textures.push((name.to_owned(), TextureKind::Cube));
+        }
+    }
+    Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms, textures }
+}
+
+/// The shape of the bitmap a user texture `uniform` binds: a cube map, a
+/// volume, else flat.
+fn bitmap_shape(reader: &TagReader, values: &Values<'_>, uniform: &str) -> TextureKind {
+    let Some((path, index, _)) = parameter_bitmap(values, uniform) else { return TextureKind::Flat };
+    let Ok(tag) = reader.load(&path, "bitmap", *b"bitm") else { return TextureKind::Flat };
+    let images = elements(tag.root(), "bitmaps*");
+    let Some(image) = images.get((index.max(0) as usize).min(images.len().saturating_sub(1))) else { return TextureKind::Flat };
+    match image.field("type") {
+        Some(kind) if kind.enum_is("cube map") => TextureKind::Cube,
+        Some(kind) if kind.enum_is("3D texture") => TextureKind::Volume,
+        _ => TextureKind::Flat,
+    }
 }
 
 /// Whether a material's parts take the shield impact pass. Halo 3's and
@@ -104,7 +167,7 @@ struct CompiledPasses {
 }
 
 /// The method's definition read, and each entry point it draws through
-/// compiled for its options.
+/// compiled for its options: their wgpu reflections (GL removal P4).
 fn compile_passes(
     reader: &TagReader,
     method: &RenderMethod,
@@ -113,6 +176,11 @@ fn compile_passes(
     let sources = caches
         .gen3_sources
         .get_or_insert_with(|| Gen3Sources::new(&reader.source));
+    // A level load translates no entry here (LOAD-PERF E3): each pass is
+    // kept empty, for what the material draws through, and the bindings
+    // come from its parameters ([`parameter_pass`]).
+    let reflection = crate::app::model_preview::common::program_memo::reflection_only();
+    let untranslated = || Arc::new(Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms: Vec::new(), textures: Vec::new() });
     let definition = sources
         .definition(&method.definition_path)
         .ok_or_else(|| format!("{} did not read", method.definition_path))?;
@@ -151,42 +219,38 @@ fn compile_passes(
     // `render_albedo_decals`: into the albedo target, to be lit with what's under.
     let decal = definition.is_decal();
     let lit_entry = if decal { &"default" } else { lit_entry };
-    let lit = if definition.name == "screen" {
+    let lit = if reflection {
+        untranslated()
+    } else if definition.name == "screen" {
         sources.screen_pass(&definition, &options)?
     } else {
         sources.pass(&definition, &options, lit_entry, own_albedo)?
+    };
+    let mut pass = |entry: &str, own_albedo: bool| -> Result<Arc<Gen3Pass>, String> {
+        if reflection { Ok(untranslated()) } else { sources.pass(&definition, &options, entry, own_albedo) }
     };
     let albedo = (opaque
         && definition
             .entry_points
             .iter()
             .any(|entry| entry == "albedo"))
-    .then(|| sources.pass(&definition, &options, "albedo", false))
+    .then(|| pass("albedo", false))
     .transpose()?;
     let camo = (definition
         .entry_points
         .iter()
         .any(|entry| entry == "active_camo"))
-    .then(|| sources.pass(&definition, &options, "active_camo", false))
+    .then(|| pass("active_camo", false))
     .transpose()?;
-    let camo = match rules.camo_pass {
-        Some(camo_pass) => camo.and_then(|pass| {
-            camo_pass(&pass)
-                .map_err(|error| reader.note(format!("active camo not drawn: {error}")))
-                .ok()
-                .map(Arc::new)
-        }),
-        None => camo,
-    };
     let shadow_generate = (rules.shadow_generate && opaque && has("shadow_generate"))
-        .then(|| sources.pass(&definition, &options, "shadow_generate", false))
+        .then(|| pass("shadow_generate", false))
         .transpose()?;
     let dynamic_light = (opaque
         && definition
             .entry_points
             .iter()
             .any(|entry| entry == "dynamic_light"))
-    .then(|| sources.pass(&definition, &options, "dynamic_light", false))
+    .then(|| pass("dynamic_light", false))
     .transpose()?;
     // `render_mesh_part_default`: a mesh's `PRT vertex type` picks one.
     let mut prt = [None, None, None];
@@ -196,11 +260,11 @@ fn compile_passes(
         "static_prt_quadratic",
     ]) {
         if opaque && has(entry) {
-            *slot = Some(sources.pass(&definition, &options, entry, own_albedo)?);
+            *slot = Some(pass(entry, own_albedo)?);
         }
     }
     if let Some((_, ambient)) = single_pass_entries.filter(|(_, ambient)| has(ambient)) {
-        prt[0] = Some(sources.pass(&definition, &options, ambient, own_albedo)?);
+        prt[0] = Some(pass(ambient, own_albedo)?);
     }
     Ok(CompiledPasses {
         dialect,
@@ -255,7 +319,7 @@ fn animation_clock(reader: &TagReader, screen: bool) -> Gen3Clock {
 }
 
 /// Each animated parameter that moves, as the uniform it writes.
-fn parameter_animations(method: &RenderMethod, clock: Gen3Clock) -> Vec<Gen3Animation> {
+pub(in crate::app::model_preview) fn parameter_animations(method: &RenderMethod, clock: Gen3Clock) -> Vec<Gen3Animation> {
     let mut animations = Vec::new();
     for parameter in &method.parameters {
         let uniform = match parameter.parameter_type.map(|kind| kind.get()) {
@@ -348,9 +412,6 @@ fn bind_pass_textures(
     material: &mut Gen3Material,
 ) {
     for (uniform, kind) in &pass.textures {
-        let Some(name) = uniform.strip_prefix("UserParameterTexture_") else {
-            continue;
-        };
         if material
             .textures
             .iter()
@@ -358,58 +419,224 @@ fn bind_pass_textures(
         {
             continue;
         }
-        let found = values.resolved.and_then(|resolved| resolved.find(name));
-        let (path, index, sampler) = match found.map(|found| &found.source) {
-            // With no render target live behind an extern mode, as here,
-            // the bitmap binds: `render_method_submit_volatile_per_shader`.
-            Some(ParameterSource::Inline(ResolvedValue::Bitmap(binding))) => (
-                binding.bitmap_path.clone(),
-                binding.bitmap_index,
-                Some(Sampler {
-                    address: [binding.address_mode_x, binding.address_mode_y],
-                    filter: binding.filter_mode,
-                }),
-            ),
-            Some(ParameterSource::Extern(extern_source)) => {
-                match gen3_extern_bitmap(extern_source.into()) {
-                    Some(path) => (path.to_owned(), 0, None),
-                    None => continue,
-                }
-            }
-            _ => continue,
-        };
-        let kind = match kind {
-            TextureKind::Cube => SamplerKind::Cube,
-            TextureKind::Volume => SamplerKind::Volume,
-            _ => SamplerKind::Texture2D,
-        };
-        let Some((image, texels, mips)) = read_gen3_bitmap(reader, &path, index, kind) else {
-            continue;
-        };
+        // Reach's samplers' LOD bias for every texture of the method, its
+        // own bitmaps, its options' and its externs alike: the bake gives
+        // each postprocess texture a mode (Reach tool 0x1411623C0) and the
+        // submit sets it before binding the bitmap or the extern
+        // (haloreach.dll 0x1802637F4).
+        if reader.rules().gen3.dialect == RenderMethodDialect::Reach
+            && let Some(name) = uniform.strip_prefix("UserParameterTexture_")
+        {
+            let bound = parameter_bitmap(values, uniform).map(|(path, _, _)| path).unwrap_or_default();
+            let bias = reach_lod_bias(reader, values.method, name, &bound);
+            super::super::shaders::keep_lod_bias(&mut material.values, uniform, bias);
+        }
         let animated = material.animations.iter().any(|animation| {
             animation.writes == Gen3Animated::Frame && animation.uniform == *uniform
         });
-        let frames = if animated {
-            let tag = reader.load(&path, "bitmap", *b"bitm").ok();
-            let count = tag
-                .as_ref()
-                .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());
-            (0..count)
-                .filter_map(|at| read_gen3_bitmap(reader, &path, at as i16, kind))
-                .map(|(image, _, _)| image)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        material.textures.push(Gen3Texture {
-            uniform: uniform.clone(),
-            image,
-            texels,
-            mips,
-            sampler,
-            frames,
-        });
+        if let Some(texture) = parameter_texture(reader, values, uniform, *kind, animated) {
+            material.textures.push(texture);
+        }
     }
+}
+
+/// The bitmap a user texture `uniform` (`UserParameterTexture_<name>`, the
+/// DX11 compile's name for `PARAM_SAMPLER_*(<name>)`) binds: the resolved
+/// method's parameter (its own value, else its option's or
+/// `global_shader_options`' default bitmap), or an extern's bitmap. `None`
+/// for any other name, or a parameter that binds no bitmap.
+fn parameter_texture(
+    reader: &TagReader,
+    values: &Values<'_>,
+    uniform: &str,
+    kind: TextureKind,
+    animated: bool,
+) -> Option<Gen3Texture> {
+    let (path, index, sampler) = parameter_bitmap(values, uniform)?;
+    // The stored filter mode as this game's renderer samples it.
+    let sampler = sampler.map(|sampler| sampler.sampled_by(reader.source.game()));
+    let kind = match kind {
+        TextureKind::Cube => SamplerKind::Cube,
+        TextureKind::Volume => SamplerKind::Volume,
+        _ => SamplerKind::Texture2D,
+    };
+    let (image, texels, mips) = read_gen3_bitmap(reader, &path, index, kind)?;
+    let frames = if animated {
+        let tag = reader.load(&path, "bitmap", *b"bitm").ok();
+        let count = tag
+            .as_ref()
+            .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());
+        (0..count)
+            .filter_map(|at| read_gen3_bitmap(reader, &path, at as i16, kind))
+            .map(|(image, _, _)| image)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(Gen3Texture {
+        uniform: uniform.to_owned(),
+        image,
+        texels,
+        mips,
+        sampler,
+        frames,
+        lod_bias: crate::app::model_preview::common::image::LodBias::NONE,
+    })
+}
+
+/// Reach's LOD bias mode for parameter `name`'s texture bound to `bitmap`:
+/// the material bake (Reach tool 0x1411623C0) packs the parameter's
+/// `bitmap sharpen mode` when it names a bitmap of its own and sets flag
+/// 0x20, else 10 (bias −0.5); the submit (haloreach.dll 0x1802637F4) moves
+/// a self-illum bitmap's (usage 5) by the window height
+/// ([`LodBias::at`](crate::app::model_preview::common::image::LodBias::at)).
+pub(in crate::app::model_preview) fn reach_lod_bias(reader: &TagReader, method: &RenderMethod, name: &str, bitmap: &str) -> crate::app::model_preview::common::image::LodBias {
+    let own = method.parameters.iter().find(|parameter| parameter.parameter_name == name && !parameter.bitmap_path.is_empty());
+    reach_lod_bias_with(reader, own.map(|parameter| (parameter.bitmap_flags, parameter.bitmap_sharpen_mode)), bitmap)
+}
+
+/// [`reach_lod_bias`] from the parameter's own `(bitmap flags, bitmap
+/// sharpen mode)` when it names a bitmap of its own.
+pub(in crate::app::model_preview) fn reach_lod_bias_with(reader: &TagReader, own: Option<(i16, i16)>, bitmap: &str) -> crate::app::model_preview::common::image::LodBias {
+    const SHARPEN: i16 = 0x20;
+    let mode = match own {
+        Some((flags, sharpen)) if flags & SHARPEN != 0 => (sharpen & 0xF) as u8,
+        _ => 10,
+    };
+    let by_height = reader
+        .load(bitmap, "bitmap", *b"bitm")
+        .ok()
+        .and_then(|tag| tag.root().read_enum_name("Usage"))
+        .is_some_and(|usage| usage.eq_ignore_ascii_case("self-illum map"));
+    crate::app::model_preview::common::image::LodBias { mode, by_height }
+}
+
+/// The bitmap (path, image, the sampler its parameter bakes) a user texture
+/// `uniform` names, as [`parameter_texture`] reads it.
+fn parameter_bitmap(values: &Values<'_>, uniform: &str) -> Option<(String, i16, Option<Sampler>)> {
+    let name = uniform.strip_prefix("UserParameterTexture_")?;
+    let found = values.resolved.and_then(|resolved| resolved.find(name));
+    match found.map(|found| &found.source) {
+        // With no render target live behind an extern mode, as here,
+        // the bitmap binds: `render_method_submit_volatile_per_shader`.
+        Some(ParameterSource::Inline(ResolvedValue::Bitmap(binding))) => Some((
+            binding.bitmap_path.clone(),
+            binding.bitmap_index,
+            Some(Sampler {
+                address: [binding.address_mode_x, binding.address_mode_y],
+                filter: binding.filter_mode,
+                mips: [None; 2],
+            }),
+        )),
+        Some(ParameterSource::Extern(extern_source)) => {
+            Some((gen3_extern_bitmap(extern_source.into())?.to_owned(), 0, None))
+        }
+        _ => None,
+    }
+}
+
+/// `method`'s resolved parameter values, as [`prepare_gen3_material`]'s
+/// resolve gives them (its definition's options and
+/// `global_shader_options` defaults over the method's own).
+fn resolved_method(reader: &TagReader, method: &RenderMethod) -> Option<blam_tags::render_method::ResolvedRenderMethod> {
+    let definition = reader.render_method_definition(&method.definition_path)?;
+    Some(blam_tags::render_method::ResolvedRenderMethod::resolve(method, &definition, |path| {
+        reader.render_method_option(path).map(|option| (*option).clone())
+    }))
+}
+
+/// The bitmap each user texture in `uniforms` names for `method`
+/// (`(uniform, path, image, sampler)`), unread: for a binding the GL
+/// preview's images cannot hold (a 2D array), which the caller binds by
+/// path.
+pub(in crate::app::model_preview) fn parameter_bitmaps(
+    reader: &TagReader,
+    method: &RenderMethod,
+    uniforms: &[String],
+) -> Vec<(String, String, i16, Option<Sampler>)> {
+    let Some(resolved) = resolved_method(reader, method) else { return Vec::new() };
+    let values = Values {
+        resolved: Some(&resolved),
+        method,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
+    };
+    uniforms
+        .iter()
+        .filter_map(|uniform| {
+            parameter_bitmap(&values, uniform).map(|(path, index, sampler)| (uniform.clone(), path, index, sampler.map(|sampler| sampler.sampled_by(reader.source.game()))))
+        })
+        .collect()
+}
+
+/// What `method` gives a user texture `uniform` to bind, as
+/// `render_method_submit` reads its postprocess textures (Ares
+/// `render_method_submit.cpp`, the pass's bitmap loop): a bitmap by
+/// reference, an extern the engine fills at draw time, or nothing (no value
+/// and no default: a `NONE` reference with no extern, which binds nothing).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum ParameterBinding {
+    Bitmap { path: String, index: i16 },
+    Extern(String),
+    Nothing,
+}
+
+/// [`ParameterBinding`] of `uniform` (`UserParameterTexture_<name>`) for
+/// `method`; `None` when the name is not a user texture or the method's
+/// definition does not read.
+#[cfg(test)]
+pub(in crate::app::model_preview) fn parameter_binding(
+    reader: &TagReader,
+    method: &RenderMethod,
+    uniform: &str,
+) -> Option<ParameterBinding> {
+    let name = uniform.strip_prefix("UserParameterTexture_")?;
+    let resolved = resolved_method(reader, method)?;
+    Some(match resolved.find(name).map(|found| &found.source) {
+        Some(ParameterSource::Inline(ResolvedValue::Bitmap(binding))) if !binding.bitmap_path.is_empty() => {
+            ParameterBinding::Bitmap { path: binding.bitmap_path.clone(), index: binding.bitmap_index }
+        }
+        Some(ParameterSource::Extern(extern_source)) => {
+            let source: &'static str = extern_source.into();
+            match gen3_extern_bitmap(source) {
+                // An extern the engine fills from a fixed bitmap.
+                Some(path) => ParameterBinding::Bitmap { path: path.to_owned(), index: 0 },
+                None => ParameterBinding::Extern(source.to_owned()),
+            }
+        }
+        _ => ParameterBinding::Nothing,
+    })
+}
+
+/// The user textures in `uniforms` that a pass translated apart from the
+/// material's own passes reads (a level part's `static_per_vertex` reads
+/// `g_direction_lut`, which no object entry does), bound as
+/// [`prepare_gen3_material`] binds its passes': from `method` resolved
+/// over its definition, `global_shader_options` included. Names that are
+/// not user textures, or that bind no bitmap, are left out.
+pub(in crate::app::model_preview) fn parameter_textures(
+    reader: &TagReader,
+    method: &RenderMethod,
+    uniforms: &[(String, TextureKind)],
+    animations: &[Gen3Animation],
+) -> Vec<Gen3Texture> {
+    let Some(resolved) = resolved_method(reader, method) else {
+        return Vec::new();
+    };
+    let values = Values {
+        resolved: Some(&resolved),
+        method,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
+    };
+    uniforms
+        .iter()
+        .filter_map(|(uniform, kind)| {
+            let animated = animations.iter().any(|animation| {
+                animation.writes == Gen3Animated::Frame && animation.uniform == *uniform
+            });
+            parameter_texture(reader, &values, uniform, *kind, animated)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -427,5 +654,34 @@ mod tests {
         assert!(!takes_shield_impact(Gen3Blend::Opaque, true, true));
         assert!(!takes_shield_impact(Gen3Blend::AlphaBlend, false, false));
         assert!(takes_shield_impact(Gen3Blend::Opaque, false, false));
+    }
+}
+
+#[cfg(test)]
+mod reach_lod_bias_tests {
+    use super::*;
+
+    /// With the Reach kit: the headset's `base_map` sets flag 0x20 with a
+    /// sharpen mode of 12, so its texture samples at −1. The controls: a
+    /// parameter of the shader without the flag, and one the shader does not
+    /// name (the option's default bitmap), take the bake's mode 10 (−0.5).
+    #[test]
+    fn reach_textures_take_mode_10_unless_the_shader_sharpens_them() {
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloReach) else { return };
+        let reader = TagReader::new(&source);
+        let path = "objects\\cinematics\\headset\\shaders\\headset";
+        let tag = reader.load(path, "shader", *b"rmsh").expect("the headset shader reads");
+        let method = RenderMethod::from_tag(&tag).expect("a render method");
+        let sharpened = method.parameters.iter().find(|p| p.parameter_name == "base_map").expect("base_map");
+        assert!(sharpened.bitmap_flags & 0x20 != 0, "base_map sets the sharpen flag");
+        let base = reach_lod_bias(&reader, &method, "base_map", &sharpened.bitmap_path);
+        assert_eq!((base.mode, base.at(1080)), (12, -1.0), "the shader's own sharpen mode");
+        let plain = method.parameters.iter().find(|p| p.bitmap_flags & 0x20 == 0 && !p.bitmap_path.is_empty());
+        if let Some(plain) = plain {
+            let bias = reach_lod_bias(&reader, &method, &plain.parameter_name, &plain.bitmap_path);
+            assert_eq!(bias.mode, 10, "control: {} without the flag", plain.parameter_name);
+        }
+        let unnamed = reach_lod_bias(&reader, &method, "no_such_parameter", "shaders\\default_bitmaps\\bitmaps\\default_diff");
+        assert_eq!((unnamed.mode, unnamed.at(720)), (10, -0.5), "control: the option's default bitmap");
     }
 }

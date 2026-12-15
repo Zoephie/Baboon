@@ -8,18 +8,18 @@ use std::io::Read;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use windows::Win32::Foundation::{ERROR_BAD_LENGTH, FILETIME, HANDLE};
-use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
-use windows::Win32::System::Diagnostics::ToolHelp::{
+use ::windows::Win32::Foundation::{ERROR_BAD_LENGTH, FILETIME, HANDLE};
+use ::windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+use ::windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
     Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
     TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Memory::{
+use ::windows::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
     PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQueryEx,
 };
-use windows::Win32::System::Threading::{
+use ::windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION,
     PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
@@ -35,7 +35,7 @@ pub(super) fn remote_pointer(address: u64) -> Result<*const c_void, String> {
 
 /// A handle this module opened, closed once when dropped: the `windows`
 /// crate's own owner, in place of a hand-written `unsafe` `Drop`.
-type OwnedHandle = windows::core::Owned<HANDLE>;
+type OwnedHandle = ::windows::core::Owned<HANDLE>;
 
 pub(super) struct ProcessMemory {
     handle: OwnedHandle,
@@ -922,7 +922,7 @@ pub(super) fn undo(last: &LastPoke) -> Result<PokeReport, String> {
 /// no game, so the profile and tag table are placeholders never read.
 #[cfg(test)]
 pub(super) fn current_process_memory() -> Result<ProcessMemory, String> {
-    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use ::windows::Win32::System::Threading::GetCurrentProcessId;
     // SAFETY: no pointers are passed; the returned handle is new and owned
     // by `OwnedHandle` alone, which closes it.
     let (process_id, handle) = unsafe {

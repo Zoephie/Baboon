@@ -24,8 +24,6 @@ mod emitter;
 pub(in crate::app::model_preview) use emitter::*;
 mod field;
 pub(in crate::app::model_preview) use field::*;
-mod gl;
-pub(in crate::app::model_preview) use gl::*;
 #[cfg(test)]
 mod tests;
 

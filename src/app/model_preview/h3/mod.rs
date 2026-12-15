@@ -5,20 +5,14 @@
 //! shares with Reach and Halo 4 is in `gen3`.
 
 pub(in crate::app::model_preview) mod attached;
-pub(in crate::app::model_preview) mod bloom;
 pub(in crate::app::model_preview) mod cloth;
-pub(in crate::app::model_preview) mod composite;
 mod features;
 pub(crate) mod leaves;
-mod light_pass;
 pub(crate) mod lights;
 pub(in crate::app::model_preview) mod object;
-pub(in crate::app::model_preview) mod render;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod shadow;
-pub(in crate::app::model_preview) mod slot;
 pub(crate) mod vision;
-mod vision_pass;
 
 /// What only a Halo 3 or ODST object brings to its preview: its lights,
 /// shield override, leaves, VISR and motion blur.
@@ -40,4 +34,14 @@ pub(crate) struct H3Features {
     /// read by the class of the object being looked through, not the
     /// attachment's.
     pub vision_class: Option<usize>,
+    /// Each vertex's baked colour (`raw_vertex.vertex color`), parallel to
+    /// the preview's vertices up to the last vertex of a mesh flagged `mesh
+    /// has vertex color` (empty when none is; a vertex past the end is
+    /// black).
+    pub vertex_colors: Vec<[f32; 3]>,
+    /// The batches (`RenderModelPreview::batches` indices) of meshes flagged
+    /// `mesh has vertex color`: an object draws them with the
+    /// `static_per_vertex_color` entry, reading [`Self::vertex_colors`]
+    /// (Ares `render/render_mesh.cpp:536`).
+    pub vertex_color_batches: Vec<usize>,
 }

@@ -302,7 +302,7 @@ const FILTER_KEYSTROKES: [&str; 16] = [
 /// row matching it besides the search field's own text, and for no empty
 /// state.
 fn filtered_tree_shows_matches(h: &mut Harness, _: &Measured) -> Result<(), String> {
-    let query = h.app.views[h.app.model.kits[h.app.model.active].id].browser.filter.clone();
+    let query = h.app.views[h.app.model.kits[h.app.model.active].id].browser.home_view().filter.clone();
     let deadline = Instant::now() + WORKER_WAIT;
     while h.painted_contains("Searching…") && Instant::now() < deadline {
         h.frame(Vec::new());

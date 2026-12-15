@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use blam_tags::{TagFile, TagStruct};
+use blam_tags::{TagFieldData, TagFile, TagStruct};
 
-use crate::app::model_preview::common::fields::{argb, elements, ref_path};
+use crate::app::model_preview::common::fields::{elements, ref_path};
 use crate::app::model_preview::load::TagReader;
 
 /// Where the HUD globals sit in every Reach kit.
@@ -1144,7 +1144,7 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
         .map(|skin| {
             skin.fields()
                 .filter_map(|field| {
-                    let color = crate::app::model_preview::common::fields::color_of(&field.value()?)?;
+                    let color = color_of(&field.value()?)?;
                     Some((plain(field.name()), color))
                 })
                 .collect()
@@ -1162,5 +1162,24 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
         colors,
         text: skin.and_then(|skin| ref_path(skin, "chud text")),
         crosshair_location,
+    }
+}
+
+/// A colour field as red, green, blue and alpha, 0 to 1: a
+/// `real_argb_color`, or an `argb_color` (Halo 3's HUD colours) read from
+/// its bytes. Black where it is neither.
+fn argb(root: TagStruct<'_>, name: &str) -> [f32; 4] {
+    root.field(name).and_then(|field| field.value()).as_ref().and_then(color_of).unwrap_or([0.0; 4])
+}
+
+/// A colour field's value as red, green, blue and alpha, 0 to 1.
+fn color_of(value: &TagFieldData) -> Option<[f32; 4]> {
+    match value {
+        TagFieldData::RealArgbColor(color) => Some([color.red, color.green, color.blue, color.alpha]),
+        TagFieldData::ArgbColor(color) => {
+            let byte = |shift: u32| ((color.0 >> shift) & 0xff) as f32 / 255.0;
+            Some([byte(16), byte(8), byte(0), byte(24)])
+        }
+        _ => None,
     }
 }

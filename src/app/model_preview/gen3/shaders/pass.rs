@@ -1,8 +1,7 @@
 //! A translated pass: its programs' sources, its varyings and its blend.
 
-use crate::app::model_preview::renderer::MAX_PREVIEW_BONES;
+use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
 use super::{TextureKind, Translated, Type};
-use blam_tags::render_method::BLEND_MODES;
 
 /// `default_vs` of `screen.fx`, for a triangle that covers the picture.
 pub(in crate::app::model_preview) const SCREEN_VERTEX: &str = include_str!("screen.vert");
@@ -127,7 +126,20 @@ pub(in crate::app::model_preview) fn anchors_in<'a>(
         .map(|(index, _)| index)
 }
 
+/// What a pass binds, from its two stages' reflections, with no text
+/// (LOAD-PERF E): the uniforms and textures [`pass_of`] keeps, the node
+/// palette sized as there. What a level load's materials learn their
+/// values and textures from, translated for wgpu.
+pub(crate) fn reflection_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
+    pass_of_texts(vertex, pixel, false)
+}
+
 pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
+    pass_of_texts(vertex, pixel, true)
+}
+
+/// [`pass_of`]; without `texts`, only its reflection is worked out.
+fn pass_of_texts(vertex: Translated, pixel: Translated, texts: bool) -> Gen3Pass {
     let mut uniforms = vertex.uniforms;
     // Halo 4 calls them `vs_model_skinning_matrices`, the same shape.
     let nodes = uniforms.iter_mut().find_map(|(name, ty)| match ty {
@@ -150,6 +162,9 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
         if !textures.iter().any(|known| known.0 == texture.0) {
             textures.push(texture);
         }
+    }
+    if !texts {
+        return Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms, textures };
     }
     // The albedo pass lays depth that later passes test equal against, from
     // other shaders' arithmetic: Direct3D's `precise` positions, in GLSL terms.
@@ -248,60 +263,6 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
     }
 }
 
-/// `global_render_method`'s `blend_mode`, in its option order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Gen3Blend {
-    Opaque,
-    Additive,
-    Multiply,
-    AlphaBlend,
-    DoubleMultiply,
-    PreMultiplied,
-    Maximum,
-    MultiplyAdd,
-    AddSrcTimesDstAlpha,
-    AddSrcTimesSrcAlpha,
-    InvAlphaBlend,
-    MotionBlurStatic,
-    MotionBlurInhibit,
-    AddSrcTimesSrcAlphaAccumAlpha,
-}
-
-impl Gen3Blend {
-    /// In `BLEND_MODES`' order.
-    pub(super) const ALL: [Self; BLEND_MODES.len()] = [
-        Self::Opaque,
-        Self::Additive,
-        Self::Multiply,
-        Self::AlphaBlend,
-        Self::DoubleMultiply,
-        Self::PreMultiplied,
-        Self::Maximum,
-        Self::MultiplyAdd,
-        Self::AddSrcTimesDstAlpha,
-        Self::AddSrcTimesSrcAlpha,
-        Self::InvAlphaBlend,
-        Self::MotionBlurStatic,
-        Self::MotionBlurInhibit,
-        Self::AddSrcTimesSrcAlphaAccumAlpha,
-    ];
-
-    /// How many of Reach's `blend_mode` entries it shares with Halo 3: those
-    /// up to `motion_blur_inhibit`. The rest are Reach's own.
-    const REACH_SHARED: usize = Self::MotionBlurInhibit as usize + 1;
-
-    /// Reach's `blend_mode` entry `index`. Its own entries (past
-    /// `motion_blur_inhibit`) are offered as options by no Reach definition,
-    /// so none reach here, and one that did draws opaque.
-    pub(super) fn from_reach_index(index: usize) -> Self {
-        if index < Self::REACH_SHARED {
-            Self::ALL[index]
-        } else {
-            Self::Opaque
-        }
-    }
-}
-
 #[cfg(test)]
 mod varying_tests {
     use super::widen_varyings;
@@ -356,6 +317,8 @@ mod patch_tests {
             uniforms: Vec::new(),
             textures: Vec::new(),
             attributes: Vec::new(),
+            interface: None,
+            bindings: None,
         }
     }
 

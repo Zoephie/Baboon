@@ -1,7 +1,7 @@
 //! Collision models as preview geometry: the JMS scene, posed by the bind pose, and its error points.
 
 use crate::app::{
-    model_preview::{renderer::MAX_PREVIEW_BONES, data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}},
+    model_preview::{common::model_glsl::MAX_PREVIEW_BONES, data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}},
     export::collision_jms_for_game,
 };
 use blam_tags::TagFile;

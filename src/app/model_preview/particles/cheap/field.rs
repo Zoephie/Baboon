@@ -11,7 +11,7 @@ use super::emitter::{
 use super::library::{CheapLibrary, turbulence_of};
 use super::{
     COLOR0, EMPTY, EffectOnsets, FADE, FunctionValues, MOST_EMITTERS, MOST_PARTICLES,
-    MOST_SHADER_STEP, NO_PROBE_INTENSITY, PHYSICS, RENDER, ViewFrame, clamped_unit, cross, dot,
+    MOST_SHADER_STEP, PHYSICS, RENDER, ViewFrame, clamped_unit, cross, dot,
     frac, minus, object_value, sign,
 };
 use std::sync::Arc;
@@ -203,9 +203,13 @@ impl CheapField {
     ) {
         let definition = &*at.definition;
         let random = &mut self.random[index];
-        let input = spawn_input(&definition.input, values, time, submission.scale);
+        let input = if at.objectless {
+            crate::app::model_preview::particles::rules::particle_game_time(true, time)
+        } else {
+            spawn_input(&definition.input, values, time, submission.scale)
+        };
         let rolled = random.next();
-        let range = if definition.range.is_empty() {
+        let range = if definition.range.is_empty() || at.objectless {
             rolled
         } else {
             object_value(values, &definition.range)
@@ -216,7 +220,7 @@ impl CheapField {
             return;
         }
         let transforms = spawn_transforms(random, definition.correlate);
-        let lighting = packed_lighting(definition.lighting, NO_PROBE_INTENSITY);
+        let lighting = packed_lighting(definition.lighting, at.intensity);
         let shader_dt = dt.min(MOST_SHADER_STEP);
         for _ in 0..count {
             let slot = self.cursor;

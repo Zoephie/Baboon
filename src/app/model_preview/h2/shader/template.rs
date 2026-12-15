@@ -2,7 +2,7 @@
 //! textures, parameters, vertex constants and animations, before it becomes
 //! a `Dx9DrawPass`.
 
-use crate::app::model_preview::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Depth};
+use crate::app::model_preview::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Cull, Dx9Depth};
 use crate::core::shader_translate::AlphaTest;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,7 +149,14 @@ pub(in crate::app) struct Dx9PassTexture {
     pub(in crate::app) parameter: String,
     pub(in crate::app) mode: String,
     pub(in crate::app) value: Dx9ParameterValue,
+    /// The stage's `address state[0]` U, V, W, when the pass has one and
+    /// every mode is one read here. MCC sets the sampler's
+    /// `AddressU/V/W` from it for every stage of the pass
+    /// (`rasterizer_dx11_shader_submit_new.cpp`, halo2_mcc_tool
+    /// `sub_B1AB70` → `sub_B23320(stage, 1..3, …)`).
+    pub(in crate::app::model_preview) address: Option<[crate::app::model_preview::dx9::passes::Dx9Address; 3]>,
 }
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::app) struct Dx9Pass {
     pub(in crate::app) path: String,
@@ -158,6 +165,8 @@ pub(in crate::app) struct Dx9Pass {
     /// `None` draws without blending.
     pub(in crate::app) blend: Option<Dx9Blend>,
     pub(in crate::app) depth: Dx9Depth,
+    /// The faces it draws: its `cull state` (`passes::cull_from_mode`).
+    pub(in crate::app) cull: Dx9Cull,
     pub(in crate::app) channels: ChannelMask,
     pub(in crate::app) custom_channels: Option<[bool; 4]>,
     pub(in crate::app) alpha_test: Option<AlphaTest>,

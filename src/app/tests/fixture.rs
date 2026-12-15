@@ -77,7 +77,7 @@ pub(in crate::app) fn install_kit_for_game(
     ));
     let kit = &mut app.model.kits[app.model.active];
     let view = &mut app.views[kit.id];
-    view.browser.mode = BrowserMode::Folders;
+    view.browser.home_view_mut().mode = BrowserMode::Folders;
 }
 
 /// Open `tag` in a tab, as if it had just finished loading. Its entry
@@ -99,14 +99,14 @@ pub(in crate::app) fn open_document(
 pub(in crate::app) fn expand_all(app: &mut Baboon, key: &str) {
     let kit = app.model.kits[app.model.active].id;
     let view = &mut app.views[kit];
-    let tile = view.tag_tree.tiles.find_pane(&key.to_owned()).expect("the tag has a tab");
+    let tile = view.tag_trees.home_tree().unwrap().tiles.find_pane(&key.to_owned()).expect("the tag has a tab");
     let pane = crate::app::shell::tag_tiles::tag_pane_scope(kit, tile);
     view.pending_expand.insert(key.to_owned(), crate::app::editor::PendingExpand { open: true, pane });
 }
 
 /// The browser search box's contents, as if typed.
 pub(in crate::app) fn set_filter(app: &mut Baboon, text: &str) {
-    app.views[app.model.kits[app.model.active].id].browser.filter = text.to_owned();
+    app.views[app.model.kits[app.model.active].id].browser.home_view_mut().filter = text.to_owned();
 }
 
 /// "Reveal in browser": opens the tag's folders and scrolls to it.

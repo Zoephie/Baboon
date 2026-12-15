@@ -453,3 +453,15 @@ fn posing_with_the_armature_hidden_still_takes_a_joint() {
     harness.frame(&mut state, vec![]);
     assert_eq!(state.pose.selected, Some(2));
 }
+
+/// Under wgpu the viewport's failure names the adapter and backend it
+/// failed on, as GL's named what crashed; with no host to name (the
+/// control) it says the failure alone.
+#[test]
+fn the_wgpu_failure_names_the_adapter() {
+    let on = super::wgpu_failure_note("2 pipelines failed; bad", Some("Apple M5 (Metal, IntegratedGpu)"));
+    assert_eq!(on, "The new renderer could not draw this on Apple M5 (Metal, IntegratedGpu): 2 pipelines failed; bad");
+    let bare = super::wgpu_failure_note("2 pipelines failed; bad", None);
+    assert_eq!(bare, "The new renderer could not draw this: 2 pipelines failed; bad");
+    assert_ne!(on, bare);
+}

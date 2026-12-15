@@ -23,6 +23,5 @@ pub(in crate::app::model_preview) use read::*;
 mod compile;
 mod parameters;
 pub(in crate::app::model_preview) use compile::*;
-pub(in crate::app::model_preview) mod pass;
 #[cfg(test)]
 mod tests;

@@ -157,7 +157,7 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
         }
     });
     let mut notes = Vec::new();
-    if crate::app::model_preview::renderer::snapshot_size_limit().is_some_and(|limit| width.max(height) > limit) {
+    if snapshot_limit(ui.ctx()).is_some_and(|limit| width.max(height) > limit) {
         notes.push("drawn in tiles".to_owned());
     }
     let bytes = snapshot_bytes([width, height]);
@@ -169,9 +169,35 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
     }
 }
 
+/// The largest side a snapshot draws at once, or `None` while it is not
+/// known: the installed device's
+/// (`next::host::snapshot::snapshot_size_limit`), which draws it; `None`
+/// with no renderer installed.
+fn snapshot_limit(ctx: &egui::Context) -> Option<i32> {
+    if let Some(host) = crate::app::model_preview::next::host::state::host(ctx) {
+        return Some(crate::app::model_preview::next::host::snapshot::snapshot_size_limit(&host.gpu));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_pixels, parse_scale, scale_label};
+
+    /// The limit is the installed device's, known before anything has
+    /// drawn; with no renderer installed (the control) it is unknown.
+    #[test]
+    fn the_snapshot_limit_is_the_installed_devices() {
+        use crate::app::model_preview::next::host::{snapshot::snapshot_size_limit, state::install_on};
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_snapshot_limit_is_the_installed_devices") else { return };
+        let bare = eframe::egui::Context::default();
+        assert_eq!(super::snapshot_limit(&bare), None, "no host: unknown");
+        let ctx = eframe::egui::Context::default();
+        let _resources = install_on(&ctx, gpu.clone(), wgpu::TextureFormat::Rgba8Unorm);
+        let limit = super::snapshot_limit(&ctx);
+        assert_eq!(limit, Some(snapshot_size_limit(gpu)));
+        assert!(limit.is_some_and(|limit| limit > 0));
+    }
 
     #[test]
     fn a_scale_is_a_number_above_zero() {

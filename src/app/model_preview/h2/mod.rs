@@ -4,24 +4,24 @@
 
 pub(in crate::app::model_preview) mod attached;
 mod attachments;
-pub(super) mod bloom;
 pub(in crate::app::model_preview) mod cloth;
 pub(super) mod contrails;
+pub(in crate::app::model_preview) mod effect_decals;
 pub(super) mod effect_part;
 mod features;
 pub(in crate::app::model_preview) mod frame;
 pub(in crate::app::model_preview) mod function_exports;
 pub(super) mod light_volumes;
-pub(super) mod lighting;
 pub(super) mod lights;
 pub(super) mod liquid;
 pub(in crate::app::model_preview) mod overlays;
 pub(in crate::app::model_preview) mod particles;
 pub(in crate::app) mod prt;
-pub(in crate::app::model_preview) mod render;
+pub(in crate::app::model_preview) mod prt_stream;
+pub(in crate::app::model_preview) mod gel_mask;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod shader;
-pub(in crate::app::model_preview) mod slot;
+pub(in crate::app::model_preview) mod wind;
 
 /// What a Halo 2 material carries beside the shader it names.
 #[derive(Debug, Clone, Default)]
@@ -62,6 +62,9 @@ pub(crate) struct H2Features {
     pub light_volumes: Vec<super::h2::light_volumes::H2LightVolume>,
     pub contrails: Vec<super::h2::contrails::H2ContrailAt>,
     pub liquids: Vec<super::h2::liquid::H2LiquidAt>,
+    /// The `decal` parts (and count of `colony` parts) of the effects the
+    /// object's own attachments run, for a level to place (H2-FX-AUDIT).
+    pub effect_decals: super::h2::effect_decals::H2EffectDecalsFound,
     /// Each model placement's constants (`c203` to `c207`), by batch.
     pub decorator_rigid: std::collections::BTreeMap<usize, [[f32; 4]; 5]>,
     /// Each batch's permutation's fade rate (`c53.x`), by batch.

@@ -26,6 +26,22 @@ uniform vec3 u_light_position;
 uniform float u_light_falloff;
 uniform vec4 u_gel_rows[4];
 uniform vec4 u_ce_point[${ce_point_rows}];
+// Halo 2's vertex fog (`transparent_generic*.vertex_shader`, `oD1`): the
+// window's c12 (atmospheric), c13 (depth below the planar fog's plane),
+// c14 (planar distance) and c15 (eye depth fraction, 0, atmospheric and
+// planar max density). Unfed (zero), it lets everything through.
+uniform vec4 u_h2_fog[4];
+float h2_vertex_fog(vec3 position) {
+    vec4 p = vec4(position, 1.0);
+    vec3 t = vec3(dot(p, u_h2_fog[1]), dot(p, u_h2_fog[2]), dot(p, u_h2_fog[0]));
+    vec3 r = max(vec3(1.0) - t, vec3(0.0));
+    r = min(r * r, vec3(1.0));
+    float above = 1.0 - min(r.x + r.y, 1.0);
+    float inside = 1.0 - r.y;
+    float atmospheric = 1.0 - r.z;
+    float planar = (u_h2_fog[3].x * (inside * inside - above * above) + above * above) * u_h2_fog[3].w;
+    return (1.0 - atmospheric * atmospheric * u_h2_fog[3].z) * (1.0 - planar);
+}
 vec3 tangent_space(vec3 value, vec3 tangent, vec3 binormal, vec3 normal) {
     return vec3(dot(value, tangent), dot(value, binormal), dot(value, normal));
 }

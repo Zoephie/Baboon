@@ -9,8 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    HELPERS, SamplerBinding, SamplerKind, convert_assignments, float_literal, promoting_helpers,
-    strip_block_comments, translate_statement, word_end,
+    HELPERS, SamplerBinding, SamplerKind, Target, convert_assignments, float_literal, promoting_helpers,
+    strip_block_comments, translate_statement, wgpu_pixel_stage, word_end,
 };
 use std::fmt::Write as _;
 
@@ -32,7 +32,16 @@ pub(crate) struct TranslatedFxShader {
     /// `cbuffer` members in order: each is the uniform `c{index}`.
     pub(crate) constants: Vec<String>,
     pub(crate) samplers: Vec<SamplerBinding>,
+    /// What the stage binds and reads, for [`Target::Wgpu450`]. The entry
+    /// point [`TranslatedFxShader::entry`] adds declares nothing more.
+    pub(crate) interface: Option<crate::core::shader_interface::WgpuInterface>,
 }
+
+/// Each input's semantic, as the CE vertex stages write them.
+const WGPU_VARYINGS: [(&str, &str); 7] = [
+    ("v_color0", "COLOR0"), ("v_color1", "COLOR1"), ("v_tc0", "TEXCOORD0"), ("v_tc1", "TEXCOORD1"),
+    ("v_tc2", "TEXCOORD2"), ("v_tc3", "TEXCOORD3"), ("v_tc4", "TEXCOORD4"),
+];
 
 impl TranslatedFxShader {
     /// The whole fragment shader, returning `call`.
@@ -47,6 +56,17 @@ impl TranslatedFxShader {
             .unwrap_or_default();
         format!(
             "{}void main() {{\n    PS_INPUT i = {};\n    out_color = {call};\n{test}}}\n",
+            self.glsl, self.input
+        )
+    }
+
+    /// The whole fragment shader for a file whose entry writes its colour
+    /// through an `out` parameter (`eff_common.h`'s `void main(PS_INPUT i,
+    /// out float4 oColor : SV_TARGET)`): `call` writes `fx_out`, as
+    /// `pixel_main(i, fx_out)`.
+    pub(crate) fn entry_writing(&self, call: &str) -> String {
+        format!(
+            "{}void main() {{\n    PS_INPUT i = {};\n    vec4 fx_out = vec4(0.0);\n    {call};\n    out_color = fx_out;\n}}\n",
             self.glsl, self.input
         )
     }
@@ -256,11 +276,13 @@ impl<R: Fn(&str) -> Result<String, String>> FxPreprocessor<'_, R> {
                         self.stack.push((on, on));
                     }
                     "if" => {
-                        let on = simple_condition(&self.macros, name, words.next(), words.next(), trimmed)?;
+                        // Read only where it decides something: a dead region's
+                        // conditions never pick a branch.
+                        let on = if live { condition(&self.macros, trimmed["#if".len()..].trim(), trimmed)? } else { false };
                         self.stack.push((on, on));
                     }
                     "elif" => {
-                        let on = simple_condition(&self.macros, name, words.next(), words.next(), trimmed)?;
+                        let on = if enclosing { condition(&self.macros, trimmed["#elif".len()..].trim(), trimmed)? } else { false };
                         let (live, taken) = self.stack.last_mut().ok_or("#elif with no #if")?;
                         *live = !*taken && on;
                         *taken |= *live;
@@ -331,20 +353,124 @@ fn preprocess_with(
     if pre.stack.is_empty() { Ok(pre.out) } else { Err("Unfinished #if.".to_owned()) }
 }
 
-/// `#if NAME == value` or `!=`, the only conditions the kit's files use.
-/// A name left out reads 0.
-fn simple_condition(
-    macros: &HashMap<String, Macro>,
-    name: &str,
-    operator: Option<&str>,
-    other: Option<&str>,
-    line: &str,
-) -> Result<bool, String> {
-    let value = macros.get(name).map_or("0", |found| found.body.trim());
-    match operator {
-        Some("!=") => Ok(Some(value) != other),
-        Some("==") => Ok(Some(value) == other),
-        _ => Err(format!("Unsupported condition: {line}")),
+/// An `#if`/`#elif` condition: `||`, `&&`, `!`, parentheses, `defined(NAME)`
+/// or `defined NAME`, `NAME == value` / `!=` (compared as text, as the kit's
+/// files compare), and a bare name or number (true when it reads as a
+/// non-zero integer). A name left out reads 0.
+fn condition(macros: &HashMap<String, Macro>, text: &str, line: &str) -> Result<bool, String> {
+    let tokens = condition_tokens(text).ok_or_else(|| format!("Unsupported condition: {line}"))?;
+    let mut parser = ConditionParser { macros, tokens: &tokens, at: 0 };
+    let value = parser.or().ok_or_else(|| format!("Unsupported condition: {line}"))?;
+    if parser.at == tokens.len() { Ok(value) } else { Err(format!("Unsupported condition: {line}")) }
+}
+
+fn condition_tokens(text: &str) -> Option<Vec<String>> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte.is_ascii_whitespace() {
+            at += 1;
+        } else if byte.is_ascii_alphanumeric() || byte == b'_' {
+            let end = word_end(bytes, at);
+            tokens.push(text[at..end].to_owned());
+            at = end;
+        } else {
+            let two = text.get(at..at + 2).unwrap_or("");
+            if matches!(two, "||" | "&&" | "==" | "!=") {
+                tokens.push(two.to_owned());
+                at += 2;
+            } else if matches!(byte, b'!' | b'(' | b')') {
+                tokens.push((byte as char).to_string());
+                at += 1;
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(tokens)
+}
+
+struct ConditionParser<'a> {
+    macros: &'a HashMap<String, Macro>,
+    tokens: &'a [String],
+    at: usize,
+}
+
+impl<'a> ConditionParser<'a> {
+    fn peek(&self) -> Option<&'a str> {
+        self.tokens.get(self.at).map(String::as_str)
+    }
+
+    fn next(&mut self) -> Option<&'a str> {
+        let token = self.tokens.get(self.at).map(String::as_str);
+        self.at += 1;
+        token
+    }
+
+    fn or(&mut self) -> Option<bool> {
+        let mut value = self.and()?;
+        while self.peek() == Some("||") {
+            self.at += 1;
+            value |= self.and()?;
+        }
+        Some(value)
+    }
+
+    fn and(&mut self) -> Option<bool> {
+        let mut value = self.unary()?;
+        while self.peek() == Some("&&") {
+            self.at += 1;
+            value &= self.unary()?;
+        }
+        Some(value)
+    }
+
+    fn unary(&mut self) -> Option<bool> {
+        if self.peek() == Some("!") {
+            self.at += 1;
+            return Some(!self.unary()?);
+        }
+        self.primary()
+    }
+
+    fn value_of(&self, word: &str) -> String {
+        self.macros.get(word).map_or_else(|| if word.chars().all(|c| c.is_ascii_digit()) { word.to_owned() } else { "0".to_owned() }, |found| found.body.trim().to_owned())
+    }
+
+    fn primary(&mut self) -> Option<bool> {
+        match self.next()? {
+            "(" => {
+                let value = self.or()?;
+                (self.next()? == ")").then_some(value)
+            }
+            "defined" => {
+                let parenthesised = self.peek() == Some("(");
+                if parenthesised {
+                    self.at += 1;
+                }
+                let name = self.next()?.to_owned();
+                if parenthesised && self.next()? != ")" {
+                    return None;
+                }
+                Some(self.macros.contains_key(&name))
+            }
+            word if word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
+                let word = word.to_owned();
+                let value = self.value_of(&word);
+                match self.peek() {
+                    Some("==") | Some("!=") => {
+                        let equal = self.next()? == "==";
+                        let other = self.next()?.to_owned();
+                        let other = if self.macros.contains_key(&other) { self.value_of(&other) } else { other };
+                        Some((value == other) == equal)
+                    }
+                    _ => Some(value.parse::<i64>().is_ok_and(|number| number != 0)),
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -409,6 +535,8 @@ struct RegisterConstant {
     base: u32,
     array: bool,
     boolean: bool,
+    /// A single `float`/`half` in one register: read as its `.x`.
+    scalar: bool,
 }
 
 fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
@@ -436,7 +564,8 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
         };
         let base = constant.base;
         if !constant.array {
-            let _ = write!(out, "{REGISTER_ARRAY}[{base}]");
+            let swizzle = if constant.scalar && bytes.get(end) != Some(&b'.') { ".x" } else { "" };
+            let _ = write!(out, "{REGISTER_ARRAY}[{base}]{swizzle}");
             at = end;
             continue;
         }
@@ -490,8 +619,72 @@ fn splat_scalars(code: &str, widths: &HashMap<String, usize>) -> String {
     out
 }
 
+/// Calls whose result keeps their arguments' width, component by component:
+/// a cut to three wide passes through them to their arguments.
+const COMPONENT_WISE: [&str; 7] = ["saturate", "abs", "frac", "lerp", "min", "max", "clamp"];
+
+/// The `float4` words of `value` a cut to three wide can reach, each as
+/// `(end, depth)`: outside every other call (whose parameter decides), `depth`
+/// the brackets and [`COMPONENT_WISE`] calls around it; and whether the value
+/// reads something three wide where the cut reaches (a three-letter swizzle or
+/// a `float3` local).
+fn reachable_float4s(value: &str, widths: &HashMap<String, usize>) -> (Vec<(usize, usize)>, bool) {
+    let bytes = value.as_bytes();
+    let mut words = Vec::new();
+    let mut three = false;
+    // Per open bracket, whether the cut passes through it; and, for the word
+    // just read, whether a `(` after it opens a call that passes it.
+    let mut open: Vec<bool> = Vec::new();
+    let mut call: Option<bool> = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let end = word_end(bytes, at);
+            let word = &value[at..end];
+            let member = at > 0 && bytes[at - 1] == b'.';
+            if open.iter().all(|&through| through) {
+                if member {
+                    three |= word.len() == 3 && word.bytes().all(|b| b"rgbaxyzw".contains(&b));
+                } else if !matches!(bytes.get(end), Some(b'.' | b'(' | b'[')) {
+                    three |= widths.get(word) == Some(&3);
+                    if widths.get(word) == Some(&4) {
+                        words.push((end, open.len()));
+                    }
+                }
+            }
+            call = Some(!member && COMPONENT_WISE.contains(&word));
+            at = end;
+            continue;
+        }
+        if byte.is_ascii_digit() {
+            at = word_end(bytes, at);
+            call = None;
+            continue;
+        }
+        match byte {
+            b'(' => open.push(call.unwrap_or(true)),
+            b')' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            call = None;
+        }
+        at += 1;
+    }
+    (words, three)
+}
+
 /// In `x.rgb = ...`, HLSL cuts a `float4` down to fit the `float3`s beside it.
-/// Inside a call the parameter decides, so those are left alone.
+/// At the top level every `float4` is cut. Inside brackets and
+/// [`COMPONENT_WISE`] calls one is cut when the value also reads something
+/// three wide there (`saturate((t1.rgb) * (t2))`, `env_diffuse_lights.psh`);
+/// otherwise the bracket stays four wide and the assignment's `to3` cuts the
+/// result (`saturate(t0 * c0)` keeps working: `c0` is a uniform no width
+/// names). Inside any other call the parameter decides, so those are left
+/// alone.
 fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
     let Some((target, value)) = code.split_once('=') else {
         return code.to_owned();
@@ -499,34 +692,83 @@ fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
     if !target.trim_end().ends_with(".rgb") || value.starts_with('=') {
         return code.to_owned();
     }
-    let bytes = value.as_bytes();
-    let mut out = String::with_capacity(code.len());
-    let mut at = 0;
-    let mut depth = 0usize;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
-            _ => {}
+    let (words, three) = reachable_float4s(value, widths);
+    let mut out = String::with_capacity(value.len() + 4 * words.len());
+    let mut last = 0;
+    for (end, depth) in words {
+        if depth == 0 || three {
+            out.push_str(&value[last..end]);
+            out.push_str(".rgb");
+            last = end;
         }
+    }
+    out.push_str(&value[last..]);
+    format!("{target}={out}")
+}
+
+/// `body` with every local it declares under a `cbuffer` uniform's name
+/// (`c0` … `c{count − 1}`, which members' `#define`s expand to) renamed to
+/// `{name}_local`, uses included: otherwise the local shadows the uniform
+/// and a member's `#define` reads the local (`env_reflection_lm_mask.psh`:
+/// member `c1` is uniform `c0`, and the body declares `half4 c0`).
+fn rename_shadowing_locals(body: &str, count: usize) -> String {
+    let declared: Vec<String> = (0..count)
+        .map(|register| format!("c{register}"))
+        .filter(|name| declares(body, name))
+        .collect();
+    if declared.is_empty() {
+        return body.to_owned();
+    }
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len() + 16);
+    let mut at = 0;
+    while at < bytes.len() {
         if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
             let end = word_end(bytes, at);
-            let word = &value[at..end];
+            let word = &body[at..end];
+            let member = at > 0 && bytes[at - 1] == b'.';
             out.push_str(word);
-            let bare = depth == 0 && !matches!(bytes.get(end), Some(b'.' | b'(' | b'['));
-            if bare && widths.get(word) == Some(&4) && (at == 0 || bytes[at - 1] != b'.') {
-                out.push_str(".rgb");
+            if !member && declared.iter().any(|name| name == word) {
+                out.push_str("_local");
             }
             at = end;
         } else if bytes[at].is_ascii_digit() {
             let end = word_end(bytes, at);
-            out.push_str(&value[at..end]);
+            out.push_str(&body[at..end]);
             at = end;
         } else {
-            at = copy_char(&mut out, value, at);
+            at = copy_char(&mut out, body, at);
         }
     }
-    format!("{target}={out}")
+    out
+}
+
+/// Whether `body` declares a local named `name` (`half4 c0 = …`, `float c0;`).
+fn declares(body: &str, name: &str) -> bool {
+    body.lines().any(|line| {
+        let mut words = line.trim().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty());
+        matches!(
+            (words.next(), words.next()),
+            (Some(kind), Some(found)) if found == name
+                && ["half", "float", "int", "bool"].iter().any(|base| kind.strip_prefix(base).is_some_and(|rest| rest.is_empty() || matches!(rest, "2" | "3" | "4")))
+        )
+    })
+}
+
+/// A signature without its parameters' semantics (`out float4 oColor :
+/// SV_TARGET` → `out float4 oColor`); its return semantic is already cut.
+fn strip_parameter_semantics(signature: &str) -> String {
+    let (Some(open), Some(close)) = (signature.find('('), signature.rfind(')')) else {
+        return signature.to_owned();
+    };
+    if close < open {
+        return signature.to_owned();
+    }
+    let parameters: Vec<&str> = signature[open + 1..close]
+        .split(',')
+        .map(|parameter| parameter.split(':').next().unwrap_or("").trim())
+        .collect();
+    format!("{}({}){}", &signature[..open], parameters.join(", "), &signature[close + 1..])
 }
 
 fn renamed(code: &str) -> String {
@@ -715,6 +957,89 @@ pub(crate) fn translate_fx(
     defines: &[(&str, &str)],
     read: impl Fn(&str) -> Result<String, String>,
 ) -> Result<TranslatedFxShader, String> {
+    translate_fx_for(Target::Gl330, file, version_declaration, defines, read)
+}
+
+/// [`translate_fx`] for `target`. `version_declaration` is OpenGL's; wgpu's
+/// stage is `#version 450`.
+pub(crate) fn translate_fx_for(
+    target: Target,
+    file: &str,
+    version_declaration: &str,
+    defines: &[(&str, &str)],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<TranslatedFxShader, String> {
+    translate_fx_selecting(target, file, None, version_declaration, defines, read)
+}
+
+/// [`translate_fx_for`] keeping only entry `entry` of a file holding several
+/// (`main_T0_P0`, `main_T0_P1`: the game binds one per technique and pass):
+/// the file's other entries (`main`, `main_*`) are left out, so a texture
+/// register two declarations share (`env_spec_light_*.psh`: `Texture1_CUBE`
+/// and `Texture1_3D` at `t1`) binds the one the kept code samples. The
+/// caller calls `entry(…)` by the entry's own name.
+pub(crate) fn translate_fx_entry_for(
+    target: Target,
+    file: &str,
+    entry: &str,
+    version_declaration: &str,
+    defines: &[(&str, &str)],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<TranslatedFxShader, String> {
+    translate_fx_selecting(target, file, Some(entry), version_declaration, defines, read)
+}
+
+/// A `Texture2D`/`TextureCube`/`Texture3D` declaration, and where its
+/// uniform goes among the others (its place in the file, so a file whose
+/// registers are all distinct translates as it always did).
+struct DeclaredTexture {
+    name: String,
+    slot: u32,
+    kind: SamplerKind,
+    glsl_type: &'static str,
+    /// Byte offset in the uniform declarations at the declaration.
+    at: usize,
+    used: bool,
+}
+
+/// `body` with each declared texture's `Name.Sample(` as
+/// `Texture{slot}.Sample(` (the form the statement translation turns into
+/// `texture(s{slot}`), marking the textures it samples.
+fn name_texture_samples(body: &str, textures: &mut [DeclaredTexture]) -> String {
+    let calls = |text: &str, call: &str| -> Vec<usize> {
+        text.match_indices(call)
+            .map(|(at, _)| at)
+            .filter(|&at| at == 0 || !(text.as_bytes()[at - 1].is_ascii_alphanumeric() || text.as_bytes()[at - 1] == b'_'))
+            .collect()
+    };
+    for texture in textures.iter_mut() {
+        texture.used |= !calls(body, &format!("{}.Sample(", texture.name)).is_empty();
+    }
+    let mut out = body.to_owned();
+    for texture in textures.iter() {
+        let (call, plain) = (format!("{}.Sample(", texture.name), format!("Texture{}.Sample(", texture.slot));
+        if call == plain {
+            continue;
+        }
+        for at in calls(&out, &call).into_iter().rev() {
+            out.replace_range(at..at + call.len(), &plain);
+        }
+    }
+    out
+}
+
+/// [`translate_fx_for`], keeping every function (`entry` `None`) or only
+/// entry `entry` of the file's `main`/`main_*` (with every helper).
+fn translate_fx_selecting(
+    target: Target,
+    file: &str,
+    entry: Option<&str>,
+    version_declaration: &str,
+    defines: &[(&str, &str)],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<TranslatedFxShader, String> {
+    // wgpu's text is rewritten from OpenGL's (`wgpu_pixel_stage`).
+    let version_declaration = if target == Target::Wgpu450 { "#version 330\n" } else { version_declaration };
     let source = prepare(&read(file)?);
     let source = preprocess_with(&source, file, defines, &read)?;
 
@@ -724,6 +1049,7 @@ pub(crate) fn translate_fx(
     let mut code = String::new();
     let mut input = None;
     let mut registers: Vec<RegisterConstant> = Vec::new();
+    let mut textures: Vec<DeclaredTexture> = Vec::new();
     let mut lines = source.lines().map(str::trim).filter(|line| !line.is_empty());
     while let Some(line) = lines.next() {
         if line.starts_with("SamplerState ") || line == ";" || line == "};" {
@@ -740,7 +1066,8 @@ pub(crate) fn translate_fx(
             if base as usize >= REGISTER_COUNT {
                 return Err(format!("Register c{base} of {name} is past the {REGISTER_COUNT} the preview binds"));
             }
-            registers.push(RegisterConstant { name: name.to_owned(), base, array, boolean });
+            let scalar = !array && matches!(kind, "float" | "half");
+            registers.push(RegisterConstant { name: name.to_owned(), base, array, boolean, scalar });
             continue;
         }
         let texture = [
@@ -750,10 +1077,12 @@ pub(crate) fn translate_fx(
         ]
         .into_iter()
         .find_map(|(prefix, kind, name)| Some((line.strip_prefix(prefix)?, kind, name)));
-        if let Some((rest, kind, name)) = texture {
+        if let Some((rest, kind, glsl_type)) = texture {
             let slot = register_of(rest, 't').ok_or_else(|| format!("Unreadable texture: {line}"))?;
-            samplers.push(SamplerBinding { slot, kind });
-            let _ = writeln!(uniforms, "uniform {name} s{slot};");
+            let name = rest.split(|c: char| c == ':' || c.is_whitespace()).next().unwrap_or("").to_owned();
+            // Its uniform is written once the kept code says which of a
+            // shared register's declarations it samples.
+            textures.push(DeclaredTexture { name, slot, kind, glsl_type, at: uniforms.len(), used: false });
             continue;
         }
         if let Some(rest) = line.strip_prefix("static const int ") {
@@ -801,13 +1130,16 @@ pub(crate) fn translate_fx(
         }
         let close = signature.rfind(')').unwrap_or(signature.len() - 1);
         signature.truncate(close + 1);
+        let signature = strip_parameter_semantics(&signature);
         if lines.next() != Some("{") {
             return Err(format!("Unsupported declaration: {line}"));
         }
+        let function = signature.split('(').next().unwrap_or("").split_whitespace().last().unwrap_or("");
+        let other_entry =
+            entry.is_some_and(|wanted| function != wanted && (function == "main" || function.starts_with("main_")));
         // Calls pass their numbers as floats, and anything compares to one.
         let signature = signature.replace("uniform const int", "float").replace("const int", "float");
-        code.push_str(&translate_statement(&renamed(&signature.replace("uniform const", "const")), None));
-        code.push_str(" {\n");
+        let header = translate_statement(&renamed(&signature.replace("uniform const", "const")), None);
         let mut body = String::new();
         let mut depth = 1usize;
         for statement in lines.by_ref() {
@@ -819,8 +1151,44 @@ pub(crate) fn translate_fx(
             body.push_str(statement);
             body.push('\n');
         }
+        if other_entry {
+            continue;
+        }
+        let body = name_texture_samples(&rename_shadowing_locals(&body, constants.len()), &mut textures);
+        code.push_str(&header);
+        code.push_str(" {\n");
         translate_body(&body, &registers, &mut HashMap::new(), &mut code);
         code.push_str("}\n");
+    }
+
+    // One binding per register: a register two declarations share binds the
+    // one the kept code samples (the first when it samples neither). Each
+    // kept uniform goes where its declaration stood.
+    let mut bound: Vec<usize> = Vec::new();
+    for (index, texture) in textures.iter().enumerate() {
+        match bound.iter().position(|&kept| textures[kept].slot == texture.slot) {
+            None => bound.push(index),
+            Some(at) if texture.used => {
+                let kept = &textures[bound[at]];
+                if kept.used {
+                    return Err(format!(
+                        "{file}: t{} holds {} and {}, and the code samples both",
+                        texture.slot, kept.name, texture.name
+                    ));
+                }
+                bound[at] = index;
+            }
+            Some(_) => {}
+        }
+    }
+    bound.sort_unstable();
+    for &index in &bound {
+        let texture = &textures[index];
+        samplers.push(SamplerBinding { slot: texture.slot, kind: texture.kind });
+    }
+    for &index in bound.iter().rev() {
+        let texture = &textures[index];
+        uniforms.insert_str(texture.at, &format!("uniform {} s{};\n", texture.glsl_type, texture.slot));
     }
 
     let mut glsl = version_declaration.to_owned();
@@ -837,7 +1205,11 @@ pub(crate) fn translate_fx(
     glsl.push_str(DOT_TRUNCATING);
     glsl.push_str(&code);
     let input = input.ok_or("The shader declares no input.")?;
-    Ok(TranslatedFxShader { glsl, input, constants, samplers })
+    if target == Target::Wgpu450 {
+        let (glsl, interface) = wgpu_pixel_stage(&glsl, &WGPU_VARYINGS)?;
+        return Ok(TranslatedFxShader { glsl, input, constants, samplers, interface: Some(interface) });
+    }
+    Ok(TranslatedFxShader { glsl, input, constants, samplers, interface: None })
 }
 
 #[cfg(test)]
@@ -880,6 +1252,97 @@ mod tests {
         assert!(glsl.contains("PS_INPUT i = PS_INPUT(gl_FragCoord, v_color0, v_tc0);"));
         assert!(glsl.contains("float inner(float value) {"));
         assert!(glsl.contains("float nMode"));
+    }
+
+    /// A `void main` that writes its colour through an `out` parameter
+    /// with a semantic (`eff_common.h`): the semantic goes, the parameter
+    /// stays, and the entry calls it into a local it then outputs; a
+    /// parameter without one is left as it was.
+    #[test]
+    fn a_void_main_writing_through_an_out_parameter_translates() {
+        let read = |name: &str| match name {
+            "eff.psh" => Ok("#define BLEND 1\n\
+                SamplerState TexS0 : register(s0);\n\
+                Texture2D Texture0 : register(t0);\n\
+                struct PS_INPUT {\n   float4 Pos : SV_POSITION;\n   float4 D0 : COLOR0;\n   float4 T0 : TEXCOORD0;\n};\n\
+                void main(\n\tPS_INPUT i,\n\tout float4 oColor : SV_TARGET\n#ifdef ZSPRITE\n\t,out float oDepth : SV_DEPTH\n#endif\n\t)\n{\n\
+                half4 t0 = Texture0.Sample(TexS0, i.T0.xy);\n\
+                half4 r0;\n\
+                r0.a = t0.a;\n\
+                r0.rgb = t0.rgb * i.D0.rgb;\n\
+                #ifdef BLEND\n\
+                r0.a *= i.D0.a;\n\
+                #endif\n\
+                oColor = r0;\n\
+                };\n"
+                .to_owned()),
+            other => Err(format!("no {other}")),
+        };
+        let shader = translate_fx("eff.psh", "#version 330\n", &[], read).unwrap();
+        let glsl = shader.entry_writing("pixel_main(i, fx_out)");
+        assert!(glsl.contains("pixel_main(PS_INPUT i, out vec4 oColor)"), "{glsl}");
+        assert!(!glsl.contains("SV_TARGET") && !glsl.contains("oDepth"), "{glsl}");
+        assert!(glsl.contains("pixel_main(i, fx_out);") && glsl.contains("out_color = fx_out;"), "{glsl}");
+        assert!(glsl.contains("r0.a *= to1(i.D0.a);"), "{glsl}");
+        assert_eq!(strip_parameter_semantics("float f(float a, float b)"), "float f(float a, float b)");
+    }
+
+    /// A local named as a `cbuffer` uniform is renamed with its uses, so
+    /// the member's `#define` reads the uniform, not the local; a body with
+    /// no such local, or a uniform past the count, is left alone (the
+    /// control: without the rename `c1` would expand to the local `c0`).
+    #[test]
+    fn a_local_shadowing_a_cbuffer_uniform_is_renamed() {
+        let read = |name: &str| match name {
+            "mask.psh" => Ok("SamplerState TexS0 : register(s0);\n\
+                Texture2D Texture0 : register(t0);\n\
+                struct PS_INPUT {\n   float4 Pos : SV_POSITION;\n   float4 T0 : TEXCOORD0;\n};\n\
+                cbuffer _cb0 {\n   float4 c1;\n}\n\
+                half4 main(PS_INPUT i) : SV_TARGET\n{\n\
+                half4 r0;\n\
+                half4 c0 = half4(0.5,0.25,0.125,0.0);\n\
+                half4 t0 = Texture0.Sample(TexS0, i.T0.xy);\n\
+                r0 = saturate(dot(t0.rgb, c0.rgb));\n\
+                r0.a = (1-r0.b) * (c1.a) + r0.b;\n\
+                return r0;\n\
+                };\n"
+                .to_owned()),
+            other => Err(format!("no {other}")),
+        };
+        let glsl = translate_fx("mask.psh", "#version 330\n", &[], read).unwrap().entry("pixel_main(i)");
+        assert!(glsl.contains("#define c1 c0"), "{glsl}");
+        assert!(glsl.contains("vec4 c0_local"), "{glsl}");
+        assert!(glsl.contains("c0_local.rgb"), "{glsl}");
+        assert!(glsl.contains("(c1.a)"), "the member still reads the uniform: {glsl}");
+        assert_eq!(rename_shadowing_locals("half4 c3 = 1;", 2), "half4 c3 = 1;", "past the uniforms");
+        assert_eq!(rename_shadowing_locals("r0 = c0;", 1), "r0 = c0;", "no local declared");
+        assert_eq!(rename_shadowing_locals("half4 c0 = x; y = c0.r + z.c0;", 1), "half4 c0_local = x; y = c0_local.r + z.c0;");
+    }
+
+    /// `#if` conditions with `||`, `&&`, `!`, parentheses and `defined`
+    /// (`eff_common.h`'s `#if defined(HAS_SECOND_COLOR_MAP) || defined(ZSPRITE)`),
+    /// beside the comparisons the other files use; garbage is refused.
+    #[test]
+    fn if_conditions_take_defined_and_logic() {
+        let macros: HashMap<String, Macro> = [("ZSPRITE", "1"), ("CUBE", "1"), ("ZERO", "0")]
+            .into_iter()
+            .map(|(name, body)| (name.to_owned(), Macro { parameters: None, body: body.to_owned() }))
+            .collect();
+        let eval = |text: &str| condition(&macros, text, text);
+        assert_eq!(eval("defined(HAS_SECOND_COLOR_MAP) || defined(ZSPRITE)"), Ok(true));
+        assert_eq!(eval("defined(HAS_SECOND_COLOR_MAP) && defined(ZSPRITE)"), Ok(false));
+        assert_eq!(eval("!defined(HAS_SECOND_COLOR_MAP)"), Ok(true));
+        assert_eq!(eval("defined ZSPRITE && !(CUBE != 1)"), Ok(true));
+        assert_eq!(eval("CUBE == 1"), Ok(true));
+        assert_eq!(eval("MISSING != 1"), Ok(true));
+        assert_eq!(eval("ZERO"), Ok(false));
+        assert_eq!(eval("ZSPRITE"), Ok(true));
+        assert!(eval("defined(ZSPRITE) |").is_err());
+        assert!(eval("CUBE < 2").is_err());
+        let out = preprocess("#if defined(A) || defined(B)\nboth\n#else\nneither\n#endif\n", &[("B", "1")]).unwrap();
+        assert!(out.contains("both") && !out.contains("neither"), "{out}");
+        let out = preprocess("#if defined(A) || defined(B)\nboth\n#else\nneither\n#endif\n", &[]).unwrap();
+        assert!(out.contains("neither") && !out.contains("both"), "{out}");
     }
 
     #[test]
@@ -955,9 +1418,9 @@ mod tests {
     #[test]
     fn a_register_constant_lands_in_the_array_and_a_bool_compares() {
         let constants = [
-            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false },
-            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true },
-            RegisterConstant { name: "one".to_owned(), base: 16, array: false, boolean: false },
+            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false, scalar: false },
+            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true, scalar: false },
+            RegisterConstant { name: "one".to_owned(), base: 16, array: false, boolean: false, scalar: false },
         ];
         assert_eq!(rewrite_registers("table[6*(p)-3 + 0].x", &constants), "ce_registers[int(1 + (6*(p)-3 + 0))].x");
         assert_eq!(rewrite_registers("flags[1].y ? a : one.x", &constants), "(ce_registers[int(19 + (1))].y != 0.0) ? a : ce_registers[16].x");
@@ -968,8 +1431,8 @@ mod tests {
     #[test]
     fn odd_register_shapes_are_rewritten_without_panicking() {
         let constants = [
-            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false },
-            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true },
+            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false, scalar: false },
+            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true, scalar: false },
         ];
         assert_eq!(
             rewrite_registers("table[flags[0]]", &constants),
@@ -989,6 +1452,14 @@ mod tests {
         assert_eq!(truncate_to_rgb("r0.rgb = t2.aaa;", &widths), "r0.rgb = t2.aaa;");
         assert_eq!(truncate_to_rgb("r0 = t2;", &widths), "r0 = t2;");
         assert_eq!(truncate_to_rgb("r0.rgb = mix(t2, 1);", &widths), "r0.rgb = mix(t2, 1);");
+        let widths = HashMap::from([("t1".to_owned(), 4), ("t2".to_owned(), 4), ("m".to_owned(), 3)]);
+        // Through brackets and saturate, beside a three-wide read.
+        assert_eq!(truncate_to_rgb("r0.rgb = saturate((t1.rgb) * (t2));", &widths), "r0.rgb = saturate((t1.rgb) * (t2.rgb));");
+        assert_eq!(truncate_to_rgb("r0.rgb = lerp(t2, m, 0.5);", &widths), "r0.rgb = lerp(t2.rgb, m, 0.5);");
+        // Must disagree: nothing three wide inside, the bracket stays four wide.
+        assert_eq!(truncate_to_rgb("r0.rgb = saturate(t2 * c0);", &widths), "r0.rgb = saturate(t2 * c0);");
+        // An opaque call is not entered, whatever is beside it.
+        assert_eq!(truncate_to_rgb("r0.rgb = saturate(dot(t2, t1) * t1.rgb);", &widths), "r0.rgb = saturate(dot(t2, t1) * t1.rgb);");
     }
 
     #[test]
@@ -1036,5 +1507,142 @@ mod tests {
         };
         let error = translate_fx("main.h", "", &[], read).unwrap_err();
         assert!(error.contains("c40"), "{error}");
+    }
+
+    /// `env_spec_light_*.psh`'s shape: `Texture1_CUBE` and `Texture1_3D` both
+    /// at `t1`, a spot entry sampling the cube and a point entry sampling the
+    /// volume. Selecting the point entry binds the volume alone and drops
+    /// the spot entry; the control: keeping both entries samples both
+    /// declarations of `t1`, which is refused rather than declared twice.
+    const SHARED_REGISTER: &str = "SamplerState TexS0 : register(s0);\n\
+        Texture2D Texture0 : register(t0);\n\
+        SamplerState TexS1 : register(s1);\n\
+        TextureCube Texture1_CUBE : register(t1);\n\
+        Texture3D Texture1_3D : register(t1);\n\
+        struct PS_INPUT {\n   float4 Pos : SV_POSITION;\n   float4 T0 : TEXCOORD0;\n   float4 T1 : TEXCOORD1;\n};\n\
+        cbuffer _cb0 {\n   half4 c_multiplier;\n}\n\
+        half4 scale(half4 v)\n{\nreturn v * c_multiplier.z;\n}\n\
+        half4 main_T0_P0(PS_INPUT i) : SV_TARGET\n{\n\
+        half3 t1 = Texture1_CUBE.Sample(TexS1, i.T1.xyz).rgb;\n\
+        return scale(half4(t1, 1));\n};\n\
+        half4 main_T0_P1(PS_INPUT i) : SV_TARGET\n{\n\
+        half3 t0 = Texture0.Sample(TexS0, i.T0.xy).rgb;\n\
+        half3 t1 = Texture1_3D.Sample(TexS1, i.T1.xyz).rgb;\n\
+        return scale(half4(t0 * t1, 1));\n};\n";
+
+    #[test]
+    fn a_selected_entry_binds_the_texture_its_code_samples() {
+        let read = |name: &str| match name {
+            "spec.psh" => Ok(SHARED_REGISTER.to_owned()),
+            other => Err(format!("no {other}")),
+        };
+        let shader = translate_fx_entry_for(Target::Gl330, "spec.psh", "main_T0_P1", "#version 330\n", &[], read).unwrap();
+        let glsl = shader.entry("main_T0_P1(i)");
+        assert!(glsl.contains("uniform sampler3D s1;"), "{glsl}");
+        assert!(!glsl.contains("uniform samplerCube"), "{glsl}");
+        assert!(!glsl.contains("main_T0_P0"), "the other entry is left out: {glsl}");
+        assert!(glsl.contains("vec4 scale(vec4 v)"), "helpers stay: {glsl}");
+        assert!(glsl.contains("texture(s1, i.T1.xyz)") && !glsl.contains("Texture1_3D"), "{glsl}");
+        assert_eq!(
+            shader.samplers,
+            [SamplerBinding { slot: 0, kind: SamplerKind::Texture2D }, SamplerBinding { slot: 1, kind: SamplerKind::Volume }]
+        );
+        // The spot entry binds the cube, and samples no t0, which stays bound.
+        let spot = translate_fx_entry_for(Target::Gl330, "spec.psh", "main_T0_P0", "#version 330\n", &[], read).unwrap();
+        let glsl = spot.entry("main_T0_P0(i)");
+        assert!(glsl.contains("uniform samplerCube s1;") && !glsl.contains("sampler3D"), "{glsl}");
+        // Must disagree: every entry kept samples both declarations of t1.
+        let error = translate_fx("spec.psh", "#version 330\n", &[], read).unwrap_err();
+        assert!(error.contains("t1 holds Texture1_CUBE and Texture1_3D"), "{error}");
+    }
+
+    /// A file whose registers are all its own translates exactly as before
+    /// the shared-register rule: texture uniforms keep their place among
+    /// the others, in declaration order, and selection is opt-in.
+    #[test]
+    fn distinct_registers_keep_their_uniforms_in_place() {
+        let shader = translate_fx("main.h", "#version 330\n", &[], read).unwrap();
+        let glsl = shader.entry("Shade(i, mode_add)");
+        let (s0, s3, c0) = (
+            glsl.find("uniform sampler2D s0;").unwrap(),
+            glsl.find("uniform samplerCube s3;").unwrap(),
+            glsl.find("uniform vec4 c0;").unwrap(),
+        );
+        assert!(s0 < s3 && s3 < c0, "textures stay before the cbuffer that follows them: {glsl}");
+        assert_eq!(
+            shader.samplers,
+            [SamplerBinding { slot: 0, kind: SamplerKind::Texture2D }, SamplerBinding { slot: 3, kind: SamplerKind::Cube }]
+        );
+        assert_eq!(name_texture_samples("x = BTexture1.Sample(s, t);", &mut []), "x = BTexture1.Sample(s, t);");
+    }
+
+    /// The fixture for wgpu, with an entry point, through naga.
+    #[test]
+    fn wgpu_an_fx_shader_is_bound_by_the_convention() {
+        let shader = translate_fx_for(Target::Wgpu450, "main.h", "", &[], read).unwrap();
+        let glsl = shader.entry_tested("Shade(i, 1.0)", Some(0.5));
+        crate::core::hlsl::wgpu_tests::naga_check(&glsl, crate::core::hlsl::emit::Stage::Pixel)
+            .unwrap_or_else(|error| panic!("{error}\n{glsl}"));
+        let interface = shader.interface.unwrap();
+        assert_eq!(interface.textures.iter().map(|texture| texture.name.as_str()).collect::<Vec<_>>(), ["s0", "s3"]);
+        assert!(interface.block.unwrap().members.iter().any(|member| member.name == "c0"));
+    }
+
+    /// With `BLAM_TEST_HCEEK` (the kit's tags folder) and
+    /// `glslangValidator`, every file in the kit's `shaders/fx` (and
+    /// `chicago_shader.psh` with and without `USE_CUBE`) whose OpenGL stage
+    /// compiles also translates for wgpu and passes naga: the wgpu target
+    /// owes what the OpenGL one delivers.
+    #[test]
+    fn wgpu_every_kit_fx_file_validates_in_naga() {
+        let Ok(root) = std::env::var("BLAM_TEST_HCEEK") else {
+            eprintln!("skipping: BLAM_TEST_HCEEK is not set");
+            return;
+        };
+        if std::process::Command::new("glslangValidator").arg("--version").output().is_err() {
+            eprintln!("skipping: glslangValidator is not on PATH");
+            return;
+        }
+        let scratch = crate::core::test_kits::unique_temp_dir("ce_wgpu_fx");
+        let opengl_compiles = |glsl: &str| {
+            let file = scratch.join("shader.frag");
+            std::fs::write(&file, glsl).unwrap();
+            std::process::Command::new("glslangValidator").arg(&file).output().unwrap().status.success()
+        };
+        let directory = std::path::Path::new(&root).join("../shaders/fx");
+        let read = |name: &str| {
+            std::fs::read(directory.join(name)).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).map_err(|error| error.to_string())
+        };
+        let (mut validated, mut failures) = (0usize, Vec::new());
+        let mut files: Vec<String> = std::fs::read_dir(&directory)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let mut runs: Vec<(&str, &[(&str, &str)])> = files.iter().map(|file| (file.as_str(), &[][..])).collect();
+        runs.push(("chicago_shader.psh", &[("USE_CUBE", "0")]));
+        runs.push(("chicago_shader.psh", &[("USE_CUBE", "1")]));
+        let mut opengl = 0;
+        for (file, defines) in runs {
+            match translate_fx(file, "#version 330\n", defines, read) {
+                Ok(shader) if opengl_compiles(&shader.entry("vec4(0.0)")) => opengl += 1,
+                _ => continue,
+            }
+            let glsl = match translate_fx_for(Target::Wgpu450, file, "", defines, read) {
+                Ok(shader) => shader.entry("vec4(0.0)"),
+                Err(error) => {
+                    failures.push(format!("{file}: {error}"));
+                    continue;
+                }
+            };
+            match crate::core::hlsl::wgpu_tests::naga_check(&glsl, crate::core::hlsl::emit::Stage::Pixel) {
+                Ok(_) => validated += 1,
+                Err(error) => failures.push(format!("{file}: {}", error.lines().take(3).collect::<Vec<_>>().join(" "))),
+            }
+        }
+        eprintln!("NOTE CE WGPU {validated} of {opengl} OpenGL-compiling stages validated ({} files), {} failed", files.len(), failures.len());
+        assert!(validated > 0, "nothing translated under {}", directory.display());
+        assert!(failures.is_empty(), "{} failed:\n{}", failures.len(), failures.join("\n"));
     }
 }

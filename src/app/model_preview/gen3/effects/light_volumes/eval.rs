@@ -1,7 +1,10 @@
 //! A light volume evaluated for a frame: its profile layout, quads and draws.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use super::load::{Gen3LightVolumeAt, MOST_PROFILES};
 use super::lod::lod_amount;
+use crate::app::model_preview::common::view::PlacementTurn;
 use super::property::{Gen3VolumeInput, Gen3VolumeState};
 use super::{
     AntennaQuad, FunctionValues, Gen3Bitmap, Gen3Blend, Sampler, ViewFrame, attached, clamped_unit,
@@ -52,6 +55,16 @@ pub(super) fn overdraw(profiles: f32, profile_length: f32, spacing: f32) -> f32 
 }
 
 impl Gen3LightVolumeAt {
+    /// Itself on an object placed with `turn`, if it kept the world's axes
+    /// when its effect was made ([`placed_by`]); none if it turns with its
+    /// object.
+    ///
+    /// [`placed_by`]: crate::app::model_preview::common::view::PartFollow::placed_by
+    pub(crate) fn placed_by(&self, turn: &PlacementTurn) -> Option<Self> {
+        let placed = self.follow.placed_by(turn)?;
+        Some(Self { position: placed.point(self.position), forward: placed.direction(self.forward), ..self.clone() })
+    }
+
     /// The functions it reads off its object.
     pub(crate) fn scale_names(&self) -> [&str; 2] {
         [&self.scale_by, &self.secondary_by]
@@ -105,7 +118,7 @@ impl Gen3LightVolumeAt {
         self.definition.depth_fade
     }
 
-    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
+    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::quads::GlobalSortLayer {
         self.definition.sort_layer
     }
 
@@ -129,7 +142,15 @@ impl Gen3LightVolumeAt {
                 .copied()
                 .unwrap_or(0.0)
         };
-        // `attachments_update` runs the effect while its function is on.
+        // The effect runs while its function is on. An attachment's
+        // `force always on` (Reach, Halo 4) only keeps `attachments_update`
+        // from deleting the effect while the function is off: the effect is
+        // made with the primary scale as its `a` function, and
+        // `effect_update_object` stops a looping effect each update its `a`
+        // function is inactive (Reach 360 tag_debug 0x82EB3128, Halo 4 360
+        // tag_debug 0x82F148D8, Halo 3: Ares 0x180309AD0, which has no such flag), and a
+        // stopped effect's events read dormant (`effect_get_event_status`),
+        // so `c_light_volume_system::query_effect` renders nothing.
         let effect_a = read(&self.scale_by, 1.0);
         if effect_a <= 0.0 {
             return None;

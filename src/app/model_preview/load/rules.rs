@@ -3,7 +3,7 @@
 //! shared readers read its flags rather than naming a game.
 
 use crate::app::model_preview::gen3::rules::Gen3Rules;
-use crate::app::model_preview::particles::ParticleRules;
+pub(crate) use super::sim_rules::SimRules;
 use blam_tags::TagFile;
 
 /// One game's choices, flag by flag.
@@ -27,11 +27,8 @@ pub(crate) struct GameRules {
     /// Whether the unit's IK reaches for its held weapon's markers where they
     /// ride: Reach's IK chains and Halo 4's IK sets.
     pub(crate) ik_markers_on_weapons: bool,
-    /// What its particles do differently.
-    pub(crate) particles: ParticleRules,
-    /// Whether an object's effect attachments carry their vectors, as
-    /// Reach's do.
-    pub(crate) effect_vectors: bool,
+    /// What its simulation does differently.
+    pub(crate) sim: SimRules,
     /// The Halo 3 family's choices.
     pub(crate) gen3: Gen3Rules,
     /// Whether the preview resolves its materials to textures. The kits it
@@ -123,8 +120,7 @@ impl GameRules {
         none_instance_takes_all: false,
         weapon_hand_marker: None,
         ik_markers_on_weapons: false,
-        particles: ParticleRules::DEFAULT,
-        effect_vectors: false,
+        sim: SimRules::DEFAULT,
         gen3: Gen3Rules::DEFAULT,
         textures: false,
         lit_options: true,

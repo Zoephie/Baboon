@@ -1,9 +1,11 @@
 //! A Halo 4 tracer on an object, and reading the tracers an object carries.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::definition::{H4TracerDefinition, TracerLod, TracerPath, read_tracer};
 use super::{
-    EffectTimes, MarkerFrame, elements, for_each_attached_part, has_flag, part_frame,
+    EffectTimes, MarkerFrame, PartFollow, PlacementTurn, elements, for_each_attached_part, has_flag, part_frame,
     read_part_placement,
 };
 use crate::app::model_preview::common::random::indexed_seeds;
@@ -24,9 +26,33 @@ pub(crate) struct H4TracerAt {
     pub(super) event: usize,
     pub(super) lod: TracerLod,
     pub(crate) definition: Arc<H4TracerDefinition>,
-    /// `use parent position but world orientation`: a trailing tracer's
-    /// forward does not turn with its node.
-    pub(super) world_oriented: bool,
+    /// How its location follows its node ([`PartFollow`]): `use parent
+    /// position but world orientation` keeps a trailing tracer's forward
+    /// still; one at a world vector was laid out on the world's axes.
+    pub(super) follow: PartFollow,
+}
+
+impl H4TracerAt {
+    /// Itself on an object placed with `turn`, if either end kept the
+    /// world's axes when its effect was made ([`PartFollow::placed_by`]);
+    /// none if both turn with their object.
+    pub(crate) fn placed_by(&self, turn: &PlacementTurn) -> Option<Self> {
+        let start = self.follow.placed_by(turn);
+        let path = match self.path {
+            TracerPath::PointToPoint { end: (node, end, follow) } => {
+                let end = follow.placed_by(turn).map_or(end, |placed| placed.point(end));
+                TracerPath::PointToPoint { end: (node, end, follow) }
+            }
+            TracerPath::Trailing { forward } => TracerPath::Trailing {
+                forward: start.map_or(forward, |placed| placed.direction(forward)),
+            },
+        };
+        if start.is_none() && path == self.path {
+            return None;
+        }
+        let position = start.map_or(self.start.1, |placed| placed.point(self.start.1));
+        Some(Self { start: (self.start.0, position), path, ..self.clone() })
+    }
 }
 
 /// The tracers of an object's attached effects, one for each location (and,
@@ -79,35 +105,36 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
         // A location as `effect_get_part_to_world` (H4 X360 0x82977828)
         // places it: the part's offset and turn on the location, its axes
         // the world's where the part asks, on the location's node.
-        let placed = |location: &RenderModelPreviewMarker| {
+        let placed = |location: &RenderModelPreviewMarker, name: &str| {
             let (place, node) = frame(location);
-            let (place, _, _) = part.placed(place, node);
-            (part_frame(&place, offset, yaw, pitch), node)
+            let (place, _, follow) = part.placed_on(place, node, name);
+            (part_frame(&place, offset, yaw, pitch), node, follow)
         };
         for (start, end) in starts.iter().zip(ends) {
-            let (place, node, path) = match end {
+            let (place, node, follow, path) = match end {
                 // `UpdateLocationsPointToPoint` (under 0x8296EB50) gives both
                 // ends that same transform every update and reads the part's
                 // `never attached to object` for neither, so both follow
                 // their nodes.
                 Some(end) => {
-                    let (place, node) = placed(start);
-                    let (far, far_node) = placed(&end);
+                    let (place, node, follow) = placed(start, &part.marker);
+                    let secondary = part.secondary_marker.as_deref().unwrap_or_default();
+                    let (far, far_node, far_follow) = placed(&end, secondary);
                     let path = TracerPath::PointToPoint {
-                        end: (far_node, far.position),
+                        end: (far_node, far.position, far_follow),
                     };
-                    (place, node, path)
+                    (place, node, follow, path)
                 }
                 None => {
                     let (place, node) = frame(start);
                     // Halo 4's markers carry no node bind (`own_marker_frame`),
                     // so a world-oriented tracer's follow is the flag alone.
-                    let (place, node, _) = part.placed(place, node);
+                    let (place, node, follow) = part.placed(place, node);
                     let place = part_frame(&place, offset, yaw, pitch);
                     let path = TracerPath::Trailing {
                         forward: place.axes[0],
                     };
-                    (place, node, path)
+                    (place, node, follow, path)
                 }
             };
             for definition in &definitions {
@@ -123,7 +150,7 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
                     event: part.event,
                     lod,
                     definition: Arc::clone(definition),
-                    world_oriented: part.world_oriented,
+                    follow,
                 });
             }
         }

@@ -34,6 +34,10 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
     preview.reach.lights.extend(cx.named(lights));
     preview.reach.cheap_lights.extend(cx.named(cheap));
     read_gen3_light_volumes(cx, preview);
+    // Its effects' water ripple parts (`rwrd`: Reach's `event_generate_part`
+    // 360 `0x82EB4FB8` makes them as Halo 3's does), which the level view
+    // turns into ripples (`next::games::reach::ripples`).
+    preview.gen3.ripples.extend(crate::app::model_preview::gen3::effects::ripples::read_h3_ripples(reader, object, markers, frame));
     read_reach_cheap_emitters(cx, preview);
     read_gen3_particles_and_strips(cx, preview);
     read_gen3_screen_effects(cx, preview);
@@ -48,9 +52,9 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
             .iter()
             .any(|effect| effect.adds_noise())
     {
-        preview.reach.screen_noise = super::composite::read_reach_screen_noise(reader);
+        preview.reach.screen_noise = super::screen_noise::read_reach_screen_noise(reader);
     }
     read_reach_antennas(cx, preview);
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
-    super::light_pass::read_reach_light_passes(reader, preview);
+    super::light_programs::read_reach_light_passes(reader, preview);
 }

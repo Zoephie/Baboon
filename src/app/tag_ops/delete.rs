@@ -838,8 +838,10 @@ impl Baboon {
         self.refresh_favorite_entries_for(kit_index);
         // Navigation state names tags by key, and this key now names nothing.
         let browser = &mut self.views[self.model.kits[kit_index].id].browser;
-        if browser.reveal_target.as_ref().is_some_and(|reveal| reveal.key == key) {
-            browser.reveal_target = None;
+        for view in browser.views_mut() {
+            if view.reveal_target.as_ref().is_some_and(|reveal| reveal.key == key) {
+                view.reveal_target = None;
+            }
         }
     }
 }

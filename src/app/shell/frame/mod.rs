@@ -19,7 +19,7 @@ impl eframe::App for Baboon {
         self.draw_root_ui(ui);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         // A quit that never asks the window to close (macOS Cmd+Q) skips the
         // close request, which is where waiting checkpoints are otherwise flushed.
         self.flush_all_chimp_checkpoints();
@@ -54,6 +54,14 @@ impl Baboon {
             ctx.input_mut(|input| input.time = input.time.max(now));
         }
         self.window_state.observe(ctx);
+        // A tab closed since the last frame (any way: its button, Close
+        // All, a workspace closed, a tag deleted) frees what the new
+        // renderer held for it: its level, scene and views, and what only
+        // it used in the shared GPU caches. An object preview's go with its
+        // dropped preview state.
+        crate::app::model_preview::next::host::state::free_closed_tabs(ctx, |key| {
+            self.views.all().any(|view| view.has_pane(key))
+        });
         if self.dialogs.get::<FirstRunWizardState>().is_none() {
             self.process_worker_messages(ctx);
             self.show_source_notices();
@@ -72,6 +80,15 @@ impl Baboon {
             // Defers the close, so the UI commits a focused edit before the
             // next frame decides whether there is anything to save.
             self.handle_app_close_request(ctx);
+            // macOS asked to quit and was told to wait: quit the way closing
+            // the last window does. And tell it, for next time, whether a quit
+            // now would lose work (unsaved edits, or a folder being rewritten).
+            if crate::app::shell::macos_quit::take_quit_request() {
+                self.request_app_quit(ctx);
+            }
+            crate::app::shell::macos_quit::set_would_lose_work(
+                self.model.any_kit_dirty() || self.tag_ops.folder_refactor.is_some(),
+            );
             self.persist_prefs_throttled(ctx.input(|input| input.time));
         }
         // A container write whose workspace closed while it was in flight left

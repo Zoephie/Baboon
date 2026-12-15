@@ -260,24 +260,24 @@ mod platform {
     use super::*;
     use std::ffi::{OsString, c_void};
     use std::os::windows::ffi::OsStringExt;
-    use windows::Win32::Foundation::{
+    use ::windows::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, GlobalFree, HANDLE, HWND, LPARAM, POINT, WPARAM,
     };
-    use windows::Win32::Graphics::Gdi::ScreenToClient;
-    use windows::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Threading::{
+    use ::windows::Win32::Graphics::Gdi::ScreenToClient;
+    use ::windows::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use ::windows::Win32::System::Threading::{
         GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
+    use ::windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, EnumWindows, GA_PARENT, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetCursorPos,
         GetDesktopWindow, GetWindowLongPtrW, GetWindowThreadProcessId, PostMessageW,
         WINDOW_EX_STYLE, WM_DROPFILES, WS_EX_ACCEPTFILES, WindowFromPoint,
     };
-    use windows::core::{BOOL, PWSTR};
+    use ::windows::core::{BOOL, PWSTR};
 
     struct OwnedHandle(HANDLE);
 
@@ -701,15 +701,15 @@ mod tests {
         use std::process::{Child, Command, Stdio};
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
-        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
-        use windows::Win32::UI::WindowsAndMessaging::{
+        use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use ::windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+        use ::windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
             RegisterClassW, SetTimer, TranslateMessage, WINDOW_EX_STYLE, WM_DROPFILES, WM_TIMER,
             WNDCLASSW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
         };
-        use windows::core::w;
+        use ::windows::core::w;
 
         const CHILD_FLAG: &str = "BABOON_DROP_RECEIVER_CHILD";
 
@@ -784,7 +784,7 @@ mod tests {
                 if let Some((_, handle)) = line.split_once("HWND ") {
                     let window: isize = handle.trim().parse().expect("a window handle");
                     let (x, y, width, height) = VISIBLE_RECT;
-                    let centre = windows::Win32::Foundation::POINT {
+                    let centre = ::windows::Win32::Foundation::POINT {
                         x: x + width / 2,
                         y: y + height / 2,
                     };

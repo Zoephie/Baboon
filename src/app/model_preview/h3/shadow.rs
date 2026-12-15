@@ -5,14 +5,9 @@ use crate::app::model_preview::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9DrawPass, Dx9Layer,
     PASS_GLSL_VERSION, shadow_pass,
 };
-use crate::app::model_preview::dx9::shadow::{ShadowNormalTarget, ShadowStyle};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3;
-use crate::app::model_preview::gen3::pipeline::{dominant_light, frame_probe, gen3_shadow_alpha};
-
-/// Where Halo 3's and ODST's shadow apply reads the albedo pass's normals.
-pub(in crate::app::model_preview) const H3_NORMAL_TARGET_UNIT: u32 = 9;
+use crate::app::model_preview::gen3::probe::{dominant_light, frame_probe, gen3_shadow_alpha};
 
 /// `c_rasterizer::render_globals.k_shadow_resolution`.
 pub(in crate::app::model_preview) const H3_SHADOW_MAP_SIZE: i32 = 512;
@@ -21,31 +16,6 @@ pub(in crate::app::model_preview) const H3_SHADOW_MAP_SIZE: i32 = 512;
 pub(in crate::app::model_preview) const H3_SHADOW_SLOPE_BIAS: f32 = 1.414;
 
 pub(in crate::app::model_preview) const H3_SHADOW_DEPTH_BIAS: f32 = 0.003;
-
-/// Halo 3's and ODST's self shadow through the dx9 passes: a smaller map,
-/// biased, from the dominant probe light, and applied after the opaque pass
-/// rather than masked in the stencil.
-pub(in crate::app::model_preview) fn h3_shadow_style(
-    frame: &ModelGpuFrame,
-    targets: Option<&gen3::pipeline::Gen3Targets>,
-) -> ShadowStyle {
-    let (toward, alpha) = h3_shadow_light(frame);
-    ShadowStyle {
-        map_size: H3_SHADOW_MAP_SIZE,
-        bias: Some((
-            H3_SHADOW_SLOPE_BIAS,
-            H3_SHADOW_DEPTH_BIAS * crate::app::model_preview::common::camera::DEPTH_UNITS,
-        )),
-        stencil_mask: false,
-        toward,
-        alpha,
-        normal: targets.map(|targets| ShadowNormalTarget {
-            texture: targets.normal,
-            unit: H3_NORMAL_TARGET_UNIT,
-            map_size: H3_SHADOW_MAP_SIZE,
-        }),
-    }
-}
 
 /// Which way an object's shadow falls from and how dark it is: the dominant
 /// light, whose shadow fades out as the probe grows even.

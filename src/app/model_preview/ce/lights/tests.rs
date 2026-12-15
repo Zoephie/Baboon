@@ -1,3 +1,33 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{
+    elements, function_slot_of, has_flag, has_flag_in_any,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::flares::{FlareSprite, OcclusionOffset};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::image::Image;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::shaders::periodic_evaluate;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::transition::transition_evaluate;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::argb;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::lights::light::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::lights::flare::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::lights::point::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::lights::effect::*;
+
 use super::*;
 use crate::app::model_preview::ce::functions::mark_outputs_read;
 use crate::app::model_preview::ce::options::{PeriodicFunction, TransitionFunction};
@@ -315,6 +345,7 @@ fn a_change_color_tints_by_the_bounds_alpha() {
 #[test]
 fn an_effects_light_fades_by_its_age_and_then_is_gone() {
     let def = CeEffectLightDef {
+        path: String::new(),
         light: light(Vec::new()),
         duration: 30.0,
         falloff: TransitionFunction::Linear,

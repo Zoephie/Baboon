@@ -109,6 +109,10 @@ pub(super) struct Recording {
     pub(super) textures: Vec<(egui::TextureId, egui::epaint::ImageDelta)>,
     pub(super) shapes: Vec<egui::epaint::ClippedShape>,
     pub(super) pixels_per_point: f32,
+    /// The wgpu device a shooting harness paints with ([`Harness::shooting`]),
+    /// the new renderer installed on it.
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+    pub(super) wgpu: Option<eframe::egui_wgpu::RenderState>,
 }
 
 impl Harness {
@@ -287,7 +291,9 @@ impl Harness {
     /// The tile of `kit`'s tag tree holding the tag `key`.
     pub(super) fn tag_tile(&self, kit: KitId, key: &str) -> egui_tiles::TileId {
         self.app.views[kit]
-            .tag_tree
+            .tag_trees
+            .home_tree()
+            .unwrap()
             .tiles
             .iter()
             .find_map(|(id, tile)| matches!(tile, egui_tiles::Tile::Pane(open) if open == key).then_some(*id))
@@ -297,12 +303,12 @@ impl Harness {
     /// The page `key` fills in `kit`'s tag tree, as last laid out.
     pub(super) fn tag_page_rect(&self, kit: KitId, key: &str) -> egui::Rect {
         let tile = self.tag_tile(kit, key);
-        self.app.views[kit].tag_tree.tiles.rect(tile).expect("the tag's page is laid out")
+        self.app.views[kit].tag_trees.home_tree().unwrap().tiles.rect(tile).expect("the tag's page is laid out")
     }
 
     /// The tab of `key` in `kit`'s tag tree, as last drawn.
     pub(super) fn tag_tab_rect(&self, kit: KitId, key: &str) -> egui::Rect {
-        let tree = &self.app.views[kit].tag_tree;
+        let tree = self.app.views[kit].tag_trees.home_tree().unwrap();
         let id = self.tag_tile(kit, key).egui_id(tree.id());
         self.ctx.read_response(id).expect("the tag's tab is drawn").rect
     }
@@ -310,6 +316,8 @@ impl Harness {
     /// The tile of the workspace tree holding `kit`.
     pub(super) fn kit_tile(&self, kit: KitId) -> egui_tiles::TileId {
         self.app
+            .windows
+            .active()
             .kit_tree
             .tiles
             .iter()
@@ -319,7 +327,7 @@ impl Harness {
 
     /// The workspace tab of `kit`, as last drawn.
     pub(super) fn kit_tab_rect(&self, kit: KitId) -> egui::Rect {
-        let id = self.kit_tile(kit).egui_id(self.app.kit_tree.id());
+        let id = self.kit_tile(kit).egui_id(self.app.windows.active().kit_tree.id());
         self.ctx.read_response(id).expect("the kit's tab is drawn").rect
     }
 

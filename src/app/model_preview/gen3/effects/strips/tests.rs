@@ -1,6 +1,36 @@
-use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{elements, has_flag};
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::materials::read_sprite_shader;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::{
+    EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::FunctionValues;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::{
+    ParticleCorner, SpriteShader, lightmap_tint, particle_exposure,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::attached::attached;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::marker::MarkerFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::random::{high24_over_2_24, lcg_step};
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::strips::load::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::strips::field::*;
+
+use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
 use crate::app::{TagSource, export::load_referenced_tag_from_source};
-use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use super::contrail::RunningContrail;
 use super::geometry::*;
@@ -214,6 +244,7 @@ fn at<'a>(view: &'a ViewFrame, lighting: &'a [[f32; 4]; 10], time: f32) -> Parti
         time,
         onset: 0.0,
         stops: 0.0,
+        diffuse: [0.0; 3],
     }
 }
 
@@ -235,6 +266,28 @@ fn carried_strip() -> Arc<Gen3StripAt> {
         look: Arc::new(look(None)),
         kind: Arc::new(StripKind::Contrail(contrail(60.0, 0.5))),
     })
+}
+
+/// A beam's far end is a location as its start is (`effect_build_locations`
+/// builds every location of the effect): on a placement turned to
+/// (−y, −x, −z), an end at Halo 3's world vector `up` is taken back by the
+/// shared rule (`PartFollow::placed_by`: the frame `effect_marker_list_get_marker`,
+/// halo3.dll 0x18014FE30, builds in the object's space) while the start, at a
+/// marker, is not. Control: with both at markers nothing moves.
+#[test]
+fn a_beams_far_end_is_placed_by_its_own_location() {
+    use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
+    let turn = PlacementTurn::of(&[0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0, 20.0, 30.0]);
+    let at_marker = Gen3StripAt { carried: false, end: Some((0, [1.0, 0.0, 0.0], PartFollow::Turned)), ..(*carried_strip()).clone() };
+    assert!(at_marker.placed_by(&turn).is_none(), "the control: both ends turn with the object");
+    let up = PartFollow::Vector { direction: [0.0, 0.0, 1.0], up_in_world: false };
+    let on_vector = Gen3StripAt { end: Some((0, [0.0, 1.0, 1.0], up)), ..at_marker.clone() };
+    let placed = on_vector.placed_by(&turn).expect("its far end is placed");
+    // At rest the end is 1 along the frame's up (+y) and 1 along its forward
+    // (+z); the turned frame's forward is the object's −z and its up the
+    // object's −y (`perpendicular3d` there).
+    assert_eq!(placed.end, Some((0, [0.0, -1.0, -1.0], up)));
+    assert_eq!((placed.position, placed.forward), (at_marker.position, at_marker.forward), "the start keeps its marker's place");
 }
 
 #[test]

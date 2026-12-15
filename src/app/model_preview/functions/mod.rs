@@ -4,13 +4,12 @@
 //! An object's `functions` block turns the values its type exports into named
 //! outputs. In a preview nothing runs, so the panel sets those inputs, and
 //! each starts where an idle object leaves it.
+//!
+//! Moved to `blam_sim::objects::object_functions`.
 
-mod read;
-pub(in crate::app::model_preview) use read::*;
-mod change_colors;
-pub(in crate::app::model_preview) use change_colors::*;
+#[allow(unused_imports)]
+pub use blam_sim::objects::object_functions::*;
 mod controls;
-mod evaluate;
 pub(in crate::app::model_preview) use controls::*;
 #[cfg(test)]
 mod tests;

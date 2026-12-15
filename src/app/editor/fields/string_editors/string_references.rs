@@ -1041,8 +1041,10 @@ mod tests {
             let mut input = crate::app::loose_fixture::screen(events, time);
             input.screen_rect.as_mut().unwrap().max.x = 1600.0;
             let output = crate::app::run_ui_test(&ctx, input, |ui| {
+                // What the frame's setup does before any window draws.
+                app.sync_kit_tree();
                 egui::CentralPanel::default().show(ui, |ui| {
-                    app.draw_workspace_tiles(ui, &ctx);
+                    app.draw_workspace_tiles(ui, &ctx, app.windows.active_id());
                 });
                 app.apply_commands(&ctx);
             });

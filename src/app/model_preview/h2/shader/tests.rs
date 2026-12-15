@@ -195,6 +195,7 @@ fn frame_textures_other_than_normalization_are_refused() {
             parameter: String::new(),
             mode: String::new(),
             value: Dx9ParameterValue::Extern(name.to_owned()),
+            address: None,
         }],
         ..Default::default()
     };
@@ -423,7 +424,7 @@ fn brute_hair_resolves_from_the_kit() {
         |path, _| {
             read(path, "bitmap", b"bitm")?;
             Some(std::sync::Arc::new(Image::Flat(TextureImage {
-                rgba: vec![0; 4].into(),
+                rgba: std::sync::Arc::new(vec![0; 4].into()),
                 width: 1,
                 height: 1,
                 repeat_x: true,
@@ -506,6 +507,7 @@ fn the_source_file_follows_the_pass_path() {
             compare: None,
             write: false,
         },
+        cull: Default::default(),
         channels: ChannelMask::All,
         custom_channels: None,
         alpha_test: None,

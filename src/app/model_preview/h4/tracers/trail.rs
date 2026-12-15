@@ -1,5 +1,7 @@
 //! Running tracers and their trails, stepped a tick at a time.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use super::definition::TracerDefinition;
 use super::draw::TracerFrame;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step};

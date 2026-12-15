@@ -3,40 +3,7 @@
 use crate::app::model_preview::materials::{SLOT_COUNT, TextureSlot};
 use super::{DX9_LAYER_COUNT, Dx9DrawPass, Gen3Material};
 use std::sync::Arc;
-
-/// One decoded texture, ready to become a GL texture.
-#[derive(Debug, Clone)]
-pub(crate) struct TextureImage {
-    /// Shared: every material binding a map holds the one decode, so a
-    /// renderer uploads it once.
-    pub rgba: std::sync::Arc<Vec<u8>>,
-    pub width: usize,
-    pub height: usize,
-    /// Whether the sampler should repeat rather than clamp, per axis. Halo
-    /// authors detail maps to tile many times over a surface, so getting this
-    /// wrong smears one texel across the whole model.
-    pub repeat_x: bool,
-    pub repeat_y: bool,
-    /// UV multiplier for this slot, per axis: 329 of the 2,468 Halo 2
-    /// parameters that author an x/y scale pair tile the two differently, and
-    /// Halo CE's `map u/v scale` and `detail map v scale` are per axis too.
-    pub scale: [f32; 2],
-}
-
-impl TextureImage {
-    /// Whether its pixels fill its size, which is how much GL reads.
-    pub(crate) fn whole(&self) -> bool {
-        rgba_fills(&self.rgba, &[self.width, self.height])
-    }
-}
-
-/// Whether `rgba` holds four bytes for every texel of `dimensions`.
-pub(crate) fn rgba_fills(rgba: &[u8], dimensions: &[usize]) -> bool {
-    let texels = dimensions
-        .iter()
-        .try_fold(4usize, |bytes, side| bytes.checked_mul(*side));
-    texels.is_some_and(|bytes| rgba.len() >= bytes)
-}
+use super::TextureImage;
 
 /// How a material's detail map combines with its base map.
 ///

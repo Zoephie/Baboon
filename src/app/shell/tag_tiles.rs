@@ -114,10 +114,46 @@ impl TagPaneBehavior<'_, '_, '_> {
             ));
             close_menu(ui);
         }
+        ui.separator();
+        if crate::app::browser::context_menu_button(ui, "Move to New Window").clicked() {
+            self.cx.send(AppAction::MoveTabToWindow { kit: self.kit, key: key.to_owned(), to: None });
+            close_menu(ui);
+        }
+        for (number, window) in self.inputs.windows.iter().enumerate() {
+            if *window == self.inputs.window {
+                continue;
+            }
+            if crate::app::browser::context_menu_button(ui, &format!("Move to Window {}", number + 1)).clicked() {
+                self.cx.send(AppAction::MoveTabToWindow { kit: self.kit, key: key.to_owned(), to: Some(*window) });
+                close_menu(ui);
+            }
+        }
     }
 }
 
 impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
+    /// egui_tiles' preview of where a dragged tab will dock, except while the
+    /// pointer is off the window: released there, the tab goes to another
+    /// window or a new one, and a dock zone shown here would say otherwise.
+    fn paint_drag_preview(
+        &self,
+        visuals: &egui::Visuals,
+        painter: &egui::Painter,
+        parent_rect: Option<egui::Rect>,
+        preview_rect: egui::Rect,
+    ) {
+        if crate::app::shell::windows::pointer_off_window(painter.ctx()) {
+            return;
+        }
+        let preview_stroke = self.drag_preview_stroke(visuals);
+        let preview_color = self.drag_preview_color(visuals);
+        if let Some(parent_rect) = parent_rect {
+            // Which group the tab will be dropped into.
+            painter.rect_stroke(parent_rect, 1.0, preview_stroke, egui::StrokeKind::Inside);
+        }
+        painter.rect(preview_rect, 1.0, preview_color, preview_stroke, egui::StrokeKind::Inside);
+    }
+
     fn tab_bar_left_ui(
         &mut self, tiles: &egui_tiles::Tiles<String>, ui: &mut Ui,
         tile_id: egui_tiles::TileId, tabs: &egui_tiles::Tabs,
@@ -436,8 +472,13 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
         let pane_kind = pane_key.map(|key| PaneKind::of(key));
         let folder_icon = pane_kind == Some(PaneKind::Folder);
         let git_icon = pane_kind == Some(PaneKind::GitReview);
-        let dirty = pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index]
-            .parsed_tags.get(key).is_some_and(|document| document.dirty.is_set()));
+        // A scenario tab's dot also shows for the resource tags its moves
+        // wrote into, which its Save writes.
+        let dirty = pane_key.is_some_and(|key| {
+            let kit = &self.cx.model.kits[self.kit_index];
+            kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
+                || !kit.dirty_scenario_documents_held_by(key).is_empty()
+        });
         // A tag whose file was deleted: its dot shows, in red, edited or not.
         let missing = pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index]
             .disk.missing_entry(key).is_some());
@@ -688,28 +729,33 @@ fn tab_labels_for_open_panes(
         if labels.contains_key(key) {
             continue;
         }
-        let kind = PaneKind::of(key);
-        if let Some(title) = kind.tool_title() {
-            // No group, so no icon: `group_tag_for_key` reads this map, and
-            // the bitmap group's icon would claim this is a bitmap tag.
-            labels.insert(key.clone(), (title.to_owned(), None));
-            continue;
-        }
-        if kind == PaneKind::Folder {
-            let label = view
-                .browser
-                .folder_browsers
-                .get(key)
-                .map(|folder| folder.label.clone())
-                .unwrap_or_else(|| "Folder".to_owned());
-            labels.insert(key.clone(), (label, None));
-            continue;
-        }
-        if let Some(entry) = kit.entry_for_key(key) {
-            labels.insert(key.clone(), (tag_tab_label(entry), Some(entry.group_tag)));
+        if let Some(label) = pane_label(kit, view, key) {
+            labels.insert(key.clone(), label);
         }
     }
     labels
+}
+
+/// What a pane's tab says, and the group of the tag it shows: a tool's
+/// title, a folder's name, or a tag's name. `None` for a tag whose entry is
+/// gone.
+pub(in crate::app) fn pane_label(kit: &Kit, view: &KitView, key: &str) -> Option<(String, Option<u32>)> {
+    let kind = PaneKind::of(key);
+    if let Some(title) = kind.tool_title() {
+        // No group, so no icon: `group_tag_for_key` reads this map, and
+        // the bitmap group's icon would claim this is a bitmap tag.
+        return Some((title.to_owned(), None));
+    }
+    if kind == PaneKind::Folder {
+        let label = view
+            .browser
+            .folder_browsers
+            .get(key)
+            .map(|folder| folder.label.clone())
+            .unwrap_or_else(|| "Folder".to_owned());
+        return Some((label, None));
+    }
+    kit.entry_for_key(key).map(|entry| (tag_tab_label(entry), Some(entry.group_tag)))
 }
 
 /// The entry a tag pane shows: from the kit's source, one of its favorites
@@ -726,9 +772,12 @@ struct TagPaneCaches {
 
 /// What the kits' tiles draw from that only the application can work out:
 /// caches the draws read but cannot fill. See [`Baboon::prepare_tiles`].
-#[derive(Default)]
 pub(in crate::app) struct TileInputs {
     tags: HashMap<(KitId, String), TagPaneCaches>,
+    /// The window these tiles draw in: each kit draws its tag layout there.
+    pub(in crate::app) window: WindowId,
+    /// Every open window, in opening order, for the tab menu's Move to Window.
+    pub(in crate::app) windows: Vec<WindowId>,
 }
 
 impl Baboon {
@@ -740,8 +789,8 @@ impl Baboon {
     /// Every pane in every tree, not only the visible ones: a tab clicked this
     /// frame draws this frame, and each of these is cached, so what is already
     /// current costs a lookup.
-    pub(in crate::app) fn prepare_tiles(&mut self, ctx: &egui::Context) -> TileInputs {
-        let mut inputs = TileInputs::default();
+    pub(in crate::app) fn prepare_tiles(&mut self, ctx: &egui::Context, window: WindowId) -> TileInputs {
+        let mut inputs = TileInputs { tags: HashMap::new(), window, windows: self.windows.ids() };
         for kit_index in 0..self.model.kits.len() {
             let kit = &self.model.kits[kit_index];
             let kit_id = kit.id;
@@ -751,9 +800,9 @@ impl Baboon {
             self.refresh_modified_tags(kit_index);
             self.refresh_deletable_keys(kit_index);
             let keys: Vec<String> = self.views[kit_id]
-                .tag_tree
-                .tiles
-                .tiles()
+                .tag_trees
+                .iter()
+                .flat_map(|(_, tree)| tree.tiles.tiles())
                 .filter_map(|tile| match tile {
                     egui_tiles::Tile::Pane(key) => Some(key.clone()),
                     _ => None,
@@ -795,7 +844,8 @@ pub(in crate::app) fn draw_tag_tiles(
     kit_index: usize,
 ) {
     let kit = cx.model.kits[kit_index].id;
-    if parts.views[kit].tag_tree.is_empty() {
+    let window = inputs.window;
+    if parts.views[kit].tag_trees.get(window).is_none_or(egui_tiles::Tree::is_empty) {
         // An unloaded workspace never reaches here — it shows the welcome
         // screen instead — so this is only ever "loaded, nothing open yet".
         centered_empty_state(
@@ -807,8 +857,13 @@ pub(in crate::app) fn draw_tag_tiles(
 
     // Move the tree out for the duration: the behavior draws into the view
     // the tree lives in.
-    let placeholder = egui_tiles::Tree::empty(tag_tree_id(kit));
-    let mut tree = std::mem::replace(&mut parts.views[kit].tag_tree, placeholder);
+    let placeholder = egui_tiles::Tree::empty(tag_tree_id(kit, window));
+    let mut tree = std::mem::replace(parts.views[kit].tag_trees.entry(window), placeholder);
+    let dragged = tree.dragged_id(ui.ctx()).and_then(|tile| match tree.tiles.get(tile) {
+        Some(egui_tiles::Tile::Pane(key)) => Some(crate::app::shell::windows::DraggedOut::Tab { kit, key: key.clone() }),
+        _ => None,
+    });
+    crate::app::shell::windows::note_dragged_off_window(ui.ctx(), cx, &mut parts.shell.cross_drag, dragged, window);
     let tab_labels = tab_labels_for_open_panes(&cx.model.kits[kit_index], &parts.views[kit], &tree);
     let mut behavior = TagPaneBehavior {
         cx,
@@ -851,7 +906,7 @@ pub(in crate::app) fn draw_tag_tiles(
         close_group,
         ..
     } = behavior;
-    parts.views[kit].tag_tree = tree;
+    parts.views[kit].tag_trees.replace(window, tree);
 
     // The tree owns the layout, so a drag or split there is what changes the
     // open set — re-derive it rather than the other way round.

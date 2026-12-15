@@ -17,7 +17,7 @@ pub(in crate::app) fn clipboard_generation() -> Option<u64> {
     {
         // SAFETY: takes no arguments and touches no memory of ours; 0 means the
         // process has no access to the clipboard.
-        let number = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        let number = unsafe { ::windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
         (number != 0).then_some(u64::from(number))
     }
     #[cfg(not(any(target_os = "macos", windows)))]

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::pre::{Token, TokenKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Scalar {
     Bool,
     Int,
@@ -12,7 +12,7 @@ pub(crate) enum Scalar {
     Float,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum TextureKind {
     /// `Texture1D`: a row of texels, read by one coordinate.
     Line,
@@ -24,7 +24,7 @@ pub(crate) enum TextureKind {
     Bytes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Type {
     Void,
     Scalar(Scalar),
@@ -33,7 +33,7 @@ pub(crate) enum Type {
     Matrix(Scalar, usize, usize),
     /// Element and length; none for a size left to its initializer.
     Array(Box<Type>, Option<usize>),
-    Named(Arc<str>),
+    Named(#[serde(with = "crate::core::hlsl::serde_arc_str")] Arc<str>),
     Texture(TextureKind),
     /// `StructuredBuffer<T>`: elements of `T`, read by index.
     Structured(Box<Type>),
@@ -438,7 +438,7 @@ impl Parser<'_> {
         match name {
             "void" => return Ok(Type::Void),
             "sampler" | "SamplerState" | "SamplerComparisonState" => return Ok(Type::Sampler),
-            "StructuredBuffer" | "RWStructuredBuffer" => {
+            "StructuredBuffer" | "RWStructuredBuffer" | "Buffer" | "RWBuffer" => {
                 self.expect("<")?;
                 let element = self.type_name()?;
                 self.expect(">")?;
@@ -559,6 +559,13 @@ impl Parser<'_> {
         // engine overrides at draw time.
         if self.at_mark("=") && self.peek_at(1).is_some_and(|token| token.is("sampler_state")) {
             self.at += 2;
+            self.skip_braces()?;
+            return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false, interpolation: None });
+        }
+        // D3D11 effects spell the same state as a block straight after the
+        // name (`SamplerState s { Filter = ..; AddressU = Wrap; };`,
+        // H2AMP's `water_io`): a state object, not an initializer.
+        if ty == Type::Sampler && self.at_mark("{") {
             self.skip_braces()?;
             return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false, interpolation: None });
         }
@@ -1112,6 +1119,26 @@ mod tests {
         assert!(program.globals[1].init.is_some(), "an annotated initializer survives");
         assert!(program.globals[2].init.is_none(), "sampler state is the engine's");
         assert_eq!(program.functions.len(), 1);
+    }
+
+    /// H2AMP's `water_io` declares its sampler the D3D11 effects way, the
+    /// state block straight after the name: it parses as a sampler with no
+    /// initializer. The control: a block after any other type's name is
+    /// still an error.
+    #[test]
+    fn a_d3d11_sampler_state_block_falls_away() {
+        let program = parsed(concat!(
+            "Texture2D t;\n",
+            "SamplerState MeshTextureSampler\n{\n\tFilter = MIN_MAG_MIP_LINEAR;\n\tAddressU = Wrap;\n\tAddressV = Wrap;\n};\n",
+            "float4 f(float2 uv) { return t.Sample(MeshTextureSampler, uv); }\n",
+        ));
+        let sampler = program.globals.iter().find(|global| &*global.name == "MeshTextureSampler").expect("the sampler is a global");
+        assert_eq!(sampler.ty, Type::Sampler);
+        assert!(sampler.init.is_none());
+        assert_eq!(program.functions.len(), 1);
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include).run("float4 v { 1 };\n").expect("preprocesses");
+        assert!(parse(&tokens).is_err(), "control: a block after a non-sampler stays an error");
     }
 
     #[test]

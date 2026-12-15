@@ -6,8 +6,10 @@
 //! `C + T · background`. On black it is `C`; on white `C + T`. So both renders
 //! give what the model adds and how much of the background shows through,
 //! for every game and shading mode, with no shader of theirs changed. The
-//! matte runs on the GPU (`renderer::snapshot`); [`matte_pixel`] is the same
-//! sum, which the tests hold the shader to.
+//! matte runs on the GPU (`renderer::snapshot` on GL, `next::host::snapshot`
+//! on wgpu, which takes the same [`SnapshotRequest`] and leaves the same
+//! [`SnapshotImage`]); [`matte_pixel`] is the same sum, which the tests hold
+//! both shaders to.
 
 use super::frame::ModelGpuFrame;
 use eframe::egui;

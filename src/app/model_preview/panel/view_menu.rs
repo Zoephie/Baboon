@@ -405,6 +405,13 @@ fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelP
              it for the flat orthographic view. The framing at the orbit point stays \
              identical, so toggling never jumps.",
         );
+    // ODST's, where the globals name a vision mode (the level view's
+    // Camera toggle, `host::layers`).
+    if data.preview.h3.vision.is_some() {
+        ui.add_enabled(state.game_shaders, ThemedCheckbox::new(&mut state.visr, "VISR"))
+            .on_hover_text("ODST's vision mode overlay (the game starts without it).")
+            .on_disabled_hover_text("Needs Game Shaders shading.");
+    }
     if ui.button("Reset View").clicked() {
         state.reset_view();
     }

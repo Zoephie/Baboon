@@ -157,7 +157,7 @@ impl Panel {
             edit.string_list.wrap_text = *wrap_text;
             edit.rows.find_marks = find_marks.as_ref().map(|(occurrences, active)| FindScrollMarks { occurrences, generation: 0, active: *active });
             edit.string_list.document = Some(row_clipboard::RowDocument { kit: KitId(1), key: edit.tag_key.to_owned(), id: document_revision });
-            edit.buffers.begin_pass(ui.ctx().cumulative_pass_nr());
+            edit.buffers.begin_pass(crate::app::ui_kit::frame_pass(ui.ctx()));
             draw_string_list_tag(ui, tag, revision, Some(game), expert, &mut edit);
             *checkboxes = edit.string_list.checkboxes;
             *wrap_text = edit.string_list.wrap_text;

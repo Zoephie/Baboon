@@ -163,11 +163,14 @@ pub(in crate::app::model_preview) fn draw_setup_body(
         }
     }
     if has.effects && shows(SetupTab::Effects) {
-        let changed = held_inputs(state, key, &events) || (own.effects.changed)(data, state);
+        let changed = held_inputs(state, key, &events)
+            || state.shield_plays.contains_key(&key)
+            || (own.effects.changed)(data, state);
+        let mut pressed = Vec::new();
         if setup_section(ui, "Effects", changed, |ui, part| {
             if part == BoxPart::Body {
                 let mut rows = CardRows::default();
-                crate::app::model_preview::functions::draw_event_effects(
+                pressed = crate::app::model_preview::functions::draw_event_effects(
                     ui,
                     &mut rows,
                     &events,
@@ -180,7 +183,24 @@ pub(in crate::app::model_preview) fn draw_setup_body(
             }
         }) {
             release_inputs(state, key, &events);
+            state.shield_plays.remove(&key);
             (own.effects.reset)(data, state);
+        }
+        // A play of a shield effect runs the shield from now
+        // (`functions::shield`).
+        if let Some(rules) = data.shield.as_ref() {
+            let now = frame::preview_clock(ui);
+            for name in pressed {
+                if let Some(play) = rules.play_of(name, now) {
+                    state.shield_plays.insert(key, play);
+                }
+            }
+        }
+        // While the shield runs, the view keeps drawing.
+        if let (Some(rules), Some(play)) = (data.shield.as_ref(), state.shield_plays.get(&key))
+            && frame::preview_clock(ui) < play.at + rules.settles_after()
+        {
+            ui.ctx().request_repaint();
         }
     }
     if has.functions && shows(SetupTab::Functions) {
@@ -197,7 +217,8 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 // The viewport's own clock, so the card shows what the frame
                 // draws however long the session has run.
                 let time = frame::preview_clock(ui);
-                let values = frame::object_function_values(data, &state.function_inputs, time);
+                let shielded = frame::shield_inputs(data, state, time);
+                let values = frame::object_function_values(data, shielded.as_ref().unwrap_or(&state.function_inputs), time);
                 crate::app::model_preview::functions::draw_function_controls(
                     ui,
                     functions,

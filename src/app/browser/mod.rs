@@ -4,7 +4,7 @@
 //! thumbnails.
 
 use super::*;
-use crate::app::shell::WorkerMessage;
+use crate::app::shell::{WindowId, WorkerMessage};
 use crate::app::kits::{KitId, KitStamp, KitView};
 use crate::app::compare::CompareCommand;
 use crate::app::editor::{
@@ -436,20 +436,21 @@ pub(in crate::app) mod keyword_manager;
 pub(in crate::app) use keyword_manager::KeywordManager;
 pub(in crate::app) mod keyword_bar;
 
-/// How this kit's browser lists its tags: mode, order and filter, the docked
-/// folder browsers, and the modified, deletable and favourite sets it marks,
-/// each with what it was built from.
+/// One window's view of a kit's browser: how it lists the kit's tags (mode,
+/// order, filter, search), what it has selected, and what it is revealing.
+/// Each window that shows the kit has its own, so browsing in one leaves the
+/// others alone.
 #[derive(Default)]
-pub(in crate::app) struct KitBrowser {
-    pub(in crate::app) recent_entries: Vec<TagEntry>,
+pub(in crate::app) struct BrowserView {
     /// Tag key or `folder_pane_key` selected independently of the editor tabs.
     pub(in crate::app) selected_tag: Option<String>,
-    /// How this kit's browser lists tags, and in what order. Per kit because
-    /// the useful view differs by game — a folder-organized editing kit reads
-    /// best as Folders while a container source reads best as Groups — and two
-    /// browsers are on screen at once in a split. New kits start from the
-    /// saved [`Baboon::default_browser_mode`], so a single workspace behaves
-    /// exactly as it did when this was one application-wide setting.
+    /// How this browser lists tags, and in what order. Per kit (and window)
+    /// because the useful view differs by game — a folder-organized editing
+    /// kit reads best as Folders while a container source reads best as
+    /// Groups — and two browsers are on screen at once in a split. New kits
+    /// start from the saved [`Baboon::default_browser_mode`], so a single
+    /// workspace behaves exactly as it did when this was one application-wide
+    /// setting.
     pub(in crate::app) mode: BrowserMode,
     pub(in crate::app) sort: BrowserSort,
     pub(in crate::app) filter: String,
@@ -462,11 +463,45 @@ pub(in crate::app) struct KitBrowser {
     pub(in crate::app) collapse_all: bool,
     /// What the search box matches: tag names, folder names, keywords.
     pub(in crate::app) search_scope: BrowserSearchScope,
-    /// Docked folder browsers, keyed by their synthetic tag-tree pane key.
-    pub(in crate::app) folder_browsers: HashMap<String, FolderBrowserState>,
     /// The current tag or folder the tree last followed, as
     /// [`current_browser_item`] names it, when automatic reveal is enabled.
     pub(in crate::app) followed_item: Option<String>,
+    /// A tag or folder waiting to be revealed in this tree. Per kit and
+    /// window: one kit's reveal, waiting on folder loads, must not stop
+    /// another from following its active tab, and it goes when the kit closes.
+    pub(in crate::app) reveal_target: Option<RevealRequest>,
+}
+
+impl BrowserView {
+    /// The view a window's browser of the kit starts with: as `self` lists
+    /// and selects, with nothing cached, folded open or waiting to reveal.
+    fn copy_for_new_window(&self) -> Self {
+        Self {
+            selected_tag: self.selected_tag.clone(),
+            mode: self.mode,
+            sort: self.sort,
+            filter: self.filter.clone(),
+            keyword_terms: self.keyword_terms.clone(),
+            search_scope: self.search_scope,
+            ..Self::default()
+        }
+    }
+}
+
+/// A kit's browser: each window's view of it, and what every view marks and
+/// docks — the modified, deletable and favourite sets, each with what it was
+/// built from, and the docked folder browsers (each a pane, in one window).
+pub(in crate::app) struct KitBrowser {
+    pub(in crate::app) recent_entries: Vec<TagEntry>,
+    /// Each window's view. Always holds `home`'s: reach it through
+    /// [`Self::view`] and [`Self::home_view`] rather than directly.
+    pub(in crate::app) views: std::collections::BTreeMap<WindowId, BrowserView>,
+    /// The window whose view an action without a window of its own reads and
+    /// changes (a jump, a reveal, a menu pick): the one the kit was last acted
+    /// on in, set with the tag layouts' home.
+    pub(in crate::app) home: WindowId,
+    /// Docked folder browsers, keyed by their synthetic tag-tree pane key.
+    pub(in crate::app) folder_browsers: HashMap<String, FolderBrowserState>,
     /// Which tags the browser should mark as modified, and the signature the
     /// set was built from. Rebuilt only when that signature changes: resolving
     /// a tag key to its entry is a linear scan of the source, so doing it for
@@ -485,15 +520,30 @@ pub(in crate::app) struct KitBrowser {
     /// The container provenance `deletable_keys` was last resolved from,
     /// read again only when a file it comes from moves.
     pub(in crate::app) deletable_provenance: crate::app::tag_ops::delete::ProvenanceCache,
-    /// A tag or folder waiting to be revealed in this kit's tree. Per kit:
-    /// one kit's reveal, waiting on folder loads, must not stop another from
-    /// following its active tab, and it goes when the kit closes.
-    pub(in crate::app) reveal_target: Option<RevealRequest>,
 }
+
+impl Default for KitBrowser {
+    /// A browser with the first window's view, in the default listing.
+    fn default() -> Self {
+        let home = WindowId(0);
+        Self {
+            recent_entries: Vec::new(),
+            views: std::collections::BTreeMap::from([(home, BrowserView::default())]),
+            home,
+            folder_browsers: HashMap::new(),
+            modified_tags: Default::default(),
+            modified_signature: None,
+            deletable_keys: Default::default(),
+            deletable_keys_generation: None,
+            deletable_provenance: Default::default(),
+        }
+    }
+}
+
 
 impl KitBrowser {
     pub(in crate::app) fn remap_tag_selection(&mut self, mut map: impl FnMut(&str) -> Option<String>) {
-        for selected in std::iter::once(&mut self.selected_tag)
+        for selected in self.views.values_mut().map(|view| &mut view.selected_tag)
             .chain(self.folder_browsers.values_mut().map(|pane| &mut pane.selected_tag))
         {
             if let Some(key) = selected.as_deref()
@@ -510,11 +560,59 @@ impl KitBrowser {
         sort: BrowserSort,
         search_scope: BrowserSearchScope,
     ) -> Self {
-        Self {
-            mode,
-            sort,
-            search_scope,
-            ..Self::default()
+        let mut browser = Self::default();
+        let view = browser.home_view_mut();
+        view.mode = mode;
+        view.sort = sort;
+        view.search_scope = search_scope;
+        browser
+    }
+
+    /// Make `window` the home, giving it a view (a copy of the current home's)
+    /// if it has none.
+    pub(in crate::app) fn set_home(&mut self, window: WindowId) {
+        self.view_mut(window);
+        self.home = window;
+    }
+
+    /// The home window's view.
+    pub(in crate::app) fn home_view(&self) -> &BrowserView {
+        &self.views[&self.home]
+    }
+
+    pub(in crate::app) fn home_view_mut(&mut self) -> &mut BrowserView {
+        self.views.get_mut(&self.home).expect("a kit's browser holds its home window's view")
+    }
+
+    /// `window`'s view; the home's, until it has one of its own.
+    pub(in crate::app) fn view(&self, window: WindowId) -> &BrowserView {
+        self.views.get(&window).unwrap_or_else(|| self.home_view())
+    }
+
+    /// `window`'s view, made as a copy of the home's if it has none yet.
+    pub(in crate::app) fn view_mut(&mut self, window: WindowId) -> &mut BrowserView {
+        if !self.views.contains_key(&window) {
+            let copy = self.home_view().copy_for_new_window();
+            self.views.insert(window, copy);
+        }
+        self.views.get_mut(&window).expect("just inserted")
+    }
+
+    /// Every window's view.
+    pub(in crate::app) fn views(&self) -> impl Iterator<Item = &BrowserView> {
+        self.views.values()
+    }
+
+    /// Every window's view.
+    pub(in crate::app) fn views_mut(&mut self) -> impl Iterator<Item = &mut BrowserView> {
+        self.views.values_mut()
+    }
+
+    /// Forget `window`'s view (the window closed, or the kit left it). The
+    /// home's stays.
+    pub(in crate::app) fn forget_window(&mut self, window: WindowId) {
+        if window != self.home {
+            self.views.remove(&window);
         }
     }
 

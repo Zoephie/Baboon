@@ -1,6 +1,7 @@
 //! A Halo 3 or ODST object's own features, read when it opens.
 
-use crate::app::model_preview::common::marker::own_marker_frame;
+use crate::app::model_preview::common::marker::own_marker_frame_on;
+use crate::app::model_preview::data::RenderModelPreviewMarker;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::TagFile;
@@ -16,7 +17,12 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     model: &TagFile,
     preview: &mut RenderModelPreview,
 ) {
-    let frame = own_marker_frame;
+    // Its own markers carry their nodes' binds, which a `use parent position
+    // but world orientation` effect part is laid out by: Halo 3's
+    // `effect_get_node_matrix` (Ares `effects.cpp:6588`) puts the location's
+    // node-local frame on the node's origin with no turn and scale 1.
+    let nodes = preview.nodes.clone();
+    let frame = |marker: &RenderModelPreviewMarker| own_marker_frame_on(marker, &nodes);
     let markers = preview.markers.clone();
     let cx = crate::app::model_preview::load::LoadCx::own(reader, model_tag, &markers, &frame);
     // Kept first: the shared reader turns VISR on with it, as do the
@@ -53,14 +59,10 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     // After the extension weapons, whose screen effects join the object's:
     // `screen_effect_sample` (ODST tag_test 0x14059A6D0) sums every live
     // screen effect at the camera whatever made it, and VISR and the suck
-    // draw from that sum with settings from the globals.
-    if preview.h3.vision.is_none()
-        && preview
-            .gen3
-            .screen_effects
-            .iter()
-            .any(|effect| effect.turns_on_vision())
-    {
+    // draw from that sum with settings from the globals. VISR is read for
+    // every object whose globals have a vision mode (ODST's; Halo 3's have
+    // none), as the View menu's VISR toggle turns it on without an effect.
+    if preview.h3.vision.is_none() {
         preview.h3.vision =
             crate::app::model_preview::h3::vision::read_h3_vision(reader, model_tag).map(Arc::new);
     }

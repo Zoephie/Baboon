@@ -4,27 +4,26 @@
 //! values and lighting, the passes of each, its bloom and composite.
 
 pub(in crate::app::model_preview) mod attached;
-pub(in crate::app::model_preview) mod bloom;
+// The GL preview's Halo 4 bloom settings: the wgpu bloom's tests check
+// theirs against these (`next::games::halo4::object_bloom`, `object_holograms`).
+#[cfg(test)]
+pub(in crate::app::model_preview) mod bloom_settings;
 pub(super) mod camo;
-pub(super) mod camo_pass;
-pub(in crate::app::model_preview) mod composite;
 pub(in crate::app::model_preview) mod effects;
+pub(in crate::app::model_preview) mod grading;
 mod features;
 pub(super) mod flares;
 pub(in crate::app::model_preview) mod holograms;
 pub(in crate::app::model_preview) mod ik;
-pub(in crate::app::model_preview) mod light_pass;
+pub(in crate::app::model_preview) mod light_programs;
 pub(super) mod lighting;
 pub(super) mod lights;
+pub(in crate::app::model_preview) mod matrices;
 pub(in crate::app::model_preview) mod materials;
 pub(in crate::app::model_preview) mod object;
-pub(in crate::app::model_preview) mod pass_hooks;
-pub(in crate::app::model_preview) mod render;
 pub(in crate::app::model_preview) mod rules;
 pub(super) mod shadow;
-pub(in crate::app::model_preview) mod shadow_pass;
 pub(super) mod shield;
-pub(in crate::app::model_preview) mod slot;
 pub(super) mod tracers;
 pub(super) mod weapons;
 
@@ -61,4 +60,13 @@ pub(crate) struct H4Features {
     /// block, at most four): those its materials read as theirs, the rest
     /// as white.
     pub change_color_count: u8,
+    /// Beside the preview's vertices: each one's raw `vertex color` red,
+    /// saturated, which Halo 4 writes as the position's w for every vertex
+    /// type (`next::games::halo4::object_frame::h4_vertex_alpha`).
+    pub vertex_alpha: Vec<f32>,
+    /// Beside the preview's vertices: each one's raw `texcoord1`, the second
+    /// UV, decompressed (`RenderVertex::texcoord1`), which Halo 4's skinned
+    /// and rigid vertices carry at `TEXCOORD5` and materials read as
+    /// `texcoord.zw` (`next::games::halo4::object_frame::h4_vertex_extra`).
+    pub texcoord1: Vec<[f32; 2]>,
 }

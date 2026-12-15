@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use crate::app::export::load_referenced_tag_from_source;
 use super::properties::{
     INVALID, MOST_PROFILES, ORIGIN_FADED, PROFILE_RANDOM, TRACER_RANDOM, TRACER_SEED_1,
@@ -379,13 +381,14 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
     let tag = load_referenced_tag_from_source(&source, path, "tracer_system", *b"trac").expect(path);
     let element = elements(tag.root(), "tracers")[0];
     let tracer = read_tracer(&reader, element).expect("its tracer");
-    assert!(
-        tracer
-            .material
-            .pass
-            .vertex
-            .contains("vs_tracer_profile_state_buffer")
-    );
+    // Its pass reflects the profile buffer the wgpu tracer draw fills
+    // (`next::games::halo4::object_tracers`, `draw_storage`). The control: a
+    // light volume's buffer, which a tracer's pass does not read, is not there.
+    let reads_buffer = |name: &str| {
+        tracer.material.pass.textures.iter().any(|(texture, kind)| texture == name && *kind == crate::core::hlsl::parse::TextureKind::Bytes)
+    };
+    assert!(reads_buffer("vs_tracer_profile_state_buffer"), "{:?}", tracer.material.pass.textures);
+    assert!(!reads_buffer("vs_light_volume_state_buffer"), "control: {:?}", tracer.material.pass.textures);
     assert!(
         tracer.tracer.appearance & ORIGIN_FADED != 0,
         "the beam hole fades from its origin"
@@ -394,7 +397,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
         object: 0,
         start: (usize::MAX, [0.0; 3]),
         path: TracerPath::PointToPoint {
-            end: (usize::MAX, [0.0, 0.0, 4.0]),
+            end: (usize::MAX, [0.0, 0.0, 4.0], PartFollow::Turned),
         },
         only_under: None,
         scale_by: String::new(),
@@ -404,8 +407,21 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
         event: 0,
         lod: TracerLod::read(tag.root()),
         definition: Arc::new(tracer),
-        world_oriented: false,
+        follow: PartFollow::Turned,
     };
+    // The shared placement rule (`PartFollow::placed_by`) on a placement
+    // turned to (−y, −x, −z): a tracer whose ends turn with their object is
+    // left as it is (the control); one whose far end is at a world vector,
+    // Halo 4's (`build_gravity_effect_vectors`, MCC sapien 0x140645570: the
+    // frame set in the world), has that end taken back through the turn, so
+    // the placement lands it 4 above, not below.
+    let turn = PlacementTurn::of(&[0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0, 20.0, 30.0]);
+    assert!(at.placed_by(&turn).is_none(), "the control: both ends turn with the object");
+    let up = PartFollow::Vector { direction: [0.0, 0.0, 1.0], up_in_world: true };
+    let on_vector = H4TracerAt { path: TracerPath::PointToPoint { end: (usize::MAX, [0.0, 0.0, 4.0], up) }, ..at.clone() };
+    let placed = on_vector.placed_by(&turn).expect("its far end is placed");
+    assert_eq!(placed.path, TracerPath::PointToPoint { end: (usize::MAX, [0.0, 0.0, -4.0], up) });
+    assert_eq!(placed.start, at.start, "its start turns with the object");
     let draw = at
         .draw(None, None, [10.0, 0.0, 0.0], 1.0, 0.0)
         .expect("it draws");

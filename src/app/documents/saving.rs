@@ -533,6 +533,14 @@ impl Baboon {
         if let Err(error) = self.start_loose_save(&key) {
             self.model.error(format!("Save failed: {error}"));
         }
+        // A scenario tab's moves write into the resource tags it holds:
+        // its Save writes those it changed too, as Sapien saves "the
+        // scenario and its modified tags".
+        for held in self.model.kits[self.model.active].dirty_scenario_documents_held_by(&key) {
+            if let Err(error) = self.start_loose_save(&held) {
+                self.model.error(format!("Save of {held} failed: {error}"));
+            }
+        }
     }
 
     /// Save the loose tag `key` in the active kit to its file, here and now,

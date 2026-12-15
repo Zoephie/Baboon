@@ -15,7 +15,7 @@ use crate::app::model_preview::data::{
     RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
-use crate::app::model_preview::decorators::stream::DecoratorStreamVertex;
+use crate::app::model_preview::decorators::stream_vertex::DecoratorStreamVertex;
 use super::{ClassKind, Halo2Set, Permutation, Plate, Record, Sprite, WHOLE_IMAGE};
 
 /// Shader references' group.
@@ -50,6 +50,10 @@ const MODEL_LIGHT: [f32; 3] = [0.0, 0.0, -1.0];
 /// make this.
 const MODEL_ACCURACY: f32 = 0.35;
 
+/// A model placement's `c203` outside a level: [`MODEL_LIGHT`] and
+/// [`MODEL_ACCURACY`], as the preview's model bake sets it.
+pub(in crate::app::model_preview) const PREVIEW_MODEL_LIGHT: [f32; 4] = [MODEL_LIGHT[0], MODEL_LIGHT[1], MODEL_LIGHT[2], MODEL_ACCURACY];
+
 /// A placement's lightmap colour, which a level's lightmap gives it, at
 /// the Lighting card's level of 1.
 const LIGHTMAP_COLOR: f32 = 0.5;
@@ -76,7 +80,7 @@ fn slot_of(kind: ClassKind) -> DecoratorSlot {
 /// A placement's own tint outside a level, where nothing sets one.
 const OWN_TINT: f32 = 1.0;
 
-fn placement_color(permutation: &Permutation, record: &Record, light: f32) -> [f32; 3] {
+pub(in crate::app::model_preview) fn placement_color(permutation: &Permutation, record: &Record, light: f32) -> [f32; 3] {
     let along = f32::from(record.tint) / 7.0;
     let [first, second] = permutation.tints;
     let (base_tint, lightmap_tint) = (permutation.base_map_tint, permutation.lightmap_tint);

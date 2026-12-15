@@ -1,5 +1,7 @@
 //! A tracer definition: its shape, level of detail and path, as read off the tag.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use crate::app::model_preview::load::TagReader;
 use super::properties::{
     ANGLE_FADED, EDGE_FADED, ORIGIN_FADED, PROPERTY_NAMES, RADIANS, SORT_BIAS_STEP, TracerProperty,
@@ -49,7 +51,7 @@ pub(crate) struct TracerDefinition {
 pub(crate) struct H4TracerDefinition {
     pub(super) tracer: TracerDefinition,
     pub(crate) material: H4EffectMaterial,
-    pub(super) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
+    pub(super) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
 }
 
 /// `tracerProfileShapeEnum`, by option name.
@@ -189,7 +191,7 @@ pub(super) fn read_tracer(
     };
     Some(H4TracerDefinition {
         tracer,
-        sort_layer: crate::app::model_preview::common::sprites::held_sort_layer(material.sort_layer),
+        sort_layer: crate::app::model_preview::common::quads::held_sort_layer(material.sort_layer),
         material: resolved,
     })
 }
@@ -255,8 +257,9 @@ impl TracerLod {
 /// Where a tracer runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum TracerPath {
-    /// From its location to the part's secondary location.
-    PointToPoint { end: (usize, [f32; 3]) },
+    /// From its location to the part's secondary location: its node, place
+    /// and how it follows ([`PartFollow`](super::PartFollow)).
+    PointToPoint { end: (usize, [f32; 3], super::PartFollow) },
     /// Behind its location as it moves, its forward the marker's.
     Trailing { forward: [f32; 3] },
 }

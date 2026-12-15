@@ -6,9 +6,16 @@ use super::*;
 use crate::app::shell::frame::tab_paint::wheel_scroll_tab_bar;
 
 
-fn draw_home_tab(ui: &mut Ui, group: egui_tiles::TileId, active: bool) -> egui::Response {
+/// The id of the Home tab of `window`'s kit tab group `group`.
+pub(in crate::app) fn home_tab_id(window: WindowId, group: egui_tiles::TileId) -> egui::Id {
+    egui::Id::unique("workspace_home_tab").with((window.0, group))
+}
+
+fn draw_home_tab(ui: &mut Ui, window: WindowId, group: egui_tiles::TileId, active: bool) -> egui::Response {
     let (_, rect) = ui.allocate_space(Vec2::new(32.0, 26.0));
-    let response = ui.interact(rect, egui::Id::unique("workspace_home_tab").with(group), Sense::click()).on_hover_text("Home");
+    // Per window too: tile ids repeat between windows' kit layouts, and egui
+    // draws windows it cannot open natively inside one another, sharing ids.
+    let response = ui.interact(rect, home_tab_id(window, group), Sense::click()).on_hover_text("Home");
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, "Home"));
     let fill = if active { left_panel() } else if response.hovered() { context_menu_hover() }
         else { Color32::TRANSPARENT };
@@ -90,7 +97,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         // splits, so the first tab bar is the primary workspace's bar.
         if *self.primary_group.get_or_insert(tile_id) == tile_id {
             let home_active = empty || self.parts.shell.home_groups.contains(&tile_id);
-            let home_tab = draw_home_tab(ui, tile_id, home_active);
+            let home_tab = draw_home_tab(ui, self.inputs.window, tile_id, home_active);
             if !home_active && tabs.children.iter().find(|id| tiles.is_visible(**id))
                 .is_some_and(|id| !tabs.is_active(*id))
             {
@@ -177,9 +184,10 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         // Each workspace carries its own browser, so two games side by side can
         // be browsed independently rather than sharing one panel that
         // retargets as focus moves.
-        let browser_salt = ("kit_browser_panel", kit_id.0);
+        // Per window too: each window's browser of the kit is its own.
+        let browser_salt = ("kit_browser_panel", kit_id.0, self.inputs.window.0);
         let browser_id = ui.scope_id().with(browser_salt);
-        let has_tabs = !parts.views[kit_id].tag_tree.is_empty();
+        let has_tabs = parts.views[kit_id].tag_trees.get(self.inputs.window).is_some_and(|tree| !tree.is_empty());
         let mut navigation_visible = !parts.views[kit_id].navigation_hidden || !has_tabs;
         // Empty workspaces always show navigation immediately. Seed the slide
         // state too, so opening their first tag does not replay an old collapse.
@@ -214,6 +222,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                     cx,
                     ui,
                     kit_index,
+                    self.inputs.window,
                     &mut parts.views[kit_id],
                     banner.as_ref(),
                     parts.audio.language.as_deref(),
@@ -405,7 +414,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         group: egui_tiles::TileId, tabs: &egui_tiles::Tabs,
     ) {
         let (_, rect) = ui.allocate_space(Vec2::new(32.0, 26.0));
-        let response = ui.interact(rect, egui::Id::unique("workspace_add_tab").with(group), Sense::click())
+        let response = ui.interact(rect, egui::Id::unique("workspace_add_tab").with((self.inputs.window.0, group)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::Default)
             .on_hover_text("Add workspace");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Add workspace"));
@@ -478,6 +487,26 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         26.0
     }
 
+    /// egui_tiles' preview of where a dragged kit will dock, except while the
+    /// pointer is off the window, where a release moves it to another window.
+    fn paint_drag_preview(
+        &self,
+        visuals: &egui::Visuals,
+        painter: &egui::Painter,
+        parent_rect: Option<egui::Rect>,
+        preview_rect: egui::Rect,
+    ) {
+        if crate::app::shell::windows::pointer_off_window(painter.ctx()) {
+            return;
+        }
+        let preview_stroke = self.drag_preview_stroke(visuals);
+        let preview_color = self.drag_preview_color(visuals);
+        if let Some(parent_rect) = parent_rect {
+            painter.rect_stroke(parent_rect, 1.0, preview_stroke, egui::StrokeKind::Inside);
+        }
+        painter.rect(preview_rect, 1.0, preview_color, preview_stroke, egui::StrokeKind::Inside);
+    }
+
     fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
         egui_tiles::SimplificationOptions {
             all_panes_must_have_tabs: true,
@@ -547,6 +576,11 @@ pub(in crate::app) fn draw_kit_tiles(
     inputs: &TileInputs,
     kit_tree: &mut egui_tiles::Tree<KitId>,
 ) {
+    let dragged = kit_tree.dragged_id(ui.ctx()).and_then(|tile| match kit_tree.tiles.get(tile) {
+        Some(egui_tiles::Tile::Pane(kit)) => Some(crate::app::shell::windows::DraggedOut::Kit(*kit)),
+        _ => None,
+    });
+    crate::app::shell::windows::note_dragged_off_window(ui.ctx(), cx, &mut parts.shell.cross_drag, dragged, inputs.window);
     let mut behavior = KitPaneBehavior {
         cx,
         parts,
@@ -581,7 +615,7 @@ pub(in crate::app) fn draw_kit_tiles(
     } = behavior;
 
     for kit_id in close_requests {
-        cx.send(AppAction::Close(PendingCloseAction::Kit(kit_id)));
+        cx.send(AppAction::CloseKitIn { kit: kit_id, window: inputs.window });
     }
     if let Some(kit) = load_target { cx.send(AppAction::FocusKit(kit)); }
     if let Some(action) = recent_action {
@@ -600,13 +634,17 @@ pub(in crate::app) fn draw_kit_tiles(
 impl Baboon {
     /// Draw the kits' tiles: fill the caches they read, then draw them from a
     /// [`Ctx`] with the kit tree moved off the application for the walk.
-    pub(in crate::app) fn draw_workspace_tiles(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        self.sync_kit_tree();
-        let inputs = self.prepare_tiles(ctx);
+    pub(in crate::app) fn draw_workspace_tiles(&mut self, ui: &mut Ui, ctx: &egui::Context, window: WindowId) {
+        let inputs = self.prepare_tiles(ctx, window);
         let placeholder = egui_tiles::Tree::empty(egui::Id::unique("kit_tree_placeholder"));
-        let mut tree = std::mem::replace(&mut self.kit_tree, placeholder);
+        let Some(open) = self.windows.get_mut(window) else {
+            return;
+        };
+        let mut tree = std::mem::replace(&mut open.kit_tree, placeholder);
         draw_kit_tiles(ui, &cx!(self, ctx), tile_parts!(self), &inputs, &mut tree);
-        self.kit_tree = tree;
+        if let Some(open) = self.windows.get_mut(window) {
+            open.kit_tree = tree;
+        }
     }
 
     /// Whether the kit at `kit_index` is showing Chimp's surface rather than
@@ -618,62 +656,78 @@ impl Baboon {
             && self.views[kit.id].surface == KitSurface::Chimp
     }
 
-    /// Reconcile the layout tree with the kit list: add panes for kits opened
-    /// since the last frame, drop panes for kits that have closed.
+    /// Reconcile the windows' layout trees with the kit list: drop panes for
+    /// kits that have closed, from every window, and lay out each kit opened
+    /// since the last frame, one that no window shows yet, in the active
+    /// window beside its active kit.
     ///
-    /// The kit list is the content store and the tree only references it, so
-    /// this only ever repairs the tree — it never creates or removes a kit.
+    /// The kit list is the content store and the trees only reference it, so
+    /// this only ever repairs trees — it never creates or removes a kit.
     pub(in crate::app) fn sync_kit_tree(&mut self) {
         let live: Vec<KitId> = self.model.kits.iter().map(|kit| kit.id).collect();
-        let laid_out: Vec<(egui_tiles::TileId, KitId)> = self
-            .kit_tree
-            .tiles
-            .iter()
-            .filter_map(|(id, tile)| match tile {
-                egui_tiles::Tile::Pane(kit_id) => Some((*id, *kit_id)),
-                _ => None,
-            })
-            .collect();
-        for (tile_id, kit_id) in &laid_out {
-            if !live.contains(kit_id) {
-                super::tab_selection::with_tab_neighbour_selection(&mut self.kit_tree,
-                    |tree| { tree.remove_recursively(*tile_id); });
+        for window in self.windows.iter_mut() {
+            let gone: Vec<egui_tiles::TileId> = window
+                .kit_tree
+                .tiles
+                .iter()
+                .filter_map(|(id, tile)| match tile {
+                    egui_tiles::Tile::Pane(kit_id) if !live.contains(kit_id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            for tile_id in gone {
+                super::tab_selection::with_tab_neighbour_selection(&mut window.kit_tree,
+                    |tree| { tree.remove_recursively(tile_id); });
             }
         }
+        let active_kit = self.model.kits[self.model.active].id;
         for kit_id in live {
-            if laid_out.iter().any(|(_, laid)| *laid == kit_id) {
+            if self.windows.any_shows(kit_id) {
                 continue;
             }
-            let active_kit = self.model.kits[self.model.active].id;
-            let target = self.kit_tree.tiles.iter().find_map(|(id, tile)|
-                matches!(tile, egui_tiles::Tile::Pane(kit) if *kit == active_kit).then_some(*id))
-                .or_else(|| self.kit_tree.active_tiles().into_iter().find(|id|
-                    matches!(self.kit_tree.tiles.get(*id), Some(egui_tiles::Tile::Pane(_)))));
-            let tile_id = self.kit_tree.tiles.insert_pane(kit_id);
-            match target {
-                Some(target) => {
-                    let parent = self.kit_tree.tiles.parent_of(target);
-                    if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) =
-                        parent.and_then(|id| self.kit_tree.tiles.get_mut(id))
-                    {
-                        tabs.children.push(tile_id);
-                    } else {
-                        // Wrap a bare pane in place, preserving its split slot.
-                        let tabs = self.kit_tree.tiles.insert_tab_tile(vec![target, tile_id]);
-                        if let Some(egui_tiles::Tile::Container(container)) =
-                            parent.and_then(|id| self.kit_tree.tiles.get_mut(id))
-                        {
-                            let _ = container.replace_child(target, tabs);
-                        } else {
-                            self.kit_tree.root = Some(tabs);
-                        }
-                    }
-                }
-                None => self.kit_tree.root = Some(tile_id),
-            }
-            self.kit_tree.make_active(|id, _| id == tile_id);
+            lay_out_kit(&mut self.windows.active_mut().kit_tree, kit_id, Some(active_kit));
         }
     }
+}
+
+/// Lay `kit` out in a window's kit layout, in front: as another tab beside
+/// `beside` when the window shows it, else beside the kit in front, else as
+/// the whole layout. A kit already laid out is only brought to the front.
+pub(in crate::app) fn lay_out_kit(tree: &mut egui_tiles::Tree<KitId>, kit: KitId, beside: Option<KitId>) {
+    let laid_out = tree.tiles.iter().find_map(|(id, tile)|
+        matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id));
+    if let Some(tile_id) = laid_out {
+        tree.make_active(|id, _| id == tile_id);
+        return;
+    }
+    let target = beside
+        .and_then(|beside| tree.tiles.iter().find_map(|(id, tile)|
+            matches!(tile, egui_tiles::Tile::Pane(open) if *open == beside).then_some(*id)))
+        .or_else(|| tree.active_tiles().into_iter().find(|id|
+            matches!(tree.tiles.get(*id), Some(egui_tiles::Tile::Pane(_)))));
+    let tile_id = tree.tiles.insert_pane(kit);
+    match target {
+        Some(target) => {
+            let parent = tree.tiles.parent_of(target);
+            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) =
+                parent.and_then(|id| tree.tiles.get_mut(id))
+            {
+                tabs.children.push(tile_id);
+            } else {
+                // Wrap a bare pane in place, preserving its split slot.
+                let tabs = tree.tiles.insert_tab_tile(vec![target, tile_id]);
+                if let Some(egui_tiles::Tile::Container(container)) =
+                    parent.and_then(|id| tree.tiles.get_mut(id))
+                {
+                    let _ = container.replace_child(target, tabs);
+                } else {
+                    tree.root = Some(tabs);
+                }
+            }
+        }
+        None => tree.root = Some(tile_id),
+    }
+    tree.make_active(|id, _| id == tile_id);
 }
 
 #[cfg(test)]
@@ -690,7 +744,7 @@ mod tests {
             for active_close in [false, true] {
                 let (mut app, kits) = tabbed_kits(4);
                 let order = [kits[2], kits[0], kits[3], kits[1]];
-                app.kit_tree = egui_tiles::Tree::new_tabs(egui::Id::unique("workspace_close_neighbours"), order.to_vec());
+                app.windows.active_mut().kit_tree = egui_tiles::Tree::new_tabs(egui::Id::unique("workspace_close_neighbours"), order.to_vec());
                 let active = if active_close { closing } else { (closing + 2) % 4 };
                 app.focus_kit(app.model.kit_index(order[active]).unwrap());
                 app.remove_kit(order[closing]);
@@ -706,15 +760,15 @@ mod tests {
         for wrapped in [false, true] {
             for focused in [0, 1] {
                 let (mut app, kits) = tabbed_kits(2);
-                app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_open_regression"), kits.clone());
-                let pane = |app: &Baboon, kit| app.kit_tree.tiles.iter().find_map(|(id, tile)|
+                app.windows.active_mut().kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_open_regression"), kits.clone());
+                let pane = |app: &Baboon, kit| app.windows.active().kit_tree.tiles.iter().find_map(|(id, tile)|
                     matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id)).unwrap();
-                let root = app.kit_tree.root().unwrap();
+                let root = app.windows.active().kit_tree.root().unwrap();
                 if wrapped {
                     for kit in &kits {
                         let child = pane(&app, *kit);
-                        let tabs = app.kit_tree.tiles.insert_tab_tile(vec![child]);
-                        if let Some(egui_tiles::Tile::Container(container)) = app.kit_tree.tiles.get_mut(root) {
+                        let tabs = app.windows.active_mut().kit_tree.tiles.insert_tab_tile(vec![child]);
+                        if let Some(egui_tiles::Tile::Container(container)) = app.windows.active_mut().kit_tree.tiles.get_mut(root) {
                             let _ = container.replace_child(child, tabs);
                         }
                     }
@@ -722,11 +776,11 @@ mod tests {
                 app.focus_kit(focused);
                 let added = app.add_kit();
                 app.sync_kit_tree();
-                assert_eq!(app.kit_tree.root(), Some(root));
-                let Some(egui_tiles::Tile::Container(container)) = app.kit_tree.tiles.get(root) else { panic!("split disappeared") };
+                assert_eq!(app.windows.active().kit_tree.root(), Some(root));
+                let Some(egui_tiles::Tile::Container(container)) = app.windows.active().kit_tree.tiles.get(root) else { panic!("split disappeared") };
                 assert_eq!(container.children().count(), 2, "opening a kit must not add a third split");
-                assert_eq!(app.kit_tree.tiles.parent_of(pane(&app, added)),
-                    app.kit_tree.tiles.parent_of(pane(&app, kits[focused])),
+                assert_eq!(app.windows.active().kit_tree.tiles.parent_of(pane(&app, added)),
+                    app.windows.active().kit_tree.tiles.parent_of(pane(&app, kits[focused])),
                     "the new kit belongs to the last active pane's tab group");
                 assert!(visible_kits(&app).contains(&added));
             }
@@ -751,7 +805,7 @@ mod tests {
         app.add_kit();
         assert_eq!(app.model.kits.len(), 2);
         let (left, right) = (app.model.kits[0].id, app.model.kits[1].id);
-        app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_activation_test"), vec![left, right]);
+        app.windows.active_mut().kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_activation_test"), vec![left, right]);
         app.model.active = 1;
 
         let ctx = egui::Context::default();
@@ -760,7 +814,7 @@ mod tests {
             time += 0.1;
             let _ = crate::app::run_ui_test(&ctx, input(time, events), |ui| {
                 let ctx = ui.ctx().clone();
-                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx));
+                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx, app.windows.active_id()));
                 app.apply_commands(&ctx);
             });
         };
@@ -791,10 +845,10 @@ mod tests {
 
     /// The kits whose workspaces are on screen.
     fn visible_kits(app: &Baboon) -> Vec<KitId> {
-        app.kit_tree
+        app.windows.active().kit_tree
             .active_tiles()
             .into_iter()
-            .filter_map(|id| match app.kit_tree.tiles.get(id) {
+            .filter_map(|id| match app.windows.active().kit_tree.tiles.get(id) {
                 Some(egui_tiles::Tile::Pane(kit)) => Some(*kit),
                 _ => None,
             })
@@ -824,7 +878,7 @@ mod tests {
             time += 0.1;
             let _ = crate::app::run_ui_test(&ctx, input(time, events), |ui| {
                 let ctx = ui.ctx().clone();
-                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx));
+                egui::CentralPanel::default().show(ui, |ui| app.draw_workspace_tiles(ui, &ctx, app.windows.active_id()));
                 app.apply_commands(&ctx);
             });
         };
@@ -891,7 +945,7 @@ mod tests {
     fn closing_a_kit_preserves_the_home_group() {
         for home in [false, true] {
             let (mut app, kits) = tabbed_kits(2);
-            let group = app.kit_tree.tiles.iter().find_map(|(id, tile)|
+            let group = app.windows.active().kit_tree.tiles.iter().find_map(|(id, tile)|
                 matches!(tile, egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_))).then_some(*id)).unwrap();
             if home { app.shell.home_groups.insert(group); }
             app.shell.home_open = home;

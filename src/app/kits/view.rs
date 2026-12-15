@@ -9,14 +9,16 @@
 
 use super::*;
 use crate::app::kits::terminal::KitTerminal;
+use crate::app::shell::WindowId;
 
 /// One kit's view state. Made, replaced and dropped with its kit.
 pub(in crate::app) struct KitView {
-    /// Layout of this kit's open tags: which panes exist, how they are split,
-    /// and which is active in each tab group. The tree is authoritative —
-    /// `open_tabs` is re-derived from it, never the other way round — so a
-    /// split or a drag survives instead of being overwritten by a mirror.
-    pub(in crate::app) tag_tree: egui_tiles::Tree<String>,
+    /// Layout of this kit's open tags in each window that shows them: which
+    /// panes exist, how they are split, and which is active in each tab group.
+    /// The trees are authoritative — `open_tabs` is re-derived from them,
+    /// never the other way round — so a split or a drag survives instead of
+    /// being overwritten by a mirror. A tag is open in one window only.
+    pub(in crate::app) tag_trees: TagTrees,
     /// Hide this workspace's navigation without discarding its browser state.
     pub(in crate::app) navigation_hidden: bool,
     /// In-progress text edits keyed by stable widget/edit identifiers. Drafts
@@ -54,7 +56,7 @@ pub(in crate::app) struct KitView {
     /// the top-level kit registry; it lives beside the Tags surface here.
     pub(in crate::app) surface: KitSurface,
     /// Halo 3 only: state of this kit's Blam! import pane ([`BLAM_KEY`] in
-    /// `tag_tree`).
+    /// `tag_trees`).
     pub(in crate::app) blam: BlamUiState,
     /// How the kit's Chimp surface is browsed and laid out.
     pub(in crate::app) chimp: ChimpView,
@@ -73,7 +75,7 @@ impl KitView {
     /// its browser showing as `browser` says.
     pub(in crate::app) fn new(kit: KitId, browser: KitBrowser) -> Self {
         Self {
-            tag_tree: egui_tiles::Tree::empty(tag_tree_id(kit)),
+            tag_trees: TagTrees::new(kit),
             navigation_hidden: false,
             edit_buffers: EditDrafts::default(),
             pending_expand: HashMap::new(),
@@ -115,6 +117,11 @@ impl KitViews {
 
     pub(in crate::app) fn remove(&mut self, kit: KitId) -> Option<KitView> {
         self.views.remove(&kit)
+    }
+
+    /// Every kit's view, in no particular order.
+    pub(in crate::app) fn all(&self) -> impl Iterator<Item = &KitView> {
+        self.views.values()
     }
 
     /// Every kit's view, in no particular order.
@@ -168,41 +175,48 @@ impl KitView {
 
     /// [`Self::tabs_from_tree`], borrowed from the tree.
     fn tab_keys(&self) -> Vec<&String> {
-        let tiles = &self.tag_tree.tiles;
         let mut keys = Vec::new();
-        // Panes the walk reached, by tile: comparing tag keys, which share
-        // long prefixes, was quadratic in the number of tabs, every frame.
-        let mut reached = HashSet::new();
-        let mut stack: Vec<egui_tiles::TileId> = self.tag_tree.root().into_iter().collect();
-        while let Some(id) = stack.pop() {
-            match tiles.get(id) {
-                Some(egui_tiles::Tile::Pane(key)) => {
-                    reached.insert(id);
+        // Window by window, in window order: a tag is open in one of them.
+        for (_, tree) in self.tag_trees.iter() {
+            let tiles = &tree.tiles;
+            let first = keys.len();
+            // Panes the walk reached, by tile: comparing tag keys, which share
+            // long prefixes, was quadratic in the number of tabs, every frame.
+            let mut reached = HashSet::new();
+            let mut stack: Vec<egui_tiles::TileId> = tree.root().into_iter().collect();
+            while let Some(id) = stack.pop() {
+                match tiles.get(id) {
+                    Some(egui_tiles::Tile::Pane(key)) => {
+                        reached.insert(id);
+                        keys.push(key);
+                    }
+                    Some(egui_tiles::Tile::Container(container)) => {
+                        stack.extend(container.children_vec().into_iter().rev());
+                    }
+                    None => {}
+                }
+            }
+            // A pane the root no longer reaches is still laid out until the tree
+            // is simplified; keep it listed rather than dropping its document.
+            for (id, tile) in tiles.iter() {
+                if let egui_tiles::Tile::Pane(key) = tile
+                    && !reached.contains(id)
+                    && !keys[first..].contains(&key)
+                {
                     keys.push(key);
                 }
-                Some(egui_tiles::Tile::Container(container)) => {
-                    stack.extend(container.children_vec().into_iter().rev());
-                }
-                None => {}
-            }
-        }
-        // A pane the root no longer reaches is still laid out until the tree
-        // is simplified; keep it listed rather than dropping its document.
-        for (id, tile) in tiles.iter() {
-            if let egui_tiles::Tile::Pane(key) = tile
-                && !reached.contains(id)
-                && !keys.contains(&key)
-            {
-                keys.push(key);
             }
         }
         keys
     }
 
-    /// The panes on screen under `from`, in layout order: every pane of a
-    /// split, and the tab in front of each tab group.
-    fn shown_panes_under(&self, from: egui_tiles::TileId) -> Vec<String> {
-        let tiles = &self.tag_tree.tiles;
+    /// The panes on screen under `from` in `window`, in layout order: every
+    /// pane of a split, and the tab in front of each tab group.
+    fn shown_panes_under(&self, window: WindowId, from: egui_tiles::TileId) -> Vec<String> {
+        let Some(tree) = self.tag_trees.get(window) else {
+            return Vec::new();
+        };
+        let tiles = &tree.tiles;
         let mut keys = Vec::new();
         let mut stack = vec![from];
         while let Some(id) = stack.pop() {
@@ -218,40 +232,48 @@ impl KitView {
         keys
     }
 
-    /// Whether `tile` is drawn: every container above it shows it.
-    fn is_shown(&self, tile: egui_tiles::TileId) -> bool {
-        self.tag_tree.active_tiles().contains(&tile)
+    /// Whether `tile` in `window` is drawn: every container above it shows it.
+    fn is_shown(&self, window: WindowId, tile: egui_tiles::TileId) -> bool {
+        self.tag_trees.get(window).is_some_and(|tree| tree.active_tiles().contains(&tile))
     }
 
-    /// The pane in front of `group`.
-    fn front_of(&self, group: egui_tiles::TileId) -> Option<String> {
-        self.shown_panes_under(group).into_iter().next()
+    /// The pane in front of `group` in `window`.
+    fn front_of(&self, window: WindowId, group: egui_tiles::TileId) -> Option<String> {
+        self.shown_panes_under(window, group).into_iter().next()
     }
 
     /// The current pane once `tile` is no longer in front: whatever is now
     /// shown in the nearest group above it that is on screen.
     /// `active` is the tree's `active_tiles()`, worked out once by the caller.
-    fn pane_covering(&self, tile: egui_tiles::TileId, active: &[egui_tiles::TileId]) -> Option<String> {
+    fn pane_covering(&self, window: WindowId, tile: egui_tiles::TileId, active: &[egui_tiles::TileId]) -> Option<String> {
         let mut node = tile;
-        while let Some(parent) = self.tag_tree.tiles.parent_of(node) {
+        while let Some(parent) = self.tag_trees.get(window).and_then(|tree| tree.tiles.parent_of(node)) {
             if active.contains(&parent) {
-                return self.front_of(parent);
+                return self.front_of(window, parent);
             }
             node = parent;
         }
-        self.first_shown_pane()
+        self.first_shown_pane(window)
+    }
+
+    /// The pane in front in `window`: the first tab on screen there.
+    pub(in crate::app) fn front_pane(&self, window: WindowId) -> Option<String> {
+        self.tag_trees.get(window).and_then(|tree| tree.root()).and_then(|root| self.front_of(window, root))
     }
 
     /// The current pane when there is no better place for it: the first tab
-    /// on screen.
-    fn first_shown_pane(&self) -> Option<String> {
-        self.tag_tree.root().and_then(|root| self.front_of(root))
+    /// on screen in `window`, or else in any window.
+    fn first_shown_pane(&self, window: WindowId) -> Option<String> {
+        let first_in = |window: WindowId| {
+            self.tag_trees.get(window).and_then(|tree| tree.root()).and_then(|root| self.front_of(window, root))
+        };
+        first_in(window).or_else(|| self.tag_trees.iter().find_map(|(other, _)| first_in(other)))
     }
 
     /// Whether a tab for `key` is open and on screen: in a split, or the tab
     /// in front of its group.
     pub(in crate::app) fn shows_pane(&self, key: &str) -> bool {
-        self.tile_for_key(key).is_some_and(|tile| self.is_shown(tile))
+        self.tile_for_key(key).is_some_and(|(window, tile)| self.is_shown(window, tile))
     }
 
     /// Whether a tab for `key` is open, shown or not.
@@ -259,14 +281,9 @@ impl KitView {
         self.tile_for_key(key).is_some()
     }
 
-    fn tile_for_key(&self, key: &str) -> Option<egui_tiles::TileId> {
-        self.tag_tree
-            .tiles
-            .iter()
-            .find_map(|(id, tile)| match tile {
-                egui_tiles::Tile::Pane(pane) if pane == key => Some(*id),
-                _ => None,
-            })
+    /// The window and tile of `key`'s pane, wherever it is open.
+    fn tile_for_key(&self, key: &str) -> Option<(WindowId, egui_tiles::TileId)> {
+        self.tag_trees.tile_for_key(key)
     }
 }
 
@@ -284,6 +301,17 @@ impl Baboon {
     pub(in crate::app) fn kit_and_view(&mut self, index: usize) -> KitMut<'_> {
         let kit = &mut self.model.kits[index];
         let view = &mut self.views[kit.id];
+        // New tabs go to the active window when it shows the kit, else to the
+        // first window that does.
+        let home = if self.windows.active().shows(kit.id) {
+            Some(self.windows.active_id())
+        } else {
+            self.windows.iter().find(|window| window.shows(kit.id)).map(|window| window.id)
+        };
+        if let Some(home) = home {
+            view.tag_trees.set_home(home);
+            view.browser.set_home(home);
+        }
         KitMut::new(kit, view)
     }
 }
@@ -404,11 +432,13 @@ impl<'a> KitMut<'a> {
     /// the panes keep pointing at keys their source no longer has.
     pub(in crate::app) fn remap_tag_keys(&mut self, map: &HashMap<String, String>) {
         self.view.browser.remap_tag_selection(|key| map.get(key).cloned());
-        for (_, tile) in self.view.tag_tree.tiles.iter_mut() {
-            if let egui_tiles::Tile::Pane(key) = tile
-                && let Some(new_key) = map.get(key)
-            {
-                *key = new_key.clone();
+        for (_, tree) in self.view.tag_trees.iter_mut() {
+            for (_, tile) in tree.tiles.iter_mut() {
+                if let egui_tiles::Tile::Pane(key) = tile
+                    && let Some(new_key) = map.get(key)
+                {
+                    *key = new_key.clone();
+                }
             }
         }
         if let Some(selected) = self.kit.selected_key.as_ref()
@@ -439,7 +469,7 @@ impl<'a> KitMut<'a> {
     /// a folder pane hands on to the tab shown in its place as closing a tag
     /// does. A selection set directly (a rename, a new tag) becomes the
     /// current pane; one cleared directly clears it.
-    fn sync_open_tabs_after_close(&mut self, closed_from: Option<egui_tiles::TileId>) -> bool {
+    fn sync_open_tabs_after_close(&mut self, closed_from: Option<(WindowId, egui_tiles::TileId)>) -> bool {
         let mut changed = !self.view.tabs_match(&self.kit.open_tabs);
         if changed {
             self.kit.open_tabs = self.view.tabs_from_tree();
@@ -451,8 +481,8 @@ impl<'a> KitMut<'a> {
             }
             // Removing the last pane can leave an empty tab/split container.
             // Clear it now so menus and layout agree immediately that no tabs remain.
-            if !self.view.tag_tree.is_empty() {
-                self.view.tag_tree = egui_tiles::Tree::empty(tag_tree_id(self.kit.id));
+            if !self.view.tag_trees.is_empty() {
+                self.view.tag_trees.clear_all();
                 changed = true;
             }
         }
@@ -464,14 +494,19 @@ impl<'a> KitMut<'a> {
             _ => {}
         }
         if let Some(current) = self.kit.current_pane.as_deref() {
+            // The window the current pane is in, or the one it closed from.
+            let home = self.view.tag_trees.home();
+            let window = self.view.tile_for_key(current).map(|(window, _)| window)
+                .or(closed_from.map(|(window, _)| window))
+                .unwrap_or(home);
             // Built once here rather than once per question asked of it.
-            let active = self.view.tag_tree.active_tiles();
+            let active = self.view.tag_trees.get(window).map(egui_tiles::Tree::active_tiles).unwrap_or_default();
             let next = match self.view.tile_for_key(current) {
-                Some(tile) if active.contains(&tile) => Some(current.to_owned()),
-                Some(tile) => self.view.pane_covering(tile, &active),
+                Some((_, tile)) if active.contains(&tile) => Some(current.to_owned()),
+                Some((window, tile)) => self.view.pane_covering(window, tile, &active),
                 None => match closed_from {
-                    Some(group) if active.contains(&group) => self.view.front_of(group),
-                    _ => self.view.first_shown_pane(),
+                    Some((window, group)) if active.contains(&group) => self.view.front_of(window, group),
+                    _ => self.view.first_shown_pane(window),
                 },
             };
             if next != self.kit.current_pane {
@@ -493,16 +528,28 @@ impl<'a> KitMut<'a> {
         self.kit.current_pane = Some(key);
     }
 
-    /// Open `key` in the current pane's tab group, or focus its existing tab.
+    /// Open `key` in the current pane's tab group, or focus its existing tab,
+    /// in whichever window it is open. A new tab goes to the home window: in
+    /// the current pane's group when that is there and on screen, else beside
+    /// the first tab shown there.
     pub(in crate::app) fn open_tag_pane(&mut self, key: &str) {
-        if let Some(tile_id) = self.view.tile_for_key(key) {
-            self.view.tag_tree.make_active(|id, _| id == tile_id);
+        if let Some((window, tile_id)) = self.view.tile_for_key(key) {
+            self.view.tag_trees.entry(window).make_active(|id, _| id == tile_id);
+            if window != self.view.tag_trees.home() {
+                self.view.tag_trees.request_raise(window);
+            }
         } else {
+            let home = self.view.tag_trees.home();
             let target = self.kit.current_pane.as_deref()
                 .and_then(|key| self.view.tile_for_key(key))
-                .filter(|&tile| self.view.is_shown(tile))
-                .or_else(|| self.view.first_shown_pane().and_then(|key| self.view.tile_for_key(&key)));
-            let tree = &mut self.view.tag_tree;
+                .filter(|&(window, tile)| window == home && self.view.is_shown(window, tile))
+                .map(|(_, tile)| tile)
+                .or_else(|| {
+                    let first = self.view.tag_trees.get(home).and_then(|tree| tree.root())
+                        .and_then(|root| self.view.front_of(home, root))?;
+                    self.view.tile_for_key(&first).map(|(_, tile)| tile)
+                });
+            let tree = self.view.tag_trees.entry(home);
             let tile_id = tree.tiles.insert_pane(key.to_owned());
             match target {
                 Some(target) => {
@@ -541,7 +588,7 @@ impl<'a> KitMut<'a> {
             self.open_tag_pane(key);
             return;
         }
-        let tree = &mut self.view.tag_tree;
+        let tree = self.view.tag_trees.home_tree_mut();
         let tile_id = tree.tiles.insert_pane(key.to_owned());
         match tree.root() {
             Some(root) => {
@@ -554,12 +601,31 @@ impl<'a> KitMut<'a> {
         self.sync_open_tabs();
     }
 
+    /// Move `key`'s pane to `window`'s layout of the kit, in front, keeping
+    /// its document (and any unsaved edits): taken out of the window it is in,
+    /// whose selection moves on as a close's does, and opened in `window` as
+    /// [`Self::open_tag_pane`] opens a tag there. `window` becomes the kit's
+    /// home.
+    pub(in crate::app) fn move_tag_pane(&mut self, key: &str, window: WindowId) {
+        if let Some((from, tile_id)) = self.view.tile_for_key(key)
+            && from != window
+        {
+            let tree = self.view.tag_trees.entry(from);
+            crate::app::shell::tab_selection::with_tab_neighbour_selection(tree,
+                |tree| { tree.remove_recursively(tile_id); });
+        }
+        self.view.tag_trees.set_home(window);
+        self.view.browser.set_home(window);
+        self.open_tag_pane(key);
+    }
+
     /// Remove `key`'s pane from the layout.
     pub(in crate::app) fn close_tag_pane(&mut self, key: &str) {
         let mut closed_from = None;
-        if let Some(tile_id) = self.view.tile_for_key(key) {
-            closed_from = self.view.tag_tree.tiles.parent_of(tile_id);
-            crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut self.view.tag_tree,
+        if let Some((window, tile_id)) = self.view.tile_for_key(key) {
+            let tree = self.view.tag_trees.entry(window);
+            closed_from = tree.tiles.parent_of(tile_id).map(|group| (window, group));
+            crate::app::shell::tab_selection::with_tab_neighbour_selection(tree,
                 |tree| { tree.remove_recursively(tile_id); });
         }
         self.view.browser.folder_browsers.remove(key);
@@ -615,8 +681,8 @@ mod tests {
         app.model.prefs.browser_mode = BrowserMode::Groups;
         app.model.prefs.browser_sort = BrowserSort::Type;
         let id = app.add_kit();
-        assert_eq!(app.views[id].browser.mode, BrowserMode::Groups);
-        assert_eq!(app.views[id].browser.sort, BrowserSort::Type);
+        assert_eq!(app.views[id].browser.home_view().mode, BrowserMode::Groups);
+        assert_eq!(app.views[id].browser.home_view().sort, BrowserSort::Type);
     }
 
     /// Closing the focused kit keeps the browser view it was left in: the
@@ -628,16 +694,16 @@ mod tests {
         app.model.prefs.browser_mode = BrowserMode::Groups;
         app.model.prefs.browser_sort = BrowserSort::Natural;
         let first = app.model.kits[0].id;
-        app.views[first].browser.mode = BrowserMode::Folders;
-        app.views[first].browser.sort = BrowserSort::Type;
+        app.views[first].browser.home_view_mut().mode = BrowserMode::Folders;
+        app.views[first].browser.home_view_mut().sort = BrowserSort::Type;
         app.remove_kit(first);
         let fresh = app.model.kits[0].id;
-        assert_eq!(app.views[fresh].browser.mode, BrowserMode::Folders);
-        assert_eq!(app.views[fresh].browser.sort, BrowserSort::Type);
+        assert_eq!(app.views[fresh].browser.home_view().mode, BrowserMode::Folders);
+        assert_eq!(app.views[fresh].browser.home_view().sort, BrowserSort::Type);
         assert_eq!(app.current_prefs().browser_mode, BrowserMode::Folders);
         // A kit closed in the background leaves the focused one's choice.
         let second = app.add_kit();
-        app.views[second].browser.mode = BrowserMode::Groups;
+        app.views[second].browser.home_view_mut().mode = BrowserMode::Groups;
         app.focus_kit(app.model.kit_index(fresh).unwrap());
         app.remove_kit(second);
         assert_eq!(app.model.prefs.browser_mode, BrowserMode::Folders);
@@ -649,13 +715,13 @@ mod tests {
     fn a_reload_starts_the_view_over_but_keeps_the_browser_mode() {
         let mut app = Baboon::for_test();
         let id = app.model.kits[0].id;
-        app.views[id].browser.mode = BrowserMode::Groups;
-        app.views[id].browser.filter = "warthog".to_owned();
+        app.views[id].browser.home_view_mut().mode = BrowserMode::Groups;
+        app.views[id].browser.home_view_mut().filter = "warthog".to_owned();
         app.views[id].pending_expand.insert("tag".to_owned(), PendingExpand { open: true, pane: "pane".to_owned() });
         app.install_loaded_source(empty_source());
         assert_in_step(&app);
-        assert_eq!(app.views[id].browser.mode, BrowserMode::Groups);
-        assert!(app.views[id].browser.filter.is_empty());
+        assert_eq!(app.views[id].browser.home_view().mode, BrowserMode::Groups);
+        assert!(app.views[id].browser.home_view().filter.is_empty());
         assert!(app.views[id].pending_expand.is_empty());
     }
 
@@ -696,7 +762,7 @@ mod tests {
 
     /// The tags on screen, read off the tree the way it draws.
     fn shown(view: &KitView) -> Vec<String> {
-        view.tag_tree.root().map(|root| view.shown_panes_under(root)).unwrap_or_default()
+        view.tag_trees.home_tree().and_then(|tree| tree.root()).map(|root| view.shown_panes_under(view.tag_trees.home(), root)).unwrap_or_default()
     }
 
     /// The per-frame sync finds the tabs unchanged without copying them,
@@ -731,9 +797,9 @@ mod tests {
                 both.open_tag_pane(&tag(next));
                 let expected = if focused == 0 { vec![tag(next), tag(1)] } else { vec![tag(0), tag(next)] };
                 assert_eq!(shown(both.view), expected, "opening a tag must keep two visible panes");
-                let opened = both.view.tile_for_key(&tag(next)).unwrap();
-                let original = both.view.tile_for_key(&tag(focused)).unwrap();
-                assert_eq!(both.view.tag_tree.tiles.parent_of(opened), both.view.tag_tree.tiles.parent_of(original));
+                let opened = both.view.tile_for_key(&tag(next)).unwrap().1;
+                let original = both.view.tile_for_key(&tag(focused)).unwrap().1;
+                assert_eq!(both.view.tag_trees.home_tree().unwrap().tiles.parent_of(opened), both.view.tag_trees.home_tree().unwrap().tiles.parent_of(original));
                 assert_eq!(both.kit.current_pane, Some(tag(next)));
             }
         }
@@ -751,9 +817,9 @@ mod tests {
         both.open_tag_pane(&tag(0));
         both.open_tag_pane(&tag(4));
         assert_eq!(shown(both.view), vec![tag(4), tag(2), tag(3)]);
-        let original = both.view.tile_for_key(&tag(0)).unwrap();
-        let opened = both.view.tile_for_key(&tag(4)).unwrap();
-        assert_eq!(both.view.tag_tree.tiles.parent_of(original), both.view.tag_tree.tiles.parent_of(opened));
+        let original = both.view.tile_for_key(&tag(0)).unwrap().1;
+        let opened = both.view.tile_for_key(&tag(4)).unwrap().1;
+        assert_eq!(both.view.tag_trees.home_tree().unwrap().tiles.parent_of(original), both.view.tag_trees.home_tree().unwrap().tiles.parent_of(opened));
         // Reopening an existing tag focuses its original pane without moving it.
         both.open_tag_pane(&tag(2));
         both.open_tag_pane(&tag(5));
@@ -828,8 +894,8 @@ mod tests {
         both.open_tag_pane(&tag(1));
         // What a drag or a hover over the tab bar does: the tree brings another
         // tab forward with no click to focus it.
-        let front = both.view.tile_for_key(&tag(0)).unwrap();
-        both.view.tag_tree.make_active(|id, _| id == front);
+        let front = both.view.tile_for_key(&tag(0)).unwrap().1;
+        both.view.tag_trees.home_tree_mut().make_active(|id, _| id == front);
         both.sync_open_tabs();
         assert_eq!(both.kit.selected_key, Some(tag(0)));
     }
@@ -893,8 +959,8 @@ mod tests {
         assert_eq!(shown(both.view), vec![tag(1), tag(2)]);
         assert_eq!(both.kit.selected_key, Some(tag(1)));
         // The other half's tab group changes; the selected tag is still shown.
-        let other = both.view.tile_for_key(&tag(2)).unwrap();
-        both.view.tag_tree.make_active(|id, _| id == other);
+        let other = both.view.tile_for_key(&tag(2)).unwrap().1;
+        both.view.tag_trees.home_tree_mut().make_active(|id, _| id == other);
         both.sync_open_tabs();
         assert_eq!(both.kit.selected_key, Some(tag(1)));
     }

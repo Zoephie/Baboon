@@ -3,23 +3,15 @@
 //! into per-vertex data and per-cluster constants at load; see
 //! `prt_project_cluster_basis` and `prt_setup_draw`.
 
-use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
-use crate::app::model_preview::renderer::{PRT_CLUSTER_ATTRIBUTE, PRT_WEIGHTS_ATTRIBUTE};
 use std::collections::HashMap;
 
 use blam_tags::{RenderMesh, RenderModel, TagFile, TagStruct};
 
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::dx9::binds::Dx9Binds;
 use crate::app::model_preview::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_INDIRECT_COLOR, DEFAULT_INDIRECT_VECTOR,
-    DEFAULT_LIGHTS, Dx9DrawPass, Dx9Light, light_direction,
+    DEFAULT_LIGHTS, light_direction,
 };
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::gl::program::Linked;
 use crate::app::model_preview::load::preview_mesh_order;
-use eframe::glow::{self, HasContext as _};
 
 /// `info->m_sh_order` is asserted to be 3 in the game.
 const SH_ORDER: i128 = 3;
@@ -71,6 +63,78 @@ impl H2Prt {
         }
         cluster_constants(&self.basis, &coefficients)
     }
+
+    /// The constants of every cluster under lighting already in SH (F16
+    /// H2-MAT, the level's probes): `prt_project_cluster_basis` of the
+    /// coefficients as given, nothing added.
+    pub(crate) fn clusters_from_sh(&self, sh: &[[f32; SH_COEFFICIENTS]; 3]) -> Vec<[f32; 4]> {
+        cluster_constants(&self.basis, sh)
+    }
+}
+
+/// Order-3 SH lighting (red, green, blue) rotated into a model's frame:
+/// the coefficients of `d ↦ L(rotation · d)`, `rotation` taking the model's
+/// axes to the world's (rows of the 3×3). `prt_build_cluster_constants` (M
+/// `0x6CB6E0`) rotates each probe sample by its node's inverse
+/// (`sub_63BC40` on `sub_4B9050`'s inverse) before projecting the basis.
+/// Each band rotates within itself, so its coefficients are solved from the
+/// band's values at fixed directions (least squares over more directions
+/// than the band has coefficients: exact for a rotation).
+pub(crate) fn sh_rotate(sh: &[[f32; SH_COEFFICIENTS]; 3], rotation: [[f32; 3]; 3]) -> [[f32; SH_COEFFICIENTS]; 3] {
+    const DIRECTIONS: [[f32; 3]; 12] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.6, 0.8, 0.0],
+        [0.0, 0.6, 0.8],
+        [0.8, 0.0, 0.6],
+        [0.48, 0.6, 0.64],
+        [-0.48, 0.6, 0.64],
+        [0.48, -0.6, 0.64],
+        [0.64, 0.48, -0.6],
+        [-0.6, -0.64, 0.48],
+        [0.36, -0.48, -0.8],
+    ];
+    let turn = |d: [f32; 3]| -> [f32; 3] { std::array::from_fn(|r| rotation[r][0] * d[0] + rotation[r][1] * d[1] + rotation[r][2] * d[2]) };
+    let mut out = *sh;
+    for band in [1..4usize, 4..9] {
+        let n = band.len();
+        // Normal equations: (AᵀA) x = Aᵀ b, per channel, A[k][j] = Y_j(n_k),
+        // b[k] = Σ_j c_j Y_j(R n_k).
+        let a: Vec<Vec<f64>> = DIRECTIONS.iter().map(|d| sh_evaluate(*d)[band.clone()].iter().map(|v| f64::from(*v)).collect()).collect();
+        let turned: Vec<[f32; SH_COEFFICIENTS]> = DIRECTIONS.iter().map(|d| sh_evaluate(turn(*d))).collect();
+        for (channel, coefficients) in sh.iter().enumerate() {
+            let b: Vec<f64> = turned.iter().map(|y| band.clone().map(|j| f64::from(coefficients[j] * y[j])).sum()).collect();
+            let mut m = vec![vec![0.0f64; n + 1]; n];
+            for row in 0..n {
+                for col in 0..n {
+                    m[row][col] = a.iter().map(|r| r[row] * r[col]).sum();
+                }
+                m[row][n] = a.iter().zip(&b).map(|(r, b)| r[row] * b).sum();
+            }
+            // Gaussian elimination with partial pivoting.
+            for col in 0..n {
+                let pivot = (col..n).max_by(|&x, &y| m[x][col].abs().total_cmp(&m[y][col].abs())).unwrap_or(col);
+                m.swap(col, pivot);
+                let p = m[col][col];
+                if p.abs() < 1e-12 {
+                    continue;
+                }
+                for row in 0..n {
+                    if row != col {
+                        let f = m[row][col] / p;
+                        for k in col..=n {
+                            m[row][k] -= f * m[col][k];
+                        }
+                    }
+                }
+            }
+            for (i, j) in band.clone().enumerate() {
+                out[channel][j] = if m[i][i].abs() < 1e-12 { 0.0 } else { (m[i][n] / m[i][i]) as f32 };
+            }
+        }
+    }
+    out
 }
 
 /// One light of what stands in for a level's light probes.
@@ -277,132 +341,43 @@ pub(crate) fn h2_prt_lights() -> [H2PrtLight; 2] {
     })
 }
 
-/// Halo 2's own part of a dx9 pass's uniforms: the PRT clusters and the light
-/// they were projected for, where the model has them.
-pub(in crate::app::model_preview) struct H2Binds;
-
-impl Dx9Binds for H2Binds {
-    /// A Halo 2 decorator's vertex constants.
-    unsafe fn bind_own_stage(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        program: &Linked,
-        pass: &Dx9DrawPass,
-    ) {
-        if matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
-            let constants = crate::app::model_preview::decorators::halo_2_vertex_constants(frame);
-            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            unsafe {
-                let location = program.location(gl, "c");
-                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
-            }
-        }
-    }
-
-    /// A Halo 2 decorator's fade, with the Distance card's on
-    /// (`SCALE = clamp(3 − distance · k, 0, 1)`, `c53`), and a decorator
-    /// model's placement, its own constants.
-    unsafe fn bind_own_batch(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        batch: usize,
-        program: &Linked,
-        pass: &Dx9DrawPass,
-    ) {
-        if !matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
-            return;
-        }
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            if let Some(rate) = frame.preview.h2.decorator_fade.get(&batch)
-                && frame.preview.decorators.as_ref().is_some_and(|set| set.layout.fade)
-            {
-                let location = program.location(gl, "c[53]");
-                gl.uniform_4_f32(location.as_ref(), *rate, 3.0, 0.0, 1.0);
-            }
-            if let Some(rigid) = frame.preview.h2.decorator_rigid.get(&batch) {
-                let at = crate::app::model_preview::decorators::HALO_2_RIGID_CONSTANTS;
-                let location = program.location(gl, &format!("c[{at}]"));
-                gl.uniform_4_f32_slice(location.as_ref(), rigid.as_flattened());
-            }
-        }
-    }
-
-    unsafe fn bind_own_vertex_lighting(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        program: &Linked,
-        light: Option<&Dx9Light>,
-    ) {
-        let Some(prt) = &frame.preview.h2.prt else {
-            return;
-        };
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let location = program.location(gl, "u_prt");
-            if location.is_some() {
-                let clusters = match &frame.h2.prt_clusters {
-                    Some([lit, shadowed]) => {
-                        if light.is_some() {
-                            shadowed
-                        } else {
-                            lit
-                        }
-                    }
-                    None => &prt.clusters,
-                };
-                gl.uniform_4_f32_slice(location.as_ref(), clusters.as_flattened());
-                let direction = if frame.h2.prt_clusters.is_some() {
-                    frame.dx9_object_light()
-                } else {
-                    prt.light
-                };
-                let location = program.location(gl, "u_prt_light");
-                gl.uniform_3_f32_slice(location.as_ref(), &direction);
-            }
-        }
-    }
-}
-
-/// Halo 2's PRT clusters and weights, beside the model's vertices.
-pub(in crate::app::model_preview) struct H2PrtStream;
-
-impl VertexStream for H2PrtStream {
-    fn kind(&self) -> VertexStreamKind {
-        VertexStreamKind::Dx9Prt
-    }
-
-    fn present(&self, preview: &RenderModelPreview) -> bool {
-        preview.h2.prt.is_some()
-    }
-
-    unsafe fn upload(
-        &self,
-        gl: &glow::Context,
-        preview: &RenderModelPreview,
-        buffer: glow::NativeBuffer,
-    ) {
-        let stride = std::mem::size_of::<[f32; 5]>() as i32;
-        let attributes = [(PRT_CLUSTER_ATTRIBUTE, 1, 0), (PRT_WEIGHTS_ATTRIBUTE, 4, 4)];
-        let vertices = preview.h2.prt.as_ref().map(|prt| prt.vertices.as_slice());
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe { upload_float_stream(gl, buffer, vertices, stride, &attributes) }
-    }
-
-    /// Halo 2 lights its PRT clusters model-wide: what is added has none.
-    fn pad(&self, preview: &mut RenderModelPreview, count: usize) {
-        if let Some(prt) = preview.h2.prt.as_mut() {
-            prt.pad(count);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F16 H2-MAT: SH lighting rotated into a model's frame is the light
+    /// seen from that frame: a directional light along `d` in the world
+    /// reads as one along `Rᵀ d` in a model turned by `R`; the control, the
+    /// identity, leaves the coefficients as they are.
+    #[test]
+    fn rotating_sh_lighting_turns_its_light_into_the_model_frame() {
+        let light = |direction| H2PrtLight { direction, color: [1.0, 0.5, 0.25] };
+        let world = sh_project(&[light([0.6, 0.0, 0.8])]);
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let same = sh_rotate(&world, identity);
+        for (a, b) in same.as_flattened().iter().zip(world.as_flattened()) {
+            assert!((a - b).abs() < 1e-4, "identity: {a} vs {b}");
+        }
+        // A 90° yaw (model x along world y) and a tilt about x.
+        let (s, c) = (0.3f32.sin(), 0.3f32.cos());
+        let yaw = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let tilt = [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]];
+        let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] { std::array::from_fn(|r| std::array::from_fn(|k| (0..3).map(|j| a[r][j] * b[j][k]).sum())) };
+        for rotation in [yaw, tilt, mul(yaw, tilt)] {
+            let d = [0.6, 0.0, 0.8];
+            let local_direction: [f32; 3] = std::array::from_fn(|k| (0..3).map(|r| rotation[r][k] * d[r]).sum());
+            let expected = sh_project(&[light(local_direction)]);
+            let got = sh_rotate(&world, rotation);
+            for (a, b) in got.as_flattened().iter().zip(expected.as_flattened()) {
+                assert!((a - b).abs() < 1e-3, "rotated: {a} vs {b}");
+            }
+        }
+        // And the projection of a cluster follows the rotated light.
+        let mut basis = vec![0.0; CLUSTER_VECTOR * (PCA_VECTORS + 1)];
+        basis[3] = 1.0;
+        let prt = H2Prt { basis, ..H2Prt::default() };
+        assert!((prt.clusters_from_sh(&world)[0][0] - world[0][3]).abs() < 1e-6);
+    }
 
     #[test]
     fn evaluation_matches_the_constant_band_and_the_signs_the_game_uses() {

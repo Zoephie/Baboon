@@ -35,14 +35,42 @@ use eframe::egui::{Rect, RichText, Sense, Ui, Vec2};
 /// The narrowest the viewport is squeezed to by a wide sidebar.
 pub(in crate::app::model_preview) const MIN_MODEL_VIEWPORT_WIDTH: f32 = 320.0;
 
-/// The least height the panel takes, so a short pane scrolls to it rather
-/// than crushing the viewport.
-pub(in crate::app::model_preview) const MIN_MODEL_PREVIEW_PANEL_HEIGHT: f32 = 360.0;
 
 /// Whether the preview resolves `game`'s materials to textures, by its
 /// rules.
 pub(in crate::app::model_preview) fn model_preview_supports_textures(game: Option<GameId>) -> bool {
     crate::app::model_preview::load::rules(game).textures
+}
+
+/// Under wgpu, say which loose kit (`tags_root`, `definitions_root`) the new
+/// renderer reads the tab's render methods from (`next::host::object_view`).
+/// Said under the `source_key` of each preview the panel may show this frame
+/// (its loaded data, and the data a reload holds aside), as the viewport
+/// reads it by `data.source_key`: for an object or a `.model` that is its
+/// render model's key, not the tab's, so a source said under the tab's key
+/// was never found and every Halo 3, ODST, Reach and Halo 4 object drew
+/// plainly. Nothing for a tab outside a loose kit.
+pub(in crate::app::model_preview) fn say_preview_source(
+    ctx: &egui::Context,
+    state: &ModelPreviewState,
+    tags_root: Option<&std::path::Path>,
+    definitions_root: Option<&std::path::Path>,
+    game: Option<GameId>,
+) {
+    use crate::app::model_preview::next::host::object_view;
+    let (Some(tags_root), Some(definitions_root)) = (tags_root, definitions_root) else {
+        return;
+    };
+    let source = object_view::PreviewSource {
+        tags_root: tags_root.to_path_buf(),
+        game,
+        definitions_root: definitions_root.to_path_buf(),
+    };
+    let loaded = state.data.as_ref().and_then(|data| data.as_ref().ok());
+    let held = state.reloading.as_ref().map(|reloading| &reloading.data);
+    for data in loaded.into_iter().chain(held) {
+        object_view::set_preview_source(ctx, &data.source_key, source.clone());
+    }
 }
 
 /// The tag a model preview panel shows, and what reads it.
@@ -71,6 +99,33 @@ pub(in crate::app) fn draw_model_preview_panel(
     if !is_model {
         return;
     }
+    // Under wgpu a scenario is the new renderer's level panel, before any GL
+    // load or viewport. Every other tag keeps this panel, its viewport
+    // drawn by the new renderer (`next::host::object_view`), which reads the
+    // kit's render methods from the source said here.
+    if crate::app::model_preview::next::host::active(ui.ctx()) {
+        use crate::app::model_preview::next::host::panel;
+        let group_name = names.name_for(entry.group_tag);
+        if panel::is_scenario(entry.group_tag, group_name) {
+            crate::app::model_preview::next::host::sidebar::properties::note_unsaveable(
+                ui.ctx(),
+                &entry.key,
+                crate::core::document::value::unsaveable_reason(entry, tag),
+            );
+            return crate::app::model_preview::next::host::draw_panel(ui, &panel::PanelTag {
+                key: &entry.key,
+                display_path: &entry.display_path,
+                group_tag: entry.group_tag,
+                group_name,
+                game: source_game,
+                tag,
+                tags_root: edit.tags_root,
+                kit_root: edit.kit_layout.map(|layout| layout.root.as_path()),
+                definitions_root: edit.definitions_root,
+            }, Some(&mut *edit));
+        }
+        say_preview_source(ui.ctx(), state, edit.tags_root, edit.definitions_root, source_game);
+    }
 
     let supports_textures = model_preview_supports_textures(source_game);
     if !supports_textures {
@@ -81,34 +136,96 @@ pub(in crate::app) fn draw_model_preview_panel(
     // Tag Fields tab's own scroll area fills.
     let size = Vec2::new(
         ui.available_width().max(1.0),
-        ui.available_height().max(MIN_MODEL_PREVIEW_PANEL_HEIGHT),
+        ui.available_height().max(1.0),
     );
     let (page, _) = ui.allocate_exact_size(size, Sense::hover());
-    let rects = panel_rects(page, setup_width_for(state, *model_setup_width), state.setup_folded);
+    // The page draws in a child that cannot grow the tag page past it, and
+    // what scroll it leaves is kept from the tag page's scroll area, which
+    // on a trackpad rubber-bands even when nothing overflows (as the
+    // scenario panel, `next::host::panel::draw_panel`).
+    let mut page_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("model_preview_page")
+            .max_rect(page)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let mut draw_page = |ui: &mut Ui| {
+        let rects = panel_rects(page, setup_width_for(state, *model_setup_width), state.setup_folded);
 
-    let own_view = crate::app::model_preview::load::own_view_settings(tag);
-    if state.needs_preview_load(&entry.key) {
-        // The same model with new settings (Game Shaders, a weapon) keeps its
-        // page: drawn from the model as it was, held aside once the load is
-        // asked for, or still in place the pass before it is.
-        let same_model = state.loaded_key.as_deref() == Some(entry.key.as_str());
-        let shown = match (state.reloading.take(), state.data.take()) {
-            (Some(reloading), data) => {
-                state.data = data;
-                Some((reloading, false))
+        let own_view = crate::app::model_preview::load::own_view_settings(tag);
+        if state.needs_preview_load(&entry.key) {
+            // The same model with new settings (Game Shaders, a weapon) keeps its
+            // page: drawn from the model as it was, held aside once the load is
+            // asked for, or still in place the pass before it is.
+            let same_model = state.loaded_key.as_deref() == Some(entry.key.as_str());
+            let shown = match (state.reloading.take(), state.data.take()) {
+                (Some(reloading), data) => {
+                    state.data = data;
+                    Some((reloading, false))
+                }
+                (None, Some(Ok(data))) if same_model => {
+                    let animation = state.animation.display_copy();
+                    Some((ReloadingPreview { data, animation }, true))
+                }
+                (None, data) => {
+                    state.data = data;
+                    None
+                }
+            };
+            let Some((shown, in_place)) = shown else {
+                draw_model_preview_loading_shells(ui, &rects);
+                return;
+            };
+            let panel = PreviewPanel {
+                tag,
+                entry,
+                source_game,
+                supports_textures,
+                own_view,
+                data: &shown.data,
+                reloading: true,
+            };
+            let page_width = page.width();
+            let refreshed = draw_reloading_page(
+                ui,
+                &panel,
+                state,
+                shown.animation.display_copy(),
+                PageCx {
+                    rects: &rects,
+                    page_width,
+                    setup_width: model_setup_width,
+                    edit,
+                },
+            );
+            // Refresh Model starts over from the loading shells.
+            if !refreshed {
+                if in_place {
+                    state.data = Some(Ok(shown.data));
+                } else {
+                    state.reloading = Some(shown);
+                }
             }
-            (None, Some(Ok(data))) if same_model => {
-                let animation = state.animation.display_copy();
-                Some((ReloadingPreview { data, animation }, true))
-            }
-            (None, data) => {
-                state.data = data;
-                None
-            }
-        };
-        let Some((shown, in_place)) = shown else {
-            draw_model_preview_loading_shells(ui, &rects);
             return;
+        }
+
+        let Some(data_result) = state.data.take() else {
+            in_rect(ui, page, "model_preview_empty", |ui| {
+                ui.label(RichText::new("No preview loaded").color(subtle_dark()));
+            });
+            return;
+        };
+        // Held by value while the page draws (the cards take `state` whole), and
+        // put back in one place below: a load the cards asked for drops it.
+        let mut data = match data_result {
+            Ok(data) => data,
+            Err(error) => {
+                in_rect(ui, page, "model_preview_error", |ui| {
+                    ui.colored_label(crate::app::ui_kit::panel_error_text(), &error);
+                });
+                state.data = Some(Err(error));
+                return;
+            }
         };
         let panel = PreviewPanel {
             tag,
@@ -116,101 +233,55 @@ pub(in crate::app) fn draw_model_preview_panel(
             source_game,
             supports_textures,
             own_view,
-            data: &shown.data,
-            reloading: true,
+            data: &data,
+            reloading: false,
         };
-        let page_width = page.width();
-        let refreshed = draw_reloading_page(
-            ui,
-            &panel,
-            state,
-            shown.animation.display_copy(),
-            PageCx {
-                rects: &rects,
-                page_width,
-                setup_width: model_setup_width,
-                edit,
-            },
-        );
-        // Refresh Model starts over from the loading shells.
-        if !refreshed {
-            if in_place {
-                state.data = Some(Ok(shown.data));
-            } else {
-                state.reloading = Some(shown);
-            }
-        }
-        return;
-    }
 
-    let Some(data_result) = state.data.take() else {
-        in_rect(ui, page, "model_preview_empty", |ui| {
-            ui.label(RichText::new("No preview loaded").color(subtle_dark()));
+        let mut requests = SetupRequests::default();
+        if !state.setup_folded {
+            draw_setup_resize_handle(ui, &rects, page.width(), model_setup_width);
+        }
+        in_rect(ui, rects.preview, "model_preview_viewport_card", |ui| {
+            draw_preview_card(ui, &panel, state, &mut requests, rects.preview.height());
         });
-        return;
-    };
-    // Held by value while the page draws (the cards take `state` whole), and
-    // put back in one place below: a load the cards asked for drops it.
-    let mut data = match data_result {
-        Ok(data) => data,
-        Err(error) => {
-            in_rect(ui, page, "model_preview_error", |ui| {
-                ui.colored_label(crate::app::ui_kit::panel_error_text(), &error);
+        // After a reload, the page before it stays beside the new viewport
+        // until what follows the load has arrived.
+        let now = ui.input(|input| input.time);
+        let was_settling = state.settling.is_some();
+        let settling = state.settling.take().and_then(|mut settling| {
+            settling.since.get_or_insert(now);
+            (!state.page_settled(&settling, &data, now)).then_some(settling)
+        });
+        if let Some(settling) = &settling {
+            let held = PreviewPanel {
+                data: &settling.page.data,
+                ..panel
+            };
+            draw_still_page(ui, &rects, &held, state, settling.page.animation.display_copy(), edit);
+            ui.ctx().request_repaint();
+        } else {
+            in_rect(ui, rects.setup, "model_preview_setup_cards", |ui| {
+                draw_setup_cards(ui, &panel, state, edit, &mut requests);
             });
-            state.data = Some(Err(error));
-            return;
+            in_rect(ui, rects.animation, "model_preview_animation_card", |ui| {
+                draw_animation_player(ui, &panel, state);
+            });
+        }
+        // The old page settled: what was set for its geometry is read by nothing.
+        if was_settling && settling.is_none() {
+            state.forget_function_inputs_except(&[data.geometry_id]);
+        }
+        state.settling = settling;
+        if requests.mutation {
+            state.invalidate_load();
+        } else if !requests.reload {
+            relayout_in_place(&mut data, state);
+            state.data = Some(Ok(data));
         }
     };
-    let panel = PreviewPanel {
-        tag,
-        entry,
-        source_game,
-        supports_textures,
-        own_view,
-        data: &data,
-        reloading: false,
-    };
-
-    let mut requests = SetupRequests::default();
-    if !state.setup_folded {
-        draw_setup_resize_handle(ui, &rects, page.width(), model_setup_width);
-    }
-    in_rect(ui, rects.preview, "model_preview_viewport_card", |ui| {
-        draw_preview_card(ui, &panel, state, &mut requests, rects.preview.height());
-    });
-    // After a reload, the page before it stays beside the new viewport
-    // until what follows the load has arrived.
-    let now = ui.input(|input| input.time);
-    let was_settling = state.settling.is_some();
-    let settling = state.settling.take().and_then(|mut settling| {
-        settling.since.get_or_insert(now);
-        (!state.page_settled(&settling, &data, now)).then_some(settling)
-    });
-    if let Some(settling) = &settling {
-        let held = PreviewPanel {
-            data: &settling.page.data,
-            ..panel
-        };
-        draw_still_page(ui, &rects, &held, state, settling.page.animation.display_copy(), edit);
-        ui.ctx().request_repaint();
-    } else {
-        in_rect(ui, rects.setup, "model_preview_setup_cards", |ui| {
-            draw_setup_cards(ui, &panel, state, edit, &mut requests);
-        });
-        in_rect(ui, rects.animation, "model_preview_animation_card", |ui| {
-            draw_animation_player(ui, &panel, state);
-        });
-    }
-    // The old page settled: what was set for its geometry is read by nothing.
-    if was_settling && settling.is_none() {
-        state.forget_function_inputs_except(&[data.geometry_id]);
-    }
-    state.settling = settling;
-    if requests.mutation {
-        state.invalidate_load();
-    } else if !requests.reload {
-        relayout_in_place(&mut data, state);
-        state.data = Some(Ok(data));
+    draw_page(&mut page_ui);
+    if ui.rect_contains_pointer(ui.clip_rect()) {
+        ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
     }
 }
 

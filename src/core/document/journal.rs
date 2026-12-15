@@ -392,6 +392,19 @@ impl EditJournal {
         self.undo.last().map(|snapshot| snapshot.id).or(self.base_id)
     }
 
+    /// When the step Undo would take was made, as an order across every
+    /// document: step ids rise with each new step and a redone step keeps
+    /// its id. `None` with nothing to undo.
+    pub(crate) fn undo_order(&self) -> Option<u64> {
+        self.undo.last().map(|snapshot| snapshot.id)
+    }
+
+    /// When the step Redo would take back was made (the id of the step its
+    /// undo took), in [`Self::undo_order`]'s order.
+    pub(crate) fn redo_order(&self) -> Option<u64> {
+        self.redo.last().map(|snapshot| snapshot.restores_as.unwrap_or(snapshot.id))
+    }
+
     pub(crate) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

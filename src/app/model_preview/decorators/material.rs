@@ -3,20 +3,19 @@
 //! `decorators.hlsl` on DX11, 0.5 in Reach's and Halo 4's).
 //!
 //! With Game Shaders, a set draws through the explicit shader its `render
-//! shader` names, translated from its source, which the pipeline draws
-//! instanced from the set's placements: Halo 3's and Reach's from their
-//! `hlsl_include` tags, Halo 4's from the source its `material_shader`
-//! carries.
+//! shader` names (the wgpu decorator draws translate it); its material binds
+//! the textures that shader's reflection names: Halo 3's and Reach's from
+//! their `hlsl_include` tags, Halo 4's from the source its
+//! `material_shader` carries.
 
 use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::dx9::passes::Dx9Layer;
-use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::gen3::shaders::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3MaterialExtension, Gen3Pass, Gen3Sources,
-    Gen3Texture, pass_of,
+    Gen3Texture, reflection_of,
 };
-use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass_feeding};
+use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, reflect_pass};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
 use crate::app::model_preview::materials::{MaterialTextures, ResolveCaches, TextureSlot};
@@ -24,7 +23,6 @@ use super::{DecoratorShader, DetailFacing, WindDefinition, detail_object_pass};
 use crate::core::game::GameId;
 use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::emit::Stage;
-use crate::core::hlsl::parse::{Scalar, Type};
 use blam_tags::TagFile;
 use std::sync::Arc;
 
@@ -118,7 +116,7 @@ fn game_material(
     let name = super::read::render_shader_name(set.root(), reader.source.game());
     let shader = DecoratorShader::from_option_name(&name)
         .ok_or_else(|| format!("no decorator shader is named \"{name}\""))?;
-    let (lit, dialect) = if reader.source.game() == Some(GameId::Halo4) {
+    let (lit, dialect) = if matches!(reader.source.game(), Some(GameId::Halo4 | GameId::Halo2Amp)) {
         let lit = halo_4_pass(reader, shader.source_file())?;
         (
             lit,
@@ -162,7 +160,7 @@ fn game_material(
         decal: false,
         decal_modulates_specular: false,
         after_lighting: false,
-        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,
@@ -205,48 +203,15 @@ fn default_bitmap(reader: &TagReader, index: usize) -> Option<String> {
 /// name among its explicit shaders.
 const HALO_4_DECORATORS: &str = "shaders\\material_shaders\\explicit_shaders\\decorators";
 
-/// Halo 4's `file`, translated from the source its `material_shader`
-/// carries: `_default`'s `decorator` pass, the packed `POSITION1` fed as an
-/// integer, and its `RGBk` output decoded.
+/// Halo 4's `file`, reflected from the source its `material_shader`
+/// carries: `_default`'s `decorator` pass, its uniforms and textures (no
+/// text; the wgpu decorator draws translate their own).
 fn halo_4_pass(reader: &TagReader, file: &str) -> Result<Arc<Gen3Pass>, String> {
     let source = H4ShaderSource::read(reader, &format!("{HALO_4_DECORATORS}\\{file}"))?;
     let program = source.program(&H4_DEFINES)?;
-    let vertex = translate_pass_feeding(
-        &program,
-        "_default",
-        "decorator",
-        Stage::Vertex,
-        &["POSITION1"],
-    )?;
-    let pixel = translate_pass_feeding(&program, "_default", "decorator", Stage::Pixel, &[])?;
-    let mut pass = pass_of(vertex, pixel);
-    decode_rgbk(&mut pass)?;
-    Ok(Arc::new(pass))
-}
-
-/// Halo 4's decorators write `RGBk` (`PackRGBk`), which the game reads back
-/// before its exposure; every other Halo 4 pass writes its colour exposed,
-/// as the preview's target holds it. The output is decoded as `UnpackRGBk`
-/// (`core_functions.fxh`) does and exposed as `apply_exposure` does.
-fn decode_rgbk(pass: &mut Gen3Pass) -> Result<(), String> {
-    const OUTPUT: &str = "    o_target0 = hlsl_result;";
-    if !pass.pixel.contains(OUTPUT) {
-        return Err("the decorator's output is not where it was".to_owned());
-    }
-    pass.pixel = pass.pixel.replace(
-        OUTPUT,
-        "    o_target0 = vec4(hlsl_result.rgb * hlsl_result.a * 31.875 * ps_view_exposure.x, 1.0);",
-    );
-    pass.pixel = pass.pixel.replacen(
-        "layout(location = 0) out vec4 o_target0;",
-        "layout(location = 0) out vec4 o_target0;\nuniform vec4 ps_view_exposure;",
-        1,
-    );
-    pass.uniforms.push((
-        "ps_view_exposure".to_owned(),
-        Type::Vector(Scalar::Float, 4),
-    ));
-    Ok(())
+    let vertex = reflect_pass(&program, "_default", "decorator", Stage::Vertex)?;
+    let pixel = reflect_pass(&program, "_default", "decorator", Stage::Pixel)?;
+    Ok(Arc::new(reflection_of(vertex, pixel)))
 }
 
 /// What a Halo 4 decorator carries as its material's extension: nothing of
@@ -255,10 +220,6 @@ fn decode_rgbk(pass: &mut Gen3Pass) -> Result<(), String> {
 struct DecoratorExtension;
 
 impl Gen3MaterialExtension for DecoratorExtension {
-    fn frame(&self, _: &str, _: Option<&FunctionValues>, _: f32, _: u8) -> Option<usize> {
-        None
-    }
-
     fn moves(&self) -> bool {
         false
     }

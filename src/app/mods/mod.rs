@@ -5,7 +5,7 @@
 use super::*;
 use crate::app::shell::session::save_last_session;
 use crate::app::shell::{WorkerMessage, spawn_worker};
-use crate::app::kits::{KitId, KitStamp, tag_tree_id};
+use crate::app::kits::{KitId, KitStamp};
 use crate::app::compare::{TagFieldDiff, describe_tag, diff_tags};
 use crate::app::chimp::ChimpMount;
 use crate::app::editor::{

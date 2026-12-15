@@ -1,3 +1,51 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::color::rgb_colors_interpolate;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{
+    elements, has_flag, has_flag_in_any,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::image::Image;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::named_function::tag_function_at;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::{Dx9Layer, Dx9Light};
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::{for_each_attached_part, part_markers};
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::FunctionValues;
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::object_input;
+#[allow(unused_imports)]
+use crate::app::model_preview::materials::decode_image;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::attached::attached;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::color::RgbInterpolation;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::flares::FlareSprite;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::flares::OcclusionOffset;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::marker::MarkerFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::random::lcg_step;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::effect_part::{H2EffectLight, H2EffectPart};
+#[allow(unused_imports)]
+use crate::core::shader_translate::SamplerKind;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::lights::place::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::lights::flares::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::lights::light::*;
+
 use crate::app::model_preview::effects::EffectTimes;
 use super::*;
 use std::sync::Arc;
@@ -117,6 +165,7 @@ fn flare(flags: FlareFlags, reflections: Vec<H2Reflection>) -> H2FlareAt {
             synchronized: true,
             falloff: 0,
             images: Vec::new(),
+            path: String::new(),
         }),
     }
 }
@@ -291,6 +340,7 @@ fn point(light: H2Light) -> H2PointLight {
         light,
         effect: None,
         only_under: None,
+        path: String::new(),
     }
 }
 
@@ -511,4 +561,34 @@ fn a_corona_turns_by_its_named_rotation_function() {
     let turn = |function| super::flares::corona_rotation(function, 1.0, to_light, forward, &view);
     assert_eq!(turn(CoronaRotation::None), 0.0);
     assert_ne!(turn(CoronaRotation::Translation), 0.0);
+}
+
+/// H2-FX-AUDIT: an effect's light in a level (`H2LevelEffectLight`) is lit
+/// at the level's clock, placed by its object: on with its event, out after
+/// its `duration`, and then adds nothing to its receivers; an attachment's
+/// light stays lit (the control).
+#[test]
+fn halo2_effect_lights_follow_the_level_clock() {
+    use crate::app::model_preview::next::games::halo2::dynamic_lights::H2LevelEffectLight;
+    let effect = H2EffectLight::new(Arc::new(EffectTimes::read_nothing()), 0, false);
+    let lasting = H2Light {
+        effect_duration: 0.5,
+        ..light()
+    };
+    let mut made = point(lasting.clone());
+    made.effect = Some(effect);
+    assert!(made.effect_made() && !point(light()).effect_made());
+    let moved = crate::app::model_preview::next::scene::bounds::scale_translation(1.0, [10.0, 0.0, 0.0]);
+    let level = |point: H2PointLight| H2LevelEffectLight {
+        point,
+        values: Some(Arc::new(values(1.0))),
+        rows: None,
+        transform: moved,
+    };
+    let lit = level(made.clone()).draw_light(0.0).expect("on with its event");
+    assert_eq!(lit.position, [11.0, 2.0, 3.0]);
+    assert!(lit.diffuse.iter().any(|&c| c > 0.0));
+    assert_eq!(level(made.clone()).draw_light(0.6), None, "out after its duration");
+    assert_eq!(level(made).draw_light_or_out(0.6).diffuse, [0.0; 3]);
+    assert!(level(point(lasting)).draw_light(0.6).is_some(), "an attachment's light stays");
 }

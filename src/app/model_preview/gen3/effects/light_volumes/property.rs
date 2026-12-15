@@ -93,7 +93,24 @@ impl PropertyInput for Gen3VolumeInput {
 /// A light volume's `c_editable_property_base` ([`EditableProperty`]).
 pub(in crate::app::model_preview) type Gen3VolumeProperty = EditableProperty<Gen3VolumeInput>;
 
-impl Gen3VolumeProperty {
+/// The methods the Gen3VolumeProperty alias had inherently, on a type now defined in
+/// `blam_sim` (an inherent impl must live in the type's crate).
+pub(in crate::app::model_preview) trait VolumePropertyExt: Sized {
+    fn read(holder: TagStruct<'_>, name: &str) -> Option<Self>;
+    /// What `postprocess` makes of one of the four properties worked out once
+    /// per volume.
+    fn per_volume(self) -> Self;
+    /// `get_uses_any_of_these_states` (tool 0x140DD1C30) for every state but
+    /// the profile's place: never for a constant; else its input's, its
+    /// range's when the function is ranged, and its modifier's when it has one.
+    fn reads_more_than_its_place(&self) -> bool;
+    fn inputs(&self) -> impl Iterator<Item = Gen3VolumeInput>;
+    /// `allocate_random_seed`, for this property's turn: each `random` takes
+    /// the next seed, in the order input, range, modifier. A constant needs none.
+    fn allocate_seeds(&mut self, next: &mut usize);
+}
+
+impl VolumePropertyExt for Gen3VolumeProperty {
     fn read(holder: TagStruct<'_>, name: &str) -> Option<Self> {
         Self::unallocated(holder.descend(name)?)
     }
@@ -110,7 +127,7 @@ impl Gen3VolumeProperty {
     /// `get_uses_any_of_these_states` (tool 0x140DD1C30) for every state but
     /// the profile's place: never for a constant; else its input's, its
     /// range's when the function is ranged, and its modifier's when it has one.
-    pub(super) fn reads_more_than_its_place(&self) -> bool {
+    fn reads_more_than_its_place(&self) -> bool {
         if self.function.is_constant() {
             return false;
         }
@@ -121,7 +138,7 @@ impl Gen3VolumeProperty {
         inputs.any(|input| input != Gen3VolumeInput::Percentile)
     }
 
-    pub(super) fn inputs(&self) -> impl Iterator<Item = Gen3VolumeInput> {
+    fn inputs(&self) -> impl Iterator<Item = Gen3VolumeInput> {
         let modifier = self.adds.map(|_| self.modifier);
         [self.input, self.range].into_iter().chain(modifier)
     }
@@ -261,13 +278,14 @@ impl VolumeProperties {
             blend: Gen3Blend::Additive,
             bitmap: None,
             sampler: None,
-            sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+            sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
             own_terms: false,
             circular: None,
             depth_fade: None,
             lod: None,
             precompiled: None,
             effect_material: None,
+            fog: false,
         })
     }
 }

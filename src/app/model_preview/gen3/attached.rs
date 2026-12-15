@@ -126,5 +126,5 @@ pub(in crate::app::model_preview) fn read_gen3_screen_effects<
     let screens =
         super::effects::screen::read_h3_screen_effects(reader, object, owner, markers, frame);
     preview.gen3.screen_effects.extend(screens);
-    super::effects::screen::add_screen_shader_materials(preview);
+    super::effects::screen_materials::add_screen_shader_materials(preview);
 }

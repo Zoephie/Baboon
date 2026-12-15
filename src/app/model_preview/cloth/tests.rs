@@ -1,3 +1,31 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{elements, has_flag, object_block};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::posed_on;
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::marker_name;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::marker::MarkerFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{cross, dot, minus, unit_or_unchanged};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::random::lcg_step;
+#[allow(unused_imports)]
+use crate::app::model_preview::cloth::rules::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::cloth::wind::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::cloth::links::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::cloth::read::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::cloth::geometry::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::cloth::sim::*;
+
 use super::*;
 use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 

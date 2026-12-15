@@ -435,7 +435,7 @@ impl Baboon {
         // Rebuild the kit's tag layout from the project, rather than the flat
         // tab list the rack used: the tiles tree owns which tags are open.
         let kit_id = self.model.kits[kit].id;
-        self.views[self.model.kits[kit].id].tag_tree = egui_tiles::Tree::empty(tag_tree_id(kit_id));
+        self.views[kit_id].tag_trees.clear_all();
         self.model.kits[kit].open_tabs.clear();
         self.model.kits[kit].selected_key = None;
         for tab in &snapshot.tabs {

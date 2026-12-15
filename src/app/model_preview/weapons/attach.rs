@@ -52,8 +52,8 @@ pub(in crate::app::model_preview) fn attach_weapon(
     } else {
         string_id_in(&weapon, "handle node")
     };
-    let parent = MarkerFrame::find(preview, &hand);
-    let child = MarkerFrame::find(&attached, &grip);
+    let parent = MarkerFrame::find(&preview.markers, &hand);
+    let child = MarkerFrame::find(&attached.markers, &grip);
     if rules.ik_markers_on_weapons {
         let place = |frame: &MarkerFrame| {
             (
@@ -67,7 +67,7 @@ pub(in crate::app::model_preview) fn attach_weapon(
             .gen3
             .ik_markers
             .extend(crate::app::model_preview::animation::ik::solve::ik_markers(
-                &attached, holder, place, node,
+                &attached.markers, holder, place, node,
             ));
     }
     if let Some(weapons) = ik {
@@ -76,8 +76,8 @@ pub(in crate::app::model_preview) fn attach_weapon(
             let mut points: Vec<WeaponIk> = Vec::new();
             for entry in weapons.ik_of(mode, &class) {
                 let Some(mut point) = weapon_ik(
-                    preview,
-                    &attached,
+                    (&preview.markers, &preview.nodes),
+                    &attached.markers,
                     mode,
                     parent,
                     child,

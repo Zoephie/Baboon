@@ -13,7 +13,7 @@ use super::options::{
 };
 use super::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture, H4HologramPost,
-    H4ScreenMaterial, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements, translate_pass,
+    H4ScreenMaterial, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements,
 };
 use super::submit::HologramKind;
 use blam_tags::material::{
@@ -80,19 +80,22 @@ fn screen_material(
             return Err(error.to_string());
         }
     };
-    let pixel = translate_pass(&shader.program, "", "screen", Stage::Pixel);
+    // Its textures by the wgpu reflection (GL removal P4).
+    let reflected = shader.program.kept("screen pixel|wgpu reflection", |program| {
+        crate::app::model_preview::h4::materials::shaders::reflect_pass(program, "", "screen", Stage::Pixel)
+    });
     let baked = bake_material(reader, &material, &shader.shader, caches);
     caches
         .h4
         .shaders
         .insert(material.shader.clone(), Ok(shader));
-    let pixel = pixel?;
+    let reflected = reflected?;
     let pass = Arc::new(Gen3Pass {
         fullscreen: true,
-        vertex: SCREEN_VERTEX.to_owned(),
-        pixel: pixel.source,
-        uniforms: pixel.uniforms,
-        textures: pixel.textures,
+        vertex: String::new(),
+        pixel: String::new(),
+        uniforms: reflected.uniforms,
+        textures: reflected.textures,
     });
     let mut textures: Vec<Gen3Texture> = Vec::new();
     for texture in &baked.textures {
@@ -104,9 +107,10 @@ fn screen_material(
     }
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
     let submit = H4Submit::new(baked, 0, 0, None);
+    let mut values = submit.baked_values();
+    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
     Ok(H4ScreenMaterial {
-        values: submit.baked_values(),
-        pass,
+        values,
         submit,
         textures,
     })
@@ -252,6 +256,8 @@ pub(super) fn baked_texture(
             mips,
             sampler: Some(h4_sampler(texture)),
             frames,
+            // `MipLODBias = 2 − 0.25 × mode` (`h4_sampler`'s notes).
+            lod_bias: crate::app::model_preview::common::image::LodBias { mode: texture.mip_bias_mode & 0xF, by_height: false },
         },
         count,
     ))
@@ -459,6 +465,8 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 }
                 h3.textures.push(read);
             }
+            // The textures' sampler LOD bias, for every pass's writer.
+            crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut h3.values, &h3.textures);
             // `c_render_active_camo` binds `globals`' distortion texture at s13.
             let camo_texture = caches
                 .h4
@@ -482,6 +490,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 let sampler = Sampler {
                     address: [BitmapAddressMode::Wrap; 2],
                     filter: BitmapFilterMode::Bilinear,
+                    mips: [None; 2],
                 };
                 h3.textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
             }
@@ -503,4 +512,74 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
     }
     caches.h4.shaders.insert(material.shader, Ok(shader));
     textures
+}
+
+/// A water material for the wgpu water draw (`next::games::halo4::water`).
+/// Water's techniques go unnamed, one pass `water` each, whose vertex stage
+/// reads its triangles from a structured buffer, so [`resolve_h4_material`]
+/// finds no pass to draw and leaves water out. This bakes it as that resolve
+/// does: values, the textures the samplers in `wanted` name, and per-draw
+/// functions on entry 2's phases (`render_water`'s refractive entry, M
+/// `0x1408A0010`). `lit` names `wanted` alone and has no sources: nothing
+/// draws it.
+pub(in crate::app::model_preview) fn resolve_h4_water_material(
+    reader: &TagReader,
+    tag: &TagFile,
+    caches: &mut ResolveCaches,
+    wanted: Vec<(String, TextureKind)>,
+) -> Result<Gen3Material, String> {
+    const ENTRY_WATER: usize = 2;
+    let material = Material::from_tag(tag);
+    if material.shader.is_empty() {
+        return Err("the material names no material shader".to_owned());
+    }
+    let shader = match caches.h4.shaders.remove(&material.shader) {
+        Some(known) => known,
+        None => read_shader(reader, &material.shader).map_err(Arc::<str>::from),
+    };
+    let baked = match &shader {
+        Ok(shader) => Ok(bake_material(reader, &material, &shader.shader, caches)),
+        Err(error) => Err(format!("Halo 4 material shader not read: {error}")),
+    };
+    caches.h4.shaders.insert(material.shader.clone(), shader);
+    let baked = baked?;
+    let mut submit = H4Submit::new(baked.clone(), ENTRY_WATER, ENTRY_WATER, None);
+    let values = submit.baked_values();
+    let mut textures: Vec<Gen3Texture> = Vec::new();
+    for texture in &baked.textures {
+        let Some((read, count)) = baked_texture(reader, texture, &wanted, &textures, Frames::Indexed) else {
+            continue;
+        };
+        if let Some(function) = texture.frame_index_function
+            && count > 1
+        {
+            submit.add_frames(read.uniform.clone(), function, count);
+        }
+        textures.push(read);
+    }
+    let mut values = values;
+    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
+    let lit = Arc::new(Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms: Vec::new(), textures: wanted });
+    Ok(Gen3Material {
+        dialect: Gen3MaterialDialect::Halo4(Arc::new(submit)),
+        albedo: None,
+        lit,
+        fringe: None,
+        screen_maps: Vec::new(),
+        decal: false,
+        decal_modulates_specular: false,
+        after_lighting: false,
+        sort_layer: baked.sort_layer,
+        prt: [None, None, None],
+        camo: None,
+        shadow_generate: None,
+        dynamic_light: None,
+        blend: h4_blend(baked.alpha_blend_mode),
+        values,
+        textures,
+        change_colors: Vec::new(),
+        animations: Vec::new(),
+        shield: None,
+        decorator: false,
+    })
 }

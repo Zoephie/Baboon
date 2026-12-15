@@ -12,8 +12,10 @@ use crate::app::model_preview::materials::{
 use blam_tags::{TagFile, TagStruct};
 use crate::app::{model_preview::load::TagReader, tag_path};
 use crate::app::model_preview::h2::shader::{
-    h2_pass_needs_frame_texture, prepare_draw_pass, resolve_h2_layer_passes,
+    H2Map, h2_pass_needs_frame_texture, prepare_draw_pass_stored, resolve_h2_layer_passes,
 };
+use crate::app::model_preview::common::image::Image;
+use crate::core::shader_translate::SamplerKind;
 use super::template::Dx9ParameterValue;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,6 +28,9 @@ struct H2TemplateParameter {
     /// The tiling a shader inherits; 16 for `detail_map`, as in Halo 3's
     /// option defaults. 0 is how many templates spell "untiled".
     bitmap_scale: f32,
+    /// Whether the compiler applies a shader's `bitmap scale uniform` /
+    /// `bitmap scale x` and `y` here (`passes::template_takes_animation`).
+    takes_scale: [bool; 2],
 }
 
 /// What a resolve keeps of Halo 2's across a model's materials.
@@ -39,6 +44,8 @@ pub(in crate::app::model_preview) struct H2ResolveCaches {
     pub(in crate::app::model_preview) camo_shader: crate::app::model_preview::common::lazy::Tried<Arc<TagFile>>,
     /// Decorator vertex stages, translated, by vertex shader and slot.
     pub(in crate::app::model_preview) decorator_stages: HashMap<(String, DecoratorSlot), Result<Arc<str>, String>>,
+    /// Pass maps' stored levels ([`h2_stored_mips`]), by path and shape.
+    pub(in crate::app::model_preview) stored_mips: HashMap<(String, SamplerKind), Option<Arc<[Image]>>>,
 }
 
 /// A Halo 2 `shader_template`'s parameters by name, plus whether it alpha
@@ -89,7 +96,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         let Some(path) = path else {
             continue;
         };
-        let scale = h2_bitmap_scale(authored, defaults);
+        let scale = h2_bitmap_scale(authored, defaults, template.is_some());
         let binding = SlotBitmap {
             path,
             image_index: 0,
@@ -243,17 +250,25 @@ fn prepare_h2_camo_passes(
     prepare_h2_passes(reader, source, caches, request)
 }
 
-/// A parameter's tiling: what the shader authors over the template's default.
+/// A parameter's tiling: what the shader authors over the template's
+/// default, of what the template's parameter lets the compiler apply
+/// (`takes_scale`; nothing when `templated` and the template has no such
+/// parameter, everything without a template).
 fn h2_bitmap_scale(
     authored: Option<&TagStruct<'_>>,
     defaults: Option<&H2TemplateParameter>,
+    templated: bool,
 ) -> [f32; 2] {
     let positive = |scale: f32| (scale.is_finite() && scale > 0.0).then_some(scale);
     let inherited = defaults
         .and_then(|defaults| positive(defaults.bitmap_scale))
         .unwrap_or(1.0);
+    let [uniform, axes] = match defaults {
+        Some(defaults) => defaults.takes_scale,
+        None => [!templated; 2],
+    };
     authored
-        .and_then(|parameter| h2_scale_animation(parameter))
+        .and_then(|parameter| h2_scale_animation(parameter, uniform, axes))
         .map(|[x, y]| {
             [
                 x.and_then(positive).unwrap_or(inherited),
@@ -372,24 +387,17 @@ fn prepare_h2_passes(
             }
             None => None,
         };
-        let drawn = prepare_draw_pass(
+        let drawn = prepare_draw_pass_stored(
             pass,
             &psh,
             cases.clone(),
             specular_brightness,
-            |path, kind| {
-                let key = (path.to_owned(), kind, 0);
-                if let Some(cached) = caches.dx9_images.get(&key) {
-                    return cached.clone();
-                }
-                let decoded = decode_image(reader, path, kind, 0).map(Arc::new);
-                caches.dx9_images.insert(key, decoded.clone());
-                decoded
-            },
+            |path, kind| cached_h2_map(reader, caches, path, kind),
             |name| {
                 h2_bitmap_scale(
                     parameters.get(name),
                     template.and_then(|template| template.parameters.get(name)),
+                    template.is_some(),
                 )
             },
             vertex,
@@ -403,9 +411,16 @@ fn prepare_h2_passes(
 /// each function's value at rest. `bitmap scale uniform` sets both axes; the
 /// `x`/`y` pair (all `brute_head`'s detail map carries) sets one each. An axis
 /// nothing authors is `None`, left to the template's default.
-fn h2_scale_animation(parameter: &TagStruct<'_>) -> Option<[Option<f32>; 2]> {
+///
+/// `uniform` / `axes`: whether the template lets the compiler apply
+/// `bitmap scale uniform` / `bitmap scale x` and `y` at all.
+fn h2_scale_animation(parameter: &TagStruct<'_>, uniform: bool, axes: bool) -> Option<[Option<f32>; 2]> {
     let block = parameter.field("animation properties")?.as_block()?;
     let value_of = |kind: &str| {
+        let taken = if kind == "bitmap scale uniform" { uniform } else { axes };
+        if !taken {
+            return None;
+        }
         (0..block.len())
             .filter_map(|index| block.element(index))
             .find(|property| property.read_enum_option("type").as_deref() == Some(kind))
@@ -452,6 +467,7 @@ fn cached_h2_template(
                                 .read_tag_ref_path("default bitmap")
                                 .unwrap_or_default(),
                             bitmap_scale: parameter.read_real("bitmap scale").unwrap_or(0.0),
+                            takes_scale: ["bitmap scale uniform", "bitmap scale x"].map(|property| super::passes::template_takes_animation(Some(parameter), property)),
                         });
                     }
                 }
@@ -489,5 +505,148 @@ mod keep_passes_tests {
         assert!(first.contains(Dx9Layer::Transparent.tag_name()), "{first}");
         keep_passes(&mut textures, Dx9Layer::Lightmap, Err("later".to_owned()));
         assert_eq!(textures.passes_dropped, Some(first), "the first reason stands");
+    }
+}
+
+/// A Halo 2 pass's map: `decode_image`'s decode of the bitmap at `path` in
+/// `kind`'s shape (image 0, as the game binds a pass's bitmap), with the
+/// levels the bitmap stores past it ([`h2_stored_mips`]); each read once per
+/// resolve, however many passes bind it.
+pub(in crate::app::model_preview) fn cached_h2_map(
+    reader: &TagReader,
+    caches: &mut ResolveCaches,
+    path: &str,
+    kind: SamplerKind,
+) -> Option<H2Map> {
+    let key = (path.to_owned(), kind, 0);
+    let image = match caches.dx9_images.get(&key) {
+        Some(cached) => cached.clone(),
+        None => {
+            let decoded = decode_image(reader, path, kind, 0).map(Arc::new);
+            caches.dx9_images.insert(key, decoded.clone());
+            decoded
+        }
+    }?;
+    let mips = caches
+        .h2
+        .stored_mips
+        .entry((path.to_owned(), kind))
+        .or_insert_with(|| h2_stored_mips(reader, path, &image))
+        .clone();
+    Some((image, mips))
+}
+
+/// The levels the bitmap at `path` stores past `image`, its decode: what
+/// the game samples, since it generates no mips at load (a Halo 2 bitmap's
+/// `processed pixel data` holds `mipmap count` levels past the top, and the
+/// kit's are whole chains: masterchief's 512² maps 9, `metal_dirty`'s 128²
+/// 7, the 64² armor cube 6, the cube's levels lying level-major; a volume's
+/// too, SH-GAME: `halo2_tag_test` 0x90AEE0 creates the shields'
+/// `plasma_shield_noise` at its `mipmap count` + 1 levels). Empty for a
+/// bitmap built without mips (`mipmap count` 0), which the game samples at
+/// its one level however small it draws.
+///
+/// MIP-RULE: `materials::bitmap_stored_levels` reads them (or a flat's
+/// decode registered them): a map decoded below its tag's size continues
+/// from the level it is, and stored levels that cannot continue `image` (a
+/// cube or volume not at its tag's size) or a level that does not decode
+/// end the levels, where before both renderers generated a chain. `None`
+/// only where the tag does not load.
+pub(in crate::app::model_preview) fn h2_stored_mips(
+    reader: &TagReader,
+    path: &str,
+    image: &Image,
+) -> Option<Arc<[Image]>> {
+    let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
+    Some(
+        crate::app::model_preview::materials::stored_levels(image)
+            .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&reader.source, path, &tag, 0, image)),
+    )
+}
+
+#[cfg(test)]
+mod stored_mip_tests {
+    use super::*;
+    use crate::app::model_preview::materials::generated_mips;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+
+    /// With the Halo 2 kit: its bitmaps store whole chains, which a pass's
+    /// map carries level for level (masterchief's 512² diffuse 9 levels past
+    /// the top, the 128² `metal_dirty` detail both objects tile 7, the 64²
+    /// armor cube 6). The control: the stored level 1 is not the chain a
+    /// renderer would generate from the top (`metal_dirty`'s is its own DXT5
+    /// compression of the source, not a box filter of level 0).
+    #[test]
+    fn halo2_bitmaps_carry_their_stored_levels() {
+        let Some(source) = kit_source(GameId::Halo2) else {
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let mut caches = ResolveCaches::default();
+        let mut read = |path: &str, kind| cached_h2_map(&reader, &mut caches, path, kind).expect(path);
+        let sides = |mips: &[Image]| -> Vec<usize> {
+            mips.iter()
+                .map(|level| match level {
+                    Image::Flat(flat) => flat.width,
+                    Image::Cube { size, .. } => *size,
+                    Image::Volume { .. } => 0,
+                })
+                .collect()
+        };
+        let (detail, detail_mips) = read("objects\\bitmaps\\detail_maps\\metal_dirty", SamplerKind::Texture2D);
+        let detail_mips = detail_mips.expect("metal_dirty's levels");
+        eprintln!("metal_dirty: {} levels past the top", detail_mips.len());
+        assert_eq!(sides(&detail_mips), [64, 32, 16, 8, 4, 2, 1]);
+        let (_, chief) = read("objects\\characters\\masterchief\\bitmaps\\masterchief", SamplerKind::Texture2D);
+        let chief = chief.expect("masterchief's levels");
+        eprintln!("masterchief: {} levels past the top", chief.len());
+        assert_eq!(sides(&chief), [256, 128, 64, 32, 16, 8, 4, 2, 1]);
+        let (_, armor) = read("objects\\bitmaps\\reflection_maps\\masterchief_armor", SamplerKind::Cube);
+        let armor = armor.expect("the armor cube's levels");
+        eprintln!("masterchief_armor: {} cube levels past the top", armor.len());
+        assert_eq!(sides(&armor), [32, 16, 8, 4, 2, 1]);
+        // The control.
+        let generated = generated_mips(&detail).unwrap();
+        let (Image::Flat(stored), Image::Flat(made)) = (&detail_mips[0], &generated[0]) else {
+            panic!("flat levels");
+        };
+        let differing = stored.rgba.iter().zip(made.rgba.iter()).filter(|(a, b)| a != b).count();
+        eprintln!("metal_dirty level 1: {differing} of {} bytes differ from the generated", stored.rgba.len());
+        assert!(differing > stored.rgba.len() / 8, "the stored level is its own, not a box filter");
+    }
+
+    /// SH-GAME, with the Halo 2 kit: the shields' 32³ `plasma_shield_noise`
+    /// carries its 5 stored levels (16³ down to 1³, each a whole volume), as
+    /// the game creates and samples it. The control: a decode that is not at
+    /// the tag's size (a depth of 16) is not continued by them, and reads
+    /// none: one level (MIP-RULE: never a generated chain).
+    #[test]
+    fn the_shield_noise_volume_carries_its_stored_levels() {
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("Halo 2 kit not set: skipped");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let mut caches = ResolveCaches::default();
+        let path = "rasterizer\\plasma_shield_noise";
+        let (image, mips) = cached_h2_map(&reader, &mut caches, path, SamplerKind::Volume).expect(path);
+        let mips = mips.expect("the noise's stored levels");
+        let shapes: Vec<_> = mips
+            .iter()
+            .map(|level| match level {
+                Image::Volume { width, height, depth, .. } => (*width, *height, *depth),
+                _ => (0, 0, 0),
+            })
+            .collect();
+        eprintln!("plasma_shield_noise: {} volume levels past the top: {shapes:?}", mips.len());
+        assert_eq!(shapes, [(16, 16, 16), (8, 8, 8), (4, 4, 4), (2, 2, 2), (1, 1, 1)]);
+        assert!(mips.iter().all(Image::whole));
+        // The control.
+        let Image::Volume { width, height, rgba, .. } = &*image else {
+            panic!("the noise decodes as a volume");
+        };
+        let half = Image::volume_of(*width, *height, 16, rgba[..width * height * 16 * 4].to_vec());
+        assert_eq!(h2_stored_mips(&reader, path, &half).map(|mips| mips.len()), Some(0));
     }
 }

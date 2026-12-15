@@ -28,7 +28,7 @@ pub(in crate::app::model_preview) fn read_h4_definition(
         .map_err(|error| reader.note(format!("Halo 4 light volume material not drawn: {error}")))
         .ok()?;
     let appearance = element.read_int_any("appearance flags").unwrap_or(0) as u32;
-    let sort_layer = crate::app::model_preview::common::sprites::held_sort_layer(material.sort_layer);
+    let sort_layer = crate::app::model_preview::common::quads::held_sort_layer(material.sort_layer);
     read_material_definition(element, sort_layer, (Box::new(resolved), appearance))
 }
 
@@ -246,13 +246,15 @@ mod tests {
         let material = (**material)
             .of::<H4EffectMaterial>()
             .expect("Halo 4's material");
-        assert!(
-            material
-                .pass
-                .vertex
-                .contains("vs_light_volume_state_buffer")
-        );
-        assert!(material.pass.vertex.contains("vs_lightVolumeOverallState"));
+        // Its pass reflects the state buffer the wgpu volume draw fills
+        // (`next::games::halo4::object_strips`, `StripKind::buffer`) and the
+        // overall state it writes member by member. The control: a tracer's
+        // buffer, which a volume's pass does not read, is not there.
+        use crate::core::hlsl::parse::TextureKind;
+        let reads_buffer = |name: &str| material.pass.textures.iter().any(|(texture, kind)| texture == name && *kind == TextureKind::Bytes);
+        assert!(reads_buffer("vs_light_volume_state_buffer"), "{:?}", material.pass.textures);
+        assert!(!reads_buffer("vs_tracer_profile_state_buffer"), "control: {:?}", material.pass.textures);
+        assert!(material.pass.uniforms.iter().any(|(uniform, _)| uniform == "vs_lightVolumeOverallState"), "{:?}", material.pass.uniforms);
         assert!(has_no_reach_parts(&volume));
         let draw = at(volume)
             .h4_draw(None, None, &view(2.0), 0.5, 0.0)

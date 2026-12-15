@@ -9,7 +9,7 @@ use crate::app::model_preview::data::{
     RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
-use crate::app::model_preview::decorators::stream::DecoratorStreamVertex;
+use crate::app::model_preview::decorators::stream_vertex::DecoratorStreamVertex;
 use super::HaloCeCollection;
 
 /// The corners, across then up, and the triangles of each face.

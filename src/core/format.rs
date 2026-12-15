@@ -110,8 +110,41 @@ impl TagNameIndexExt for TagNameIndex {
     }
 
     fn load_game(definitions_root: &Path, game: GameId) -> Result<Self> {
-        TagNameIndex::load_game_folder(definitions_root, game.as_str()).map_err(meta_error)
+        load_game_kept(definitions_root, game)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`load_game_kept`] parsed a `_meta.json` on this thread (tests).
+    static META_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`TagNameIndexExt::load_game`]: each game's index parsed once and kept,
+/// served again while its `_meta.json` keeps its size and modification time
+/// (TAG-LOAD W2). Level loads asked for it once per object definition, each
+/// a read and JSON parse of the file (Halo 2's 03a_oldmombasa: 214 parses).
+/// A failure is not kept: the next ask reads the file again.
+fn load_game_kept(definitions_root: &Path, game: GameId) -> Result<TagNameIndex> {
+    type Kept = std::collections::HashMap<(std::path::PathBuf, GameId), (Option<(u64, std::time::SystemTime)>, TagNameIndex)>;
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Kept>> = std::sync::OnceLock::new();
+    let meta = definitions_root.join(game.as_str()).join("_meta.json");
+    let stamp = std::fs::metadata(&meta).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let key = (definitions_root.to_path_buf(), game);
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some(stamp) = stamp
+        && let Some((was, index)) = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key)
+        && *was == Some(stamp)
+    {
+        return Ok(index.clone());
+    }
+    #[cfg(test)]
+    META_PARSES.set(META_PARSES.get() + 1);
+    let index = TagNameIndex::load_game_folder(definitions_root, game.as_str()).map_err(meta_error)?;
+    if stamp.is_some() {
+        kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (stamp, index.clone()));
+    }
+    Ok(index)
 }
 
 /// A [`MetaError`] spelled as Baboon has always reported it: the message names
@@ -167,6 +200,48 @@ mod tests {
     use super::*;
     use blam_tags::TagReferenceData;
     use std::fs;
+
+    /// TAG-LOAD W2: a game's index is parsed once and served again while
+    /// its `_meta.json` is unchanged; a changed file is read again (the
+    /// control: the kept index would still name the old group). Prints the
+    /// time of 200 asks for Halo 2's index, kept against parsed each time.
+    #[test]
+    fn a_games_name_index_is_kept_until_its_meta_changes() {
+        let root = crate::core::test_kits::unique_temp_path("kept_name_index");
+        let folder = root.join(GameId::Halo2.as_str());
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("_meta.json"), r#"{"tag_index":{"weat":"weather_system"}}"#).unwrap();
+        let weat = u32::from_be_bytes(*b"weat");
+        let before = META_PARSES.get();
+        for _ in 0..3 {
+            let index = TagNameIndex::load_game(&root, GameId::Halo2).unwrap();
+            assert_eq!(index.name_for(weat), Some("weather_system"));
+        }
+        assert_eq!(META_PARSES.get() - before, 1, "three asks, one parse");
+        // A different size, so the stamp differs however coarse the clock.
+        fs::write(folder.join("_meta.json"), r#"{"tag_index":{"weat":"weapon_attachment_x"}}"#).unwrap();
+        let index = TagNameIndex::load_game(&root, GameId::Halo2).unwrap();
+        assert_eq!(index.name_for(weat), Some("weapon_attachment_x"), "a changed _meta.json is read again");
+        assert_eq!(META_PARSES.get() - before, 2);
+        fs::remove_file(folder.join("_meta.json")).unwrap();
+        assert!(TagNameIndex::load_game(&root, GameId::Halo2).is_err(), "a missing _meta.json is an error, not the kept index");
+        fs::remove_dir_all(&root).unwrap();
+
+        let definitions = crate::core::bundled::locate_definitions_root();
+        if TagNameIndex::load_game(&definitions, GameId::Halo2).is_err() {
+            return;
+        }
+        let time = |ask: &dyn Fn()| {
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                ask();
+            }
+            start.elapsed()
+        };
+        let kept = time(&|| drop(TagNameIndex::load_game(&definitions, GameId::Halo2).unwrap()));
+        let parsed = time(&|| drop(TagNameIndex::load_game_folder(&definitions, GameId::Halo2.as_str()).unwrap()));
+        println!("200 asks for Halo 2's names: kept {kept:?}, parsed each time {parsed:?}");
+    }
 
     #[test]
     fn hex_bytes_are_spaced_uppercase_pairs() {

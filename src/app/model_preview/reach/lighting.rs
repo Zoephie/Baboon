@@ -5,10 +5,7 @@
 
 use crate::app::model_preview::common::camera::camera_light;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::pipeline::{
-    DEFAULT_DUAL_VMF, DEFAULT_LIGHT_COLOR, DEFAULT_LIGHT_DIRECTION, stops_alt_exposure,
-    stops_exposure,
-};
+use crate::app::model_preview::gen3::exposure::{DEFAULT_DUAL_VMF, DEFAULT_LIGHT_COLOR, DEFAULT_LIGHT_DIRECTION, stops_alt_exposure, stops_exposure};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::common::math::unit_or_unchanged;
 
@@ -19,6 +16,34 @@ pub(in crate::app::model_preview) struct ReachObjectLighting {
     pub(in crate::app::model_preview) dual_vmf: [[f32; 4]; 4],
     pub(in crate::app::model_preview) direction: [f32; 3],
     pub(in crate::app::model_preview) intensity: [f32; 3],
+    /// A level object's chocolate mountain inputs, applied per draw (they
+    /// follow the view's exposure and the object's distance); `None` for
+    /// everything else (the preview, the sky, the structure's instances,
+    /// which the game never adjusts).
+    pub(in crate::app::model_preview) mountain: Option<ReachObjectMountain>,
+    /// `k_ps_bounce_light_direction` and `k_ps_bounce_light_intensity` as a
+    /// draw sets them (`0x180292B0C`); `None` binds zero.
+    pub(in crate::app::model_preview) bounce: Option<([f32; 4], [f32; 3])>,
+    /// The scenario sky whose cloud gel this light reads (a sky light's
+    /// `(u8)id % count`, `next::games::reach::gel::gel_sky`); `None` reads
+    /// no gel (white).
+    pub(in crate::app::model_preview) gel_sky: Option<u8>,
+}
+
+/// What a Reach level object's draw adjusts its light by
+/// (`next::games::halo3::chocolate_mountain::reach_mountain`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app::model_preview) struct ReachObjectMountain {
+    /// The drawn object's type's element (`REACH_NONE` without one).
+    pub(in crate::app::model_preview) data: crate::app::model_preview::next::games::halo3::chocolate_mountain::MountainData,
+    /// The record's analytical light colour (record +76: the light's own,
+    /// zero for none).
+    pub(in crate::app::model_preview) analytical: [f32; 3],
+    /// The record's bounce `(direction, colour)` (zero but for a ray hit).
+    pub(in crate::app::model_preview) bounce_direction: [f32; 3],
+    pub(in crate::app::model_preview) bounce: [f32; 3],
+    /// The view's weather sun scale the bounce intensity takes.
+    pub(in crate::app::model_preview) weather: f32,
 }
 
 fn sum(color: [f32; 3]) -> f32 {
@@ -86,6 +111,9 @@ pub(in crate::app::model_preview) fn reach_object_lighting(angle: f32) -> ReachO
         dual_vmf: sample,
         direction,
         intensity,
+        mountain: None,
+        bounce: None,
+        gel_sky: None,
     }
 }
 
@@ -160,7 +188,7 @@ fn reach_vmf_index(name: &str) -> Option<usize> {
     index.parse().ok()
 }
 
-/// Reach's [`FrameValues`](crate::app::model_preview::gen3::pipeline::FrameValues):
+/// Reach's [`FrameValues`](crate::app::model_preview::gen3::frame_values::FrameValues):
 /// its own, then Halo 3's, but for the lighting constants past its four
 /// vMF, which are not an object's.
 pub(in crate::app::model_preview) fn reach_frame_values(
@@ -175,7 +203,7 @@ pub(in crate::app::model_preview) fn reach_frame_values(
     if name.starts_with("p_lighting_constant_") || name.starts_with("v_lighting_constant_") {
         return None;
     }
-    crate::app::model_preview::gen3::pipeline::frame_value(frame, name, size)
+    crate::app::model_preview::gen3::frame_values::frame_value(frame, name, size)
 }
 
 /// What Reach's rasterizer globals hold for an object here, by uniform name,
@@ -226,7 +254,7 @@ pub(in crate::app::model_preview) fn reach_frame_value(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::gen3::pipeline::{probe_lightmap_tint, probe_particle_light};
+    use crate::app::model_preview::gen3::exposure::{probe_lightmap_tint, probe_particle_light};
     use super::*;
 
     /// Foliage reads the vMF in its vertex stage; both stages name the same four.

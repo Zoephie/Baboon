@@ -8,10 +8,12 @@ use super::base::{
     WHITE, flat, flat_normal, normalization, plain_blend, texture, CeShaderSource,
 };
 use super::glass::bumped_rows;
+use super::water::{CeWaterRipples, with_ripples};
 use super::{
-    DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9DrawPass, Dx9VertexStage, Image,
-    PASS_GLSL_VERSION, SamplerKind,
+    DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9DrawPass, Dx9DrawTexture,
+    Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,
 };
+use crate::app::model_preview::dx9::passes::Dx9Address;
 use crate::app::model_preview::common::fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;
@@ -68,8 +70,13 @@ pub(super) fn meter_pass(
     Ok(pass)
 }
 
-/// `rasterizer_water_draw`, without its ripples: the game composes those into
-/// a target each frame, which this draws flat.
+/// `rasterizer_water_draw` (MCC `sub_623200`): the base map's opacity and
+/// background passes, then the reflection, bumped by the ripples
+/// ([`super::water`]). The base map is bound clamped on both axes, as the draw
+/// sets stage 0's address (`sub_613470(0, 1 | 2, 3)`): a mask such as b30's
+/// `water mask` (a dark blot in a white field) covers one stretch of the water,
+/// not every repeat of it. The ripple map is wrapped (stage 0's address `1`
+/// in `rasterizer_water_build_bumpmap`).
 pub(super) fn water_passes(
     source: &mut CeShaderSource<'_>,
     root: TagStruct<'_>,
@@ -81,6 +88,10 @@ pub(super) fn water_passes(
     let base = path("base map")
         .and_then(|path| bitmap(&path, SamplerKind::Texture2D))
         .or_else(|| Some(flat(WHITE)));
+    let clamped = |image: Option<Arc<Image>>| Dx9DrawTexture {
+        address: Some([Dx9Address::Clamp; 3]),
+        ..texture(0, SamplerKind::Texture2D, image)
+    };
     let reflection = path("reflection map").and_then(|path| bitmap(&path, SamplerKind::Cube));
     let perpendicular = root
         .read_real("view perpendicular brightness")
@@ -109,10 +120,7 @@ pub(super) fn water_passes(
             "main_T0_P0(i)",
             plain_blend(Dx9BlendFactor::One, Dx9BlendFactor::Zero),
             [false, false, false, true],
-            vec![
-                texture(0, SamplerKind::Texture2D, base.clone()),
-                normalization(1),
-            ],
+            vec![clamped(base.clone()), normalization(1)],
             constants.clone(),
         ));
     }
@@ -121,7 +129,7 @@ pub(super) fn water_passes(
             "main_T0_P1(i)",
             plain_blend(Dx9BlendFactor::Zero, Dx9BlendFactor::SrcColor),
             [true, true, true, false],
-            vec![texture(0, SamplerKind::Texture2D, base), normalization(1)],
+            vec![clamped(base), normalization(1)],
             constants,
         ));
     }
@@ -131,23 +139,49 @@ pub(super) fn water_passes(
     } else {
         Dx9BlendFactor::One
     };
-    passes.push(
-        SimplePass {
-            stage: Dx9VertexStage::Bumped,
-            fragment: shader.entry("pixel_main(i)"),
-            blend: plain_blend(source, Dx9BlendFactor::One),
-            two_sided: true,
-            write_depth: true,
-            channels: [true, true, true, false],
-            textures: vec![
-                texture(0, SamplerKind::Texture2D, Some(flat_normal())),
-                texture(3, SamplerKind::Cube, reflection),
-            ],
-            constants: vec![(0, [1.0, 1.0, 1.0, 0.0]), (1, [0.0; 4])],
-            rows: bumped_rows(1.0),
+    // c0 the tint (white, alpha 0, for a group with no plane: `xmmword_9E0040`;
+    // a coplanar structure surface's is worked out per draw), c1 the fog flag.
+    let mut constants = vec![(0, [1.0, 1.0, 1.0, 0.0]), (1, [0.0; 4])];
+    let ripple_map = path("ripple maps").and_then(|path| bitmap(&path, SamplerKind::Texture2D));
+    let ripple_size = ripple_map.as_deref().and_then(|image| match image {
+        Image::Flat(flat) => Some(flat.width.max(flat.height) as f32),
+        _ => None,
+    });
+    let (fragment, bump, water) = match (ripple_map, ripple_size) {
+        (Some(map), Some(size)) => {
+            let water = CeWaterRipples::read(root, size);
+            constants.extend(water.constants());
+            let wrapped = Dx9DrawTexture {
+                address: Some([Dx9Address::Wrap; 3]),
+                ..texture(0, SamplerKind::Texture2D, Some(map))
+            };
+            (with_ripples(&shader.entry("pixel_main(i)"))?, wrapped, Some(water))
         }
-        .build(),
-    );
+        // No ripple map: the target holds no ripples, a flat normal.
+        _ => (shader.entry("pixel_main(i)"), texture(0, SamplerKind::Texture2D, Some(flat_normal())), None),
+    };
+    let mut pass = SimplePass {
+        stage: Dx9VertexStage::Bumped,
+        fragment,
+        blend: plain_blend(source, Dx9BlendFactor::One),
+        two_sided: true,
+        write_depth: true,
+        channels: [true, true, true, false],
+        textures: vec![bump, texture(3, SamplerKind::Cube, reflection)],
+        constants,
+        rows: bumped_rows(1.0),
+    }
+    .build();
+    if let Some(water) = water {
+        let mut rows = pass.texture_rows;
+        water.apply_rows(&mut rows, 0.0);
+        pass.texture_rows = rows;
+        pass.own_animation = Some(Arc::new(CeModelAnimation {
+            water: Some(water),
+            ..Default::default()
+        }));
+    }
+    passes.push(pass);
     Ok(passes)
 }
 

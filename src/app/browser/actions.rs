@@ -45,7 +45,9 @@ impl Baboon {
 
 /// Forget a kit browser's selection: its sidebar's and every folder pane's.
 fn clear_kit_browser_selection(browser: &mut KitBrowser) {
-    browser.selected_tag = None;
+    for view in browser.views_mut() {
+        view.selected_tag = None;
+    }
     for pane in browser.folder_browsers.values_mut() {
         pane.selected_tag = None;
         pane.selection.clear();
@@ -150,7 +152,7 @@ impl Baboon {
                 .get(key)
                 .and_then(|pane| pane.selected_tag.clone())
         } else {
-            self.views[kit_id].browser.selected_tag.clone()
+            self.views[kit_id].browser.home_view().selected_tag.clone()
         };
         let copied = ctx.input_mut(|input| {
             let copy = input
@@ -205,7 +207,7 @@ impl Baboon {
                     pane.selected_tag = None;
                 }
             } else {
-                self.views[kit_id].browser.selected_tag = None;
+                self.views[kit_id].browser.home_view_mut().selected_tag = None;
             }
             if let Some((id, _)) = owner {
                 ctx.memory_mut(|memory| memory.request_focus(id));
@@ -316,7 +318,7 @@ impl Baboon {
                 {
                     pane.selected_tag = Some(key);
                 } else {
-                    self.views[kit_id].browser.selected_tag = Some(key);
+                    self.views[kit_id].browser.home_view_mut().selected_tag = Some(key);
                 }
                 if let Some((_, bounds)) = owner {
                     ctx.data_mut(|data| {
@@ -954,11 +956,11 @@ impl Baboon {
         let kit=self.model.active_kit_id();
         if let Some(path)=self.views[kit].browser.folder_browsers.get(key).map(|pane|pane.rel_path.clone()) {
             let browser=&mut self.views[kit].browser;
-            browser.filter.clear();browser.keyword_terms.clear();browser.mode=BrowserMode::Folders;
-            browser.selected_tag=Some(folder_pane_key(&path));
+            browser.home_view_mut().filter.clear();browser.home_view_mut().keyword_terms.clear();browser.home_view_mut().mode=BrowserMode::Folders;
+            browser.home_view_mut().selected_tag=Some(folder_pane_key(&path));
             self.views[kit].navigation_hidden=false;
             let relative=tag_path::relative_tag_path(&path);
-            self.views[kit].browser.reveal_target=Some(RevealRequest {key:tag_path::name(&relative).to_owned(),ancestors:browser::ancestor_labels(&relative),folder:true,align:Some(egui::Align::Center)});
+            self.views[kit].browser.home_view_mut().reveal_target=Some(RevealRequest {key:tag_path::name(&relative).to_owned(),ancestors:browser::ancestor_labels(&relative),folder:true,align:Some(egui::Align::Center)});
             self.kit_and_view(self.model.active).open_tag_pane(key);
             return;
         }
@@ -968,9 +970,9 @@ impl Baboon {
         let kit = self.model.active_kit_id();
         self.views[kit].navigation_hidden = false;
         let browser = &mut self.views[kit].browser;
-        browser.filter.clear();
-        browser.keyword_terms.clear();
-        browser.mode = BrowserMode::Folders;
+        browser.home_view_mut().filter.clear();
+        browser.home_view_mut().keyword_terms.clear();
+        browser.home_view_mut().mode = BrowserMode::Folders;
         // An open tag comes to the front as well as being selected; one that is
         // not open is only revealed. Selecting a tag with no tab would leave
         // Save and Undo pointing at something the user cannot see.
@@ -978,7 +980,7 @@ impl Baboon {
             self.kit_and_view(self.model.active).open_tag_pane(&entry.key);
         }
         let kit = self.model.active_kit_id();
-        self.views[kit].browser.reveal_target = Some(RevealRequest {
+        self.views[kit].browser.home_view_mut().reveal_target = Some(RevealRequest {
             key: entry.key.clone(),
             ancestors: browser::ancestor_labels(&entry.display_path),
             folder: false,
@@ -1203,11 +1205,11 @@ mod tests {
         let mut app = Baboon::for_test();
         let first = app.model.kits[0].id;
         let second = app.add_kit();
-        app.views[first].browser.selected_tag = Some("file:a.model".to_owned());
-        app.views[second].browser.selected_tag = Some("file:b.model".to_owned());
+        app.views[first].browser.home_view_mut().selected_tag = Some("file:a.model".to_owned());
+        app.views[second].browser.home_view_mut().selected_tag = Some("file:b.model".to_owned());
         app.clear_browser_selection_for(second, &egui::Context::default());
-        assert_eq!(app.views[second].browser.selected_tag, None);
-        assert_eq!(app.views[first].browser.selected_tag.as_deref(), Some("file:a.model"));
+        assert_eq!(app.views[second].browser.home_view().selected_tag, None);
+        assert_eq!(app.views[first].browser.home_view().selected_tag.as_deref(), Some("file:a.model"));
     }
 
     // Every `BrowserAction` dispatched through `handle_browser_action` on a
@@ -1270,7 +1272,7 @@ mod tests {
                 let browser = &mut app.views[id].browser;
                 let selected = match pane {
                     Some(key) => {let pane=browser.folder_browsers.get_mut(key).unwrap();pane.mode=BrowserMode::Folders;&mut pane.selected_tag},
-                    None => &mut browser.selected_tag,
+                    None => &mut browser.home_view_mut().selected_tag,
                 };
                 set_browser_is_folder_pane(ui,pane.is_some());
                 if let Some(key)=pane {ui.data_mut(|data|data.insert_temp(browser_selection_owner_id().with("drawing"),(id,key.to_owned())));}
@@ -1508,7 +1510,7 @@ mod tests {
             assert_eq!(crate::app::copied_text(&output.platform_output), MODEL);
             frame(&mut app, vec![key_event(egui::Key::Enter)]);
             assert_eq!(app.model.kits[0].selected_key, Some(model.clone()));
-            let tree = &app.views[id].tag_tree;
+            let tree = app.views[id].tag_trees.home_tree().unwrap();
             let tile = |key: &str| tree.tiles.iter().find_map(|(id, tile)|
                 matches!(tile, egui_tiles::Tile::Pane(open) if open == key).then_some(*id)).unwrap();
             assert_eq!(tree.tiles.parent_of(tile(&model)), tree.tiles.parent_of(tile(&render)));
@@ -1556,7 +1558,7 @@ mod tests {
                 let browser = &app.views[app.model.kits[0].id].browser;
                 let selected = if let Some(pane) = pane.as_deref() {
                     &browser.folder_browsers[pane].selected_tag
-                } else { &browser.selected_tag };
+                } else { &browser.home_view().selected_tag };
                 assert_eq!(selected.as_deref(), Some(entry.key.as_str()), "Ctrl alone must preserve selection");
             }
             for copy in [egui::Event::Copy, egui::Event::Key {
@@ -1569,7 +1571,7 @@ mod tests {
             let (_, _, field) = frame(&mut app, Vec::new());
             frame(&mut app, vec![egui::Event::PointerMoved(field.center()), button(field.center(), true)]);
             let browser = &app.views[app.model.kits[0].id].browser;
-            let retained=if let Some(pane)=pane.as_deref(){browser.folder_browsers[pane].selected_tag.as_deref()}else{browser.selected_tag.as_deref()};
+            let retained=if let Some(pane)=pane.as_deref(){browser.folder_browsers[pane].selected_tag.as_deref()}else{browser.home_view().selected_tag.as_deref()};
             assert_eq!(retained,Some(key.as_str()),"editor focus must preserve the browser selection");
             frame(&mut app, vec![button(field.center(), false)]);
             frame(&mut app, vec![egui::Event::Key {

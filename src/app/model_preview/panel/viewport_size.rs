@@ -6,8 +6,8 @@ use crate::app::ui_kit::style::{
 };
 use crate::app::model_preview::{
     materials::MaterialTextures,
-    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial},
-    state::ModelPreviewState, viewport::draw_model_viewport, renderer::model_gl_notes,
+    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial},
+    state::ModelPreviewState, viewport::draw_model_viewport,
 };
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 use eframe::egui;
@@ -109,7 +109,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     if state.render_mode.uses_textures()
         && let Some(textures) = data.textures.as_deref()
         && let Some((summary, detail)) =
-            texture_resolve_note(textures, &data.preview.materials, state.game_shaders)
+            texture_resolve_note(textures, &data.preview.materials, &data.preview.batches, state.game_shaders)
     {
         footer
             .label(RichText::new(summary).small().color(subtle_dark()))
@@ -120,7 +120,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     // off.
     if state.game_shaders
         && let Some((summary, detail)) = game_shaders_note(
-            model_gl_notes(data.geometry_id),
+            renderer_notes(footer.ctx(), data.geometry_id),
             data.textures.as_deref().map_or(&[], Vec::as_slice),
             &data.preview.materials,
         )
@@ -133,6 +133,26 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
             )
             .on_hover_text(detail);
     }
+}
+
+/// What the renderer drawing the model of load `geometry_id` left out, and
+/// its context: the object view's notes (`next::host::object_view`, "drawn
+/// plainly" among them); `None` with no renderer installed.
+fn renderer_notes(ctx: &egui::Context, geometry_id: u64) -> Option<(Vec<String>, String)> {
+    if let Some(host) = crate::app::model_preview::next::host::state::host(ctx) {
+        let view = crate::app::model_preview::next::host::object_view::model_view_notes(ctx, geometry_id);
+        return wgpu_notes(view, host.failure.as_deref(), host.context());
+    }
+    None
+}
+
+/// What the footer says: why the renderer could not start, then what the
+/// object view left out,
+/// with the adapter as the context; `None` when there is neither.
+fn wgpu_notes(view: Option<Vec<String>>, failure: Option<&str>, context: String) -> Option<(Vec<String>, String)> {
+    let mut notes: Vec<String> = failure.map(|failure| format!("the renderer could not start: {failure}")).into_iter().collect();
+    notes.extend(view.unwrap_or_default());
+    (!notes.is_empty()).then_some((notes, context))
 }
 
 /// "N vertices · N triangles", the dot muted as the other footers' are.
@@ -216,10 +236,14 @@ pub(in crate::app::model_preview) fn game_shaders_note(
     if !context.is_empty() {
         detail.push(format!("Context: {context}"));
     }
-    Some((
-        "Game Shaders incomplete — hover for why".to_owned(),
-        detail.join("\n"),
-    ))
+    // A game frame not drawn at all (the object view's "drawn plainly") is
+    // said as such: the model looks just as with Game Shaders off.
+    let summary = if detail.iter().any(|note| note.contains("drawn plainly")) {
+        "Game Shaders not drawn — hover for why"
+    } else {
+        "Game Shaders incomplete — hover for why"
+    };
+    Some((summary.to_owned(), detail.join("\n")))
 }
 
 /// A line saying which materials resolved badly, and the reasons, for hover.
@@ -227,8 +251,16 @@ pub(in crate::app::model_preview) fn game_shaders_note(
 pub(in crate::app::model_preview) fn texture_resolve_note(
     textures: &[MaterialTextures],
     materials: &[RenderModelPreviewMaterial],
+    batches: &[RenderModelPreviewBatch],
     game_shaders: bool,
 ) -> Option<(String, String)> {
+    // A material only flat-coloured batches draw (a collision face set, a
+    // portal) is never textured, so it is no material's failure.
+    let drawn_flat = |index: usize| {
+        let mut drawing = batches.iter().filter(|batch| usize::from(batch.material_index) == index);
+        drawing.clone().next().is_some() && drawing.all(|batch| batch.flat_color.is_some())
+    };
+    let counted = textures.len() - (0..textures.len()).filter(|&index| drawn_flat(index)).count();
     let name = |index: usize| {
         materials
             .get(index)
@@ -240,6 +272,7 @@ pub(in crate::app::model_preview) fn texture_resolve_note(
     let failed: Vec<String> = textures
         .iter()
         .enumerate()
+        .filter(|(index, _)| !drawn_flat(*index))
         .filter_map(|(index, texture)| {
             let bare = texture
                 .bare_without_passes
@@ -264,7 +297,7 @@ pub(in crate::app::model_preview) fn texture_resolve_note(
         summary.push(format!(
             "{} of {} materials untextured",
             failed.len(),
-            textures.len()
+            counted
         ));
         detail.extend(failed);
     }
@@ -317,6 +350,24 @@ mod tests {
     use crate::app::model_preview::data::{
         ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex,
     };
+
+    /// The footer's notes carry the adapter as their context, and a
+    /// renderer that could not start says so first; a clean view and a
+    /// started renderer say
+    /// nothing (the control), whatever the adapter.
+    #[test]
+    fn the_wgpu_footer_notes_carry_the_adapter() {
+        use super::{game_shaders_note, wgpu_notes};
+        let adapter = || "Apple M5 (Metal, IntegratedGpu)".to_owned();
+        assert_eq!(wgpu_notes(None, None, adapter()), None, "nothing to say: the control");
+        let left_out = wgpu_notes(Some(vec!["drawn plainly".to_owned()]), None, adapter());
+        assert_eq!(left_out, Some((vec!["drawn plainly".to_owned()], adapter())));
+        let (summary, detail) = game_shaders_note(left_out, &[], &[]).expect("a note");
+        assert_eq!(summary, "Game Shaders not drawn — hover for why");
+        assert!(detail.ends_with("Context: Apple M5 (Metal, IntegratedGpu)"), "{detail}");
+        let failed = wgpu_notes(Some(vec!["a".to_owned()]), Some("no pipelines"), adapter()).expect("notes");
+        assert_eq!(failed.0, ["the renderer could not start: no pipelines", "a"]);
+    }
 
     /// The footer counts the render model alone: collision drawn with it
     /// adds nothing.

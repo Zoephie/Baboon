@@ -55,6 +55,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     let flares =
         crate::app::model_preview::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
     read_gen3_light_volumes(cx, preview);
+    preview.gen3.ripples.extend(crate::app::model_preview::gen3::effects::ripples::read_h3_ripples(reader, object, markers, frame));
     read_gen3_particles_and_strips(cx, preview);
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo3, [0.0; 3]);
     // `object_create_attachments` makes every object but a projectile its

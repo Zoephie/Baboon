@@ -1,10 +1,11 @@
-//! The egui widget over the GL picture: input, the camera it moves, and the
-//! overlays drawn on top (error reports, markers, the armature, the
-//! bounding sphere).
+//! The egui widget over the preview's picture: input, the camera it moves,
+//! and the overlays drawn on top (error reports, markers, the armature, the
+//! bounding sphere). The picture is the wgpu renderer's
+//! (`next::host::object_view`).
 
 use crate::app::ui_kit::style::foundation_input_edge;
 use crate::app::{
-    model_preview::{common::camera::{MAX_PREVIEW_SCALE, PreviewCamera, min_preview_scale, preview_center_radius, unrotate_view_vector}, data::ModelPreviewData, state::ModelPreviewState, animation::{armature_node_matrices, armature_node_positions, pose_beneath}, frame::{build_frame, preview_clock}, renderer::{model_gl_failure, paint_model_gl, preview_background}},
+    model_preview::{common::camera::{MAX_PREVIEW_SCALE, PreviewCamera, min_preview_scale, preview_center_radius, unrotate_view_vector}, data::ModelPreviewData, state::ModelPreviewState, animation::{armature_node_matrices, armature_node_positions, pose_beneath}, frame::{build_frame, preview_clock}, common::grid::preview_background},
     ui_kit::wheel::viewport_wheel_zoom,
 };
 use eframe::egui;
@@ -40,18 +41,14 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     follow_snapshot(ui.ctx(), state);
     let time = preview_clock(ui);
     // Shared by this pass's paint and the snapshot source it leaves.
-    let frame = Arc::new(crate::app::model_preview::frame::ModelGpuFrame {
-        // Which models are on screen, so none loses its GPU slot.
-        ui_frame: ui.ctx().cumulative_frame_nr(),
-        ..build_frame(
-            data,
-            state,
-            rect,
-            time,
-            state.background.color(preview_background(ui.visuals())),
-            &[],
-        )
-    });
+    let frame = Arc::new(build_frame(
+        data,
+        state,
+        rect,
+        time,
+        state.background.color(preview_background(ui.visuals())),
+        &[],
+    ));
     // The overlays below draw over the same view and pose.
     let camera = PreviewCamera::new(data, state, rect);
     let bones = frame.bones.clone();
@@ -72,30 +69,17 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     let posing = state.pose.on && !data.preview.nodes.is_empty();
     let inspected =
         inspect::pick_inspected(ui, &response, data, posing, &frame, &camera, camera_settling);
-    let repaint = ui.ctx().clone();
-    painter.add(egui::PaintCallback {
-        rect,
-        callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
-            if let Some(request) = &snapshot {
-                super::renderer::paint_snapshot(painter, request);
-            }
-            paint_model_gl(&info, painter, &frame);
-            // A flare's occlusion comes back a frame late, as the games read
-            // it: the pane paints on demand, so it asks for the frame that
-            // brings the result in, until the result settles.
-            if super::gl::occlusion::take_owed() {
-                repaint.request_repaint_after(std::time::Duration::from_millis(16));
-            }
-        })),
-    });
+    // The wgpu renderer draws the picture (`next::host::object_view`); the
+    // overlays below draw over it.
+    let owner = state.gpu_owner.token(ui.ctx());
+    let failure = paint_on_wgpu(ui, rect, response.id, owner, data, &frame, snapshot.as_ref());
     painter.rect_stroke(
         rect,
         0.0,
         Stroke::new(1.0_f32, foundation_input_edge()),
         egui::StrokeKind::Middle,
     );
-    if let Some(message) = model_gl_failure(data.geometry_id) {
-        let note = format!("Drawing this crashed: {message}");
+    if let Some(note) = &failure {
         let color = ui.visuals().error_fg_color;
         painter.text(
             rect.center(),
@@ -136,7 +120,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     }
     // A frame whose drawing crashed is not kept, so the camera stays off: a
     // snapshot would only run the crashing paint again, three times over.
-    if model_gl_failure(data.geometry_id).is_none() {
+    if failure.is_none() {
         keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
     } else {
         state.snapshot_source = None;
@@ -144,6 +128,69 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     // After the helpers kept for a snapshot: a snapshot leaves it out.
     if let Some(face) = &inspected {
         inspect::draw_inspected(ui, &painter, data, face, rect);
+    }
+}
+
+/// `frame` painted into `rect` by the wgpu renderer as view `view`
+/// (`next::host::object_view`), with the tab's kit as the panel said it:
+/// what went wrong, if anything. With no renderer started nothing is
+/// painted and nothing said here (the panel's notes say why the renderer
+/// did not start). `requested`, the snapshot asked for, is drawn by SW-2's
+/// `host::snapshot` through the view's draws.
+fn paint_on_wgpu(
+    ui: &Ui,
+    rect: egui::Rect,
+    view: egui::Id,
+    owner: Option<u64>,
+    data: &ModelPreviewData,
+    frame: &Arc<super::frame::ModelGpuFrame>,
+    requested: Option<&Arc<super::snapshot::SnapshotRequest>>,
+) -> Option<String> {
+    use super::next::host::object_view;
+    if !super::next::host::active(ui.ctx()) {
+        return None;
+    }
+    let source = object_view::preview_source(ui.ctx(), &data.source_key).map(|source| source.source());
+    // A snapshot asked for: SW-2's `host::snapshot` draws it in the paint
+    // callback, before the view's frame, with the view's own draws.
+    let snapshot = requested.cloned().map(|request| {
+        use super::next::gpu::Gpu;
+        use super::next::host::snapshot::{SnapshotDraw, SnapshotDrawn, font_atlas, paint_snapshot};
+        let font = font_atlas(ui.ctx());
+        Arc::new(move |cx: &mut object_view::SnapshotCx<'_>| {
+            let (draws, caches) = (cx.draws, &mut *cx.caches);
+            paint_snapshot(cx.gpu, &request, Some(&font), &mut |gpu: &Gpu, draw: &SnapshotDraw<'_>, encoder: &mut wgpu::CommandEncoder| {
+                let mut stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                // A tile's size the view has not drawn at builds its size's
+                // shaders first: the snapshot waits for them and draws again,
+                // rather than leave out what waited (as GL drew it whole).
+                for _ in 0..8 {
+                    if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                        break;
+                    }
+                    caches.pipelines.wait_idle();
+                    stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                }
+                // The frames' composites are at the default settings, whose
+                // zoom is 1: a tile leaves nothing out.
+                Ok(SnapshotDrawn { stats, view_scale_left: 1.0 })
+            });
+        }) as object_view::SnapshotHook
+    });
+    let report = object_view::draw_object_view(ui, rect, frame, object_view::ObjectViewInput { view, source, snapshot, owner });
+    if !report.drawing && report.building {
+        crate::app::shell::loading::paint_loading_rings(ui, rect);
+    }
+    let context = super::next::host::state::host(ui.ctx()).map(|host| host.context());
+    report.failure_text().map(|message| wgpu_failure_note(&message, context.as_deref()))
+}
+
+/// What the viewport says when the renderer could not draw the model: what
+/// failed, and on which adapter and backend.
+fn wgpu_failure_note(message: &str, context: Option<&str>) -> String {
+    match context {
+        Some(context) => format!("The new renderer could not draw this on {context}: {message}"),
+        None => format!("The new renderer could not draw this: {message}"),
     }
 }
 

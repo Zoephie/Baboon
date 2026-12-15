@@ -54,8 +54,8 @@ fn report_failure(message: &str, fatal: bool) {
 
 #[cfg(all(windows, not(debug_assertions)))]
 fn show_failure(message: &str, log: &std::path::Path) {
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-    use windows::core::PCWSTR;
+    use ::windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use ::windows::core::PCWSTR;
     let wide = |text: &str| text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let text = wide(&format!("{message}\n\nThis was also written to {}.", log.display()));
     let caption = wide("Baboon");
@@ -93,14 +93,7 @@ fn run_window() -> Result<()> {
         viewport = viewport.with_icon(icon);
     }
 
-    let native_options = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Glow,
-        // The shared model viewport renders through an egui Glow callback and
-        // relies on hardware depth testing for dense, overlapping geometry.
-        depth_buffer: 24,
-        ..Default::default()
-    };
+    let native_options = native_options(viewport);
 
     eframe::run_native(
         "Baboon",
@@ -108,6 +101,31 @@ fn run_window() -> Result<()> {
         Box::new(move |cc| Ok(Box::new(crate::app::Baboon::new(cc, tracker, startup_arguments)))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// eframe's wgpu backend, on which the preview's renderer is installed.
+fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
+    use crate::app::model_preview::next::gpu::Gpu;
+    use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        // The new renderer's views draw into their own depth targets (route
+        // A); egui's pass needs none, and has one sample.
+        depth_buffer: 0,
+        wgpu_options: WgpuConfiguration {
+            surface: SurfaceConfig {
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: Some(1),
+            },
+            wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+                device_descriptor: std::sync::Arc::new(Gpu::device_descriptor),
+                ..WgpuSetupCreateNew::without_display_handle()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 #[cfg(windows)]

@@ -249,7 +249,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                 let mut tree = egui_tiles::Tree::empty(egui::Id::unique("smoke_kit_tree"));
                 let panes = ids.iter().map(|id| tree.tiles.insert_pane(*id)).collect();
                 tree.root = Some(tree.tiles.insert_horizontal_tile(panes));
-                h.app.kit_tree = tree;
+                h.app.windows.active_mut().kit_tree = tree;
             },
             &["folder_00", "second_00"],
         ),
@@ -1699,6 +1699,56 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             },
             &["Poke Current Tag", "The smoke process is not running"],
         ),
+        // --- the scenario preview's level view (wgpu) ---
+        gpu_case(
+            "level_view_snap_camera",
+            &[],
+            &["model_preview/next/host/viewport.rs"],
+            scenario_panel_kit,
+            |h| {
+                // Ctrl+G or the context menu's "Snap camera…" opens it so.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::host::input::with_viewport_state(&h.ctx, &key, |state| state.snap = Some([1.0, 2.0, 3.0]));
+            },
+            &["Snap Camera", "The camera stands 2.5 wu back from the point, looking the way it looks now.", "Go"],
+        ),
+        gpu_case(
+            "level_view_bindings",
+            &[],
+            &[],
+            scenario_panel_kit,
+            |h| {
+                // `?` opens the bindings overlay so.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::host::input::with_viewport_state(&h.ctx, &key, |state| state.help = true);
+            },
+            &["Viewport bindings"],
+        ),
+        gpu_case(
+            "level_view_ai_objectives",
+            &[],
+            &["model_preview/next/host/sidebar/ai_objectives.rs"],
+            scenario_panel_kit,
+            |h| {
+                // The AI card's "AI Objectives…" button opens it so.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::host::sidebar::ai_objectives::open(&h.ctx, &key);
+            },
+            &["AI Objectives", "The scenario has no AI objectives."],
+        ),
+        gpu_case(
+            "level_view_edit_dialog",
+            &[],
+            &["model_preview/next/host/toolbar.rs"],
+            scenario_panel_kit,
+            |h| {
+                // Edit > Reset object Z… (Cmd/Ctrl+Alt+Z) opens it so; the
+                // Scenario menu's dialogs share its window.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::editor::edit::open_dialog(&h.ctx, &key, crate::app::model_preview::next::editor::edit::DialogKind::ResetZ);
+            },
+            &["Reset object z", "Max distance", "OK"],
+        ),
     ];
     cases.sort_by_key(|case| case.name);
     cases
@@ -1710,6 +1760,8 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
 /// [`every_window_has_a_smoke_case`].
 pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ("window_state", "native window geometry tracker"),
+    ("shell.cross_drag", "a tab or kit held off its window this frame, for the window under it to highlight"),
+    ("shell.cross_drag_shown", "the last frame's tab or kit held off its window, that highlight's input"),
     ("native_clock", "the clock of the latest input"),
     ("import.pending_copy", "an Import Tags waiting for a kit to load"),
     ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),

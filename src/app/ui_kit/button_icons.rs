@@ -671,7 +671,7 @@ pub(in crate::app) fn with_open_dropdown_visuals<R>(
 /// drawn in this pass, which only changes when one like them comes or goes.
 fn dropdown_popup_id(ui: &Ui, salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
     let base = ui.scope_id().with("dropdown popup").with(salt);
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(ui.ctx());
     let occurrences = egui::Id::NULL.with("dropdown popup occurrences");
     let occurrence = ui.ctx().data_mut(|data| {
         let (seen_pass, counts) =

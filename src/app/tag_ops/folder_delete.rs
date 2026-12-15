@@ -234,8 +234,10 @@ impl Baboon {
             kit.field_index.invalidate();
             self.refresh_favorite_entries_for(index);
             let browser = &mut self.views[self.model.kits[index].id].browser;
-            if browser.reveal_target.as_ref().is_some_and(|target| done.keys.contains(&target.key)) {
-                browser.reveal_target = None;
+            for view in browser.views_mut() {
+                if view.reveal_target.as_ref().is_some_and(|target| done.keys.contains(&target.key)) {
+                    view.reveal_target = None;
+                }
             }
         }
         let kind = if done.warning.is_some() { StatusKind::Warning } else { StatusKind::Info };

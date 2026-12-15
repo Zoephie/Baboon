@@ -781,6 +781,26 @@ pub(in crate::app) struct EditOutputs {
     /// A string-list row copy or paste, which the pane turns into a command
     /// against its document after the draw.
     pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
+    /// Edits the scenario tab built as whole actions (P3-B): each is one
+    /// undo step with its label, applied after the pane's own ops.
+    pub(in crate::app) labelled_steps: Vec<(&'static str, DeferredOps)>,
+    /// The scenario tab's steps in other open documents (a resource tag
+    /// holding the moved placement): each one undo step in that document,
+    /// refused if its blocks changed shape since `opened_at`.
+    pub(in crate::app) labelled_steps_elsewhere: Vec<ElsewhereStep>,
+    /// Tags the scenario tab needs open to write into, `(group name, tag
+    /// path)`: held for the tab (and read) after the draw, as a Material
+    /// Editor holds its shader.
+    pub(in crate::app) hold_documents: Vec<(String, String)>,
+}
+
+/// One labelled step for another open document (see
+/// [`EditOutputs::labelled_steps_elsewhere`]).
+pub(in crate::app) struct ElsewhereStep {
+    pub(in crate::app) tag_key: String,
+    pub(in crate::app) opened_at: crate::core::document::LayoutStamp,
+    pub(in crate::app) label: &'static str,
+    pub(in crate::app) ops: DeferredOps,
 }
 
 /// What a [`FieldEditContext`]'s string-list editor reads and sets. The

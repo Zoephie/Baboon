@@ -1,3 +1,51 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::random::CeRandom;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::image::Image;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::point_physics::PointPhysics;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::lights::{CeEffectLightDef, CeLight, read_effect_light};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::particle_systems::{
+    CePctlDef, CePctlQuad, CeRunningSystem, MOST_SYSTEM_PARTICLES, UnattachedStart, new_unattached,
+    read_pctl_def, unattached_quads, update_unattached,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::blend::FramebufferBlend;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::sprite_sheet::{
+    CeSecondaryDraw, CeSecondaryMap, CeSpriteFrame, CeSpriteSheet, read_secondary_map,
+    read_sprite_sheet,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::ticks::{CeTicks, PRE_ROLL, STEP};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::argb;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::perpendicular;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::effects::read::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::effects::place::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::effects::events::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::effects::sim::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::effects::draw::sprite_basis as ce_sprite_basis;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::effects::draw::*;
+
 use super::*;
 use crate::app::model_preview::ce::options::ParticleOrientation;
 
@@ -293,4 +341,78 @@ fn an_effect_or_system_named_twice_is_read_once() {
     let first = cache.system(&reader, system).expect("the steam system");
     let again = cache.system(&reader, system).unwrap();
     assert!(std::sync::Arc::ptr_eq(&first, &again));
+}
+
+/// CE-FX-AUDIT: `create in` per location (`sub_526210`, `sub_525640` with
+/// `scenario_location_underwater`): air only is made out of the water,
+/// water only in it, any anywhere, space only never. Control: with no
+/// water sampler (an object preview) air only is made and water only is
+/// not.
+#[test]
+fn create_in_follows_the_water_at_the_location() {
+    let below = |point: [f32; 3]| point[2] < 0.0;
+    // The object's own location is dry whatever the point: its cluster's fog is no water.
+    let water = CeWater { underwater: std::sync::Arc::new(below), located: std::sync::Arc::new(|_| false), current: std::sync::Arc::new(below) };
+    let (wet, dry) = ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]);
+    assert!(!CreateIn::AirOnly.allows(Some(&water), wet, true) && CreateIn::AirOnly.allows(Some(&water), dry, true));
+    assert!(CreateIn::WaterOnly.allows(Some(&water), wet, true) && !CreateIn::WaterOnly.allows(Some(&water), dry, true));
+    assert!(CreateIn::Any.allows(Some(&water), wet, true) && CreateIn::Any.allows(Some(&water), dry, true));
+    assert!(!CreateIn::SpaceOnly.allows(Some(&water), dry, true));
+    assert!(CreateIn::AirOnly.allows(None, wet, true) && !CreateIn::WaterOnly.allows(None, wet, true), "control: a preview has no water");
+    // An effect the object holds asks with the object's location: the
+    // same wet point is not under water there (a spawned one, above, is).
+    assert!(CreateIn::AirOnly.allows(Some(&water), wet, false) && !CreateIn::WaterOnly.allows(Some(&water), wet, false), "the object's location decides");
+}
+
+/// CE-FX-AUDIT, with `BLAM_TEST_HCEEK`: an event's parts run in the tag's
+/// order (`effect_generate_parts`, MCC tag_test `sub_526210`: parts outer,
+/// location instances inner), so a particle system's and a decal's draws
+/// from the effects' random come as the tag lists them. The frag grenade's
+/// explosion lists its parts as the tag reads them; control: that order is
+/// not the kind-by-kind one (lights, systems, decals) it used to run in.
+#[test]
+fn an_events_parts_run_in_the_tags_order() {
+    use super::read::CePartRef;
+    use crate::app::model_preview::common::fields::elements;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+    let Some(source) = kit_source(GameId::HaloCe) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let path = "weapons\\frag grenade\\effects\\explosion";
+    let def = CeEffectCache::default().effect(&reader, path).expect("the frag grenade's explosion");
+    let tag = reader.load(path, "effect", *b"effe").expect("the tag");
+    let mut differs = false;
+    for (event, read) in elements(tag.root(), "events").iter().zip(&def.events) {
+        let kinds: Vec<&str> = elements(*event, "parts")
+            .iter()
+            .filter_map(|part| part.read_tag_ref_with_group("type").filter(|(_, path)| !path.is_empty()).map(|(group, _)| group))
+            .filter_map(|group| match &group.to_be_bytes() {
+                b"ligh" => Some("light"),
+                b"pctl" => Some("system"),
+                b"deca" => Some("decal"),
+                _ => None,
+            })
+            .collect();
+        let ours: Vec<&str> = read
+            .order
+            .iter()
+            .map(|part| match part {
+                CePartRef::Light(_) => "light",
+                CePartRef::System(_) => "system",
+                CePartRef::Decal(_) => "decal",
+            })
+            .collect();
+        println!("tag {kinds:?}, ours {ours:?}");
+        assert_eq!(ours, kinds, "the parts in the tag's order");
+        let mut grouped = ours.clone();
+        grouped.sort_by_key(|kind| match *kind {
+            "light" => 0,
+            "system" => 1,
+            _ => 2,
+        });
+        differs |= grouped != ours;
+    }
+    assert!(differs, "control: the tag's order is not the kind-by-kind one");
 }

@@ -1,5 +1,6 @@
 //! Halo 4's load rules.
 
+use crate::app::model_preview::load::SimRules;
 use crate::app::model_preview::common::image::ImageTexels;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::load::GameRules;
@@ -12,13 +13,25 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     none_instance_takes_all: true,
     weapon_hand_marker: Some(super::weapons::weapon_specific_marker),
     ik_markers_on_weapons: true,
-    // Halo 4's simulation is Reach's, with terms of its own.
-    particles: ParticleRules {
-        read_material: Some(super::effects::particles::read_h4_particle_material),
-        read_emitter_terms: Some(super::effects::emitter_terms::read_h4_emitter_terms),
-        cheap_turbulence_types: true,
-        cheap_type_offset: 128,
-        ..SIMULATION
+    sim: SimRules {
+        // Halo 4's simulation is Reach's, with terms of its own.
+        particles: ParticleRules {
+            read_material: Some(super::effects::particles::read_h4_particle_material),
+            read_emitter_terms: Some(super::effects::emitter_terms::read_h4_emitter_terms),
+            cheap_turbulence_types: true,
+            cheap_type_offset: 128,
+            cheap_needs_event_duration: false,
+            swarm_avoidance_layer: Some(27),
+            ..SIMULATION
+        },
+        // `effect_new_looping` (X 0x82F08FB0): `up`/`gravity` at the object's origin,
+        // looked up before markers (`effect_build_locations` 0x82F0F9D0).
+        effect_vectors: true,
+        effect_vectors_at_origin: true,
+        // Their up set in the world (`build_gravity_effect_vectors`, MCC
+        // sapien 0x140645570; `effect_marker_list_get_marker` 0x14064E210).
+        effect_vector_up_in_world: true,
+        ..SimRules::DEFAULT
     },
     gen3: Gen3Rules {
         texels: Some(ImageTexels::of_halo4),
@@ -31,4 +44,16 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     },
     textures: true,
     ..GameRules::DEFAULT
+};
+
+/// Halo 2 Anniversary multiplayer's load rules: Halo 4's (its engine), but
+/// its effect postprocess bakes an event's duration that can be 0 to a tick,
+/// as Halo 3's does (halo2a_tag_test `sub_1403ABE40`, read for the
+/// low-severity audit, 41ee870c), where Halo 4's `fix_events` is empty.
+pub(in crate::app::model_preview) const H2AMP_RULES: GameRules = GameRules {
+    sim: SimRules {
+        particles: ParticleRules { bakes_event_durations: true, ..RULES.sim.particles },
+        ..RULES.sim
+    },
+    ..RULES
 };

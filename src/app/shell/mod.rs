@@ -54,6 +54,9 @@ use std::cell::RefCell;
 pub(in crate::app) mod startup;
 pub(in crate::app) mod updates;
 pub(in crate::app) mod window_state;
+pub(in crate::app) mod windows;
+pub(in crate::app) mod macos_quit;
+pub(in crate::app) use windows::{WindowId, Windows};
 pub(in crate::app) mod actions;
 pub(in crate::app) use actions::AppAction;
 pub(in crate::app) mod menus;
@@ -99,6 +102,12 @@ pub(crate) use launch::{StartupArguments, parse_startup_arguments};
 /// restored, the operation notice, toolbar icons and game artwork, and when
 /// prefs are next checked.
 pub(in crate::app) struct ShellFeature {
+    /// A tab or kit being dragged off its window, as the window it began in
+    /// saw it this frame; and as of the last frame, which the window under
+    /// the pointer reads to show where it would land (it is drawn before or
+    /// after the source, so it reads the settled one).
+    pub(in crate::app) cross_drag: Option<crate::app::shell::windows::CrossWindowDrag>,
+    pub(in crate::app) cross_drag_shown: Option<crate::app::shell::windows::CrossWindowDrag>,
     pub(in crate::app) home_open: bool,
     pub(in crate::app) home_groups: HashSet<egui_tiles::TileId>,
     /// The most recent successful check, update or not, so Settings can report

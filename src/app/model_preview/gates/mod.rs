@@ -20,11 +20,7 @@ use std::path::PathBuf;
 pub(in crate::app::model_preview) mod field_lines;
 mod load;
 mod options;
-#[cfg(target_os = "macos")]
-mod pixels;
 
-#[cfg(any(target_os = "macos", windows))]
-pub(super) use field_lines::field_lines;
 use field_lines::{debug_text, field_lines_grouped, line};
 pub(super) use load::LOAD_SET;
 

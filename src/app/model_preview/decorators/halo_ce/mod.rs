@@ -15,9 +15,7 @@ mod shading;
 pub(in crate::app::model_preview) use geometry::bake_halo_ce;
 pub(in crate::app::model_preview) use placement::{Instance, scatter_halo_ce};
 pub(in crate::app::model_preview) use read::read_halo_ce_collection;
-pub(in crate::app::model_preview) use shading::{
-    DetailFacing, detail_object_pass, halo_ce_vertex_constants,
-};
+pub(in crate::app::model_preview) use shading::{DetailFacing, detail_object_pass};
 
 #[cfg(test)]
 mod tests;

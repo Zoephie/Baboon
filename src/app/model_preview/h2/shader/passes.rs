@@ -3,7 +3,7 @@
 use crate::app::model_preview::common::fields::{path_elements, rgb};
 use crate::app::model_preview::dx9::passes::{
     Dx9Animation, Dx9AnimationKind, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare,
-    Dx9Depth, animation_function,
+    Dx9Cull, Dx9Depth, animation_function,
 };
 use super::constants::read_custom_channels;
 use super::template::{
@@ -210,6 +210,78 @@ fn template_parameters(template: TagStruct<'_>) -> Parameters {
     parameters
 }
 
+/// The template's parameter `name` (any category's), the first so named.
+pub(in crate::app::model_preview) fn template_parameter<'a>(template: TagStruct<'a>, name: &str) -> Option<TagStruct<'a>> {
+    path_elements(template, "categories")
+        .flat_map(|category| path_elements(category, "parameters"))
+        .find(|parameter| parameter.read_string_id("name").as_deref() == Some(name))
+}
+
+/// The `bitmap animation flags` option a template's bitmap parameter must
+/// set for the shader compiler to apply a shader's animation property of
+/// type `property` (its `type` option): the compiler's table at
+/// `0x102E4E0` (`halo2_mcc_tool.exe`), scale uniform 1, scale x/y/z 2,
+/// translation 4, rotation angle 8, bitmap index 16, the rotation axes,
+/// `value` and `color` 0 (never on a bitmap).
+fn bitmap_animation_flag(property: &str) -> Option<&'static str> {
+    Some(match property {
+        "bitmap scale uniform" => "scale uniform",
+        "bitmap scale x" | "bitmap scale y" | "bitmap scale z" => "scale",
+        "bitmap translation x" | "bitmap translation y" | "bitmap translation z" => "translation",
+        "bitmap rotation angle" => "rotation",
+        "bitmap index" => "index",
+        _ => return None,
+    })
+}
+
+/// [`Dx9AnimationKind`]'s `type` option.
+fn animation_kind_option(kind: Dx9AnimationKind) -> &'static str {
+    match kind {
+        Dx9AnimationKind::ScaleUniform => "bitmap scale uniform",
+        Dx9AnimationKind::ScaleX => "bitmap scale x",
+        Dx9AnimationKind::ScaleY => "bitmap scale y",
+        Dx9AnimationKind::ScaleZ => "bitmap scale z",
+        Dx9AnimationKind::TranslationX => "bitmap translation x",
+        Dx9AnimationKind::TranslationY => "bitmap translation y",
+        Dx9AnimationKind::TranslationZ => "bitmap translation z",
+        Dx9AnimationKind::Rotation => "bitmap rotation angle",
+        Dx9AnimationKind::Value => "value",
+        Dx9AnimationKind::Color => "color",
+    }
+}
+
+/// Whether the shader compiler applies a shader parameter's animation
+/// property of type `property` (its `type` option) under the template's
+/// parameter of the same name (`halo2_mcc_tool.exe` `sub_8C3220`,
+/// `shader_compiler.cpp` 3331, called per property by `sub_8C4D40`): a
+/// `bitmap` parameter takes it only where its `bitmap animation flags` set
+/// the property's option, a `value` or `color` parameter always; with no
+/// template parameter of that name `sub_8C4D40` applies none. A property
+/// it refuses leaves the template's `bitmap scale` (0 read as 1) in its
+/// place: `zanzibar_ground_beach`'s `base_map` carries `bitmap scale x/y`
+/// 0.04 that `tex_bump_detail_blend` (no flags on `base_map`) never
+/// applies, so the beach's macro map spans its UVs once (F16 H2-ZANZ).
+pub(in crate::app::model_preview) fn template_takes_animation(template_parameter: Option<TagStruct<'_>>, property: &str) -> bool {
+    let Some(parameter) = template_parameter else { return false };
+    match parameter.read_enum_option("type").as_deref() {
+        Some("bitmap") => bitmap_animation_flag(property).is_some_and(|option| {
+            parameter.field("bitmap animation flags").and_then(|field| field.flag(option)).is_some_and(|flag| flag.is_set())
+        }),
+        Some("value" | "color") => true,
+        _ => false,
+    }
+}
+
+/// `levels` (a shader's) keeping only the animations `template` lets the
+/// compiler apply ([`template_takes_animation`]).
+fn template_applied(mut levels: Parameters, template: TagStruct<'_>) -> Parameters {
+    for (name, level) in &mut levels {
+        let parameter = template_parameter(template, name);
+        level.animations.retain(|animation| template_takes_animation(parameter, animation_kind_option(animation.kind)));
+    }
+    levels
+}
+
 fn read_alpha_test(implementation: TagStruct<'_>) -> Option<AlphaTest> {
     let state = implementation.descend("alpha-test state[0]")?;
     let enabled = has_flag(state, "flags", "alpha-test enabled");
@@ -340,6 +412,33 @@ fn read_depth(implementation: TagStruct<'_>) -> Dx9Depth {
     }
 }
 
+/// A pass's `cull state` `mode` (`None` for an empty block) as the faces it
+/// draws. MCC's shader compiler (`sub_6DB880`, `halo2_tag_test.exe`) sets
+/// D3DRS_CULLMODE from table 0xE9DBC8 (`none` 1, `CW` 2, `CCW` 3) and, for an
+/// empty block, 2; the value goes unchanged into the D3D11 rasterizer
+/// desc's `CullMode` (`sub_91FF10`, front faces clockwise), and `front face`
+/// is never read. The kit's ordinary passes (every lightmap pass, the
+/// object passes) have an empty block, so CW is the game's culling of the
+/// geometry's back faces: what the preview draws as `Frame`. `CCW` culls
+/// the other side (`shadow_generate` implementation 2), and `none` neither
+/// (decorators, water, the transparent and HUD passes).
+pub(super) fn cull_from_mode(mode: Option<&str>) -> Dx9Cull {
+    match mode {
+        Some("none") => Dx9Cull::None,
+        Some("CCW") => Dx9Cull::Front,
+        // `CW`, an empty block, and a value outside the enum (the table's
+        // fourth entry is not a cull mode) keep the ordinary culling.
+        _ => Dx9Cull::Frame,
+    }
+}
+
+fn read_cull(implementation: TagStruct<'_>) -> Dx9Cull {
+    let mode = implementation
+        .descend("cull state[0]")
+        .and_then(|state| state.read_enum_option("mode"));
+    cull_from_mode(mode.as_deref())
+}
+
 pub(super) fn read_pass(
     path: &str,
     pass: TagStruct<'_>,
@@ -406,10 +505,15 @@ pub(super) fn read_pass(
             } else {
                 resolve_parameter(levels, &parameter, Some(ParameterKind::Bitmap))
             };
+            let address = texture.descend("address state[0]").and_then(|state| {
+                let mode = |name: &str| state.read_enum_option(name).as_deref().and_then(crate::app::model_preview::dx9::passes::Dx9Address::from_name);
+                Some([mode("U address mode")?, mode("V address mode")?, mode("W address mode")?])
+            });
             Dx9PassTexture {
                 parameter,
                 mode: texture.read_enum_option("mode").unwrap_or_default(),
                 value,
+                address,
             }
         })
         .collect();
@@ -422,6 +526,7 @@ pub(super) fn read_pass(
             .unwrap_or_default(),
         blend: read_blend(implementation),
         depth: read_depth(implementation),
+        cull: read_cull(implementation),
         channels: ChannelMask::named(
             &implementation
                 .read_enum_option("channels")
@@ -500,7 +605,7 @@ pub(in crate::app) fn resolve_h2_layer_passes<T: std::borrow::Borrow<TagFile>>(
     let template = load(&template_path, "shader_template", b"stem")
         .ok_or_else(|| format!("Cannot read {template_path}"))?;
     let template_root = template.borrow().root();
-    let shader_levels = shader_parameters(root);
+    let shader_levels = template_applied(shader_parameters(root), template_root);
     let template_levels = template_parameters(template_root);
 
     let mut passes = Vec::new();
@@ -520,4 +625,85 @@ pub(in crate::app) fn resolve_h2_layer_passes<T: std::borrow::Borrow<TagFile>>(
         )?);
     }
     Ok(passes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cull_from_mode, read_cull};
+    use crate::app::model_preview::dx9::passes::Dx9Cull;
+    use crate::app::model_preview::harness::kit::kit_read;
+    use crate::core::game::GameId;
+
+    /// The old rule culled every pass as the frame does; `none` draws both
+    /// sides and `CCW` the side `CW` culls (the control: the old rule is
+    /// right for `CW` and an empty block, wrong for the other two).
+    #[test]
+    fn the_cull_state_picks_the_faces() {
+        let old_rule = |_: Option<&str>| Dx9Cull::Frame;
+        assert_eq!(cull_from_mode(Some("none")), Dx9Cull::None);
+        assert_ne!(old_rule(Some("none")), cull_from_mode(Some("none")));
+        assert_eq!(cull_from_mode(Some("CCW")), Dx9Cull::Front);
+        assert_ne!(old_rule(Some("CCW")), cull_from_mode(Some("CCW")));
+        assert_eq!(cull_from_mode(Some("CW")), Dx9Cull::Frame);
+        assert_eq!(cull_from_mode(None), Dx9Cull::Frame, "an empty block is the compiler's CW");
+    }
+
+    /// With `BLAM_TEST_H2EK`: the kit's passes as the survey found them —
+    /// a lightmap pass with an empty block culls as the frame, the
+    /// decorator's lightmap and `water_static` draw both sides, and
+    /// `shadow_generate`'s implementations 1, 2 and 3 are CW, CCW, CW.
+    #[test]
+    fn kit_passes_carry_their_cull_state() {
+        let Some(read) = kit_read(GameId::Halo2) else {
+            eprintln!("kit_passes_carry_their_cull_state: kit skipped");
+            return;
+        };
+        let cull = |path: &str, implementation: usize| {
+            let pass = read(path, "shader_pass", b"spas").unwrap_or_else(|| panic!("cannot read {path}"));
+            let implementation = pass
+                .root()
+                .descend(&format!("implementations[{implementation}]"))
+                .unwrap_or_else(|| panic!("{path} has no implementation {implementation}"));
+            read_cull(implementation)
+        };
+        let found = [
+            ("shaders\\shader_passes\\lightmap\\lightmap_tex_detail", 0, Dx9Cull::Frame),
+            ("shaders\\shader_passes\\lightmap\\decorator", 0, Dx9Cull::None),
+            ("shaders\\shader_passes\\water\\water_static", 0, Dx9Cull::None),
+            ("shaders\\shader_passes\\shadow\\shadow_generate", 1, Dx9Cull::Frame),
+            ("shaders\\shader_passes\\shadow\\shadow_generate", 2, Dx9Cull::Front),
+            ("shaders\\shader_passes\\shadow\\shadow_generate", 3, Dx9Cull::Frame),
+        ];
+        for (path, implementation, expected) in found {
+            let got = cull(path, implementation);
+            eprintln!("NOTE {path} [{implementation}]: {got:?}");
+            assert_eq!(got, expected, "{path} implementation {implementation}");
+        }
+    }
+
+    /// F16 H2-ZANZ, with `BLAM_TEST_H2EK`: the compiler's rule
+    /// (`halo2_mcc_tool.exe` `sub_8C3220`) on `tex_bump_detail_blend`.
+    /// `base_map` (no `bitmap animation flags`) refuses every bitmap
+    /// property; the controls: `detail_map` (flag `scale`) takes `bitmap
+    /// scale x`/`y` but not `uniform` or a translation, a colour parameter
+    /// takes its `color`, and a name the template lacks takes nothing.
+    #[test]
+    fn kit_template_flags_pick_the_animations_the_compiler_applies() {
+        use super::{template_parameter, template_takes_animation};
+        let Some(read) = kit_read(GameId::Halo2) else {
+            eprintln!("kit_template_flags_pick_the_animations_the_compiler_applies: kit skipped");
+            return;
+        };
+        let path = "shaders\\shader_templates\\opaque\\tex_bump_detail_blend";
+        let template = read(path, "shader_template", b"stem").unwrap_or_else(|| panic!("cannot read {path}"));
+        let root = template.root();
+        let takes = |name: &str, property: &str| template_takes_animation(template_parameter(root, name), property);
+        for property in ["bitmap scale uniform", "bitmap scale x", "bitmap scale y", "bitmap translation x", "bitmap rotation angle"] {
+            assert!(!takes("base_map", property), "base_map takes no {property}");
+        }
+        assert!(takes("detail_map", "bitmap scale x") && takes("detail_map", "bitmap scale y"));
+        assert!(!takes("detail_map", "bitmap scale uniform") && !takes("detail_map", "bitmap translation x"));
+        assert!(takes("diffuse_color", "color"));
+        assert!(template_parameter(root, "no_such_parameter").is_none() && !takes("no_such_parameter", "bitmap scale x"));
+    }
 }

@@ -96,7 +96,7 @@ pub(in crate::app) const COMBO_POPUP_MAX_HEIGHT: f32 = 420.0;
 /// through any of the call sites.
 pub(in crate::app) fn combo_popup_just_opened(ui: &Ui) -> bool {
     let id = ui.scope_id().with("combo_popup_last_pass");
-    let now = ui.ctx().cumulative_pass_nr();
+    let now = crate::app::ui_kit::frame_pass(ui.ctx());
     let last = ui.data(|data| data.get_temp::<u64>(id));
     ui.data_mut(|data| data.insert_temp(id, now));
     !matches!(last, Some(previous) if previous + 1 >= now)

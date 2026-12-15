@@ -174,6 +174,7 @@ impl Kit {
                 pending_restore_folders: Vec::new(),
                 pending_restore_layout: None,
                 pending_restore_selected: None,
+                pending_restore_windows: Vec::new(),
                 pending_history: HashMap::new(),
                 pending_history_identity: HashMap::new(),
                 pending_restore_chimp_packages: Vec::new(),
@@ -199,6 +200,52 @@ impl Kit {
             .entry(key.to_owned())
             .or_default()
             .insert(holder.to_owned());
+    }
+
+    /// The document Undo (`redo` false) or Redo in the tab at `key` steps: a
+    /// scenario tab edits the resource tags it holds as one level (its moves
+    /// write into the tag that holds the placement), so its history is theirs
+    /// and its own together, newest step first for Undo and the step undone
+    /// last first for Redo. Any other tab steps its own document.
+    pub(in crate::app) fn history_document(&self, key: &str, redo: bool) -> String {
+        const SCENARIO: u32 = u32::from_be_bytes(*b"scnr");
+        let Some(own) = self.parsed_tags.get(key).filter(|doc| doc.tag().header.group_tag == SCENARIO) else {
+            return key.to_owned();
+        };
+        let order = |doc: &crate::core::document::TagDocument| if redo { doc.journal.redo_order() } else { doc.journal.undo_order() };
+        let mut best = (key, order(own));
+        for (held, holders) in &self.held_documents {
+            if !holders.contains(key) {
+                continue;
+            }
+            let Some(at) = self.parsed_tags.get(held).and_then(&order) else { continue };
+            let better = match best.1 {
+                None => true,
+                Some(current) => if redo { at < current } else { at > current },
+            };
+            if better {
+                best = (held, Some(at));
+            }
+        }
+        best.0.to_owned()
+    }
+
+    /// The documents with unsaved edits a scenario tab at `key` holds (the
+    /// resource tags its moves wrote into), for its Save; none for any
+    /// other tab.
+    pub(in crate::app) fn dirty_scenario_documents_held_by(&self, key: &str) -> Vec<String> {
+        const SCENARIO: u32 = u32::from_be_bytes(*b"scnr");
+        if !self.parsed_tags.get(key).is_some_and(|doc| doc.tag().header.group_tag == SCENARIO) {
+            return Vec::new();
+        }
+        let mut keys: Vec<String> = self
+            .held_documents
+            .iter()
+            .filter(|(held, holders)| holders.contains(key) && self.parsed_tags.get(held.as_str()).is_some_and(|doc| doc.dirty.is_set()))
+            .map(|(held, _)| held.clone())
+            .collect();
+        keys.sort();
+        keys
     }
 
     /// The documents held only by holders `closing` names: closing those
@@ -266,6 +313,7 @@ impl Kit {
         self.restore.pending_restore_folders.clear();
         self.restore.pending_restore_layout = None;
         self.restore.pending_restore_selected = None;
+        self.restore.pending_restore_windows.clear();
         self.restore.pending_restore_chimp_packages.clear();
         self.restore.pending_restore_bitmap_library = false;
         self.restore.pending_restore_model_library = false;
@@ -303,18 +351,25 @@ impl Baboon {
     /// without the other sends an import or a save into a game in a background
     /// tab. A split needs no help — both panes are already visible, and
     /// `make_active` leaves a pane that is not in a tab group alone.
+    ///
+    /// In the window that shows the kit: the active one if it does, else the
+    /// first that does, which becomes the active window.
     pub(in crate::app) fn focus_kit(&mut self, index: usize) {
         self.shell.home_open = false;
         self.model.active = index;
         let kit = self.model.kits[index].id;
-        if let Some(group) = self.kit_tree.tiles.iter().find_map(|(id, tile)| {
+        let Some(window) = self.windows.showing(kit) else {
+            return;
+        };
+        self.windows.activate(window);
+        let tree = &mut self.windows.active_mut().kit_tree;
+        if let Some(group) = tree.tiles.iter().find_map(|(id, tile)| {
             matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit)
-                .then(|| self.kit_tree.tiles.parent_of(*id)).flatten()
+                .then(|| tree.tiles.parent_of(*id)).flatten()
         }) {
             self.shell.home_groups.remove(&group);
         }
-        self.kit_tree
-            .make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(id) if *id == kit));
+        tree.make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(id) if *id == kit));
     }
 
     pub(in crate::app) fn source_mut(&mut self) -> Option<&mut LoadedSourceData> {
@@ -331,7 +386,7 @@ impl Baboon {
     /// Add an empty kit carrying a fresh id and the application defaults,
     /// with the view a new workspace opens in. Every kit is made here so no
     /// path can miss the seeding and open in the wrong view.
-    fn push_empty_kit(&mut self) -> KitId {
+    pub(in crate::app) fn push_empty_kit(&mut self) -> KitId {
         let id = self.next_kit_id();
         self.model.kits.push(Kit::empty(id, TagNameIndex::clone(&self.model.default_names)));
         self.views.insert(
@@ -383,17 +438,28 @@ impl Baboon {
         if closing_campaign_evolved {
             self.reset_runtime_poke_source_state();
         }
-        let pane = self.kit_tree.tiles.iter().find_map(|(tile, content)|
-            matches!(content, egui_tiles::Tile::Pane(kit) if *kit == id).then_some(*tile));
-        let neighbour = pane.and_then(|pane| {
-            let group = self.kit_tree.tiles.parent_of(pane);
-            crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut self.kit_tree,
+        // Out of every window that shows it; the neighbour that takes focus is
+        // the one in the window it was acted on in.
+        let acted_in = self.windows.showing(id);
+        let mut neighbour = None;
+        for window in self.windows.iter_mut() {
+            let tree = &mut window.kit_tree;
+            let Some(pane) = tree.tiles.iter().find_map(|(tile, content)|
+                matches!(content, egui_tiles::Tile::Pane(kit) if *kit == id).then_some(*tile))
+            else {
+                continue;
+            };
+            let group = tree.tiles.parent_of(pane);
+            crate::app::shell::tab_selection::with_tab_neighbour_selection(tree,
                 |tree| { tree.remove_recursively(pane); });
-            match self.kit_tree.tiles.get_container(group?)? {
-                egui_tiles::Container::Tabs(tabs) => self.kit_tree.tiles.get_pane(&tabs.active?).copied(),
+            let next = group.and_then(|group| match tree.tiles.get_container(group)? {
+                egui_tiles::Container::Tabs(tabs) => tree.tiles.get_pane(&tabs.active?).copied(),
                 _ => None,
+            });
+            if Some(window.id) == acted_in {
+                neighbour = next;
             }
-        });
+        }
         // Port Tags belongs to its kit: there is nothing left to port into,
         // and its staged conversion goes with it.
         self.dialogs.close_where::<crate::app::import::TagImportDialog>(|dialog| dialog.kit == id);
@@ -410,8 +476,8 @@ impl Baboon {
         // the kit: without this a fresh workspace reopens in the view the app
         // started with, and the next prefs write records that instead.
         if closing_active {
-            self.model.prefs.browser_mode = self.views[id].browser.mode;
-            self.model.prefs.browser_sort = self.views[id].browser.sort;
+            self.model.prefs.browser_mode = self.views[id].browser.home_view().mode;
+            self.model.prefs.browser_sort = self.views[id].browser.home_view().sort;
         }
         self.model.kits.remove(index);
         // A running command's output and its finish go to its own kit's
@@ -508,7 +574,7 @@ impl Baboon {
         // before the load lands — must not snap it back to the default.
         // The rest of the view starts over with the source.
         let browser = &self.views[id].browser;
-        let browser = KitBrowser::new(browser.mode, browser.sort, browser.search_scope);
+        let browser = KitBrowser::new(browser.home_view().mode, browser.home_view().sort, browser.home_view().search_scope);
         self.views.insert(id, KitView::new(id, browser));
         // Carried, then moved on, never reset: a job stamped by the source
         // being replaced must not resolve against the new one. Rebuilding
@@ -667,12 +733,6 @@ pub(in crate::app) fn kit_strip_label(kit: &Kit) -> String {
 fn active_after_removal(active: usize, removed: usize, new_len: usize) -> usize {
     let shifted = if active >= removed { active.saturating_sub(1) } else { active };
     shifted.min(new_len.saturating_sub(1))
-}
-
-/// egui id for a kit's tag layout tree. Distinct per kit so two trees rendered
-/// in the same frame keep separate drag state.
-pub(in crate::app) fn tag_tree_id(id: KitId) -> egui::Id {
-    egui::Id::unique(("kit_tag_tree", id.0))
 }
 
 impl Kit {
@@ -895,13 +955,13 @@ mod tests {
         let mut app = Baboon::for_test();
         let first = app.model.kits[0].id;
         let second = app.add_kit();
-        app.views[second].browser.reveal_target = Some(crate::app::browser::RevealRequest {
+        app.views[second].browser.home_view_mut().reveal_target = Some(crate::app::browser::RevealRequest {
             key: "file:a.model".to_owned(),
             ancestors: Vec::new(),
             folder: false,
             align: None,
         });
-        assert!(app.views[first].browser.reveal_target.is_none());
+        assert!(app.views[first].browser.home_view().reveal_target.is_none());
         app.remove_kit(second);
         assert!(app.views.remove(second).is_none(), "the reveal went with its kit's view");
     }
@@ -944,6 +1004,49 @@ mod tests {
             .insert("file:m.render_model".to_owned());
         assert!(kit.holds_clean_document_for("file:m.render_model"));
         assert!(!kit.holds_clean_document_for("file:other.render_model"));
+    }
+
+    /// F15: a scenario tab's moves of resource-tag placements are steps in
+    /// the resource tags it holds. Its Undo takes the newest step of it and
+    /// them, its Redo the one undone last, and its Save and dot count them.
+    /// Control: a model tab holding a Material Editor's shader keeps its own
+    /// history and its own dot.
+    #[test]
+    fn a_scenario_tab_steps_and_saves_the_resource_tags_it_holds() {
+        let mut kit = Kit::empty(KitId(0), Default::default());
+        let tag = |group: &str| TagFile::new(test_definition_path(&format!("halo3_mcc/{group}.json"))).unwrap();
+        let (scenario, resource) = ("file:l.scenario", "file:l.scenario_scenery_resource");
+        let (model, shader) = ("file:m.render_model", "file:m.shader");
+        for (key, group) in [(scenario, "scenario"), (resource, "scenario_scenery_resource"), (model, "render_model"), (shader, "shader")] {
+            kit.parsed_tags.insert(key.to_owned(), TagDocument::clean(tag(group)));
+        }
+        kit.hold_document(resource, scenario);
+        kit.hold_document(shader, model);
+        let step = |kit: &mut Kit, key: &str| {
+            let doc = kit.parsed_tags.get_mut(key).unwrap();
+            let (before, _) = doc.share();
+            doc.journal_record_step(before, "Move objects");
+            doc.dirty.touch();
+        };
+        let undo = |kit: &mut Kit, key: &str| {
+            kit.parsed_tags.get_mut(key).unwrap().journal_undo().expect("a step");
+        };
+        step(&mut kit, scenario);
+        step(&mut kit, resource);
+        assert_eq!(kit.history_document(scenario, false), resource, "the newest step is the resource tag's");
+        assert_eq!(kit.history_document(scenario, true), scenario, "nothing to redo: the tab's own");
+        undo(&mut kit, resource);
+        assert_eq!(kit.history_document(scenario, false), scenario, "then the scenario's");
+        assert_eq!(kit.history_document(scenario, true), resource, "and Redo takes the resource step back");
+        undo(&mut kit, scenario);
+        assert_eq!(kit.history_document(scenario, true), scenario, "Redo goes in the order the steps were made");
+        assert_eq!(kit.dirty_scenario_documents_held_by(scenario), [resource.to_owned()], "the tab's Save writes the resource tag");
+
+        // Control: the model tab's newer shader step stays the shader's.
+        step(&mut kit, model);
+        step(&mut kit, shader);
+        assert_eq!(kit.history_document(model, false), model);
+        assert!(kit.dirty_scenario_documents_held_by(model).is_empty());
     }
 
     fn kit_holding(location: TagEntryLocation, endian: blam_tags::Endian) -> Kit {

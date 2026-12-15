@@ -2,7 +2,8 @@
 
 use super::animation::Gen3Animation;
 use super::dialect::{Gen3Dialect, RenderMethodDialect};
-use super::pass::{Gen3Blend, Gen3Pass};
+use super::blend::Gen3Blend;
+use super::pass::Gen3Pass;
 use super::{Image, ImageTexels, Sampler};
 use crate::app::model_preview::common::extension::Extension;
 use std::sync::Arc;
@@ -28,11 +29,15 @@ pub(crate) struct Gen3Texture {
     /// The bitmap's other images, in order with `image` standing at its index,
     /// for a `FrameIndex` animation to choose among. Empty without one.
     pub(crate) frames: Vec<Arc<Image>>,
+    /// The sampler's LOD bias (`<uniform>_lod_bias`); [`LodBias::NONE`] but
+    /// for Halo 4, H2AMP and Reach materials.
+    pub(crate) lod_bias: crate::app::model_preview::common::image::LodBias,
 }
 
 impl Gen3Texture {
     /// One of the engine's own textures: `image` as it is, linear, its mips
     /// generated, no sampler asked for and no frames.
+    #[cfg(test)]
     pub(crate) fn plain(uniform: impl Into<String>, image: Arc<Image>) -> Self {
         Self::sampled(uniform, image, ImageTexels::Linear, None, None)
     }
@@ -52,6 +57,7 @@ impl Gen3Texture {
             mips,
             sampler,
             frames: Vec::new(),
+            lod_bias: crate::app::model_preview::common::image::LodBias::NONE,
         }
     }
 }
@@ -77,7 +83,7 @@ pub(crate) struct Gen3Material {
     pub(crate) decal_modulates_specular: bool,
     pub(crate) after_lighting: bool,
     /// `sort layer`, for what blends.
-    pub(crate) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
+    pub(crate) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
     /// `static_prt_ambient`, `_linear` and `_quadratic`.
     pub(crate) prt: [Option<Arc<Gen3Pass>>; 3],
     pub(crate) camo: Option<Arc<Gen3Pass>>,
@@ -109,15 +115,6 @@ pub(crate) enum Gen3MaterialDialect {
 /// pipeline reads it. [`Extension`] reads it back as the game's own type, on
 /// the `dyn` value rather than the `Arc` that holds it.
 pub(crate) trait Gen3MaterialExtension: Extension {
-    /// Which of `uniform`'s images draws for an object at `values` and
-    /// `time`, owned by its object `owner`, if the extension picks it.
-    fn frame(
-        &self,
-        uniform: &str,
-        values: Option<&crate::app::model_preview::functions::FunctionValues>,
-        time: f32,
-        owner: u8,
-    ) -> Option<usize>;
     /// Whether it changes on the clock alone.
     fn moves(&self) -> bool;
     /// Every object function its own draws read.
@@ -158,8 +155,7 @@ impl Gen3Material {
 
     /// Whether a pass it draws among the transparents reads the scene behind
     /// it: `scene_ldr_texture` (Cortana, water) or one of ODST's screen maps.
-    /// The frame copies the scene for such a material before its
-    /// transparents draw, as the game resolves it then.
+    #[cfg(test)]
     pub(crate) fn samples_scene_behind(&self) -> bool {
         std::iter::once(&self.lit)
             .chain(self.fringe.as_ref())
@@ -196,12 +192,55 @@ pub(crate) const SCENE_LDR_TEXTURE: &str = "GlobalTexture_scene_ldr_texture";
 /// the same every run; everything here looks them up.
 pub(crate) type Gen3Values = std::collections::BTreeMap<String, Gen3Value>;
 
-/// `shield_impact.hlsl` and the settings it runs on.
+/// The block member a translated pixel stage reads a texture's sampler LOD
+/// bias from: `<texture>_lod_bias` (`TranslateOptions::lod_bias`).
+pub(crate) const LOD_BIAS_SUFFIX: &str = "_lod_bias";
+
+/// Where a Reach material keeps a texture's LOD bias mode in its values:
+/// `<uniform>_lod_bias#mode` → `(mode, by height)`, which no block member is
+/// named, so only the bias writers read it (they take it at the view's
+/// height, [`LodBias::at`](crate::app::model_preview::common::image::LodBias::at)).
+const LOD_BIAS_MODE: &str = "#mode";
+
+/// Keep `bias` for the texture `uniform` in `values` ([`LOD_BIAS_MODE`]).
+pub(crate) fn keep_lod_bias(values: &mut Gen3Values, uniform: &str, bias: crate::app::model_preview::common::image::LodBias) {
+    values.insert(format!("{uniform}{LOD_BIAS_SUFFIX}{LOD_BIAS_MODE}"), Gen3Value::Floats([f32::from(bias.mode), f32::from(u8::from(bias.by_height)), 0.0, 0.0]));
+}
+
+/// The bias kept for the block member `member` (`<uniform>_lod_bias`).
+pub(crate) fn kept_lod_bias(values: &Gen3Values, member: &str) -> Option<crate::app::model_preview::common::image::LodBias> {
+    match values.get(&format!("{member}{LOD_BIAS_MODE}"))? {
+        Gen3Value::Floats([mode, by_height, ..]) => Some(crate::app::model_preview::common::image::LodBias { mode: *mode as u8, by_height: *by_height != 0.0 }),
+        _ => None,
+    }
+}
+
+/// Every bias kept in `values`, by texture uniform.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn kept_lod_biases(values: &Gen3Values) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+    values
+        .keys()
+        .filter_map(|key| {
+            let member = key.strip_suffix(LOD_BIAS_MODE)?;
+            let uniform = member.strip_suffix(LOD_BIAS_SUFFIX)?;
+            Some((uniform.to_owned(), kept_lod_bias(values, member)?))
+        })
+        .collect()
+}
+
+/// `values` with each texture's `<uniform>_lod_bias` (its
+/// [`Gen3Texture::lod_bias`] at no height: Halo 4 and H2AMP biases do not
+/// follow the window), for a material whose passes take
+/// `TranslateOptions::lod_bias` and whose writers read its values by name.
+pub(crate) fn insert_lod_biases(values: &mut Gen3Values, textures: &[Gen3Texture]) {
+    for texture in textures {
+        values.insert(format!("{}{LOD_BIAS_SUFFIX}", texture.uniform), Gen3Value::Floats([texture.lod_bias.at(0), 0.0, 0.0, 0.0]));
+    }
+}
+
+/// The settings `shield_impact.hlsl` runs on.
 #[derive(Debug)]
 pub(crate) struct Gen3Shield {
-    pub(crate) pass: Arc<Gen3Pass>,
-    /// ODST's `shield_impact_procedural_uv`, for settings that ask for it.
-    pub(crate) procedural: Option<Arc<Gen3Pass>>,
     pub(crate) settings: Arc<Gen3ShieldSettings>,
 }
 
@@ -323,7 +362,7 @@ mod scene_tests {
             decal: false,
             decal_modulates_specular: false,
             after_lighting: false,
-            sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
+            sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
             prt: [None, None, None],
             camo: None,
             shadow_generate: None,

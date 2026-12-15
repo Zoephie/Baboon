@@ -973,7 +973,7 @@ fn app_name(path: &Path) -> String {
 #[cfg(windows)]
 fn windows_app_name(path: &Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::{Win32::Storage::FileSystem::*, core::PCWSTR};
+    use ::windows::{Win32::Storage::FileSystem::*, core::PCWSTR};
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: `wide` and each query key are NUL-terminated UTF-16 that outlive
     // the calls. `data` is allocated at the size GetFileVersionInfoSizeW asks
@@ -1122,7 +1122,7 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
 #[cfg(windows)]
 fn shell_icon(path: &Path) -> Option<egui::ColorImage> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::{
+    use ::windows::{
         Win32::{
             Graphics::Gdi::*,
             UI::{Shell::ExtractIconExW, WindowsAndMessaging::*},

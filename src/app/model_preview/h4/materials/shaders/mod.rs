@@ -13,11 +13,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
-use crate::app::model_preview::gen3::shield::{DepthDecode, rewire_depth_decode};
 use crate::core::hlsl::emit::{Stage, TranslateOptions, Translated, translate};
 use crate::core::hlsl::parse::{Program, parse};
-use crate::core::hlsl::pre::{Lines, Preprocessor, Token};
+use crate::core::hlsl::pre::{Preprocessor, Token};
 
 /// Where an `#include` falls back to when the including file's own folder
 /// doesn't hold it.
@@ -101,7 +99,9 @@ impl H4ShaderSource {
         let mut include = |name: &str, includer: &str| {
             let includer = if includer.is_empty() { &main } else { includer };
             let (path, text) = self.resolve(name, includer)?;
-            Some((path, Arc::new(Lines::of(&text))))
+            // Every `material_shader` embeds its own copy of the shared
+            // includes: split once a load by their text (LOAD-PERF C).
+            Some((path, crate::app::model_preview::common::program_memo::memo_lines(&text)))
         };
         Preprocessor::new(defines, &mut include).run(&text)
     }
@@ -134,6 +134,7 @@ pub(crate) static H4_DEFINES: std::sync::LazyLock<Vec<(&'static str, &'static st
     });
 
 /// One stage of a technique's pass, translated.
+#[cfg(test)]
 pub(crate) fn translate_pass(
     program: &Program,
     technique: &str,
@@ -145,12 +146,39 @@ pub(crate) fn translate_pass(
 
 /// [`translate_pass`], with the vertex inputs `integer_inputs` names fed as
 /// integers ([`TranslateOptions::integer_inputs`]).
+#[cfg(test)]
 pub(crate) fn translate_pass_feeding(
     program: &Program,
     technique: &str,
     pass: &str,
     stage: Stage,
     integer_inputs: &[&str],
+) -> Result<Translated, String> {
+    translate_pass_for(program, technique, pass, stage, integer_inputs, crate::core::hlsl::emit::Backend::Gl410)
+}
+
+/// [`translate_pass_feeding`] for `backend`.
+#[cfg(test)]
+pub(crate) fn translate_pass_for(
+    program: &Program,
+    technique: &str,
+    pass: &str,
+    stage: Stage,
+    integer_inputs: &[&str],
+    backend: crate::core::hlsl::emit::Backend,
+) -> Result<Translated, String> {
+    pass_stage(program, technique, pass, stage, integer_inputs, backend, false)
+}
+
+/// [`translate_pass_for`], or with `reflect_only` its reflection alone.
+fn pass_stage(
+    program: &Program,
+    technique: &str,
+    pass: &str,
+    stage: Stage,
+    integer_inputs: &[&str],
+    backend: crate::core::hlsl::emit::Backend,
+    reflect_only: bool,
 ) -> Result<Translated, String> {
     let stage_name = match stage {
         Stage::Vertex => "vs",
@@ -171,7 +199,19 @@ pub(crate) fn translate_pass_feeding(
     let shader = program
         .pass_function(technique, pass, stage_name)
         .ok_or_else(|| format!("no {stage_name} in {technique}/{pass}"))?;
-    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs })
+    let options = TranslateOptions { arguments: &shader.arguments, integer_inputs, backend, ..TranslateOptions::default() };
+    if reflect_only {
+        crate::core::hlsl::emit::reflect(program, &shader.function, stage, &options)
+    } else {
+        translate(program, &shader.function, stage, &options)
+    }
+}
+
+/// One stage of a technique's pass as the wgpu back end reflects it
+/// (`emit::reflect`: its uniforms and textures, no text, so no sampler
+/// limit): what a material binds by (GL removal P4).
+pub(crate) fn reflect_pass(program: &Program, technique: &str, pass: &str, stage: Stage) -> Result<Translated, String> {
+    pass_stage(program, technique, pass, stage, &[], crate::core::hlsl::emit::Backend::Wgpu450, true)
 }
 
 /// Which of an explicit shader's two stages a path names.
@@ -211,6 +251,16 @@ pub(crate) fn h4_explicit_path(
         .ok_or_else(|| format!("no {}", stage.field()))
 }
 
+/// The `material_shader` at `path` read and parsed with Halo 4's defines,
+/// once a level load for every reader on the load's thread (LOAD-PERF C:
+/// the object resolve and the wgpu passes parsed each shader apart). The
+/// error is [`H4ShaderSource::read`]'s or the parse's, as before.
+pub(crate) fn h4_parsed(reader: &TagReader, path: &str) -> Result<std::sync::Arc<Program>, String> {
+    use crate::app::model_preview::common::program_memo::memo_program;
+    let key = reader.source.loose_root().map(|root| format!("h4|{}|{path}", root.display()));
+    memo_program(key, || H4ShaderSource::read(reader, path)?.program(&H4_DEFINES))
+}
+
 /// The `material_shader` at `path`, parsed with Halo 4's defines: once a
 /// load, a failure too, in the load's caches
 /// ([`TagReader::with_resolve_caches`]), so explicit shaders the light,
@@ -220,10 +270,7 @@ pub(crate) fn h4_program(reader: &TagReader, path: &str) -> Result<std::sync::Ar
     if let Some(known) = reader.with_resolve_caches(|caches| caches.h4.programs.get(path).cloned()) {
         return known.map_err(|error| error.to_string());
     }
-    let program = H4ShaderSource::read(reader, path)
-        .and_then(|source| source.program(&H4_DEFINES))
-        .map(std::sync::Arc::new)
-        .map_err(std::sync::Arc::<str>::from);
+    let program = h4_parsed(reader, path).map_err(std::sync::Arc::<str>::from);
     reader.with_resolve_caches(|caches| caches.h4.programs.insert(path.to_owned(), program.clone()));
     program.map_err(|error| error.to_string())
 }
@@ -255,21 +302,6 @@ pub(crate) fn translate_technique(
         .find(|shader| &*shader.stage == stage_name)
         .ok_or_else(|| format!("no {stage_name} in technique {index}/{pass}"))?;
     translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, ..TranslateOptions::default() })
-}
-
-/// `ComputeDepthFade`'s decode of the game's reversed depth through
-/// `psDepthConstants`, made to read the preview's window depth back as world
-/// distance from the eye ([`rewire_depth_decode`]).
-pub(crate) fn rewire_depth_fade(pass: &mut Gen3Pass) -> Result<(), String> {
-    rewire_depth_decode(
-        pass,
-        DepthDecode {
-            line: "float l_sceneDepth = (1.0 / ((psDepthConstants.x + psDepthConstants.y) - (psDepthConstants.y * l_depthValue.x)));",
-            sampled: "l_depthValue",
-            scene: "l_sceneDepth",
-            anchor: "uniform vec4 psDepthConstants;",
-        },
-    )
 }
 
 #[cfg(test)]

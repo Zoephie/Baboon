@@ -29,16 +29,6 @@ pub(crate) enum TextureSlot {
 
 pub(crate) const SLOT_COUNT: usize = 6;
 
-/// Every slot, in binding order.
-pub(crate) const ALL_SLOTS: [TextureSlot; SLOT_COUNT] = [
-    TextureSlot::Base,
-    TextureSlot::Detail,
-    TextureSlot::Bump,
-    TextureSlot::BumpDetail,
-    TextureSlot::AlphaTest,
-    TextureSlot::Multipurpose,
-];
-
 /// Slot → the Bungie parameter name that carries it.
 ///
 /// These names were checked against 50 shipped shaders across H3EK and HREK

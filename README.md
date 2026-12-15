@@ -901,8 +901,10 @@ placement to the compositor when coordinates are unavailable.
 ## Technical overview
 
 - **Language / edition** — Rust 2024.
-- **UI** — [`eframe`/`egui`](https://github.com/emilk/egui) (immediate-mode GUI) with the `glow` (OpenGL)
-  backend and bundled default fonts. Native file dialogs via [`rfd`](https://github.com/PolyMeilex/rfd).
+- **UI** — [`eframe`/`egui`](https://github.com/emilk/egui) (immediate-mode GUI) on its
+  [`wgpu`](https://wgpu.rs) backend, with bundled default fonts. The Model Preview and the scenario
+  view draw through wgpu too. There is no OpenGL: the GPU backends are DX12 on Windows (with DXC linked
+  in, wgpu's `static-dxc`), Metal on macOS and Vulkan on Linux. Native file dialogs via [`rfd`](https://github.com/PolyMeilex/rfd).
 - **Engine** — the [`blam-tags`](https://github.com/camden-smallwood/blam-tags) crate, pulled as a pinned Cargo git dependency,
   provides all binary tag parsing/serialisation, bitmap decoding, geometry
   export (JMS/ASS), render-method handling, sound-tag audio decoding (all games,

@@ -41,7 +41,9 @@ pub(in crate::app::model_preview) fn build_frame(
         data.textures.as_deref().map(Vec::as_slice),
     );
     let skinning_rows = animation_skinning_rows(data, state);
-    let mut function_values = function_values_for(data, &state.function_inputs, time);
+    // A play of the shield's effects runs its shield (`functions::shield`).
+    let shielded = shield_inputs(data, state, time);
+    let mut function_values = function_values_for(data, shielded.as_ref().unwrap_or(&state.function_inputs), time);
     // Made once and read twice: by the shaders, and for whether anything
     // runs on by itself.
     let attached = attached_values(data, time);
@@ -56,7 +58,6 @@ pub(in crate::app::model_preview) fn build_frame(
     let mut frame = ModelGpuFrame {
         preview,
         geometry_id: data.geometry_id,
-        ui_frame: 0,
         mesh_id: data.mesh_id,
         textures_id: data.textures_id,
         visible_batches,
@@ -80,6 +81,7 @@ pub(in crate::app::model_preview) fn build_frame(
         bloom: state.bloom,
         self_shadow: state.self_shadow,
         prt: state.prt,
+        visr: state.visr,
         light_follows_camera: state.light_follows_camera,
         time,
         h2: Default::default(),
@@ -97,8 +99,22 @@ pub(in crate::app::model_preview) fn build_frame(
                 .map_or("", |variant| variant.name.as_str()),
         ),
     };
-    super::renderer::prepare_game_frames(&mut frame, data, state, time);
+    prepare_game_frames(&mut frame, data, state, time);
     frame
+}
+
+/// Each game's own part of a frame of `data`, as `state` shows it at
+/// `time`, once the rest of the frame is set: Halo CE's object states and
+/// event plays, Halo 2's PRT constants, then Halo CE's point lights.
+fn prepare_game_frames(
+    frame: &mut ModelGpuFrame,
+    data: &ModelPreviewData,
+    state: &ModelPreviewState,
+    time: f32,
+) {
+    frame.ce = ce::frame::CeFrame::of(data, &state.ce, time);
+    super::h2::frame::prepare(frame);
+    ce::frame::prepare(frame);
 }
 
 /// The parts of `visible` the Material Editor's hovered material covers.
@@ -132,10 +148,6 @@ fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) 
 pub(in crate::app::model_preview) struct ModelGpuFrame {
     pub(in crate::app::model_preview) preview: Arc<RenderModelPreview>,
     pub(in crate::app::model_preview) geometry_id: u64,
-    /// The UI frame it is drawn in (`egui::Context::cumulative_frame_nr`),
-    /// which says which models are on screen and keep their GPU slots; 0
-    /// where no UI draws it (the harness).
-    pub(in crate::app::model_preview) ui_frame: u64,
     /// See `ModelPreviewData::mesh_id`.
     pub(in crate::app::model_preview) mesh_id: u64,
     /// What `textures` belongs to; see `ModelPreviewData::textures_id`.
@@ -183,6 +195,8 @@ pub(in crate::app::model_preview) struct ModelGpuFrame {
     pub(in crate::app::model_preview) bloom: bool,
     pub(in crate::app::model_preview) self_shadow: bool,
     pub(in crate::app::model_preview) prt: bool,
+    /// ODST's VISR toggle (`ModelPreviewState::visr`).
+    pub(in crate::app::model_preview) visr: bool,
     pub(in crate::app::model_preview) light_follows_camera: bool,
     /// Seconds, for what the game's shaders animate.
     pub(in crate::app::model_preview) time: f32,
@@ -293,6 +307,10 @@ impl ModelGpuFrame {
     /// Whether anything in the frame changes over time, so the view keeps
     /// redrawing: an effect or simulation that runs, or a pass that animates.
     pub(in crate::app::model_preview) fn moves(&self) -> bool {
+        // VISR's ping sweeps out while it is on.
+        if self.visr && self.preview.h3.vision.is_some() {
+            return true;
+        }
         // What draws, lights or simulates outside the passes runs whatever
         // the passes do.
         if self.object_moves && has_effects(&self.preview) {
@@ -347,7 +365,7 @@ mod tests {
             &[(b"shad", "shaders\\overshield")],
         );
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
-        let overshield = crate::app::model_preview::gen3::pipeline::OVERSHIELD.to_owned();
+        let overshield = crate::app::model_preview::gen3::shield_quantities::OVERSHIELD.to_owned();
         assert!(!shader_input_names(data, 0).contains(&overshield));
         let mut preview = (*data.preview).clone();
         preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);

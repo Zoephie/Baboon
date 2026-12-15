@@ -4,6 +4,7 @@
 //! in the model, gathered before they draw. A click sends an [`AppAction`].
 
 use super::*;
+use crate::app::shell::WindowId;
 use super::recents::draw_recent_folders_menu;
 use crate::app::shell::frame::kit_banner::{
     EDITING_KIT_MENU_MIN_WIDTH, editing_kit_menu_row_with_read_only,
@@ -14,6 +15,9 @@ use crate::app::shell::frame::kit_banner::{
 /// draw: undo availability, the poke record, a running extraction, the
 /// update link, the editing kits with their banners, and the toolbar icons.
 pub(in crate::app) struct MenuState {
+    /// Every open window, by title, and whether it is the one drawing this
+    /// menu, for the Window menu's list.
+    windows: Vec<(WindowId, String, bool)>,
     home: bool,
     can_undo: bool,
     can_redo: bool,
@@ -74,9 +78,14 @@ impl Baboon {
     pub(in crate::app) fn menu_state(&mut self, ctx: &egui::Context) -> MenuState {
         let open = ctx
             .data(|data| data.get_temp::<u64>(editing_kits_menu_drawn()))
-            .is_some_and(|drawn| drawn.saturating_add(1) >= ctx.cumulative_pass_nr());
+            .is_some_and(|drawn| drawn.saturating_add(1) >= crate::app::ui_kit::frame_pass(ctx));
         let editing_kits = open.then(|| self.editing_kit_rows(ctx));
+        let current = self.windows.active_id();
+        let windows = self.windows.ids().into_iter()
+            .map(|window| (window, self.window_title(window), window == current))
+            .collect();
         MenuState {
+            windows,
             home: self.shell.home_open,
             can_undo: self.can_undo_current(),
             can_redo: self.can_redo_current(),
@@ -167,6 +176,9 @@ pub(in crate::app) fn draw_menu_bar(cx: &Ctx, ui: &mut egui::Ui, menu: &MenuStat
                 aligned_menu_button(ui, "View", |ui| {
                     draw_view_menu(cx, ui, view, !menu.home && !menu.chimp_surface);
                 });
+                aligned_menu_button(ui, "Window", |ui| {
+                    draw_window_menu(cx, ui, menu);
+                });
                 aligned_menu_button(ui, "Help", |ui| {
                     draw_help_menu(cx, ui, menu);
                 });
@@ -178,6 +190,28 @@ pub(in crate::app) fn draw_menu_bar(cx: &Ctx, ui: &mut egui::Ui, menu: &MenuStat
         });
     ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom() - 0.5,
         Stroke::new(1.0, chrome_edge()));
+}
+
+/// The Window menu: opening another window, and every open window by its
+/// title, the current one ticked; picking one brings it to the front.
+fn draw_window_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
+    style_list_menu(ui);
+    if shortcut_menu_button(
+        ui, "New Window", None, egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::N, true,
+    )
+        .clicked()
+    {
+        close_menu(ui);
+        cx.send(AppAction::NewWindow);
+    }
+    ui.separator();
+    for (window, title, current) in &menu.windows {
+        let mut ticked = *current;
+        if ui.baboon_checkbox(&mut ticked, title).changed() {
+            close_menu(ui);
+            cx.send(AppAction::FocusWindow(*window));
+        }
+    }
 }
 
 /// The File menu: loading sources, saving tags and projects, and closing.
@@ -692,7 +726,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
 fn draw_view_menu(cx: &Ctx, ui: &mut Ui, view: &mut KitView, navigation_enabled: bool) {
     style_list_menu(ui);
     let mut navigation_visible = !view.navigation_hidden;
-    if ui.add_enabled_ui(navigation_enabled && !view.tag_tree.is_empty(), |ui| {
+    if ui.add_enabled_ui(navigation_enabled && !view.tag_trees.is_empty(), |ui| {
         ui.baboon_checkbox(&mut navigation_visible, "Navigation Pane")
     }).inner.changed() {
         view.navigation_hidden = !navigation_visible;
@@ -783,7 +817,7 @@ fn draw_help_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
 /// The Editing Kits menu: one entry per configured editing kit.
 fn draw_editing_kits_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     ui.set_min_width(EDITING_KIT_MENU_MIN_WIDTH);
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(ui.ctx());
     ui.ctx().data_mut(|data| data.insert_temp(editing_kits_menu_drawn(), pass));
     let Some(rows) = menu.editing_kits.as_ref() else {
         // Opened this pass, before its rows were built: run the pass again
@@ -938,7 +972,7 @@ mod tests {
         assert!(app.menu_state(&ctx).editing_kits.is_none(), "closed: nothing built");
         // Read before taking the context's data lock: asking the context inside
         // its own closure deadlocks.
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::app::ui_kit::frame_pass(&ctx);
         ctx.data_mut(|data| data.insert_temp(editing_kits_menu_drawn(), pass));
         assert!(app.menu_state(&ctx).editing_kits.is_some(), "drawn last pass: built");
     }

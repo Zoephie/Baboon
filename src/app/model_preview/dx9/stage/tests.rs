@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::model_preview::gl::glslang::{assert_links_under_glslang, glslang_missing};
+use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
 use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
@@ -115,7 +115,7 @@ fn lightmap_stages_link_with_the_kit_shaders() {
 /// for the stages no shot draws.
 #[test]
 fn every_stage_source_has_a_main_and_goes_through_the_shader_dump() {
-    use crate::app::model_preview::gl::glsl::record_source;
+    use crate::app::model_preview::common::glsl::record_source;
     for stage in STAGES {
         let source = stage.source("#version 330\n");
         assert!(source.contains("void main"), "{stage:?} has no main");
@@ -125,4 +125,25 @@ fn every_stage_source_has_a_main_and_goes_through_the_shader_dump() {
         assert!(pass.fragment.contains("void main"), "{name:?} has no main");
         record_source(&pass.fragment);
     }
+}
+
+/// `water_pool`'s fresnel lookup is the kit vertex shader's `oT3.xy =
+/// normalize(c7 − position).xy·½ + ½`: looking straight down reads the
+/// map's middle (alpha 0 in `scenarios\bitmaps\water\fresnel`: all
+/// refraction), across the water its edge (the reflection). The control:
+/// the old `(½, eye.z·½ + ½)` put a glancing view at the middle, all
+/// refraction, so the pool was invisible from the side (coagulation).
+#[test]
+fn the_water_pool_fresnel_reads_the_eye_vector_horizontally() {
+    let source = Dx9VertexStage::Water.source("#version 330\n");
+    assert!(source.contains("v_tc3.xy = normalize(to_eye).xy * 0.5 + 0.5;"), "{source}");
+    assert!(!source.contains("normalize(to_eye).z * 0.5"));
+    let read = |eye: [f32; 3]| {
+        let length = (eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]).sqrt();
+        [eye[0] / length * 0.5 + 0.5, eye[1] / length * 0.5 + 0.5]
+    };
+    let down = read([0.0, 0.0, 1.0]);
+    let across = read([1.0, 0.0, 0.05]);
+    assert_eq!(down, [0.5, 0.5]);
+    assert!(across[0] > 0.99 && (across[1] - 0.5).abs() < 1e-6);
 }

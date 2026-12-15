@@ -91,7 +91,10 @@ pub(crate) struct CheapRenderTexture {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) layers: usize,
-    pub(crate) levels: Vec<Vec<u8>>,
+    /// Each level's layers together, decoded when first read (H4-WARTHOG).
+    pub(crate) levels: Vec<std::sync::Arc<crate::app::model_preview::materials::Texels>>,
+    /// The array's stored blocks, which the GPU takes as stored.
+    pub(in crate::app::model_preview) blocks: Option<std::sync::Arc<crate::app::model_preview::gen3::materials::StoredBlocks>>,
 }
 
 impl CheapRenderTexture {
@@ -101,30 +104,38 @@ impl CheapRenderTexture {
         let image = bitmap.image(0).filter(|image| image.is_array())?;
         let format = image.format().ok()?;
         let (width, height, layers) = (image.width(), image.height(), image.depth());
+        // Every level's layers there, decoded only when read.
         let levels = (0..image.mipmap_levels())
             .map(|level| {
                 let (across, down) = ((width >> level).max(1), (height >> level).max(1));
-                let mut rgba = Vec::new();
-                for layer in 0..layers {
-                    let bytes =
-                        crate::app::model_preview::materials::array_layer_bytes(&image, layer, level)?;
-                    let decoded = blam_tags::bitmap::decode::decode_to_rgba8(
-                        format,
-                        across,
-                        down,
-                        bytes,
-                        bitmap.p8_palette(),
-                    );
-                    rgba.extend(decoded.ok()?);
-                }
-                Some(rgba)
+                (0..layers).all(|layer| crate::app::model_preview::materials::array_layer_bytes(&image, layer, level).is_some()).then(|| {
+                    let (source, path) = (reader.source.clone(), path.to_owned());
+                    std::sync::Arc::new(crate::app::model_preview::materials::Texels::lazy(across as usize, down as usize * layers as usize, move || {
+                        let decode = || -> Option<Vec<u8>> {
+                            let tag = crate::app::export::load_referenced_tag_from_source(&source, &path, "bitmap", *b"bitm").ok()?;
+                            let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
+                            let image = bitmap.image(0)?;
+                            let mut rgba = Vec::new();
+                            for layer in 0..layers {
+                                let bytes = crate::app::model_preview::materials::array_layer_bytes(&image, layer, level)?;
+                                rgba.extend(blam_tags::bitmap::decode::decode_to_rgba8(format, across, down, bytes, bitmap.p8_palette()).ok()?);
+                            }
+                            Some(rgba)
+                        };
+                        decode().unwrap_or_default()
+                    }))
+                })
             })
             .collect::<Option<Vec<_>>>()?;
+        let blocks = crate::app::model_preview::gen3::materials::stored_blocks_of(&reader.source, path, &tag, 0, crate::app::model_preview::common::image::ImageTexels::Linear)
+            .filter(|blocks| blocks.array.is_some())
+            .map(std::sync::Arc::new);
         Some(Self {
             width: width as usize,
             height: height as usize,
             layers: layers as usize,
             levels,
+            blocks,
         })
     }
 }
@@ -348,7 +359,7 @@ impl CheapLibrary {
         let textures = elements(root, "textures").len();
         let types = elements(root, "types");
         let map = |name: &str| root.read_tag_ref_path(name).filter(|path| !path.is_empty());
-        let per_type = reader.rules().particles.cheap_turbulence_types;
+        let per_type = reader.rules().sim.particles.cheap_turbulence_types;
         // Halo 4 binds `turbulenceTexture`, an array the tool builds from
         // these; the kit's is stale (8 layers for 4 types, none matching),
         // so each type's own map stands in [inferred].
@@ -375,7 +386,7 @@ impl CheapLibrary {
             turbulence,
             render: map("render_texture").and_then(|path| CheapRenderTexture::read(reader, &path)),
             turbulence_per_type: per_type,
-            type_offset: reader.rules().particles.cheap_type_offset,
+            type_offset: reader.rules().sim.particles.cheap_type_offset,
         })
     }
 

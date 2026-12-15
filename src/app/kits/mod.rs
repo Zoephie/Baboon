@@ -28,6 +28,8 @@ use crate::app::browser::{
 
 pub(in crate::app) mod kit;
 pub(in crate::app) use kit::*;
+pub(in crate::app) mod tag_trees;
+pub(in crate::app) use tag_trees::{TagTrees, tag_tree_id};
 pub(in crate::app) mod view;
 pub(in crate::app) use view::{KitMut, KitView, KitViews};
 pub(in crate::app) mod editing_kits;

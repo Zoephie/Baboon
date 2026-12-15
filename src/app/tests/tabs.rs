@@ -37,7 +37,7 @@ fn press(h: &mut Harness, text: &str, button: egui::PointerButton) {
 /// using the native tab response bounds rather than browser indentation.
 fn press_tab(h: &mut Harness, text: &str, button: egui::PointerButton) {
     let kit = h.app.model.kits[h.app.model.active].id;
-    let tree = &h.app.views[kit].tag_tree;
+    let tree = h.app.views[kit].tag_trees.home_tree().unwrap();
     let tabs: Vec<_> = tree.tiles.iter().filter_map(|(id, tile)| {
         matches!(tile, egui_tiles::Tile::Pane(_))
             .then(|| h.ctx.read_response(id.egui_id(tree.id())).map(|response| response.rect)).flatten()
@@ -77,7 +77,7 @@ fn tab_geometry_stays_fixed_when_a_document_becomes_dirty_and_clean_again() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[h.app.model.active].id;
     let ids: Vec<_> = keys.iter()
-        .map(|key| h.tag_tile(kit, key).egui_id(crate::app::kits::tag_tree_id(kit)))
+        .map(|key| h.tag_tile(kit, key).egui_id(crate::app::kits::tag_tree_id(kit, crate::app::shell::WindowId(0))))
         .collect();
     let rects = |h: &Harness| ids.iter().map(|id| h.ctx.read_response(*id).expect("tab response").rect).collect::<Vec<_>>();
     let clean = rects(&h);
@@ -95,8 +95,8 @@ fn tab_geometry_stays_fixed_when_a_document_becomes_dirty_and_clean_again() {
 fn split_page_gaps_and_browser_edges_remain_resizable() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[0].id;
-    h.app.views[kit].tag_tree = egui_tiles::Tree::new_horizontal(
-        crate::app::kits::tag_tree_id(kit), keys[..2].to_vec());
+    *h.app.views[kit].tag_trees.home_tree_mut() = egui_tiles::Tree::new_horizontal(
+        crate::app::kits::tag_tree_id(kit, crate::app::shell::WindowId(0)), keys[..2].to_vec());
     h.idle(4);
     let page = |h: &Harness, key: &str| h.tag_page_rect(kit, key);
     let left = page(&h, &keys[0]);
@@ -153,7 +153,7 @@ fn tag_content_keeps_the_shared_bottom_gutter() {
 
 pub(super) fn home_group(h: &Harness) -> egui_tiles::TileId {
     let kit = h.app.model.kits[h.app.model.active].id;
-    h.app.kit_tree.tiles.parent_of(h.kit_tile(kit)).unwrap()
+    h.app.windows.active().kit_tree.tiles.parent_of(h.kit_tile(kit)).unwrap()
 }
 #[test]
 fn regression_home_only_appears_in_the_primary_split() {
@@ -162,16 +162,16 @@ fn regression_home_only_appears_in_the_primary_split() {
     let right = h.app.add_kit();
     fixture::install_kit(&mut h.app, fixture::synthetic_entries(1, 1, 4));
     fixture::open_document(&mut h.app, "folder_00\\sub_00\\tag_003.biped", fixture::new_tag("biped"));
-    h.app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("home_split_regression"), vec![left, right]);
+    h.app.windows.active_mut().kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("home_split_regression"), vec![left, right]);
     h.idle(4);
     let left_pane = h.kit_tile(left);
     let right_pane = h.kit_tile(right);
-    let left_group = h.app.kit_tree.tiles.parent_of(left_pane).unwrap();
-    let right_group = h.app.kit_tree.tiles.parent_of(right_pane).unwrap();
-    let left_rect = h.app.kit_tree.tiles.rect(left_group).unwrap();
-    let right_rect = h.app.kit_tree.tiles.rect(right_group).unwrap();
-    assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(left_group)).is_some());
-    assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(right_group)).is_none(),
+    let left_group = h.app.windows.active().kit_tree.tiles.parent_of(left_pane).unwrap();
+    let right_group = h.app.windows.active().kit_tree.tiles.parent_of(right_pane).unwrap();
+    let left_rect = h.app.windows.active().kit_tree.tiles.rect(left_group).unwrap();
+    let right_rect = h.app.windows.active().kit_tree.tiles.rect(right_group).unwrap();
+    assert!(h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), left_group)).is_some());
+    assert!(h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), right_group)).is_none(),
         "only the top-left Editing Kit split has a Home tab");
     h.press_at(left_rect.min + egui::vec2(16.0, 13.0), egui::PointerButton::Primary);
     h.idle(4);
@@ -179,23 +179,23 @@ fn regression_home_only_appears_in_the_primary_split() {
         "opening Home on the left must keep the right-hand tag page visible");
     let right_tab = h.kit_tab_rect(right);
     assert!(right_tab.left() >= right_rect.left(), "the other split's kit tabs must not move into the left tab bar");
-    assert_eq!(h.app.kit_tree.tiles.rect(left_group), Some(left_rect));
-    assert_eq!(h.app.kit_tree.tiles.rect(right_group), Some(right_rect));
+    assert_eq!(h.app.windows.active().kit_tree.tiles.rect(left_group), Some(left_rect));
+    assert_eq!(h.app.windows.active().kit_tree.tiles.rect(right_group), Some(right_rect));
 }
 
 #[test]
 fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[h.app.model.active].id;
-    h.app.views[kit].tag_tree = egui_tiles::Tree::new_horizontal(crate::app::kits::tag_tree_id(kit), keys.clone());
+    *h.app.views[kit].tag_trees.home_tree_mut() = egui_tiles::Tree::new_horizontal(crate::app::kits::tag_tree_id(kit, crate::app::shell::WindowId(0)), keys.clone());
     h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().dirty.touch();
     h.idle(4);
-    let layout = |h: &Harness| h.app.views[kit].tag_tree.tiles.iter().filter_map(|(id, tile)| {
+    let layout = |h: &Harness| h.app.views[kit].tag_trees.home_tree().unwrap().tiles.iter().filter_map(|(id, tile)| {
         match tile { egui_tiles::Tile::Container(container) => Some((*id, container.children_vec())), _ => None }
     }).collect::<HashMap<_, _>>();
     let before = layout(&h);
-    let root = h.app.views[kit].tag_tree.root();
-    let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect.center();
+    let root = h.app.views[kit].tag_trees.home_tree().unwrap().root();
+    let home = h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), home_group(&h))).unwrap().rect.center();
     h.press_at(home, egui::PointerButton::Primary);
     h.idle(4);
     assert!(h.app.shell.home_open);
@@ -216,7 +216,7 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     h.press_at(tab, egui::PointerButton::Primary);
     h.idle(4);
     assert!(!h.app.shell.home_open);
-    assert_eq!(h.app.views[kit].tag_tree.root(), root);
+    assert_eq!(h.app.views[kit].tag_trees.home_tree().unwrap().root(), root);
     assert_eq!(layout(&h), before);
     assert_eq!(open_tabs(&h), keys);
     assert!(h.app.model.kits[0].parsed_tags[&keys[0]].dirty.is_set());
@@ -232,8 +232,8 @@ fn add_workspace_tab_follows_the_last_kit_and_opens_the_load_menu() {
     h.idle(4);
     let shapes = h.frame_shapes();
     let group = home_group(&h);
-    let add = h.ctx.read_response(egui::Id::unique("workspace_add_tab").with(group)).unwrap().rect;
-    let tree = &h.app.kit_tree;
+    let add = h.ctx.read_response(egui::Id::unique("workspace_add_tab").with((h.app.windows.active_id().0, group))).unwrap().rect;
+    let tree = &h.app.windows.active().kit_tree;
     let last = match tree.tiles.get(group).unwrap() {
         egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs)) => *tabs.children.last().unwrap(),
         _ => panic!("expected tabs"),
@@ -265,7 +265,7 @@ fn loading_workspace_activates_its_kit_tab_instead_of_home() {
         assert!(!h.app.open_kit_for(std::path::Path::new("C:/test-loading-kit")));
         h.idle(4);
         let shapes = h.frame_shapes();
-        let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect;
+        let home = h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), home_group(&h))).unwrap().rect;
         let tab = h.kit_tab_rect(h.app.model.active_kit_id());
         let outlined = |rect: egui::Rect| shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Path(path) if path.points.len() > 10
@@ -279,7 +279,7 @@ fn loading_workspace_activates_its_kit_tab_instead_of_home() {
 fn the_empty_workspace_has_only_the_icon_home_tab() {
     let mut h = Harness::new();
     h.idle(4);
-    assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).is_some());
+    assert!(h.ctx.read_response(crate::app::shell::kit_tiles::home_tab_id(h.app.windows.active_id(), home_group(&h))).is_some());
     assert!(!h.painted.iter().any(|text| text == "New workspace"));
     assert!(h.painted.iter().any(|text| text.contains("Open a tags folder")));
     assert_eq!(h.app.model.kits.len(), 1);
@@ -431,7 +431,7 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
     h.click("Reveal in Browser", 0);
     assert!(!h.app.views[kit].navigation_hidden);
     h.idle(4);
-    assert_eq!(h.app.views[kit].browser.mode, BrowserMode::Folders);
+    assert_eq!(h.app.views[kit].browser.home_view().mode, BrowserMode::Folders);
     assert!(h.painted.iter().any(|text| text == "folder_01"));
 }
 
@@ -448,7 +448,7 @@ fn tab_menu_closes_only_the_clicked_split_in_its_workspace() {
         let left = tiles.insert_tab_tile(panes[..2].to_vec());
         let right = tiles.insert_tab_tile(vec![panes[2]]);
         let root = tiles.insert_horizontal_tile(vec![left, right]);
-        h.app.views[kit].tag_tree =
+        *h.app.views[kit].tag_trees.home_tree_mut() =
             egui_tiles::Tree::new(egui::Id::unique(("group-close", action)), root, tiles);
         let other = h.app.add_kit();
         h.app.kit_and_view(1).open_tag_pane(&keys[0]);
@@ -538,8 +538,92 @@ fn switching_and_closing_tabs_preserve_browser_place_unless_explicitly_revealed(
     press_key(&mut h, egui::Key::W, CTRL);
     h.idle(4);
     assert_eq!(count(&h), 1, "closing the tab must preserve browser expansion");
-    assert!(h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none());
+    assert!(h.app.views[h.app.model.active_kit_id()].browser.home_view().reveal_target.is_none());
     h.app.reveal_in_browser(&first);
     h.idle(4);
     assert_eq!(count(&h), 2, "explicit reveal still opens the requested folder");
+}
+
+/// A tag tab dragged out of its window and released where no window is
+/// opens in a window of its own; the kit stays in both.
+#[test]
+fn a_tab_dragged_out_of_the_window_opens_in_a_new_one() {
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let first = h.app.windows.active_id();
+    let key = &keys[2];
+    let tree_id = h.app.views[kit].tag_trees.home_tree().unwrap().id();
+    let tab = h.ctx.read_response(h.tag_tile(kit, key).egui_id(tree_id)).expect("the tab is drawn").rect;
+
+    // Well past the window's bottom edge: the OS keeps reporting the pointer
+    // to the window the press began in.
+    h.drag(tab.center(), egui::vec2(0.0, 2_000.0));
+
+    assert_eq!(h.app.windows.len(), 2, "the drop opened a window");
+    let second = h.app.windows.active_id();
+    assert_ne!(second, first);
+    let (window, _) = h.app.views[kit].tag_trees.tile_for_key(key).expect("still open");
+    assert_eq!(window, second, "the tab moved to the new window");
+    assert!(h.app.windows.get(first).unwrap().shows(kit) && h.app.windows.get(second).unwrap().shows(kit));
+    assert!(h.app.model.kits[h.app.model.active].open_tabs.contains(&keys[0]), "the others stay");
+}
+
+/// A tab dragged and dropped inside its window is egui_tiles' own move: no
+/// window opens.
+#[test]
+fn a_tab_dragged_within_its_window_stays_there() {
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let tree_id = h.app.views[kit].tag_trees.home_tree().unwrap().id();
+    let tab = h.ctx.read_response(h.tag_tile(kit, &keys[2]).egui_id(tree_id)).expect("the tab is drawn").rect;
+
+    h.drag(tab.center(), egui::vec2(-60.0, 0.0));
+
+    assert_eq!(h.app.windows.len(), 1);
+}
+
+/// A kit's workspace tab dragged out of the window and released where no
+/// window is opens the kit, with its tabs, in a window of its own.
+#[test]
+fn a_kit_dragged_out_of_the_window_opens_in_a_new_one() {
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let tab = h.kit_tab_rect(kit);
+
+    h.drag(tab.center(), egui::vec2(0.0, 2_000.0));
+
+    let window = h.app.windows.active_id();
+    assert!(h.app.windows.get(window).unwrap().shows(kit));
+    let (at, _) = h.app.views[kit].tag_trees.tile_for_key(&keys[0]).expect("still open");
+    assert_eq!(at, window, "its tabs went with it");
+    assert_eq!(h.app.windows.len(), 1, "the window it left had nothing else, and closed");
+}
+
+/// A tab dragged from another window over this one shows where it would
+/// land: the tab bar of the kit's tab group in front here.
+#[test]
+fn a_drag_from_another_window_shows_where_it_lands() {
+    use crate::app::shell::windows::{CrossWindowDrag, DraggedOut};
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let window = h.app.windows.active_id();
+    let screen = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(1200.0, 800.0));
+    h.app.windows.get_mut(window).unwrap().screen_rect = Some(screen);
+    h.app.shell.cross_drag_shown = Some(CrossWindowDrag {
+        what: DraggedOut::Tab { kit, key: "elsewhere".to_owned() },
+        from: crate::app::shell::WindowId(99),
+        at: Some(screen.center()),
+    });
+
+    let target = h.app.drop_target_rect(window).expect("a target is shown");
+
+    let tree = h.app.views[kit].tag_trees.home_tree().unwrap();
+    let front = h.tag_tile(kit, &keys[2]);
+    let group = tree.tiles.rect(tree.tiles.parent_of(front).unwrap()).unwrap();
+    assert_eq!(target.min, group.min);
+    assert_eq!(target.height(), 24.0);
+
+    // Off this window, nothing.
+    h.app.shell.cross_drag_shown.as_mut().unwrap().at = Some(egui::pos2(5_000.0, 5_000.0));
+    assert!(h.app.drop_target_rect(window).is_none());
 }

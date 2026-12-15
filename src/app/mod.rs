@@ -180,10 +180,9 @@ pub struct Baboon {
     /// code that has no frame's context to hand: it wakes the UI when the
     /// job answers.
     egui_ctx: egui::Context,
-    /// Layout of the open kits: which workspaces are visible and how they are
-    /// split. References kits by [`KitId`]; `kits` remains the content store,
-    /// so repairing the tree never creates or destroys a kit.
-    kit_tree: egui_tiles::Tree<KitId>,
+    /// Every open window, each laying out the kits it shows. The kits
+    /// themselves are shared, in `model.kits`.
+    windows: crate::app::shell::Windows,
     /// What was last written to disk, so an unchanged frame writes nothing.
     saved_prefs: GuiPrefs,
     /// Mirror of `status` as of the last frame, and when it changed. `status`
@@ -261,6 +260,12 @@ impl Baboon {
     ) -> Self {
         let storage = crate::core::storage::initialize();
         Self::configure_context(&cc.egui_ctx);
+        // The scenario preview's renderer, when the app runs on wgpu (the
+        // default); under glow (`BABOON_RENDERER=glow`) there is no render
+        // state and nothing is installed.
+        crate::app::model_preview::next::host::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
+        // macOS's own Quit (Cmd+Q, the Dock, logout) asks before losing work.
+        crate::app::shell::macos_quit::install(&cc.egui_ctx);
         let StoredPrefs {
             prefs,
             notice: prefs_notice,
@@ -420,7 +425,7 @@ impl Baboon {
             tx,
             rx,
             egui_ctx: ctx.clone(),
-            kit_tree: egui_tiles::Tree::empty(egui::Id::unique("kit_tree")),
+            windows: crate::app::shell::Windows::new(egui::ViewportId::ROOT),
             saved_prefs: prefs.clone(),
             status_shown: Status::default(),
             status_changed_at: 0.0,
@@ -502,6 +507,8 @@ impl Baboon {
                 window_focused: true,
             },
             shell: ShellFeature {
+                cross_drag: None,
+                cross_drag_shown: None,
                 home_open: false,
                 home_groups: HashSet::new(),
                 last_update_check: None,

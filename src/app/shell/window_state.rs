@@ -744,8 +744,8 @@ fn discover_monitors() -> Vec<MonitorGeometry> {
 }
 
 #[cfg(windows)]
-fn windows_work_area(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Option<PixelRect> {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+fn windows_work_area(monitor: ::windows::Win32::Graphics::Gdi::HMONITOR) -> Option<PixelRect> {
+    use ::windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,

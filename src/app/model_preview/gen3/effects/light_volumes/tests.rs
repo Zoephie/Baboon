@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use crate::app::export::load_referenced_tag_from_source;
 use super::lod::{DistanceVolumeLod, lod_amount, max_profile_count, precompiles};
 use super::*;
@@ -179,13 +181,14 @@ pub(in crate::app::model_preview) fn definition(reach: bool, alpha: Gen3VolumePr
         blend: Gen3Blend::AddSrcTimesSrcAlpha,
         bitmap: None,
         sampler: None,
-        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
         own_terms: reach,
         circular: None,
         depth_fade: None,
         lod: None,
         precompiled: None,
         effect_material: None,
+        fog: false,
     }
 }
 
@@ -486,6 +489,33 @@ fn kit_reach_volumes_read_circular_depth_fade_and_lod() {
     );
 }
 
+/// With `BLAM_TEST_HREK` (RH-FX): a Reach volume reads its `fog` option as
+/// Halo 3's does (`lights\light_volume.hlsl` l.287–296 fogs at the profile
+/// under `IF_CATEGORY_OPTION(fog, on)`): 45_aftship's man cannon (template
+/// `_0_8_1_1`) fogs. Control: the pelican's thrusters (fog `off`, template
+/// `_0_8_0_…`) do not, so the reading follows the option, not the game.
+#[test]
+fn kit_reach_volumes_read_their_fog() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let first = |path: &str| {
+        let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl")
+            .expect(path);
+        read_definition(
+            &crate::app::model_preview::load::TagReader::new(&source),
+            elements(tag.root(), "light_volumes")[0],
+        )
+        .expect(path)
+    };
+    let cannon = first("levels\\multi\\45_aftship\\fx\\front_blue_cannon");
+    assert!(cannon.own_terms);
+    assert!(cannon.fog, "the man cannon's volume fogs");
+    let thrusters = first("objects\\vehicles\\human\\pelican\\fx\\running\\thrusters");
+    assert!(thrusters.own_terms);
+    assert!(!thrusters.fog, "control: fog off reads off");
+}
+
 /// With `BLAM_TEST_H3EK`: Halo 3's volumes keep their map, and none of
 /// Reach's disc, fade, lod or baked rows.
 #[test]
@@ -516,4 +546,102 @@ fn two_volumes_get_different_seeds_inside_the_unit_range() {
             .chain(&second)
             .all(|seed| (0.0..=1.0).contains(seed))
     );
+}
+
+/// `effect_update_object` (Reach 360 tag_debug 0x82EB3128, Halo 4 360
+/// 0x82F148D8) stops a looping effect while its `a` function is off, so its
+/// volume draws nothing while the primary scale reads 0, `force always on`
+/// or not. The controls: the scale on draws, and an empty scale (always
+/// on, as `object_get_function_value` answers for it) draws.
+#[test]
+fn a_volume_draws_nothing_while_its_scale_reads_off() {
+    let scaled = |scale_by: &str| Gen3LightVolumeAt {
+        scale_by: scale_by.to_owned(),
+        ..at(definition(true, fixed(1.0)))
+    };
+    let drawn = |volume: &Gen3LightVolumeAt, value: f32| {
+        let values: crate::app::model_preview::functions::FunctionValues =
+            [("teleporter_active".to_owned(), value)].into_iter().collect();
+        volume.quads(Some(&values), None, &view(10.0), 0.5, 0.0, 0.0).len()
+    };
+    assert_eq!(drawn(&scaled("teleporter_active"), 0.0), 0, "off by its scale");
+    assert_eq!(drawn(&scaled("teleporter_active"), 1.0), 4, "the control: on by its scale");
+    assert_eq!(drawn(&scaled(""), 0.0), 4, "the control: no scale is always on");
+    assert!(
+        scaled("teleporter_active").quads(None, None, &view(10.0), 0.5, 0.0, 0.0).is_empty(),
+        "no values read 0"
+    );
+}
+
+/// The effect attachments of `object` flagged `force always on`, each its
+/// path and primary scale.
+fn forced_effects(object: &blam_tags::TagFile) -> Vec<(String, String)> {
+    crate::app::model_preview::common::attached::object_attachments(object, &[u32::from_be_bytes(*b"effe")])
+        .into_iter()
+        .filter(|attachment| attachment.force_on)
+        .map(|attachment| (attachment.path, attachment.scale_by))
+        .collect()
+}
+
+/// With `BLAM_TEST_HREK`: the Forge teleporter's effect attachment is the
+/// one `force always on` effect (its `teleporter_active` is a Forge import
+/// the preview never sets; its forced light and looping sound are not
+/// effects), and the grav lift has none (the control). The forced effect's
+/// volumes are read, yet draw nothing while `teleporter_active` reads 0, as
+/// the game stops the effect then; with it at 1 they lay out (the control).
+#[test]
+fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let load = |path: &str| load_referenced_tag_from_source(&source, path, "crate", *b"bloc").expect(path);
+    let teleporter = load("objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender");
+    let forced = forced_effects(&teleporter);
+    eprintln!("teleporter forced effects: {forced:?}");
+    assert_eq!(
+        forced,
+        [("objects\\levels\\forge\\ff_teleporter_sender\\fx\\teleporter".to_owned(), "teleporter_active".to_owned())]
+    );
+    let grav_lift = forced_effects(&load("objects\\levels\\forge\\ff_grav_lift\\ff_grav_lift"));
+    eprintln!("grav lift forced effects: {grav_lift:?}");
+    assert!(grav_lift.is_empty());
+
+    // The effect's locations are `fx_base` and `fx_top`.
+    let markers: Vec<_> = ["fx_base", "fx_top"]
+        .into_iter()
+        .enumerate()
+        .map(|(at, name)| crate::app::model_preview::data::RenderModelPreviewMarker {
+            name: name.to_owned(),
+            position: [0.0, 0.0, at as f32],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            ..Default::default()
+        })
+        .collect();
+    let frame = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+        (
+            MarkerFrame {
+                axes: marker.axes,
+                position: marker.position,
+                node: 0,
+                bind: None,
+            },
+            0,
+        )
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let volumes = read_h3_light_volumes(&reader, &teleporter, 0, &markers, frame);
+    let laid_out = |value: f32| {
+        let values: crate::app::model_preview::functions::FunctionValues =
+            [("teleporter_active".to_owned(), value)].into_iter().collect();
+        volumes
+            .iter()
+            .filter(|volume| volume.layout(Some(&values), None, &view(3.0), 0.5, 0.0).is_some())
+            .count()
+    };
+    let (off, on) = (laid_out(0.0), laid_out(1.0));
+    eprintln!("teleporter volumes: {} read, {off} laid out off, {on} on", volumes.len());
+    assert!(!volumes.is_empty(), "the forced effect's volumes are read");
+    assert_eq!(off, 0, "stopped while its scale reads 0, forced or not");
+    assert!(on > 0, "the control: on by its scale");
 }

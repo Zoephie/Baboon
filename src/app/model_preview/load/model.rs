@@ -51,7 +51,7 @@ pub(super) fn load_model(
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {
             crate::app::model_preview::weapons::variants::attach_variant_objects(
-                reader, model_tag, variants, preview,
+                reader, model_tag, variants, preview, None,
             )
         };
         data.attached.extend(feature_into(

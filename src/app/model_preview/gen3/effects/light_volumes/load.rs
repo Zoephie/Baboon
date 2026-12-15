@@ -1,5 +1,7 @@
 //! Reading a light volume definition, and the volumes on an object's markers.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::lod::{DistanceVolumeLod, max_profile_count, precompiles};
 use super::property::{Gen3VolumeProperty, Gen3VolumeState, SEEDS, VolumeProperties, volume_seeds};
@@ -36,7 +38,7 @@ pub(crate) struct Gen3VolumeDefinition {
     /// None for Reach's `circular`, which samples no map.
     pub(super) bitmap: Option<Gen3Bitmap>,
     pub(super) sampler: Option<Sampler>,
-    pub(super) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
+    pub(super) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
     /// Reach's and Halo 4's: its own colour, exposure and level of detail.
     pub(super) own_terms: bool,
     /// Reach's `albedo` `circular`: `center_offset` and `falloff`.
@@ -51,6 +53,12 @@ pub(crate) struct Gen3VolumeDefinition {
     /// Halo 4's: the `actual material` it draws through, and its
     /// `appearance flags`.
     pub(in crate::app::model_preview) effect_material: Option<(Box<dyn Extension>, u32)>,
+    /// The `fog` option `on` (Halo 3's `light_volume_fx.hlsl` l.152–158,
+    /// Reach's `lights\light_volume.hlsl`): each
+    /// profile's colour is dimmed by the atmosphere's extinction from the eye
+    /// to the profile and gains its in-scatter at `v_exposure.x`. Only a
+    /// level has an atmosphere to read.
+    pub(in crate::app::model_preview) fog: bool,
 }
 
 impl Gen3VolumeDefinition {
@@ -235,6 +243,9 @@ pub(in crate::app::model_preview) fn read_definition(
         lod,
         precompiled: None,
         effect_material: None,
+        // Halo 3's `light_volume_fx.hlsl` l.152–158 and Reach's
+        // `lights\light_volume.hlsl` l.287–296 (RH-FX) alike.
+        fog: chosen("fog") == "on",
         ..properties
     });
     if precompiled {
@@ -248,7 +259,7 @@ pub(in crate::app::model_preview) fn read_definition(
 /// game's reader resolves the material, which only its drawing reads.
 pub(in crate::app::model_preview) fn read_material_definition(
     element: TagStruct<'_>,
-    sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
+    sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
     material: (Box<dyn Extension>, u32),
 ) -> Option<Gen3VolumeDefinition> {
     let flagged = |wanted: &str| has_flag(element, "flags", wanted);

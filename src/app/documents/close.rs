@@ -231,6 +231,29 @@ impl Baboon {
                     self.focus_kit(index);
                 }
             }
+            PendingCloseAction::KitInWindow { kit, window, .. } => {
+                if self.windows.get(*window).is_some() {
+                    self.activate_window(*window);
+                }
+                let Some(index) = self.model.kit_index(*kit) else { return };
+                self.focus_kit(index);
+            }
+            // The window comes to the front, then each of its kits with
+            // unsaved tabs there is asked about in turn: the prompt is about
+            // one kit, and a Save or Don't Save asks again for the next.
+            PendingCloseAction::Window { window, tabs } => {
+                if self.windows.get(*window).is_none() {
+                    return;
+                }
+                self.activate_window(*window);
+                let dirty = tabs.iter().find_map(|(kit, _)| {
+                    let index = self.model.kit_index(*kit)?;
+                    (!self.model.dirty_tags_for_close_action_in(index, &action).is_empty()).then_some(index)
+                });
+                if let Some(index) = dirty {
+                    self.focus_kit(index);
+                }
+            }
         }
         // Upstream skipped the unsaved-changes prompt entirely for a container
         // source, checkpointing the project instead on the grounds that the
@@ -289,6 +312,22 @@ impl Baboon {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // With other windows open, the root's close button closes the window
+        // drawn there, as any other window's does; the app quits with the last.
+        if self.windows.len() > 1
+            && let Some(window) = self.windows.root_window()
+        {
+            self.request_window_close(window, ctx);
+            return;
+        }
+        self.request_app_quit(ctx);
+    }
+
+    /// Quit the app, as closing the last window does: once any edit still
+    /// focused has committed, the save prompt asks about every window's
+    /// unsaved work. macOS's own Quit comes here too (see
+    /// [`crate::app::shell::macos_quit`]).
+    pub(in crate::app) fn request_app_quit(&mut self, ctx: &egui::Context) {
         // Quitting would kill the worker partway through rewriting references,
         // leaving some tags pointing at a path that no longer exists.
         if self.tag_ops.folder_refactor.is_some() {
@@ -354,13 +393,22 @@ impl Baboon {
                 self.close_tag_popups(id, |_| true);
                 self.model.info("Closed kit");
             }
+            PendingCloseAction::Window { window, .. } => self.close_window_now(window),
+            PendingCloseAction::KitInWindow { kit, window, keys } => {
+                let Some(index) = self.model.kit_index(kit) else { return };
+                self.remember_closed_tag_keys(index, keys.clone());
+                for key in &keys {
+                    self.close_tab_without_history_in(index, key);
+                }
+                self.remove_kit_from_window(kit, window);
+            }
         }
     }
 
     pub(in crate::app) fn close_all_tabs(&mut self) {
         self.remember_closed_tag_keys(self.model.active, self.views[self.model.kits[self.model.active].id].tabs_from_tree());
         let id = self.model.kits[self.model.active].id;
-        self.views[self.model.kits[self.model.active].id].tag_tree = egui_tiles::Tree::empty(tag_tree_id(id));
+        self.views[id].tag_trees.clear_all();
         self.views[id].navigation_hidden = false;
         self.model.kits[self.model.active].open_tabs.clear();
         self.kit_and_view(self.model.active).drop_all_documents();
@@ -753,10 +801,16 @@ impl Model {
     }
 
     pub(in crate::app) fn dirty_tags_for_close_action(&self, action: &PendingCloseAction) -> Vec<DirtyTagEntry> {
-        self.close_action_tag_keys(action)
+        self.dirty_tags_for_close_action_in(self.active, action)
+    }
+
+    /// [`Self::dirty_tags_for_close_action`] for the kit at `index`, active
+    /// or not.
+    pub(in crate::app) fn dirty_tags_for_close_action_in(&self, index: usize, action: &PendingCloseAction) -> Vec<DirtyTagEntry> {
+        self.close_action_tag_keys_in(index, action)
             .into_iter()
             .filter_map(|key| {
-                let doc = self.kits[self.active].parsed_tags.get(&key)?;
+                let doc = self.kits[index].parsed_tags.get(&key)?;
                 if !doc.dirty.is_set() {
                     return None;
                 }
@@ -765,7 +819,7 @@ impl Model {
                 // them here would offer a Save that always fails, and — for
                 // CloseApp, which re-checks for dirty work after the prompt —
                 // a close that never terminates.
-                if !document_edits_are_saveable(&self.kits[self.active], &key, doc) {
+                if !document_edits_are_saveable(&self.kits[index], &key, doc) {
                     return None;
                 }
                 Some(DirtyTagEntry {
@@ -785,13 +839,14 @@ impl Model {
         }
     }
 
-    /// The documents a close would drop, which the save prompt asks about:
-    /// the tabs it closes, then the documents those held (a model's Material
-    /// Editor shaders). Closing the app or the kit drops every document,
-    /// with a tab or without one: a dirty one left out of the prompt kept
-    /// the app from quitting, as `execute_close_action` still found it.
-    pub(in crate::app) fn close_action_tag_keys(&self, action: &PendingCloseAction) -> Vec<String> {
-        let kit = &self.kits[self.active];
+    /// The documents a close would drop in the kit at `index`, which the save
+    /// prompt asks about: the tabs it closes, then the documents those held
+    /// (a model's Material Editor shaders). Closing the app or the kit drops
+    /// every document, with a tab or without one: a dirty one left out of the
+    /// prompt kept the app from quitting, as `execute_close_action` still
+    /// found it.
+    fn close_action_tag_keys_in(&self, index: usize, action: &PendingCloseAction) -> Vec<String> {
+        let kit = &self.kits[index];
         let tabless = |held: Vec<String>| held.into_iter().filter(|key| !kit.open_tabs.contains(key)).collect::<Vec<_>>();
         match action {
             // `request_close_action` has already made this kit active, so the
@@ -821,6 +876,21 @@ impl Model {
                 }
                 let held = tabless(kit.documents_held_only_by(|holder| holder == key));
                 ordered_unique_keys(std::iter::once(key).chain(held.iter()))
+            }
+            PendingCloseAction::KitInWindow { kit: window_kit, keys, .. } => {
+                if kit.id != *window_kit {
+                    return Vec::new();
+                }
+                let held = tabless(kit.documents_held_only_by(|holder| keys.iter().any(|key| key == holder)));
+                ordered_unique_keys(keys.iter().chain(held.iter()))
+            }
+            // This kit's tabs in the window, and what only they hold.
+            PendingCloseAction::Window { tabs, .. } => {
+                let Some((_, keys)) = tabs.iter().find(|(tabs_kit, _)| *tabs_kit == kit.id) else {
+                    return Vec::new();
+                };
+                let held = tabless(kit.documents_held_only_by(|holder| keys.iter().any(|key| key == holder)));
+                ordered_unique_keys(keys.iter().chain(held.iter()))
             }
         }
     }
@@ -1924,8 +1994,8 @@ mod tests {
         let kit = kit("session");
         let mut app = app();
         kit.install(&mut app);
-        app.views[app.model.kits[0].id].browser.mode = BrowserMode::Groups;
-        app.views[app.model.kits[0].id].browser.sort = BrowserSort::Type;
+        app.views[app.model.kits[0].id].browser.home_view_mut().mode = BrowserMode::Groups;
+        app.views[app.model.kits[0].id].browser.home_view_mut().sort = BrowserSort::Type;
         let other = kit.open(&mut app, OTHER);
         let key = kit.open(&mut app, MODEL);
         app.handle_browser_action(
@@ -1990,8 +2060,8 @@ mod tests {
                 .values()
                 .any(|folder| folder.rel_path == Path::new("objects/props"))
         );
-        assert_eq!(restored_view.browser.mode, BrowserMode::Groups);
-        assert_eq!(restored_view.browser.sort, BrowserSort::Type);
+        assert_eq!(restored_view.browser.home_view().mode, BrowserMode::Groups);
+        assert_eq!(restored_view.browser.home_view().sort, BrowserSort::Type);
         // The session records the pane in front, here the folder opened last,
         // and a folder pane in front selects no tag, as it did before quitting.
         assert_eq!(restored.current_pane, front_pane);

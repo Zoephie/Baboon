@@ -448,15 +448,15 @@ mod tests {
         let mut app = Baboon::for_test();
         let kit = app.model.kits[0].id;
         let taken = std::mem::replace(
-            &mut app.views[kit].tag_tree,
-            egui_tiles::Tree::empty(tag_tree_id(kit)),
+            app.views[kit].tag_trees.home_tree_mut(),
+            egui_tiles::Tree::empty(tag_tree_id(kit, crate::app::shell::WindowId(0))),
         );
         app.commands.send(BrowserCommand::LibraryCell {
             kit,
             library: Library::Models,
             action: CellAction::Open(KEY.to_owned()),
         });
-        app.views[kit].tag_tree = taken;
+        *app.views[kit].tag_trees.home_tree_mut() = taken;
         app.apply_commands(&egui::Context::default());
 
         assert_eq!(app.model.kits[0].open_tabs, vec![KEY.to_owned()]);

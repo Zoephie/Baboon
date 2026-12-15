@@ -82,7 +82,7 @@ impl Baboon {
         // pane's drag into one undo step per frame, whichever order the two
         // arrive in.
         let window_id = pane_undo_window_id(kit, &key);
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::app::ui_kit::frame_pass(ctx);
         let mut window: PaneUndoWindow = ctx.data(|data| data.get_temp(window_id)).unwrap_or_default();
         let skip = if let Some(doc) = self.model.kits[kit_index].parsed_tags.get_mut(&key) {
             window.before_batch(&mut doc.journal, pass, ops.is_empty())
@@ -475,7 +475,7 @@ pub(in crate::app) fn draw_tag_body(
     let kit_layout = source.and_then(LoadedSourceData::kit_layout);
     // Drafts the rows below touch are stamped as drawn this pass; the sweep
     // after the UI commits the changed ones that weren't.
-    view.edit_buffers.begin_pass(ui.ctx().cumulative_pass_nr());
+    view.edit_buffers.begin_pass(crate::app::ui_kit::frame_pass(ui.ctx()));
     // Rows out of view are skipped. While a text box or popup of the pane has
     // focus, the rows drawn the frame before are drawn again (a row scrolled
     // away mid-edit would end the edit). None are skipped while a jump is heading
@@ -723,6 +723,10 @@ pub(in crate::app) fn draw_tag_body(
                 cx.edit_prefs(move |prefs| prefs.string_list_wrap_text = wrap);
             }
         }
+        if edit_context.expert_mode != cx.model.prefs.expert_mode {
+            let expert = edit_context.expert_mode;
+            cx.edit_prefs(move |prefs| prefs.expert_mode = expert);
+        }
         if edit_context.shader_grid_classic != cx.model.prefs.shader_grid_classic {
             let classic = edit_context.shader_grid_classic;
             cx.edit_prefs(move |prefs| prefs.shader_grid_classic = classic);
@@ -792,6 +796,9 @@ pub(in crate::app) fn draw_tag_body(
         // Read off the context above, while the document was at hand.
         string_list_help_requested: _,
         string_row_request: _,
+        labelled_steps,
+        labelled_steps_elsewhere,
+        hold_documents,
     } = outputs;
     if model_setup_width != cx.model.prefs.model_setup_width {
         cx.edit_prefs(move |prefs| prefs.model_setup_width = model_setup_width);
@@ -891,6 +898,28 @@ pub(in crate::app) fn draw_tag_body(
         && ops.string_list_ops.iter().any(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::Insert { .. })) {
         cx.send(SearchCommand::FindFilter(false));
     }
+    // The scenario tab's whole actions (P3-B), each its own labelled undo
+    // step, after the pane's own ops; refused if those changed the blocks.
+    let labelled: Vec<EditorCommand> = labelled_steps
+        .into_iter()
+        .map(|(label, ops)| EditorCommand::ApplyPopupOps {
+            opened_from: Some(kit_id),
+            opened_at: Some(layout_stamp),
+            tag_key: key.clone(),
+            label,
+            ops,
+        })
+        .chain(labelled_steps_elsewhere.into_iter().map(|step| EditorCommand::ApplyPopupOps {
+            opened_from: Some(kit_id),
+            opened_at: Some(step.opened_at),
+            tag_key: step.tag_key,
+            label: step.label,
+            ops: step.ops,
+        }))
+        .collect();
+    if !hold_documents.is_empty() {
+        cx.send(EditorCommand::HoldDocuments { kit: kit_id, holder: key.clone(), tags: hold_documents });
+    }
     cx.send(EditorCommand::PaneDrawn(Box::new(PaneDrawn {
         kit: kit_id,
         key,
@@ -900,6 +929,9 @@ pub(in crate::app) fn draw_tag_body(
         bitmap_hover_requests,
         row_command,
     })));
+    for command in labelled {
+        cx.send(command);
+    }
     // Last, with the view free again: a model's Material Editor, in the room
     // its sidebar left, which draws its shader with this same function.
     draw_material_editor_section(cx, ui, pane, &window_inputs, view, editor);

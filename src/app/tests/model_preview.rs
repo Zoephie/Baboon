@@ -301,16 +301,29 @@ fn a_game_shaders_switch_keeps_the_page_while_the_model_reloads() {
 /// A loaded model's viewport draws it: the page holds the model's data
 /// out of its state while it draws, and asked of the state then, the
 /// viewport took itself for reloading and showed loading rings forever.
+/// Drawn, the viewport queues the wgpu object view's paint callback once
+/// the view's draws have built; the control, the same page with no
+/// renderer installed, queues none, so the callback is the view's. Skipped
+/// with no wgpu adapter.
 #[test]
 fn a_loaded_models_viewport_draws_instead_of_waiting() {
+    let painted = |h: &Harness| {
+        h.recording.as_ref().unwrap().shapes.iter().any(|clipped| matches!(clipped.shape, egui::Shape::Callback(_)))
+    };
+    let mut bare = Harness::recording();
+    let _bare_kit = model_preview_pane(&mut bare);
+    bare.frame(Vec::new());
+    assert!(!painted(&bare), "control: no renderer installed, no view painted");
+
+    let Some(render_state) = crate::app::tests::shots::wgpu_render_state() else {
+        eprintln!("skip: no wgpu adapter");
+        return;
+    };
     let mut h = Harness::recording();
+    crate::app::model_preview::next::host::install(&h.ctx, Some(&render_state));
     let _kit = model_preview_pane(&mut h);
-    h.frame(Vec::new());
-    let shapes = &h.recording.as_ref().unwrap().shapes;
-    assert!(
-        shapes.iter().any(|clipped| matches!(clipped.shape, egui::Shape::Callback(_))),
-        "the viewport painted no model"
-    );
+    // The view's draws build in the background, then it paints.
+    frames_until(&mut h, "the viewport to paint the model", painted);
 }
 
 /// The sidebar's left edge drags its width, which is saved and kept
@@ -353,8 +366,10 @@ fn dragging_the_model_setup_edge_sets_and_saves_its_width() {
 }
 
 /// The Model Preview tab fills the pane: its Animation Player sits on
-/// screen and a wheel over the page header moves nothing. Where the pane
-/// is shorter than the panel's least height, the page does scroll.
+/// screen and a wheel over the page header moves nothing. A short pane
+/// takes exactly its height too (no least height that overflowed into a
+/// scrolling page, as the scenario panel): the player still sits on screen
+/// and the page still does not move.
 #[test]
 fn the_model_preview_tab_fills_the_pane_without_scrolling() {
     let header_after_wheel = |height: f32| {
@@ -381,10 +396,11 @@ fn the_model_preview_tab_fills_the_pane_without_scrolling() {
     let player = player.unwrap_or_else(|| panic!("no Animation Player drawn"));
     assert!(player.bottom() <= screen.y, "player {player:?} on a {screen:?} screen");
     assert_eq!(after, Some(before), "the page scrolled");
-    // A pane too short for the panel scrolls, so the wheel above did reach
-    // the page.
-    let (_, _, before, after) = header_after_wheel(420.0);
-    assert!(after.is_none_or(|after| after < before), "a short pane did not scroll");
+    // A short pane: squeezed to the pane, not scrolled past it.
+    let (player, screen, before, after) = header_after_wheel(420.0);
+    let player = player.unwrap_or_else(|| panic!("no Animation Player drawn in a short pane"));
+    assert!(player.bottom() <= screen.y, "player {player:?} on a {screen:?} screen");
+    assert_eq!(after, Some(before), "a short pane scrolled");
 }
 
 /// A real model's preview notes every tag file its jobs read, its

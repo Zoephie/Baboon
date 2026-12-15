@@ -41,11 +41,16 @@ pub(super) fn load_object(
     let weapons_family = reader.rules().unit_weapons;
     if weapons_family {
         object.attach_unit_weapons(&mut data, &mut notes, settings);
+        // A placed object: its variant's children alone, as the game makes
+        // them (`object_create_children`, H2 MCC Sapien 0x9CB360).
+        let only = settings.variant_children.as_deref().map(|wanted| {
+            crate::app::model_preview::weapons::variants::placed_variant_index(&data.variants, wanted, data.default_variant.as_deref())
+        });
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {
             crate::app::model_preview::weapons::variants::attach_variant_objects(
-                reader, model, variants, preview,
+                reader, model, variants, preview, only,
             )
         };
         data.attached.extend(feature_into(
@@ -90,8 +95,22 @@ impl ObjectLoad<'_> {
             return;
         }
         data.change_colors = feature(notes, "its change colors", || read_change_colors(model_tag));
-        let functions = || crate::app::model_preview::functions::read_object_functions(model_tag, Some(model));
+        let functions = || super::games::object_functions(reader.source.game(), model_tag, Some(model));
         data.object_functions = feature(notes, "its functions", functions);
+        // The shield, which a play of its shield effects runs
+        // (`functions::shield`, confirmed per game in its MCC binaries).
+        data.shield = match reader.source.game() {
+            Some(crate::core::game::GameId::Halo3 | crate::core::game::GameId::Halo3Odst) => crate::app::model_preview::functions::read_halo3_shield_rules(model),
+            Some(crate::core::game::GameId::HaloReach | crate::core::game::GameId::Halo4) => crate::app::model_preview::functions::read_reach_shield_rules(model),
+            Some(crate::core::game::GameId::Halo2) => crate::app::model_preview::functions::read_halo2_shield_rules(model),
+            _ => None,
+        };
+        // Under the names the Effects card lists them by.
+        if let Some(rules) = data.shield.as_mut() {
+            let effects = crate::app::model_preview::effects::object_effects(reader, model_tag);
+            let listed: Vec<String> = effects.iter().map(|effect| effect.scale_by.clone()).collect();
+            rules.adopt_names(&listed, |path| effects.iter().find(|effect| effect.path.eq_ignore_ascii_case(path)).map(|effect| effect.scale_by.clone()));
+        }
     }
 
     /// What a biped holds: the settings' primary in its right hand and

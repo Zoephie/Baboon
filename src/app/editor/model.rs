@@ -15,26 +15,7 @@ pub(in crate::app) fn is_object_family_group(group_tag: u32, game: Option<GameId
     }
 }
 
-/// Where a child group's opening parent struct leaves the object's fields.
-const OBJECT_PARENTS: [&str; 4] = ["unit/object", "item/object", "device/object", "object"];
-
-/// An object tag's `object` struct, wherever its group's opening parent
-/// struct leaves it ([`OBJECT_PARENTS`]); none for a tag that is no object.
-pub(in crate::app) fn object_struct(tag: &TagFile) -> Option<blam_tags::TagStruct<'_>> {
-    let root = tag.root();
-    OBJECT_PARENTS.iter().find_map(|parent| root.descend(parent))
-}
-
-/// An object tag's own reference (Halo CE's `model`, `animation graph`,
-/// `collision model`, …; a `.model` after that). A child group opens with its parent's struct, so
-/// the object fields sit under `unit/object`, `item/object`, `device/object`
-/// or, for a direct child, `object`.
-pub(in crate::app) fn object_reference(tag: &TagFile, field: &str) -> Option<String> {
-    let root = tag.root();
-    OBJECT_PARENTS
-        .iter()
-        .find_map(|parent| tag_ref_path(&root, &format!("{parent}/{field}")))
-}
+pub(in crate::app) use blam_sim::tag_files::tag_fields::{OBJECT_PARENTS, object_reference, object_struct};
 
 /// The variant an object starts in, when it names one.
 pub(in crate::app) fn object_default_variant(tag: &TagFile) -> Option<String> {

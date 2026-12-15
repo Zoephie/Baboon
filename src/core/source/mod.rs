@@ -1222,6 +1222,7 @@ mod index;
 mod loading;
 mod tree;
 pub(crate) mod reads;
+pub(crate) mod store;
 pub(crate) mod watch;
 #[cfg(test)]
 mod test_support;

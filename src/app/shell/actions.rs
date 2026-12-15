@@ -20,6 +20,8 @@ pub(in crate::app) type AppShortcutKey = (egui::Modifiers, egui::Key, fn() -> Ap
 /// a plain Ctrl+Z pattern — so Ctrl+Shift+Z has to come first; checked the
 /// other way round it was an undo.
 pub(in crate::app) const SHORTCUTS: &[AppShortcutKey] = &[
+    // Before Cmd+N, which egui would otherwise match with Shift held.
+    (egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::N, || AppAction::NewWindow),
     (egui::Modifiers::COMMAND, egui::Key::N, || AppAction::NewTag),
     // macOS's standard app menu claims Cmd+H (Hide) before the window sees
     // the key, so Replace there is also Cmd+Option+F, the usual Mac binding.
@@ -61,9 +63,14 @@ pub(in crate::app) const SHORTCUTS: &[AppShortcutKey] = &[
 /// never saw the key.
 pub(in crate::app) fn pressed_shortcuts(ctx: &egui::Context) -> Vec<AppAction> {
     let typing = ctx.egui_wants_keyboard_input();
+    // A scenario viewport flying with Ctrl held (Sapien's ×10 boost) keeps
+    // Ctrl+W/S/A/D/E/R/Q/F: on Windows and Linux they would close the tab or
+    // save it.
+    let held = ctx.input(|input| input.modifiers);
     SHORTCUTS
         .iter()
         .filter(|(modifiers, key, _)| !(typing && is_text_undo_key(*modifiers, *key)))
+        .filter(|(_, key, _)| !crate::app::model_preview::next::host::input::claims_shortcut(ctx, held, *key))
         .filter(|(modifiers, key, _)| {
             ctx.input_mut(|input| {
                 // egui ignores an extra Alt when matching, but on Windows AltGr
@@ -101,6 +108,21 @@ fn is_text_undo_key(modifiers: egui::Modifiers, key: egui::Key) -> bool {
 pub(in crate::app) enum AppAction {
     /// Make `kit`'s workspace the active one, for the actions sent after it.
     FocusKit(KitId),
+    /// Window › New Window.
+    NewWindow,
+    /// A kit's workspace tab closed in `window`: there only, while another
+    /// window shows the kit; else the kit itself.
+    CloseKitIn { kit: KitId, window: WindowId },
+    /// Bring the window to the front, as the one actions land on.
+    FocusWindow(WindowId),
+    /// Move the tab at `key` in `kit` to the window `to`, or a new one.
+    MoveTabToWindow { kit: KitId, key: String, to: Option<WindowId> },
+    /// The tab at `key` in `kit` was dragged out of window `from` and released
+    /// at `at` on screen (in points), outside it.
+    DropTabOutside { kit: KitId, key: String, from: WindowId, at: Option<egui::Pos2> },
+    /// `kit`'s workspace tab was dragged out of window `from` and released at
+    /// `at` on screen, outside it.
+    DropKitOutside { kit: KitId, from: WindowId, at: Option<egui::Pos2> },
     ShowHome { group: egui_tiles::TileId },
     /// Run a file action on the next frame, once any edit that was focused
     /// when the menu took focus has been committed.
@@ -209,8 +231,8 @@ impl Baboon {
                 }
             }
             AppAction::ShowHome { group } => {
-                if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = self.kit_tree.tiles.get(group)
-                    && let Some(egui_tiles::Tile::Pane(kit)) = tabs.active.and_then(|id| self.kit_tree.tiles.get(id))
+                if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = self.windows.active().kit_tree.tiles.get(group)
+                    && let Some(egui_tiles::Tile::Pane(kit)) = tabs.active.and_then(|id| self.windows.active().kit_tree.tiles.get(id))
                     && let Some(index) = self.model.kit_index(*kit)
                 {
                     self.focus_kit(index);
@@ -222,6 +244,31 @@ impl Baboon {
                 ctx.request_repaint();
             }
             AppAction::Defer(action) => self.defer_file_action(action, ctx),
+            AppAction::NewWindow => {
+                self.open_new_window();
+            }
+            AppAction::CloseKitIn { kit, window } => {
+                let elsewhere = self.windows.iter().any(|open| open.id != window && open.shows(kit));
+                let action = if elsewhere {
+                    let keys = self.window_tabs(window).into_iter()
+                        .find(|(tabs_kit, _)| *tabs_kit == kit)
+                        .map(|(_, keys)| keys)
+                        .unwrap_or_default();
+                    PendingCloseAction::KitInWindow { kit, window, keys }
+                } else {
+                    PendingCloseAction::Kit(kit)
+                };
+                self.request_close_action(action, ctx);
+            }
+            AppAction::FocusWindow(window) => {
+                if let Some(viewport) = self.windows.get(window).map(|open| open.viewport) {
+                    self.activate_window(window);
+                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+                }
+            }
+            AppAction::MoveTabToWindow { kit, key, to } => self.move_tab_to_window(kit, &key, to),
+            AppAction::DropTabOutside { kit, key, from, at } => self.drop_tab_outside(kit, &key, from, at),
+            AppAction::DropKitOutside { kit, from, at } => self.drop_kit_outside(kit, from, at),
             AppAction::NewTag => {
                 // An open New Tag window is kept, with what was typed in it
                 // and the kit it was opened for, rather than replaced.

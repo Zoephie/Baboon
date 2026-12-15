@@ -107,7 +107,7 @@ impl UnitWeapons {
     /// both, then the same under the `any` mode, and skipping a step that asks
     /// for `any` again. Its clip, if the preview has it: one in another graph
     /// still ends the search.
-    pub(super) fn find_clip(
+    pub(in crate::app::model_preview) fn find_clip(
         &self,
         clips: &[&str],
         mode: &str,
