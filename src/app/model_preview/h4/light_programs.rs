@@ -1,7 +1,6 @@
 //! Halo 4's light passes: explicit shader 187's or 204's `tiny_position`
 //! techniques, translated once per preview for its screen-space lights.
 
-use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use blam_sim::objects::object_lights_halo4::GOBO_SPECULAR;
 use blam_sim::objects::object_lights_halo4::H4LightKind;
@@ -9,7 +8,6 @@ use blam_sim::objects::object_lights_halo4::POINT_PHYSICALLY_CORRECT;
 use blam_sim::objects::object_lights_halo4::SMALLEST;
 use blam_sim::objects::object_lights_halo4::TECHNIQUE_SPECULAR;
 use blam_sim::objects::object_lights_halo4::TECHNIQUE_SPOT;
-use blam_shade::hlsl::emit::Stage;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -48,7 +46,7 @@ pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModel
         let Some(program) = program.as_ref() else {
             continue;
         };
-        match h4_light_pass(program, key.1) {
+        match blam_shade::shader_compiler::global_shaders_halo4::h4_light_pass(program, key.1) {
             Ok(pass) => {
                 preview.h4.light_passes.insert(key, Arc::new(pass));
             }
@@ -74,24 +72,4 @@ pub(crate) fn h4_light_program(
     };
     let path = h4_explicit_path(reader, index, ExplicitStage::Pixel)?;
     h4_program(reader, &path).map_err(|error| format!("{path}: {error}"))
-}
-
-/// A technique's `tiny_position` pixel shader over a full-screen triangle.
-pub(crate) fn h4_light_pass(
-    program: &blam_shade::hlsl::parse::Program,
-    technique: usize,
-) -> Result<Gen3Pass, String> {
-    let pixel = blam_shade::shader_compiler::material_shader_halo4::translate_technique(
-        program,
-        technique,
-        "tiny_position",
-        Stage::Pixel,
-    )?;
-    Ok(Gen3Pass {
-        fullscreen: true,
-        vertex: blam_shade::shader_compiler::material_shader_halo4::SCREEN_VERTEX.to_owned(),
-        pixel: pixel.source,
-        uniforms: pixel.uniforms,
-        textures: pixel.textures,
-    })
 }
