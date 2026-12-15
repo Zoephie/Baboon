@@ -41,7 +41,6 @@ pub(in crate::app) use blam_tags::convert::{
     is_enum_type,
     is_flags_type,
     is_real_scalar,
-    is_string_id_type,
     real_field_value,
 };
 
@@ -2080,7 +2079,7 @@ mod tests {
             .set(flag_value)
             .unwrap();
 
-        let string_id = first_direct_leaf(tag, is_string_id_type);
+        let string_id = first_direct_leaf(tag, blam_tags::TagFieldType::is_string_id);
         let string_value = if string_id.field_type == TagFieldType::StringId {
             TagFieldData::StringId(StringIdData {
                 string: "converted-label".to_owned(),

@@ -1248,7 +1248,7 @@ pub(in crate::app) fn extract_animations_for_entry(
         summary.written,
         entry.display_path,
         output.display(),
-        target.jma_version(),
+        blam_tags::animation::jma_version(target),
     );
     if summary.skipped > 0 {
         let _ = write!(message, " ({} skipped)", summary.skipped);
