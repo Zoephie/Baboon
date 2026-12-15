@@ -59,6 +59,7 @@ use crate::app::model_preview::next::games::reach::screen_fog::{invert, screen_q
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+use blam_sim::math::random_math::Random;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId,
@@ -84,32 +85,6 @@ pub const SLOT_PHASE: [f32; 4] = [0.0, 0.7135, 0.3422, 0.5798];
 /// The seed the state's generator starts from (the game's is the local,
 /// non-deterministic seed; any start gives the same kind of picture).
 pub const FOG_SCREEN_SEED: u32 = 0x1234_5678;
-
-/// The game's local random numbers (A.1.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocalRandom(pub u32);
-
-impl LocalRandom {
-    fn step(&mut self) -> u32 {
-        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        self.0
-    }
-
-    /// `real_random`: `(seed >> 16) / 65535`.
-    pub fn real(&mut self) -> f32 {
-        (self.step() >> 16) as f32 / 65535.0
-    }
-
-    /// `real_random_range(a, b)`.
-    pub fn range(&mut self, a: f32, b: f32) -> f32 {
-        a + self.real() * (b - a)
-    }
-
-    /// `random_boolean`: the stepped seed is not negative.
-    pub fn boolean(&mut self) -> bool {
-        (self.step() as i32) >= 0
-    }
-}
 
 /// A rigid world-to-view map: rows right, up, back (`render_camera_build_frustum`
 /// MCC `0x827C90`: z is −forward), and the eye.
@@ -208,7 +183,7 @@ pub struct FogScreenState {
     pub offsets: [[f32; 2]; 4],
     pub wind: FogWind,
     pub previous: Option<ViewFrame>,
-    pub random: LocalRandom,
+    pub random: Random,
     /// The game time of the last step (the frame's seconds are the
     /// difference).
     pub last_time: Option<f32>,
@@ -216,7 +191,7 @@ pub struct FogScreenState {
 
 impl FogScreenState {
     pub fn new(seed: u32) -> Self {
-        Self { layer_index: 0, rotation: 0.0, z: 0.0, offsets: [[0.0; 2]; 4], wind: FogWind::default(), previous: None, random: LocalRandom(seed), last_time: None }
+        Self { layer_index: 0, rotation: 0.0, z: 0.0, offsets: [[0.0; 2]; 4], wind: FogWind::default(), previous: None, random: Random(seed), last_time: None }
     }
 
     /// `rasterizer_environment_fog_screen_wind_update` (MCC `0x84B340`), at
@@ -234,8 +209,8 @@ impl FogScreenState {
             wind.dir = normalize2([wind.dir[0] * (1.0 - w) + wind.target_dir[0] * w, wind.dir[1] * (1.0 - w) + wind.target_dir[1] * w]);
             wind.speed = wind.speed * (1.0 - w) + wind.target_speed * w;
             if time - wind.time_of_last_change >= wind.period {
-                let p = self.random.real().powf(1.0 - screen.wind_perpendicular_weight);
-                let sign = if self.random.boolean() { 1.0 } else { -1.0 };
+                let p = self.random.next().powf(1.0 - screen.wind_perpendicular_weight);
+                let sign = if self.random.non_negative() { 1.0 } else { -1.0 };
                 let wind = &mut self.wind;
                 let [x, y] = wind.dir;
                 wind.target_dir = normalize2([x * (1.0 - p) - y * sign * p, y * (1.0 - p) + x * sign * p]);
@@ -260,7 +235,7 @@ impl FogScreenState {
             // active then, the previous view the current one.
             let Self { offsets, random, .. } = self;
             for offset in offsets.iter_mut().take(count) {
-                *offset = [random.real(), random.real()];
+                *offset = [random.next(), random.next()];
             }
         }
         let previous = self.previous.unwrap_or(now);
@@ -286,11 +261,11 @@ impl FogScreenState {
             let n = self.z.floor();
             if n > 0.0 {
                 let slot = usize::from(self.layer_index.wrapping_sub(1) % count16);
-                self.offsets[slot] = [self.random.real(), self.random.real()];
+                self.offsets[slot] = [self.random.next(), self.random.next()];
             }
             if n < 0.0 {
                 let slot = usize::from(self.layer_index % count16);
-                self.offsets[slot] = [self.random.real(), self.random.real()];
+                self.offsets[slot] = [self.random.next(), self.random.next()];
             }
             self.layer_index = self.layer_index.wrapping_sub(n as i32 as u16) % count16;
             self.z -= n;
@@ -741,10 +716,10 @@ mod tests {
     /// The game's generator: the first numbers from seed 0.
     #[test]
     fn the_local_random_steps_as_the_game_does() {
-        let mut r = LocalRandom(0);
-        assert_eq!(r.step(), 1_013_904_223);
-        let mut r = LocalRandom(0);
-        let x = r.real();
+        let mut r = Random(0);
+        assert_eq!(r.bits(), 1_013_904_223 >> 16);
+        let mut r = Random(0);
+        let x = r.next();
         assert!((x - (1_013_904_223u32 >> 16) as f32 / 65535.0).abs() < 1e-7);
     }
 

@@ -393,7 +393,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod tests {
     /// clock standing still reads it again unchanged.
     #[test]
     fn a_tags_systems_share_its_wind() {
-        use blam_sim::render::render_weather_halo2::{WeatherRandom, WindState};
+        use blam_sim::render::render_weather_halo2::WindState;
         let model = WindModel { primary: [0.0, 180.0, 10.0], primary_rate: 1.0, primary_min_strength: 1.0, gust: [10.0; 3], gust_direction_rate: 1.0, gust_strength_rate: 1.0, gust_cone_angle: 0.5 };
         let shared = H2WeatherShared::default();
         let mut seen = Vec::new();
@@ -406,7 +406,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod tests {
         }
         assert!(seen.windows(2).any(|w| w[0] != w[1]));
         assert_eq!(shared.wind(2, &model, None), seen[9]);
-        let (mut ra, mut rb) = (WeatherRandom(1), WeatherRandom(2));
+        let (mut ra, mut rb) = (blam_sim::math::random_math::Random(1), blam_sim::math::random_math::Random(2));
         let (mut a, mut b) = (WindState::new(&model, &mut ra), WindState::new(&model, &mut rb));
         assert!((0..10).any(|_| a.step(1.0 / 30.0, &mut ra) != b.step(1.0 / 30.0, &mut rb)), "the control: per-copy winds diverge");
     }
