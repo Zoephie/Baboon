@@ -1,3 +1,13 @@
+#[allow(unused_imports)]
+use blam_sim::effects::effects::{EffectOnsets, EffectTimes};
+#[allow(unused_imports)]
+use blam_sim::math::real_math::{clamped_unit, cross, dot, minus};
+#[allow(unused_imports)]
+use blam_sim::objects::object_functions::FunctionValues;
+#[allow(unused_imports)]
+use blam_sim::objects::object_markers::MarkerFrame;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::ViewFrame;
 use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::export::load_referenced_tag_from_source;
