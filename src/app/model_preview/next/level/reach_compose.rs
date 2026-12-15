@@ -894,7 +894,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // The scenario's chocolate mountain (each object's type's adjustment).
     let mountain = {
         let mut warnings = Vec::new();
-        let m = crate::app::model_preview::next::games::halo3::chocolate_mountain::chocolate_mountain_load(&provider, level, &mut warnings);
+        let m = blam_sim::render::chocolate_mountain_definitions::chocolate_mountain_load(&provider, level, &mut warnings);
         notes.extend(warnings.iter().map(|w| format!("chocolate mountain: {w}")));
         m
     };

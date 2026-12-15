@@ -770,7 +770,7 @@ impl Halo3ObjectLight {
     /// (`chocolate_mountain::halo3_lighting_scale`) when this light's
     /// minimum is above 0, else [`Self::constants`].
     pub fn constants_at(&self, render_exposure: f32) -> [[f32; 4]; 10] {
-        use super::chocolate_mountain::{halo3_lighting_scale, halo3_mountain_scale};
+        use blam_sim::render::chocolate_mountain_definitions::{halo3_lighting_scale, halo3_mountain_scale};
         let scale = halo3_lighting_scale(halo3_mountain_scale(self.mountain_min_luminance, render_exposure), &self.sample);
         if scale == 1.0 { self.constants } else { ravi_constants(&self.sample, scale) }
     }
@@ -1319,7 +1319,7 @@ fn build_objects(edited: ObjectsLevel<'_>, inputs: &Halo3ObjectInputs<'_>, p: &B
     // Halo 3 and ODST: each object's type's chocolate mountain minimum
     // (Reach lights its objects through its own path).
     let mountain = matches!(m.game, blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst)
-        .then(|| super::chocolate_mountain::chocolate_mountain_load(p, level, &mut tables.warnings))
+        .then(|| blam_sim::render::chocolate_mountain_definitions::chocolate_mountain_load(p, level, &mut tables.warnings))
         .flatten();
     for (index, object) in objects.iter_mut().enumerate() {
         let (root_created, root_definition) = root_info[index];

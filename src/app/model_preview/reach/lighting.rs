@@ -39,7 +39,7 @@ pub(in crate::app::model_preview) struct ReachObjectLighting {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::app::model_preview) struct ReachObjectMountain {
     /// The drawn object's type's element (`REACH_NONE` without one).
-    pub(in crate::app::model_preview) data: crate::app::model_preview::next::games::halo3::chocolate_mountain::MountainData,
+    pub(in crate::app::model_preview) data: blam_sim::render::chocolate_mountain_definitions::MountainData,
     /// The record's analytical light colour (record +76: the light's own,
     /// zero for none).
     pub(in crate::app::model_preview) analytical: [f32; 3],

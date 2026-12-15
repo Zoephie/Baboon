@@ -3,7 +3,8 @@
 #[cfg(test)]
 mod atmosphere;
 pub mod camera_fx;
-pub mod chocolate_mountain;
+#[cfg(test)]
+mod chocolate_mountain;
 pub mod cubemaps;
 pub mod decals;
 pub mod decorators;

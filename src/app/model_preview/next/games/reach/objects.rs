@@ -92,9 +92,9 @@ pub(in crate::app::model_preview) fn object_pass_light(assembly: &ReachLevelAsse
 pub(in crate::app::model_preview) fn level_object_lights(
     objects: &Halo3LevelObjects,
     assembly: &ReachLevelAssembly,
-    mountain: Option<&crate::app::model_preview::next::games::halo3::chocolate_mountain::ChocolateMountain>,
+    mountain: Option<&blam_sim::render::chocolate_mountain_definitions::ChocolateMountain>,
 ) -> Vec<ReachObjectLighting> {
-    use crate::app::model_preview::next::games::halo3::chocolate_mountain::MountainData;
+    use blam_sim::render::chocolate_mountain_definitions::MountainData;
     use crate::app::model_preview::reach::lighting::ReachObjectMountain;
     let fallback = crate::app::model_preview::reach::lighting::reach_object_lighting(0.0);
     objects
@@ -130,7 +130,7 @@ pub(in crate::app::model_preview) fn set_object_weather(lights: &mut [ReachObjec
 /// `(dir, 1/max(dir.z, 0.001))` and `scale × weather × colour`. A light
 /// without mountain inputs is returned as it is.
 pub(in crate::app::model_preview) fn reach_object_draw_light(light: &ReachObjectLighting, distance: f32, render_exposure: f32) -> ReachObjectLighting {
-    use crate::app::model_preview::next::games::halo3::chocolate_mountain::{reach_mountain, reach_scaled_vmf};
+    use blam_sim::render::chocolate_mountain_definitions_reach::{reach_mountain, reach_scaled_vmf};
     let Some(m) = light.mountain else { return *light };
     let r = reach_mountain(m.data, distance, render_exposure, light.dual_vmf, m.analytical, m.bounce);
     let [x, y, z] = m.bounce_direction;
