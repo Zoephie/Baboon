@@ -5,7 +5,6 @@
 
 pub(in crate::app::model_preview) mod antennas;
 pub(in crate::app::model_preview) mod attached;
-pub(in crate::app::model_preview) mod camo;
 mod features;
 #[cfg(test)]
 mod ik;
@@ -33,10 +32,12 @@ pub(crate) struct ReachFeatures {
     /// Reach's shield impact, as its damage sections choose it.
     pub shield: Option<std::sync::Arc<shield::ReachShield>>,
     /// `globals`' active camo curves, for a Reach object.
-    pub camo: Option<std::sync::Arc<camo::ReachCamo>>,
+    pub camo: Option<std::sync::Arc<blam_sim::render::render_active_camo_reach::ReachCamo>>,
     /// Whether a Reach object shadows itself, and its map's biases.
     pub shadow_caster: Option<blam_sim::render::render_lightmap_shadows_reach::ReachShadowCaster>,
     /// Reach's final composite noise map, for an object with an area screen
     /// effect that adds bright or dark noise.
     pub screen_noise: Option<blam_sim::bitmaps::bitmap_images::Gen3Bitmap>,
 }
+#[cfg(test)]
+mod camo_tests;

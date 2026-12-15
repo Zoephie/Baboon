@@ -93,7 +93,7 @@ pub const OBJECT_SHADOW_GENERATE: EntryName = EntryName("reach_object_shadow_gen
 
 /// The object view's active camo (`render_active_camo_object_context`, the
 /// GL preview's `Gen3State::draw_camo`): a material's `active_camo` pass,
-/// its return rewritten as the GL preview's (`reach::camo::camo_pass`: the
+/// its return rewritten as the GL preview's (`camo_pass`: the
 /// light it samples written back encoded, squared and down three stops, so
 /// the composite's `pow(8x, ½)` gives the picture back), over the lit object
 /// under [`camo_state`], reading what the object hides at
@@ -148,12 +148,12 @@ pub fn camo_state(opaque: bool, two_sided: bool) -> PassState {
     PassState { cull, ..PassState::blended(BlendKey::new(Some(wgpu::BlendState { color: alpha, alpha }))) }
 }
 
-/// The GL preview's camo rewrite (`reach::camo::camo_pass`) of a translated
+/// The GL preview's camo rewrite (`camo_pass`) of a translated
 /// `active_camo` pixel stage; an error when its text no longer ends as the
 /// rewrite expects (the GL preview notes "active camo not drawn").
 pub fn camo_rewrite(pixel: &str) -> Result<String, String> {
     let pass = blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass { fullscreen: false, vertex: String::new(), pixel: pixel.to_owned(), uniforms: Vec::new(), textures: Vec::new() };
-    crate::app::model_preview::reach::camo::camo_pass(&pass).map(|pass| pass.pixel)
+    camo_pass(&pass).map(|pass| pass.pixel)
 }
 
 /// `_z_buffer_mode_decals`' bias on the reversed float depth: the slope is
@@ -320,6 +320,58 @@ pub(super) fn skinned_attributes_fed(interface: &WgpuInterface) -> Result<(), St
 pub type FedSemantics = &'static [(&'static str, &'static [ValueType])];
 
 /// Why a pass's attributes cannot be fed from [`reach_skinned_layout`].
+/// The camo pass, made to write what it samples back as the light it was.
+/// The game copies its HDR target and writes it straight back; the preview's
+/// copy is of the finished picture, which the composite took the root of.
+/// An error when the translation no longer ends as the rewrite expects.
+fn camo_pass(pass: &blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass) -> Result<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass, String> {
+    use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
+    const RETURN: &str = "return vec4(l_color.rgb, g_k_ps_active_camo_factor.x);";
+    if !pass.pixel.contains(RETURN) {
+        return Err(format!("the camo pass does not end `{RETURN}`, which the preview rewrites"));
+    }
+    let pixel = pass.pixel.replace(
+        RETURN,
+        &format!(
+            "vec3 l_camo_encoded = mix(l_color.rgb * 12.92, 1.055 * pow(l_color.rgb, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), l_color.rgb));
+return vec4(l_camo_encoded * l_camo_encoded / {REACH_DARK_MULTIPLIER:?}, g_k_ps_active_camo_factor.x);"
+        ),
+    );
+    Ok(blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass {
+        fullscreen: pass.fullscreen,
+        vertex: pass.vertex.clone(),
+        pixel,
+        uniforms: pass.uniforms.clone(),
+        textures: pass.textures.clone(),
+    })
+}
+
+#[cfg(test)]
+mod camo_pass_tests {
+    use super::camo_pass;
+    use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
+
+    /// A camo pass whose translation no longer ends as the rewrite expects
+    /// says so, for the panel (owner answer 10), rather than vanishing;
+    /// one that does is rewritten.
+    #[test]
+    fn a_camo_pass_the_rewrite_does_not_match_is_an_error() {
+        let pass = |pixel: &str| Gen3Pass {
+            fullscreen: false,
+            vertex: String::new(),
+            pixel: pixel.to_owned(),
+            uniforms: Vec::new(),
+            textures: Vec::new(),
+        };
+        let error = camo_pass(&pass("return vec4(0.0);")).unwrap_err();
+        assert!(error.contains("rewrites"), "{error}");
+        let rewritten =
+            camo_pass(&pass("return vec4(l_color.rgb, g_k_ps_active_camo_factor.x);")).unwrap();
+        assert!(rewritten.pixel.contains("l_camo_encoded"));
+    }
+
+}
+
 #[cfg(test)]
 fn attributes_fed(interface: &WgpuInterface) -> Result<(), String> {
     attributes_fed_by(interface, &SKINNED_SEMANTICS)

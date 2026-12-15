@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
     if reader.game_shaders() {
         preview.reach.shield = super::shield::read_reach_shield(reader, model);
         preview.reach.camo =
-            super::camo::ReachCamo::read(reader).map(std::sync::Arc::new);
+            blam_sim::render::render_active_camo_reach::ReachCamo::read(reader).map(std::sync::Arc::new);
         preview.reach.shadow_caster =
             blam_sim::render::render_lightmap_shadows_reach::reach_shadow_caster(model_tag, model);
     }

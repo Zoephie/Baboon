@@ -465,7 +465,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 .h4
                 .camo_texture
                 .get_or_try(|| {
-                    crate::app::model_preview::h4::camo::H4Camo::read(reader)
+                    blam_sim::render::render_active_camo_halo4::H4Camo::read(reader)
                         .and_then(|camo| camo.texture)
                 })
                 .cloned();

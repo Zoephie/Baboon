@@ -8,7 +8,6 @@ pub(in crate::app::model_preview) mod attached;
 // theirs against these (`next::games::halo4::object_bloom`, `object_holograms`).
 #[cfg(test)]
 pub(in crate::app::model_preview) mod bloom_settings;
-pub(super) mod camo;
 pub(in crate::app::model_preview) mod effects;
 pub(in crate::app::model_preview) mod grading;
 mod features;
@@ -46,7 +45,7 @@ pub(crate) struct H4Features {
     pub flares: Vec<super::h4::flares::H4FlareAt>,
     pub flare_pass: Option<std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
     /// `globals`' active camo, for a Halo 4 object.
-    pub camo: Option<std::sync::Arc<super::h4::camo::H4Camo>>,
+    pub camo: Option<std::sync::Arc<blam_sim::render::render_active_camo_halo4::H4Camo>>,
     /// A Halo 4 object's shield impact.
     pub shield: Option<std::sync::Arc<super::h4::shield::H4Shield>>,
     /// Whether a Halo 4 object shadows itself, and how.
@@ -73,3 +72,5 @@ pub(crate) struct H4Features {
     /// `texcoord.zw` (`next::games::halo4::object_frame::h4_vertex_extra`).
     pub texcoord1: Vec<[f32; 2]>,
 }
+#[cfg(test)]
+mod camo_tests;

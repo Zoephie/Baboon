@@ -50,7 +50,7 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
     if reader.game_shaders() {
         preview.h4.bounding_sphere = super::object::read_h4_bounding_sphere(model_tag);
         preview.h4.change_color_count = super::object::read_h4_change_color_count(model_tag);
-        preview.h4.camo = super::camo::H4Camo::read(reader).map(std::sync::Arc::new);
+        preview.h4.camo = blam_sim::render::render_active_camo_halo4::H4Camo::read(reader).map(std::sync::Arc::new);
         preview.h4.shield = super::shield::read_h4_shield(reader, model);
         preview.h4.shadow_caster = blam_sim::render::render_lightmap_shadows_halo4::h4_shadow_caster(model_tag);
     }
