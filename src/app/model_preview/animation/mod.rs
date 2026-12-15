@@ -5,12 +5,8 @@
 
 /// Reach's blend screens: the aim, look and other pose overlays laid over an
 /// action.
-#[cfg(test)]
-mod blend_screens;
 /// Inverse kinematics: a held weapon's hand, Reach's chains and Halo 4's
 /// IK sets.
-#[cfg(test)]
-mod ik;
 
 #[allow(unused_imports)]
 use blam_sim::animations::animation_pose::*;

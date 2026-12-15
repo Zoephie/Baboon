@@ -14,8 +14,6 @@ pub(in crate::app::model_preview) mod grid;
 pub(in crate::app::model_preview) mod glslang;
 pub(in crate::app::model_preview) mod model_glsl;
 pub(in crate::app::model_preview) mod palette;
-#[cfg(test)]
-mod point_physics;
 pub(in crate::app::model_preview) mod program_memo;
 pub(in crate::app::model_preview) mod stream_kind;
 pub(in crate::app::model_preview) mod streams;

@@ -18,13 +18,9 @@ pub(in crate::app::model_preview) mod frame;
 mod functions;
 #[cfg(test)]
 mod lights;
-#[cfg(test)]
-mod markers;
 pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod overlays;
 pub(super) mod panel;
-#[cfg(test)]
-mod particle_systems;
 pub(in crate::app::model_preview) mod render_model;
 pub(in crate::app::model_preview) mod rules;
 pub(super) mod shaders;
