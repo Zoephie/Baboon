@@ -1,95 +1,105 @@
-//! A tracer evaluated for a frame.
+//! A Halo 4 tracer's draw: the overall state `SetMaterialState` sets and each
+//! profile's packed state, for the renderer. The tracers themselves are the
+//! engine's (`blam_sim::effects::tracers_halo4`).
 
-#[allow(unused_imports)]
-use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
-use super::definition::TracerPath;
-use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step, profile_count};
-use blam_sim::effects::tracer_properties_halo4::RANDOM_U_OFFSET;
-use blam_sim::effects::tracer_properties_halo4::RANDOM_V_OFFSET;
-use blam_sim::effects::tracer_properties_halo4::TracerState;
-use super::read::H4TracerAt;
-use super::{FunctionValues, length};
+use blam_sim::effects::particles::SimFrame;
+use blam_sim::effects::tracer_properties_halo4::{RANDOM_U_OFFSET, RANDOM_V_OFFSET, STATE_COUNT, TracerState};
+use blam_sim::effects::tracers_halo4::{
+    H4TracerAt, H4TracerDefinition, H4TracerField, ProfileState, TracerFrame, TracerPath, percentile_step, profile_count,
+};
+use blam_sim::math::real_math::length;
+use blam_sim::objects::object_functions::FunctionValues;
+use crate::app::model_preview::h4::effects::particles::{pack_argb8, pack_half2, pack_ushort2n};
+use crate::app::model_preview::h4::materials::H4EffectMaterial;
 
-/// The per-tracer part of a frame: its states, and the seconds its system
-/// has run.
-pub(super) struct TracerFrame {
-    pub(super) state: TracerState,
-    pub(super) since: f32,
-    /// Its event is running and its effect on: it lays profiles down.
-    pub(super) live: bool,
+/// `RawTracerProfileState`'s sixteen words (`tracer_parameters.fxh`).
+pub(in crate::app::model_preview) fn pack_profile(profile: &ProfileState) -> [u32; 16] {
+    let [x, y, z] = profile.position.map(f32::to_bits);
+    let [vx, vy, vz] = profile.velocity;
+    let [r0, r1, r2, r3] = profile.random;
+    [
+        x,
+        y,
+        z,
+        profile.age.to_bits(),
+        pack_half2(vx, vy),
+        pack_half2(vz, profile.initial_alpha),
+        pack_ushort2n(r0, r1),
+        pack_ushort2n(r2, r3),
+        pack_half2(profile.size, profile.intensity),
+        pack_half2(profile.offset[0], profile.offset[1]),
+        pack_ushort2n(profile.rotation, profile.black_point),
+        pack_ushort2n(profile.palette, profile.percentile),
+        pack_half2(profile.length, profile.lifespan),
+        pack_argb8(profile.color),
+        pack_argb8(profile.initial_color),
+        0,
+    ]
 }
 
-impl H4TracerAt {
-    pub(crate) fn scale_names(&self) -> [&str; 2] {
-        [&self.scale_by, &self.secondary_by]
-    }
+/// One tracer's frame: `vs_tracerOverallState` and its profiles' packed
+/// states, in strip order.
+#[derive(Debug, Clone)]
+pub(crate) struct H4TracerDraw {
+    pub(crate) shape: f32,
+    pub(crate) ngon_sides: f32,
+    pub(crate) appearance: f32,
+    pub(crate) percentile_step: f32,
+    pub(crate) capped_length: f32,
+    pub(crate) offset: f32,
+    /// `localSpaceOffset_gameTime`: no offset, and the seconds since the
+    /// system began.
+    pub(crate) game_time: f32,
+    pub(crate) uv_tiling: [f32; 2],
+    pub(crate) uv_scroll: [f32; 2],
+    pub(crate) uv_offset: [f32; 2],
+    pub(crate) origin: [f32; 3],
+    pub(crate) direction: [f32; 3],
+    pub(crate) fade: [f32; 4],
+    pub(crate) inputs: [f32; STATE_COUNT],
+    pub(crate) strips: u32,
+    pub(crate) states: Vec<[u32; 16]>,
+}
 
-    pub(crate) fn scale_name(&self) -> &str {
-        &self.scale_by
-    }
+/// The material a tracer draws through: always Halo 4's effect material,
+/// which the preview resolved for it (`read_h4_tracers`).
+pub(crate) trait H4TracerMaterial {
+    fn h4_material(&self) -> &H4EffectMaterial;
+}
 
-    pub(crate) fn sort_layer(&self) -> blam_sim::render::render_quads::GlobalSortLayer {
-        self.definition.sort_layer
+impl H4TracerMaterial for H4TracerDefinition {
+    fn h4_material(&self) -> &H4EffectMaterial {
+        (*self.material).of().expect("a Halo 4 tracer's material is the preview's H4EffectMaterial")
     }
+}
 
-    /// World units nearer the camera it sorts.
-    pub(crate) fn sort_bias(&self) -> f32 {
-        self.definition.tracer.sort_bias
-    }
+/// A tracer's draw for a frame.
+pub(crate) trait H4TracerDraws {
+    /// `SetMaterialState`'s overall state around `states`.
+    fn draw_of(
+        &self,
+        state: &TracerState,
+        since: f32,
+        parts: [f32; 3],
+        origin: [f32; 3],
+        direction: [f32; 3],
+        states: Vec<[u32; 16]>,
+    ) -> H4TracerDraw;
 
-    /// Its location this frame, and its forward.
-    pub(super) fn location(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3]) {
-        let forward = match self.path {
-            TracerPath::Trailing { forward } => forward,
-            TracerPath::PointToPoint { .. } => [1.0, 0.0, 0.0],
-        };
-        self.follow.pose(self.start.0, self.start.1, forward, bones)
-    }
-
-    /// Its sort position: `Tracer::Submit` hands over its location's.
-    pub(crate) fn origin(&self, bones: Option<&[[f32; 4]]>) -> [f32; 3] {
-        self.location(bones).0
-    }
-
-    /// `TracerStates::UpdateStates` (X 0x82991E10) at `time`, from `at`.
-    pub(super) fn frame(
+    /// A point-to-point tracer's frame at `time`, or none while its event is
+    /// not running, its effect is off or it can make no profiles.
+    fn draw(
         &self,
         values: Option<&FunctionValues>,
-        at: [f32; 3],
+        bones: Option<&[[f32; 4]]>,
         eye: [f32; 3],
         time: f32,
         onset: f32,
-    ) -> TracerFrame {
-        let read = |name: &str| {
-            if name.is_empty() {
-                return 1.0;
-            }
-            values
-                .and_then(|values| values.get(name))
-                .copied()
-                .unwrap_or(0.0)
-        };
-        let since = time - onset;
-        let effect_a = read(&self.scale_by);
-        let age = self.times.age(self.event, since);
-        let from_eye: [f32; 3] = std::array::from_fn(|axis| at[axis] - eye[axis]);
-        TracerFrame {
-            state: TracerState {
-                game_time: time,
-                tracer_seeds: self.seeds,
-                system_age: age.unwrap_or(1.0),
-                lod: self.lod.at(length(from_eye)),
-                effect_a,
-                effect_b: read(&self.secondary_by),
-                ..Default::default()
-            },
-            since,
-            live: effect_a > 0.0 && age.is_some(),
-        }
-    }
+    ) -> Option<H4TracerDraw>;
+}
 
-    /// `SetMaterialState`'s overall state around `states`.
-    pub(super) fn draw_of(
+impl H4TracerDraws for H4TracerAt {
+    fn draw_of(
         &self,
         state: &TracerState,
         since: f32,
@@ -135,20 +145,7 @@ impl H4TracerAt {
         }
     }
 
-    /// Whether it trails its location, and so runs in an [`H4TracerField`].
-    pub(crate) fn trails(&self) -> bool {
-        matches!(self.path, TracerPath::Trailing { .. })
-    }
-
-    /// The strips its shape draws (`TracerDefinition::strips`): the trail
-    /// mesh is laid out before any draw says it (OF-H4).
-    pub(crate) fn strips(&self) -> u32 {
-        self.definition.tracer.strips()
-    }
-
-    /// A point-to-point tracer's frame at `time`, or none while its event is
-    /// not running, its effect is off or it can make no profiles.
-    pub(crate) fn draw(
+    fn draw(
         &self,
         values: Option<&FunctionValues>,
         bones: Option<&[[f32; 4]]>,
@@ -225,5 +222,61 @@ impl H4TracerAt {
             direction,
             states,
         ))
-    }
+    }}
+
+/// A trailing tracer's draw for a frame.
+pub(crate) trait H4TracerFieldDraw {
+    /// The trailing tracer at `index`'s frame, or none while it has one
+    /// profile or fewer (`TracerGpu::Render`).
+    fn draw(
+        &self,
+        index: usize,
+        tracer: &H4TracerAt,
+        values: Option<&FunctionValues>,
+        at: SimFrame<'_>,
+        onset: f32,
+    ) -> Option<H4TracerDraw>;
 }
+
+impl H4TracerFieldDraw for H4TracerField {
+    fn draw(
+        &self,
+        index: usize,
+        tracer: &H4TracerAt,
+        values: Option<&FunctionValues>,
+        at: SimFrame<'_>,
+        onset: f32,
+    ) -> Option<H4TracerDraw> {
+        let SimFrame { bones, eye, time, .. } = at;
+        let running = self.running.get(index)?;
+        if running.count() <= 1 {
+            return None;
+        }
+        let (origin, forward) = tracer.location(bones);
+        let TracerFrame {
+            mut state, since, ..
+        } = tracer.frame(values, origin, eye, time, onset);
+        state.speed = running.speed;
+        state.length = running.length;
+        let definition = &*tracer.definition;
+        let step = percentile_step(running.length, definition.tracer.density.scalar(&state));
+        let offset = definition.tracer.offset.scalar(&state);
+        let states = running
+            .rows
+            .iter()
+            .flat_map(|row| &row.slots)
+            .map(pack_profile)
+            .collect();
+        let direction = {
+            let length = length(forward).max(1e-6);
+            forward.map(|axis| axis / length)
+        };
+        Some(tracer.draw_of(
+            &state,
+            since,
+            [step, running.length, offset],
+            origin,
+            direction,
+            states,
+        ))
+    }}

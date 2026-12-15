@@ -34,6 +34,8 @@
 //! profile count passes its room at attach (twice its count from the
 //! starting view, at least [`ROOM`]) draws what fits.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::{H4TracerDraws as _, H4TracerFieldDraw as _, H4TracerMaterial as _};
 use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -91,7 +93,7 @@ impl H4PlacedStrip {
     fn material(&self) -> Option<&H4EffectMaterial> {
         match &self.strip {
             H4LevelStrip::Volume(at) => at.h4_material(),
-            H4LevelStrip::Tracer(at) => Some(&at.definition.material),
+            H4LevelStrip::Tracer(at) => Some(at.definition.h4_material()),
         }
     }
 

@@ -63,6 +63,8 @@
 //! past twice its count at attach, or a tracer whose strips or profiles
 //! change after attach, draws what the attach's mesh holds.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::{H4TracerDraws as _, H4TracerFieldDraw as _, H4TracerMaterial as _};
 use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -288,7 +290,7 @@ pub(in crate::app::model_preview) fn tracer_strip_draw(
 fn material_of(frame: &ModelGpuFrame, kind: StripKind) -> Option<&H4EffectMaterial> {
     match kind {
         StripKind::Volume(index) => frame.preview.gen3.light_volumes.get(index)?.h4_material(),
-        StripKind::Tracer(index) => frame.preview.h4.tracers.get(index).map(|at| &at.definition.material),
+        StripKind::Tracer(index) => frame.preview.h4.tracers.get(index).map(|at| at.definition.h4_material()),
     }
 }
 

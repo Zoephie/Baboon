@@ -1,41 +1,32 @@
-//! Halo 4's tracers (`tracer_system`), which replace Halo 3's and Reach's
-//! beams and contrails. A point-to-point tracer runs between an effect part's
-//! two locations and is worked out whole each frame, as
-//! `tracer_stateless_setup.fx` does on the card; it is drawn through the
-//! tracer's material from each profile's packed state
-//! (`h4_tracer_pass`). A trailing tracer leaves profiles behind as its
-//! location moves, so one on an object at rest draws nothing (the game's
-//! `TracerGpu::Render` skips one profile or fewer); those are not built.
+//! Halo 4's tracers: the engine's (`blam_sim::effects::tracers_halo4`), read
+//! here with the preview's resolve of each tracer's material, and drawn from
+//! each profile's packed state (`draw`).
 
-#[allow(unused_imports)]
-use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
-use blam_sim::tag_files::tag_fields::elements;
-use blam_sim::tag_files::tag_fields::has_flag;
-use blam_sim::render::render_view::PartFollow;
-use blam_sim::render::render_view::PlacementTurn;
-use blam_sim::effects::effects::EffectOnsets;
-use blam_sim::effects::effects::EffectTimes;
-use blam_sim::effects::effects::for_each_attached_part;
-use blam_sim::effects::effects::part_frame;
-use blam_sim::effects::effects::read_part_placement;
-use blam_sim::objects::object_functions::FunctionValues;
-use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
-use super::effects::particles::{pack_argb8, pack_half2, pack_ushort2n};
-use blam_sim::objects::object_attachments::attached;
+pub(in crate::app::model_preview) use blam_sim::effects::tracers_halo4::*;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_markers::MarkerFrame;
-use blam_sim::math::real_math::length;
-use blam_sim::math::random_math::high16_over_65535;
-use blam_sim::math::random_math::lcg_step;
+use blam_sim::tag_files::extension::Extension;
 
-mod read;
-pub(in crate::app::model_preview) use read::*;
-mod definition;
-#[cfg(test)]
-pub(in crate::app::model_preview) use definition::*;
-mod profile;
-pub(in crate::app::model_preview) use profile::*;
+use crate::app::model_preview::load::TagReader;
+
 mod draw;
-mod trail;
-pub(in crate::app::model_preview) use trail::*;
+pub(in crate::app::model_preview) use draw::*;
 #[cfg(test)]
 mod tests;
+
+/// The tracers of an object's attached effects
+/// ([`blam_sim::effects::tracers_halo4::read_h4_tracers`]), each tracer's
+/// material resolved through the load's effect material caches.
+pub(in crate::app::model_preview) fn read_h4_tracers(
+    reader: &TagReader,
+    object: &blam_tags::TagFile,
+    owner: u8,
+    markers: &[RenderModelPreviewMarker],
+    frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+) -> Vec<H4TracerAt> {
+    let resolve = |material: &blam_tags::material::Material| {
+        crate::app::model_preview::h4::materials::resolve_h4_effect_material(reader, material, "tracer")
+            .map(|resolved| Box::new(resolved) as Box<dyn Extension>)
+    };
+    blam_sim::effects::tracers_halo4::read_h4_tracers(reader, object, owner, markers, frame, &resolve)
+}

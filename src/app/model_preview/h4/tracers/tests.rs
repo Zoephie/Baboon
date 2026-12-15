@@ -1,4 +1,10 @@
 #[allow(unused_imports)]
+use blam_sim::effects::effects::EffectTimes;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::{PartFollow, PlacementTurn};
+#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::{elements, has_flag};
+#[allow(unused_imports)]
 use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
 use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::effects::tracer_properties_halo4::INVALID;
@@ -159,7 +165,7 @@ fn fixed(value: f32) -> TracerProperty {
 /// A ribbon two profiles a unit, each living `lifespan`.
 fn trail(lifespan: f32, origin_fade: Option<[f32; 2]>) -> TracerDefinition {
     TracerDefinition {
-        shape: super::definition::TracerShape::Ribbon,
+        shape: blam_sim::effects::tracers_halo4::TracerShape::Ribbon,
         ngon_sides: 0,
         appearance: 0,
         fade: [0.0; 4],
@@ -387,15 +393,15 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
     let path = "environments\\solo\\m90_sacrifice\\fx\\beams\\parts\\beam_beamhole";
     let tag = load_referenced_tag_from_source(&source, path, "tracer_system", *b"trac").expect(path);
     let element = elements(tag.root(), "tracers")[0];
-    let tracer = read_tracer(&reader, element).expect("its tracer");
+    let tracer = read_tracer(&reader, element, &|material: &blam_tags::material::Material| crate::app::model_preview::h4::materials::resolve_h4_effect_material(&reader, material, "tracer").map(|resolved| Box::new(resolved) as Box<dyn blam_sim::tag_files::extension::Extension>)).expect("its tracer");
     // Its pass reflects the profile buffer the wgpu tracer draw fills
     // (`next::games::halo4::object_tracers`, `draw_storage`). The control: a
     // light volume's buffer, which a tracer's pass does not read, is not there.
     let reads_buffer = |name: &str| {
-        tracer.material.pass.textures.iter().any(|(texture, kind)| texture == name && *kind == blam_shade::hlsl::parse::TextureKind::Bytes)
+        tracer.h4_material().pass.textures.iter().any(|(texture, kind)| texture == name && *kind == blam_shade::hlsl::parse::TextureKind::Bytes)
     };
-    assert!(reads_buffer("vs_tracer_profile_state_buffer"), "{:?}", tracer.material.pass.textures);
-    assert!(!reads_buffer("vs_light_volume_state_buffer"), "control: {:?}", tracer.material.pass.textures);
+    assert!(reads_buffer("vs_tracer_profile_state_buffer"), "{:?}", tracer.h4_material().pass.textures);
+    assert!(!reads_buffer("vs_light_volume_state_buffer"), "control: {:?}", tracer.h4_material().pass.textures);
     assert!(
         tracer.tracer.appearance & ORIGIN_FADED != 0,
         "the beam hole fades from its origin"
@@ -459,7 +465,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
                 disabled += 1;
                 continue;
             }
-            match read_tracer(&reader, element) {
+            match read_tracer(&reader, element, &|material: &blam_tags::material::Material| crate::app::model_preview::h4::materials::resolve_h4_effect_material(&reader, material, "tracer").map(|resolved| Box::new(resolved) as Box<dyn blam_sim::tag_files::extension::Extension>)) {
                 Some(_) => read += 1,
                 None => failures.push(relative.clone()),
             }

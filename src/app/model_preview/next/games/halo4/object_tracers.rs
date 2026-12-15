@@ -43,6 +43,8 @@
 //! (GL sorts each frame from `tracer.origin(bones)`); the mesh's bounds are
 //! a wide box (a trail runs wherever its object went).
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::{H4TracerDraws as _, H4TracerFieldDraw as _, H4TracerMaterial as _};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -275,7 +277,7 @@ impl H4TrailMaterial {
     /// profile dead, its members kept from the last draw).
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2], draw: Option<&H4TracerDraw>) {
         let Some(at) = frame.preview.h4.tracers.get(self.index) else { return };
-        let material = &at.definition.material;
+        let material = at.definition.h4_material();
         let last = self.frame.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let members = match draw {
             Some(draw) => trail_members(draw, self.profiles),
@@ -453,7 +455,7 @@ impl H4ObjectTrails {
                     None => continue,
                 },
             };
-            let material = &at.definition.material;
+            let material = at.definition.h4_material();
             let key = std::ptr::from_ref(material) as usize;
             let shared = passes
                 .entry(key)
