@@ -5,6 +5,7 @@
 //! are `next::harness::object_goldens`; the manual shot tool and its
 //! `H2_SHOT_*` variables are `next::harness::object_shot`'s.
 
+use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use crate::app::model_preview::*;
 use crate::app::model_preview::state::ModelRenderMode;
 use crate::app::export::load_referenced_tag_from_source;

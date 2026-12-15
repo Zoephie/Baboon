@@ -34,6 +34,7 @@
 //! profile count passes its room at attach (twice its count from the
 //! starting view, at least [`ROOM`]) draws what fits.
 
+use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::materials::{H4LevelGlobals, H4ObjectValues};

@@ -58,6 +58,7 @@
 //! lit base the GL preview draws the holograms as camo (`H4Game::split`),
 //! which this frame does not (they are left out).
 
+use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 

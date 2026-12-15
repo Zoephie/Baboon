@@ -3619,6 +3619,7 @@ mod tests {
             .collect();
         println!("ff87_chopperbowl: {} light volumes", volumes.len());
         assert!(volumes.len() >= 4, "the watchtowers' lifts start light volumes");
+        use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
         assert!(volumes.iter().all(|volume| volume.at.h4_material().is_some()), "each draws through its Halo 4 material");
         let mut drawn = 0;
         for volume in volumes {

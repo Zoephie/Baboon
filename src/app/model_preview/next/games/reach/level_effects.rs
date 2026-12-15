@@ -45,6 +45,7 @@
 //! module's doc), so none is read; Reach's area screen effects (`sefc`) are
 //! not applied in a level (the level frame has no screen-effect stage).
 
+use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::effects::strips::Gen3StripField;

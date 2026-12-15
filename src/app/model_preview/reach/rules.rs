@@ -20,6 +20,7 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         screen_effect_terms: true,
         render_method_dialect: RenderMethodDialect::Reach,
         reference_shaders: true,
+        light_volume_terms: true,
         ..SimRules::DEFAULT
     },
     gen3: Gen3Rules {
@@ -28,7 +29,6 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         single_pass_entries: true,
         shadow_generate: true,
         environment_maps: true,
-        light_volume_terms: true,
         ..Gen3Rules::DEFAULT
     },
     textures: true,

@@ -19,9 +19,12 @@ use blam_tags::TagStruct;
 /// Reach's, through the `actual material`, and never precompiled, which MCC
 /// clears every time and could not draw ("not implemented for D3D11").
 pub(in crate::app::model_preview) fn read_h4_definition(
-    reader: &TagReader,
+    loader: &blam_sim::tag_files::tag_loader::TagLoader,
     element: TagStruct<'_>,
 ) -> Option<Gen3VolumeDefinition> {
+    // The material resolves through the preview's own reader (its resolve
+    // caches); the simulation hands it back as the loader it holds.
+    let reader = TagReader::of(loader);
     let material =
         blam_tags::material::Material::from_struct(&element.descend("actual material?")?);
     let resolved = resolve_h4_effect_material(reader, &material, "light_volume")
@@ -32,11 +35,33 @@ pub(in crate::app::model_preview) fn read_h4_definition(
     read_material_definition(element, sort_layer, (Box::new(resolved), appearance))
 }
 
-impl Gen3LightVolumeAt {
+/// What a light volume is to Halo 4's drawing: its material, and its frame's
+/// packed profile states.
+pub(crate) trait H4LightVolume {
     /// Halo 4's material, when it is Halo 4's.
-    pub(crate) fn h4_material(&self) -> Option<&H4EffectMaterial> {
-        self.effect_material()
-    }
+    fn h4_material(&self) -> Option<&H4EffectMaterial>;
+
+    /// Halo 4's draw this frame: `SetMaterialState`'s overall state and,
+    /// for each profile, the state `light_volume_update.fx` writes, packed.
+    fn h4_draw(
+        &self,
+        values: Option<&FunctionValues>,
+        bones: Option<&[[f32; 4]]>,
+        view: &ViewFrame,
+        time: f32,
+        onset: f32,
+    ) -> Option<H4VolumeDraw>;
+
+    /// [`Self::h4_draw`] with `appearance flags` of `appearance`.
+    fn h4_frame(
+        &self,
+        appearance: u32,
+        values: Option<&FunctionValues>,
+        bones: Option<&[[f32; 4]]>,
+        view: &ViewFrame,
+        time: f32,
+        onset: f32,
+    ) -> Option<H4VolumeDraw>;
 }
 
 /// `light_volume_state_input_enum`'s order, the order of
@@ -102,10 +127,12 @@ pub(crate) struct H4VolumeDraw {
     pub(crate) states: Vec<[u32; 8]>,
 }
 
-impl Gen3LightVolumeAt {
-    /// Halo 4's draw this frame: `SetMaterialState`'s overall state and,
-    /// for each profile, the state `light_volume_update.fx` writes, packed.
-    pub(crate) fn h4_draw(
+impl H4LightVolume for Gen3LightVolumeAt {
+    fn h4_material(&self) -> Option<&H4EffectMaterial> {
+        self.effect_material()
+    }
+
+    fn h4_draw(
         &self,
         values: Option<&FunctionValues>,
         bones: Option<&[[f32; 4]]>,
@@ -117,8 +144,7 @@ impl Gen3LightVolumeAt {
         self.h4_frame(*appearance, values, bones, view, time, onset)
     }
 
-    /// [`Self::h4_draw`] with `appearance flags` of `appearance`.
-    pub(in crate::app::model_preview) fn h4_frame(
+    fn h4_frame(
         &self,
         appearance: u32,
         values: Option<&FunctionValues>,

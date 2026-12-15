@@ -46,6 +46,7 @@
 //! stage draws one entry); flags whose BSP activates later (a zone switch)
 //! are not started.
 
+use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;

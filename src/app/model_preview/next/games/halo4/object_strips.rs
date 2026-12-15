@@ -63,6 +63,7 @@
 //! past twice its count at attach, or a tracer whose strips or profiles
 //! change after attach, draws what the attach's mesh holds.
 
+use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 

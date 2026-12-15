@@ -8,6 +8,7 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
 // A render method's resolve (Reach's version update and reference shader,
 // an embedded method, a resolved map) is the engine's.
+#[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::render_methods::render_method_types::{
     read_resolved_map, reference_shader, resolve_embedded_method, shader_version_update,
 };
