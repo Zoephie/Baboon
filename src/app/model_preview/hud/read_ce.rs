@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock};
 use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
 use super::read::{
-    Base, Collection, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode, TextFormat,
+    Base, Collection, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode, TextFormat,
     Widget, WidgetKind,
 };
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
@@ -427,6 +427,21 @@ impl Hud {
                 let widget = sprite(overlay, &name, &anchor, bitmap.clone(), ("overlay elements", index));
                 self.add("weapon", self.at(widget, &[("overlay elements", index), ("Overlays", part)], None));
             }
+        }
+        // Its scope masks, over the whole screen while zoomed in. Only a
+        // mask's alpha darkens: its colours (a grey plate round a white
+        // frame) never show, so it draws black.
+        for (index, effect) in root.block("screen effect").iter().enumerate() {
+            let Some(bitmap) = effect.reference("mask (fullscreen)") else { continue };
+            let black = CeLook::Tint([0.0, 0.0, 0.0, 1.0]);
+            let mut widget = widget(effect, &format!("scope mask {index}"), "center", bitmap, black, ("screen effect", index));
+            widget.base.fills_screen = true;
+            widget.base.placements.clear();
+            if effect.flag("flags", "only when zoomed") {
+                let zoomed = |name: &str| Condition { name: name.to_owned(), invert: false };
+                widget.base.states.active = vec![vec![zoomed("zoom lvl 1"), zoomed("zoom lvl 2")]];
+            }
+            self.add("scope", Some(widget));
         }
         for (index, crosshair) in root.block("crosshairs").iter().enumerate() {
             if crosshair.option("crosshair type", 0) != "aim" || !fullscreen(crosshair) {

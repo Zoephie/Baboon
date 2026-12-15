@@ -669,6 +669,23 @@ pub(crate) fn lay_out(
             } else {
                 widget.base.sort_layer
             };
+            if widget.base.fills_screen {
+                let [width, height] = curvature.virtual_size;
+                let across = height * 4.0 / 3.0;
+                let transform = Affine { x: [across, 0.0, 0.5 * (width - across)], y: [0.0, height, 0.0] };
+                quads.push(LaidOut {
+                    collection: collection_index,
+                    widget: widget_index,
+                    transform,
+                    origin: transform.apply([0.5, 0.5]),
+                    share: [1.0, 1.0],
+                    alpha: 1.0,
+                    texture: None,
+                    extend: [[true, true], [false, false]],
+                    sort_layer,
+                });
+                continue;
+            }
             let externals = values.of(&widget.base);
             // Booting, a widget plays its boot animation until it ends.
             // Booted, it plays its active one; unanimated, it still rests
@@ -722,10 +739,28 @@ pub(crate) fn lay_out(
                 WidgetKind::Bitmap { flip, .. } => flip,
                 WidgetKind::Text { .. } => [false, false],
             };
+            // Halo 2 mirrors about its sprite's right and bottom edges, not
+            // its registration point (seen in game: H2R's binocular mask, a
+            // whole half registered 36% down, shows once rather than
+            // folding over itself, its top stretched out black). The widget
+            // stays put: its origin moves to those edges and its offset
+            // with it.
+            let edged = placement.filter(|_| mirrors.len() > 1 && widget.base.h2_shader.is_some()).map(|placement| {
+                let mut edged = placement.clone();
+                let scale = scale_of(&edged);
+                for axis in 0..2 {
+                    if mirrors.iter().any(|mirror| mirror[axis]) {
+                        edged.offset[axis] += scale[axis] * posed.scale[axis] * (1.0 - edged.origin[axis]) * 0.5 * reach[axis];
+                        edged.origin[axis] = 1.0;
+                    }
+                }
+                edged
+            });
+            let placement_mirrored = edged.as_ref().or(placement);
             for mirror in mirrors {
                 let transform = widget_transform(
                     collection_placement,
-                    placement,
+                    placement_mirrored,
                     Extent { size, reach },
                     *mirror,
                     curvature,
@@ -744,7 +779,7 @@ pub(crate) fn lay_out(
                     share: std::array::from_fn(|axis| if size[axis] > 0.0 { reach[axis] / size[axis] } else { 1.0 }),
                     alpha: posed.alpha,
                     texture: posed.texture,
-                    extend: extended_edges(widget, placement.map_or([0.0; 2], |placement| placement.origin)),
+                    extend: extended_edges(widget, placement_mirrored.map_or([0.0; 2], |placement| placement.origin)),
                     sort_layer,
                 });
             }

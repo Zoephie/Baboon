@@ -291,6 +291,10 @@ pub(crate) struct Base {
     /// Halo 3's `die on active`: gone once booted, as the boot-up's wipes
     /// are.
     pub(crate) die_on_active: bool,
+    /// Stretched over the 4:3 screen it was made for, in the screen's
+    /// middle, its left and right edges reaching on out to the sides:
+    /// Halo CE's scope masks.
+    pub(crate) fills_screen: bool,
     /// Halo 2's: the `shader` tag a widget draws with.
     pub(crate) h2_shader: Option<String>,
     /// Halo CE's way of drawing it: a tinted sprite or a meter.
@@ -968,6 +972,7 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
         inherit_sort_layer: has_flag(base, "base flags", "inherit sort layer") || enum_name(base, "sort layer") == "inherited",
         flat: has_flag(base, "base flags", "no curvature (and on top)"),
         die_on_active: has_flag(base, "base flags", "die on active"),
+        fills_screen: false,
         h2_shader: None,
         ce: None,
         h2_effect: None,
