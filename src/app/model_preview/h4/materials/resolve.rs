@@ -2,7 +2,6 @@
 
 use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
-use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
 use crate::app::model_preview::materials::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
@@ -11,7 +10,7 @@ use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFile;
 use super::options::{
     ENTRY_ALBEDO, ENTRY_DEFAULT, ENTRY_SINGLE_PASS_SINGLE_PROBE, ENTRY_STATIC_PROBE, H4Shader,
-    bitmap_kind, h4_blend, h4_sampler, read_shader,
+    h4_blend, h4_sampler, read_shader,
 };
 use super::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture, H4HologramPost,
@@ -19,11 +18,11 @@ use super::{
 };
 use super::submit::HologramKind;
 use blam_tags::material::{
-    BakedMaterial, BakedTexture, Material, MaterialShader, bake, shader_flags,
+    BakedMaterial, BakedTexture, Material, MaterialShader, shader_flags,
 };
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use std::collections::HashMap;
-use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::render_methods::material_halo4::bitmap_frames;
 use std::sync::Arc;
 
 /// What a resolve keeps of Halo 4's across a model's materials.
@@ -145,26 +144,6 @@ fn hologram_post(
     post
 }
 
-/// Each of a bitmap's `count` images, in its own slot: an image that does
-/// not read is stood in for by `first`, so the images after it keep their
-/// places for the frame index (and a texture array its layers).
-pub(super) fn bitmap_frames(
-    reader: &blam_sim::tag_files::tag_loader::TagLoader,
-    path: &str,
-    count: usize,
-    kind: SamplerKind,
-    first: &Arc<Image>,
-) -> Vec<Arc<Image>> {
-    (0..count)
-        .map(|at| {
-            i16::try_from(at)
-                .ok()
-                .and_then(|at| read_gen3_bitmap(reader, path, at, kind))
-                .map_or_else(|| Arc::clone(first), |(image, ..)| image)
-        })
-        .collect()
-}
-
 /// The pass's sampler for a parameter. Parameter names are string ids, which
 /// hold lowercase; the source spells the sampler as it likes
 /// (`control_map_SpGlRf`) and GLSL names are exact, so the pass's spelling
@@ -256,40 +235,21 @@ pub(super) fn baked_texture(
     ))
 }
 
-/// `material` baked over its `shader`, each bitmap's kind looked up once.
+/// `material` baked over its `shader` (the engine's
+/// [`blam_sim::render_methods::material_halo4::bake_material`]), each
+/// bitmap's kind looked up once in the resolve's caches.
 pub(super) fn bake_material(
     reader: &blam_sim::tag_files::tag_loader::TagLoader,
     material: &Material,
     shader: &MaterialShader,
     caches: &mut ResolveCaches,
 ) -> BakedMaterial {
-    let lookup = |path: &str| bitmap_kind(reader, path, caches);
-    // The lookup needs the caches mutably; the bake only reads.
-    let lookup = std::cell::RefCell::new(lookup);
-    bake(material, shader, &|path: &str| (lookup.borrow_mut())(path))
+    blam_sim::render_methods::material_halo4::bake_material(reader, material, shader, &mut caches.h4.bitmap_kinds)
 }
 
 /// The baked material's `color_map`, which the plain shaded preview shows.
-fn color_map(
-    reader: &TagReader,
-    baked: &BakedMaterial,
-    caches: &mut ResolveCaches,
-) -> Option<TextureImage> {
-    let color = baked
-        .textures
-        .iter()
-        .find(|texture| texture.parameter == "color_map")?;
-    let binding = SlotBitmap {
-        path: color.bitmap.clone(),
-        image_index: 0,
-        repeat_x: true,
-        repeat_y: true,
-        scale: baked
-            .texture_constants
-            .get(usize::from(color.sampler))
-            .map_or([1.0, 1.0], |xform| [xform[0], xform[1]]),
-    };
-    cached_bitmap(reader, &binding, &mut caches.bitmaps)
+fn color_map(reader: &TagReader, baked: &BakedMaterial, caches: &mut ResolveCaches) -> Option<TextureImage> {
+    blam_sim::render_methods::material_halo4::color_map(reader, baked, &mut caches.bitmaps)
 }
 
 pub(in crate::app::model_preview) fn resolve_h4_material(
