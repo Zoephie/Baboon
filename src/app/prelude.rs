@@ -31,7 +31,7 @@ pub(in crate::app) use blam_tags::render_method::{
 pub(in crate::app) use blam_tags::{
     AssFile, Bitmap, BlobFunction, ColorGraphType, CurvePointMode, CurveSegmentType, Endian,
     FoundationMasterType as EngineMasterType, FunctionEncoding, FunctionCurve, FunctionFlags,
-    FunctionType, H2Function, JmsFile, RenderModel, SchemaEnum, StringIdData,
+    FunctionType, H2Function, JmsFile, SchemaEnum, StringIdData,
     TagBlock, TagField, TagFieldData, TagFieldType, TagFile, TagFunction, TagFunctionEditor,
     TagReferenceData, TagResource, TagResourceKind, TagStruct, format_group_tag,
     parse_group_tag,

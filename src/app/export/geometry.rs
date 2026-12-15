@@ -208,7 +208,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
             let tag = read_entry(source, entry)?;
             fs::create_dir_all(output)?;
             let stem = tag_file_stem(entry);
-            let skeleton = owning_model_skeleton(source, entry);
+            let skeleton = owning_model_skeleton(&skeleton_tags(source), source, entry);
             let nodes = skeleton.as_ref().map(ModelSkeleton::nodes);
             let mut jms = if collision {
                 collision_jms_for_game(&tag, nodes)?
@@ -295,133 +295,30 @@ pub(in crate::app) fn extract_geometry_for_entry(
     }
 }
 
-/// The rest pose a collision or physics JMS is composed against, plus — on
-/// Campaign Evolved — the `skeleton model` whose Halo-style armature the
-/// finished file is reoriented onto.
-pub(in crate::app) struct ModelSkeleton {
-    nodes: Vec<blam_tags::JmsNode>,
-    campaign_evolved: Option<TagFile>,
+/// The engine's model skeleton (`models::model_definitions`): a `.model`'s
+/// rest pose for its collision and physics geometry.
+pub(in crate::app) use blam_sim::models::model_definitions::ModelSkeleton;
+pub(in crate::app) use blam_tags::jms::render_model_skeleton;
+
+/// What the skeleton reads through: the source, through the tag store's
+/// instance table (an open document answers first), as `read_entry` does.
+pub(in crate::app) fn skeleton_tags(source: &TagSource) -> blam_sim::tag_files::tag_loader::TagReread {
+    blam_sim::tag_files::tag_loader::TagReread::new(
+        std::sync::Arc::new(source.clone()),
+        Some(crate::core::source::store::instances().clone()),
+    )
 }
 
-impl ModelSkeleton {
-    pub(in crate::app) fn nodes(&self) -> &[blam_tags::JmsNode] {
-        &self.nodes
-    }
-
-    fn campaign_evolved(&self) -> Option<&TagFile> {
-        self.campaign_evolved.as_ref()
-    }
-}
-
-/// Collision and physics geometry is stored bone-local, and neither tag carries
-/// its own bone transforms — those live in the `render_model` (or, on Campaign
-/// Evolved, the `skeleton model`) that the owning `.model` names. Extracting one
-/// of those tags on its own therefore had nothing to compose against: every bone
-/// came out at the origin and every hull and shape piled up on top of it, which
-/// is what a rigged model looks like collapsed to 0,0,0.
-///
-/// A standalone tag names no skeleton, so the owner is found by the tag's own
-/// path: `objects/…/flood_tank.collision_model` belongs to
-/// `objects/…/flood_tank.model`. Measured across the 2,486 collision and physics
-/// tags in the Halo 3 tag set, that names a render_model one of the tag's real
-/// owners uses in 2,479 cases; the 7 remaining have no `.model` beside them and
-/// fall through to the render_model at the same path. Anything still unresolved
-/// returns `None` and the export degrades to the old unposed output rather than
-/// to a wrong pose.
+/// The skeleton of the model owning the collision or physics tag `entry`
+/// (`blam_sim::models::model_definitions::owning_model_skeleton`), found by
+/// the tag's own reference path.
 pub(in crate::app) fn owning_model_skeleton(
+    tags: &blam_sim::tag_files::tag_loader::TagReread,
     source: &TagSource,
     entry: &TagEntry,
 ) -> Option<ModelSkeleton> {
     let reference = entry_reference_path(source, entry)?;
-    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", *b"hlmt")
-        && let Some(skeleton) = model_skeleton(source, &model) {
-            return Some(skeleton);
-        }
-    // No `.model` beside the tag (or it named no usable skeleton) — a render
-    // tag at the same path is the next-best owner. Halo CE has no hlmt wrapper
-    // and calls that tag `gbxmodel`; later engines call it `render_model`.
-    let render = load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
-        .or_else(|_| load_referenced_tag_from_source(source, &reference, "gbxmodel", *b"mod2"))
-        .ok()?;
-    Some(ModelSkeleton {
-        nodes: render_model_skeleton(&render).ok()?,
-        campaign_evolved: None,
-    })
-}
-
-/// The rest pose a `.model` supplies to its collision and physics geometry:
-/// the render_model's bind pose, or the `skeleton model` on Campaign Evolved,
-/// which ships no render_model at all.
-pub(in crate::app) fn model_skeleton(source: &TagSource, model: &TagFile) -> Option<ModelSkeleton> {
-    let root = model.root();
-    if let Some(reference) = tag_ref_path(&root, "render model")
-        && let Ok(render) =
-            load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
-            && let Ok(nodes) = render_model_skeleton(&render) {
-                return Some(ModelSkeleton {
-                    nodes,
-                    campaign_evolved: None,
-                });
-            }
-    let reference = tag_ref_path(&root, "skeleton model")?;
-    let skeleton =
-        load_referenced_tag_from_source(source, &reference, "skeleton_model", *b"skel").ok()?;
-    // Deliberately the raw rest pose — see the note in `extract_model_geometry`
-    // on why the reorientation is applied after the geometry is placed.
-    let nodes = JmsFile::skeleton_rest_pose(&skeleton).ok()?;
-    Some(ModelSkeleton {
-        nodes,
-        campaign_evolved: Some(skeleton),
-    })
-}
-
-/// Read the bind pose through the same [`RenderModel`] conversion as the live
-/// preview, then compose it to world space in JMS centimetres. This matters on
-/// Halo CE: gbxmodel stores the inverse of each parent-relative bind rotation,
-/// and `RenderModel::from_tag` corrects that historical on-disk convention.
-pub(in crate::app) fn render_model_skeleton(
-    tag: &TagFile,
-) -> anyhow::Result<Vec<blam_tags::JmsNode>> {
-    let model = RenderModel::from_tag(tag)?;
-    Ok(render_model_skeleton_nodes(&model))
-}
-
-fn render_model_skeleton_nodes(model: &RenderModel) -> Vec<blam_tags::JmsNode> {
-    let mut world: Vec<blam_tags::JmsNode> = Vec::with_capacity(model.nodes.len());
-    for node in &model.nodes {
-        let local_rotation = node.default_rotation.normalized();
-        let local_translation = node.default_translation;
-        let (rotation, translation) = if node.parent_node >= 0
-            && let Some(parent) = world.get(node.parent_node as usize)
-        {
-            (
-                (parent.rotation * local_rotation).normalized(),
-                parent.translation
-                    + (parent.rotation
-                        * blam_tags::math::RealVector3d {
-                            i: local_translation.x * 100.0,
-                            j: local_translation.y * 100.0,
-                            k: local_translation.z * 100.0,
-                        }),
-            )
-        } else {
-            (
-                local_rotation,
-                blam_tags::math::RealPoint3d {
-                    x: local_translation.x * 100.0,
-                    y: local_translation.y * 100.0,
-                    z: local_translation.z * 100.0,
-                },
-            )
-        };
-        world.push(blam_tags::JmsNode {
-            name: node.name.clone(),
-            parent: node.parent_node,
-            rotation,
-            translation,
-        });
-    }
-    world
+    blam_sim::models::model_definitions::owning_model_skeleton(tags, &reference)
 }
 
 /// A tag's own reference path, in the backslash form tag references use.
@@ -1237,44 +1134,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_skeleton_uses_canonical_render_model_pose() {
-        let mut model = RenderModel::default();
-        // This is the corrected rotation produced by the CE gbxmodel reader;
-        // the raw tag stores the conjugate (-i, -j, -k, w).
-        model.nodes.push(blam_tags::render_model::Node {
-            name: "root".to_owned(),
-            parent_node: -1,
-            first_child_node: -1,
-            next_sibling_node: -1,
-            default_translation: blam_tags::math::RealPoint3d {
-                x: 1.0,
-                y: 2.0,
-                z: 3.0,
-            },
-            default_rotation: blam_tags::math::RealQuaternion {
-                i: 0.70710677,
-                j: 0.0,
-                k: 0.0,
-                w: 0.70710677,
-            },
-            inverse_forward: Default::default(),
-            inverse_left: Default::default(),
-            inverse_up: Default::default(),
-            inverse_position: Default::default(),
-            inverse_scale: 1.0,
-            distance_from_parent: 0.0,
-        });
-
-        let nodes = render_model_skeleton_nodes(&model);
-        assert_eq!(nodes.len(), 1);
-        assert!((nodes[0].rotation.i - 0.70710677).abs() < 1.0e-5);
-        assert!((nodes[0].rotation.w - 0.70710677).abs() < 1.0e-5);
-        assert_eq!(nodes[0].translation.x, 100.0);
-        assert_eq!(nodes[0].translation.y, 200.0);
-        assert_eq!(nodes[0].translation.z, 300.0);
-    }
-
-    #[test]
     fn a_tags_own_reference_path_drops_only_the_group_extension() {
         let root = PathBuf::from("/kits/halo3/tags");
         let source = TagSource::LooseFolder {
@@ -1361,7 +1220,7 @@ mod tests {
                 location: TagEntryLocation::LooseFile(path),
             };
 
-            let skeleton = owning_model_skeleton(&source, &entry)
+            let skeleton = owning_model_skeleton(&skeleton_tags(&source), &source, &entry)
                 .unwrap_or_else(|| panic!("{extension}: no owning model resolved"));
             let posed = skeleton
                 .nodes()

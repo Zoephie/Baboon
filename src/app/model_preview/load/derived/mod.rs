@@ -26,7 +26,7 @@ pub(super) fn load_collision_or_physics(
     reader: Option<&TagReader>,
 ) -> Result<ModelPreviewData, String> {
     let group = model_tag.header.group_tag.to_be_bytes();
-    let skeleton = reader.and_then(|reader| owning_model_skeleton(reader.source(), entry));
+    let skeleton = reader.and_then(|reader| owning_model_skeleton(&reader.reread(), reader.source(), entry));
     let nodes = skeleton.as_ref().map(|skeleton| skeleton.nodes());
     let preview = if &group == b"coll" {
         build_collision_preview(model_tag, nodes)?

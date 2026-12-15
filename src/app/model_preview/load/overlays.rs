@@ -1,7 +1,7 @@
 //! The collision and physics overlays a model or object names.
 
 use blam_sim::models::models::LoadedRenderModel;
-use crate::app::{export::model_skeleton};
+use blam_sim::models::model_definitions::model_skeleton;
 use blam_tags::{TagFile, paths::tag_ref_path};
 use super::{TagReader, build_collision_preview, build_physics_preview};
 use crate::app::export::geometry::ModelSkeleton;
@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) fn hlmt_collision_overlay(
     let collision = reader
         .load(&reference, "collision_model", *b"coll")
         .map_err(|error| format!("Could not load {reference}.collision_model: {error}"))?;
-    let skeleton = skeleton.get_or_init(|| model_skeleton(reader.source(), model_tag));
+    let skeleton = skeleton.get_or_init(|| model_skeleton(&reader.reread(), model_tag));
     let built = build_collision_preview(&collision, skeleton.as_ref().map(|s| s.nodes()));
     built
         .map(Some)
@@ -55,7 +55,7 @@ pub(in crate::app::model_preview) fn hlmt_physics_overlay(
     let physics = reader
         .load(&reference, "physics_model", *b"phmo")
         .map_err(|error| format!("Could not load {reference}.physics_model: {error}"))?;
-    let skeleton = skeleton.get_or_init(|| model_skeleton(reader.source(), model_tag));
+    let skeleton = skeleton.get_or_init(|| model_skeleton(&reader.reread(), model_tag));
     let built = build_physics_preview(&physics, skeleton.as_ref().map(|s| s.nodes()));
     built
         .map(|mut preview| {
