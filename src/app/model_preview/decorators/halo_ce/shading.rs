@@ -21,7 +21,6 @@ use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
-use super::DetailType;
 use blam_tags::bitmap::SamplerKind;
 use blam_shade::hlsl::emit::{Stage, TranslateOptions, translate};
 use blam_shade::hlsl::parse::parse;
@@ -161,132 +160,9 @@ fn pixel_reading(pixel: &str, vertex: &str) -> Result<String, String> {
     Ok(pixel.replace("S0Tex", "s0"))
 }
 
-/// The light Sapien's colour reads off the lightmap under a detail object
-/// (`sub_427EC0`): 0.5 grey where it finds none, plus the 0.1 it adds.
-const GROUND_LIGHT: f32 = 0.6;
-
-/// The colour it reads off the ground's base map: 0.5 grey where none.
-const GROUND_COLOR: f32 = 0.5;
-
-/// A detail object's colour as Sapien bakes it (`sub_423590`): between the
-/// type's least and most colour at `along`, in HSV where it says so, lit by
-/// the ground's light and its ambient colour, tinted by the ground's colour
-/// but for its override, and kept in RGB565.
-pub(in crate::app::model_preview) fn detail_object_color(
-    kind: &DetailType,
-    along: f32,
-    // The Lighting card's level, of the ground light's stand-in.
-    light: f32,
-) -> [f32; 3] {
-    let mixed = if kind.hsv {
-        hsv_mix(kind.colors, along, kind.more_colors)
-    } else {
-        std::array::from_fn(|channel| {
-            kind.colors[0][channel] + (kind.colors[1][channel] - kind.colors[0][channel]) * along
-        })
-    };
-    let [ambient_alpha, ambient @ ..] = kind.ambient;
-    let color: [f32; 3] = std::array::from_fn(|channel| {
-        let base = ambient[channel] * ambient_alpha + (1.0 - ambient_alpha) * GROUND_LIGHT * light;
-        let tint = (mixed[channel]
-            * ((1.0 - kind.color_override) * GROUND_COLOR + kind.color_override))
-            .min(1.0);
-        (base * tint).clamp(0.0, 1.0)
-    });
-    rgb565(color)
-}
-
-/// `sub_578670` in HSV: the hue the short way round the wheel, or with
-/// `...more colors` the long way.
-fn hsv_mix(colors: [[f32; 3]; 2], along: f32, more_colors: bool) -> [f32; 3] {
-    let [mut first, mut second] = colors.map(to_hsv);
-    if ((first[0] - second[0]).abs() > 0.5) != more_colors {
-        if first[0] < second[0] {
-            first[0] += 1.0;
-        } else {
-            second[0] += 1.0;
-        }
-    }
-    let mut mixed: [f32; 3] =
-        std::array::from_fn(|at| first[at] + (second[at] - first[at]) * along);
-    if mixed[0] > 1.0 {
-        mixed[0] -= 1.0;
-    }
-    from_hsv(mixed)
-}
-
-fn to_hsv([r, g, b]: [f32; 3]) -> [f32; 3] {
-    let most = r.max(g).max(b);
-    let least = r.min(g).min(b);
-    let span = most - least;
-    let hue = if span <= 0.0 {
-        0.0
-    } else if most == r {
-        ((g - b) / span).rem_euclid(6.0) / 6.0
-    } else if most == g {
-        ((b - r) / span + 2.0) / 6.0
-    } else {
-        ((r - g) / span + 4.0) / 6.0
-    };
-    [hue, if most > 0.0 { span / most } else { 0.0 }, most]
-}
-
-fn from_hsv([hue, saturation, value]: [f32; 3]) -> [f32; 3] {
-    let sixth = (hue * 6.0).rem_euclid(6.0);
-    let chroma = value * saturation;
-    let x = chroma * (1.0 - ((sixth % 2.0) - 1.0).abs());
-    let [r, g, b] = match sixth as u32 {
-        0 => [chroma, x, 0.0],
-        1 => [x, chroma, 0.0],
-        2 => [0.0, chroma, x],
-        3 => [0.0, x, chroma],
-        4 => [x, 0.0, chroma],
-        _ => [chroma, 0.0, x],
-    };
-    let least = value - chroma;
-    [r + least, g + least, b + least]
-}
-
-/// A colour kept in RGB565 as Sapien packs it (each channel cut to its
-/// bits, `sub_423590`) and read back to eight bits a channel by repeating
-/// its high bits [inferred: `detail_object_build_vertices`' widening].
-fn rgb565(color: [f32; 3]) -> [f32; 3] {
-    let byte = |channel: f32| (channel * 255.0) as u32;
-    let widen = |bits: u32, count: u32| {
-        let wide = bits << (8 - count) | bits >> (2 * count - 8);
-        wide as f32 / 255.0
-    };
-    let [r, g, b] = color.map(byte);
-    [widen(r >> 3, 5), widen(g >> 2, 6), widen(b >> 3, 5)]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Without `...more colors` the hue takes the short way round: red to
-    /// magenta through the pinks, not the greens; with it, the long way.
-    #[test]
-    fn hsv_takes_the_way_round_the_flag_names() {
-        let colors = [[1.0, 0.0, 0.0], [1.0, 0.0, 1.0]];
-        let short = hsv_mix(colors, 0.5, false);
-        assert!(
-            short[1] < 0.01 && short[0] > 0.9 && short[2] > 0.4,
-            "{short:?}"
-        );
-        let long = hsv_mix(colors, 0.5, true);
-        assert!(long[1] > 0.9, "the long way crosses green: {long:?}");
-    }
-
-    /// RGB565 keeps five, six and five bits: white stays white, and a
-    /// channel between steps falls to the one below.
-    #[test]
-    fn rgb565_keeps_its_bits() {
-        assert_eq!(rgb565([1.0; 3]), [1.0; 3]);
-        let [r, g, _] = rgb565([0.5, 0.5, 0.0]);
-        assert!(r < 0.5 && (r - 0.5).abs() < 8.0 / 255.0, "{r}");
-        assert!(g <= 0.5 && (g - 0.5).abs() < 4.0 / 255.0, "{g}");
-    }
 
     /// A translated pixel stage takes what the vertex stage writes whole and
     /// reads its first components, and samples the pass's first unit.

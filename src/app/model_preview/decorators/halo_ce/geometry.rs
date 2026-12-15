@@ -11,7 +11,7 @@ use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
 use blam_sim::models::render_models_dx9::DecoratorStreamVertex;
-use super::HaloCeCollection;
+use blam_sim::structures::detail_object_definitions_halo1::HaloCeCollection;
 
 /// The corners, across then up, and the triangles of each face.
 const CORNERS: [[f32; 2]; 4] = [[-0.5, 0.0], [0.5, 0.0], [0.5, 1.0], [-0.5, 1.0]];

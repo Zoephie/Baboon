@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source, sweep};
 use crate::app::model_preview::load::TagReader;
-use super::ClassKind;
+use blam_sim::decorators::decorator_tag_definitions_halo2::ClassKind;
 use crate::core::game::GameId;
 
 /// With `BLAM_TEST_H2EK`: Delta Halo's ground cover reads its models and
@@ -75,8 +75,8 @@ fn every_halo_2_set_reads() {
                 .load(reference, "decorator_set", *b"DECR")
                 .map_err(|error| error.to_string())?;
             let mut notes = Vec::new();
-            let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
-            set.records = super::scatter_halo_2(&set, Default::default());
+            let mut set = crate::app::model_preview::decorators::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
+            set.records = crate::app::model_preview::decorators::scatter_halo_2(&set, Default::default());
             super::bake_halo_2(&set, 1.0);
             Ok::<_, String>(notes)
         })();
@@ -107,8 +107,8 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
             *b"DECR",
         )
         .unwrap();
-    let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut Vec::new()).unwrap();
-    set.records = super::scatter_halo_2(&set, Default::default());
+    let mut set = crate::app::model_preview::decorators::read_halo_2_set(&tag, Some(&reader), &mut Vec::new()).unwrap();
+    set.records = crate::app::model_preview::decorators::scatter_halo_2(&set, Default::default());
     let lit = super::bake_halo_2(&set, 1.0);
     assert_eq!(
         lit.h2.decorator_fade.len(),

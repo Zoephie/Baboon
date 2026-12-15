@@ -117,7 +117,7 @@ fn game_material(
     texture: &str,
     caches: &mut ResolveCaches,
 ) -> Result<Gen3Material, String> {
-    let name = super::read::render_shader_name(set.root(), reader.source().game());
+    let name = blam_sim::decorators::decorator_tag_definitions::read::render_shader_name(set.root(), reader.source().game());
     let shader = DecoratorShader::from_option_name(&name)
         .ok_or_else(|| format!("no decorator shader is named \"{name}\""))?;
     let (lit, dialect) = if matches!(reader.source().game(), Some(GameId::Halo4 | GameId::Halo2Amp)) {

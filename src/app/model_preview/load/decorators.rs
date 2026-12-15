@@ -34,7 +34,7 @@ pub(super) fn load_decorator_set(
     layout: Layout,
 ) -> Result<ModelPreviewData, String> {
     let mut notes = Vec::new();
-    let mut set = read_decorator_set(tag, reader, &mut notes)?;
+    let mut set = read_decorator_set(tag, reader.map(|reader| &**reader), &mut notes)?;
     set.layout = layout;
     set.placements = scatter(&set, layout);
     let material = RenderModelMaterial {
@@ -65,7 +65,7 @@ pub(super) fn load_halo_2_decorator_set(
     layout: Layout,
 ) -> Result<ModelPreviewData, String> {
     let mut notes = Vec::new();
-    let mut halo2 = read_halo_2_set(tag, reader, &mut notes)?;
+    let mut halo2 = read_halo_2_set(tag, reader.map(|reader| &**reader), &mut notes)?;
     halo2.records = scatter_halo_2(&halo2, layout);
     let types = halo2
         .types()
@@ -105,7 +105,7 @@ pub(super) fn load_detail_object_collection(
     reader: Option<&TagReader>,
     layout: Layout,
 ) -> Result<ModelPreviewData, String> {
-    let mut collection = read_halo_ce_collection(tag, reader)?;
+    let mut collection = read_halo_ce_collection(tag, reader.map(|reader| &**reader))?;
     collection.instances = scatter_halo_ce(&collection, layout);
     let material = RenderModelMaterial {
         shader_path: crate::app::references::dependency_entry_reference_path(entry, names),

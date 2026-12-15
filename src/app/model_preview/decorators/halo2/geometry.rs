@@ -18,7 +18,8 @@ use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
 use blam_sim::models::render_models_dx9::DecoratorStreamVertex;
-use super::{ClassKind, Halo2Set, Permutation, Plate, Record, Sprite, WHOLE_IMAGE};
+use blam_sim::decorators::decorator_tag_definitions_halo2::{ClassKind, Halo2Set, Permutation, Plate, Sprite, WHOLE_IMAGE};
+use blam_sim::decorators::decorators_halo2::placement::Record;
 
 /// Shader references' group.
 const SHADER_GROUP: [u8; 4] = *b"shad";

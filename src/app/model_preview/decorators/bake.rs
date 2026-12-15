@@ -10,10 +10,12 @@ use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use blam_sim::models::models::RenderModelVertex;
 use super::DecoratorSet;
-use super::halo_ce::{bake_halo_ce, scatter_halo_ce};
-use super::halo2::{bake_halo_2, scatter_halo_2};
-use super::layout::rotate;
-use super::layout::{Layout, scatter};
+use super::halo_ce::bake_halo_ce;
+use super::scatter_halo_ce;
+use super::halo2::bake_halo_2;
+use super::scatter_halo_2;
+use blam_sim::decorators::decorator_placement_reach::rotate;
+use super::{Layout, scatter};
 use std::sync::Arc;
 
 /// Each type's one permutation: a type is a region of its own, so every type
