@@ -68,7 +68,7 @@ use blam_sim::tag_files::BackendTags;
 
 use blam_sim::objects::object_placement::ObjectType;
 
-use super::lightmaps::ProbeLighting;
+use blam_sim::render::lighting_interface::ProbeLighting;
 use super::objects::{Halo3LevelObject, Halo3LevelObjects, Halo3ObjectLight, ObjectMeshes, compose, halo3_object_definition};
 use crate::app::model_preview::next::scene::Scene;
 use blam_sim::math::bounds::BoundingSphere;

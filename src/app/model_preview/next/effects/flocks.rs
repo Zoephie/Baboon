@@ -57,7 +57,7 @@ use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::TagStruct;
 use blam_tags::math::{RealEulerAngles3d, RealPoint3d, RealVector3d};
 
-use crate::app::model_preview::next::games::halo3::effects::FlockRandom;
+use blam_sim::sky_atm::atmosphere::FlockRandom;
 use crate::app::model_preview::next::games::halo3::objects::{
     Halo3LevelObject, Halo3LevelObjects, Halo3ObjectLight, casts_lightmap_shadow, cluster_at, frame, halo3_object_definition,
     nearest_cluster_cubemap, ObjectCubemap,

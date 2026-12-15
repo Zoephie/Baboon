@@ -27,7 +27,7 @@ use blam_sim::math::bounds::normalize;
 use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::transform_vector;
 use blam_sim::math::bounds::translation;
-use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConstants, compute_scattering};
+use blam_sim::sky_atm::atmosphere::{AtmosphereConstants, compute_scattering};
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::effects::particles::FieldWorld;
 use blam_sim::effects::particles::ParticleCorner;
@@ -917,7 +917,7 @@ mod tests {
     /// in-scatter recomputed here directly.
     #[test]
     fn a_fogged_corner_dims_and_gains_the_inscatter() {
-        use crate::app::model_preview::next::games::halo3::atmosphere::{DISABLED, WeightedAtmosphere, atmosphere_constants};
+        use blam_sim::sky_atm::atmosphere::{DISABLED, WeightedAtmosphere, atmosphere_constants};
         let haze = atmosphere_constants(&WeightedAtmosphere {
             enabled: true,
             sun_intensity: [2.0, 1.8, 1.5],

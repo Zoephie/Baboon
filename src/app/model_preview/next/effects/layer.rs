@@ -45,7 +45,7 @@ use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
 use blam_sim::effects::particles::ParticleCorner;
-use crate::app::model_preview::next::games::halo3::atmosphere::AtmosphereConstants;
+use blam_sim::sky_atm::atmosphere::AtmosphereConstants;
 
 /// The particles' drawable tag ([`DrawableTags::PARTICLES`]).
 pub const PARTICLES: DrawableTags = DrawableTags::PARTICLES;

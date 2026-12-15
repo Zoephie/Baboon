@@ -61,7 +61,7 @@ use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFee
 use crate::app::model_preview::next::effects::scenery::{ce_world_corners, local_frame};
 use crate::app::model_preview::next::effects::shader::pack_corners;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
-use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConstants, compute_scattering};
+use blam_sim::sky_atm::atmosphere::{AtmosphereConstants, compute_scattering};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::transform_point;
 use crate::app::model_preview::next::scene::material::StorageData;

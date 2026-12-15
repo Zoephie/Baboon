@@ -65,7 +65,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::{
     Halo3BuildStats, Halo3LevelState, Halo3MaterialBuilder, Halo3Slot, LevelSource, MaterialAsk, base_layout,
     halo3_frame, halo3_level_state, per_vertex_layout, vertex_records,
 };
-use crate::app::model_preview::next::games::halo3::lightmaps::Halo3Lighting;
+use blam_sim::render::lighting_interface::Halo3Lighting;
 use blam_sim::scenario::scenario_level_assembly::Halo3LevelAssembly;
 use blam_sim::scenario::scenario_level_assembly_odst::OdstLevelAssembly;
 use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxLayer;

@@ -60,10 +60,10 @@ use blam_tags::render_method::{
     RenderMethod, RenderMethodAnimatedParameterType, ResolvedRenderMethod, ResolvedValue,
 };
 
-use super::atmosphere::{self, AtmosphereConstants, LevelAtmosphere};
+use blam_sim::sky_atm::atmosphere::{self, AtmosphereConstants, LevelAtmosphere};
 use super::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, PostChain, PostShader, SsaoConsole, camera_fx_values};
 use super::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
-use super::lightmaps::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
+use blam_sim::render::lighting_interface::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use super::sky::{self, SkyLight};
 use crate::app::model_preview::gen3::materials::parameter_animations;
@@ -1483,7 +1483,7 @@ pub fn vertex_records(
             bytes.extend_from_slice(&x.to_le_bytes());
         }
         if let Some((block, first)) = per_vertex {
-            let values = super::lightmaps::per_vertex_attributes(block, first + i).unwrap_or([[0.5, 0.5, 0.5, 0.5]; 5]);
+            let values = blam_sim::render::lighting_interface::per_vertex_attributes(block, first + i).unwrap_or([[0.5, 0.5, 0.5, 0.5]; 5]);
             for x in values.iter().flatten() {
                 bytes.extend_from_slice(&x.to_le_bytes());
             }
@@ -2832,11 +2832,11 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
     let mut state = Halo3LevelState::default();
     for bsp in &level.bsps {
         let Some(lightmap) = &bsp.lightmap else { continue };
-        if let Some(per_pixel) = super::lightmaps::per_pixel_lightmap(lightmap) {
+        if let Some(per_pixel) = blam_sim::render::lighting_interface::per_pixel_lightmap(lightmap) {
             state.lightmaps.push((bsp.index, per_pixel));
         }
         state.probe_bases.push((bsp.index, state.probes.len() as u32));
-        state.probes.extend(super::lightmaps::lightmap_probes(lightmap));
+        state.probes.extend(blam_sim::render::lighting_interface::lightmap_probes(lightmap));
     }
     for bsp in &assembly.bsps {
         state.clusters.push((bsp.index, ClusterSelections { atmosphere: bsp.atmosphere_settings.clone(), camera_fx: bsp.camera_fx.clone() }));

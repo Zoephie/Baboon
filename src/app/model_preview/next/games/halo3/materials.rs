@@ -42,7 +42,7 @@ use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::atmosphere::AtmosphereConstants;
+use blam_sim::sky_atm::atmosphere::AtmosphereConstants;
 use super::level_frame::{Fog, Halo3LevelState, Halo3ViewGlobals};
 use super::objects::Halo3ObjectLight;
 
@@ -2642,7 +2642,7 @@ mod tests {
     #[test]
     fn a_level_view_fogs_and_exposes_object_draws() {
         use super::super::camera_fx::CameraFxValues;
-        let mut atmosphere = super::super::atmosphere::DISABLED;
+        let mut atmosphere = blam_sim::sky_atm::atmosphere::DISABLED;
         for (i, c) in atmosphere.iter_mut().enumerate() {
             *c = [i as f32 + 0.5; 4];
         }

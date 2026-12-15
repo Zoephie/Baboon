@@ -13,7 +13,7 @@
 //! (`shadow_apply.hlsl`, read from the kit's `shaders\shadow_apply_hlsl`).
 //! [`Halo3LightingRig`] draws both through `StageDesc::view` (B-9).
 
-use super::atmosphere::AtmosphereConstants;
+use blam_sim::sky_atm::atmosphere::AtmosphereConstants;
 use super::objects::{Halo3LevelObjects, cross3, dot3, length3, normalize3};
 use super::shaders::ShadowApplyQuality;
 use blam_sim::render::render_view::View;
@@ -1041,7 +1041,7 @@ pub fn apply_inscatter(c: &AtmosphereConstants, eye: [f32; 3], b: &ShadowBox) ->
     let biased = |bias: f32| {
         let mut constants = *c;
         constants[0][3] += bias;
-        super::atmosphere::compute_scattering(&constants, eye, shadow_center).1
+        blam_sim::sky_atm::atmosphere::compute_scattering(&constants, eye, shadow_center).1
     };
     let (near, far) = (biased(-radius), biased(radius));
     let start = (distance - radius).max(0.0);
@@ -1563,7 +1563,7 @@ mod tests {
     fn the_apply_inscatter_runs_from_the_boxs_near_to_its_far_scattering() {
         let b = shadow_box([20.0, 0.0, 1.0], [0.0, 0.0, -1.0], 1.0, 1.0);
         let eye = [0.0, 0.0, 2.0];
-        assert_eq!(apply_inscatter(&super::super::atmosphere::DISABLED, eye, &b), ([0.0; 3], [0.0; 3]), "the control: unfogged");
+        assert_eq!(apply_inscatter(&blam_sim::sky_atm::atmosphere::DISABLED, eye, &b), ([0.0; 3], [0.0; 3]), "the control: unfogged");
         let mut c: AtmosphereConstants = [[0.0; 4]; 7];
         c[0] = [0.0, 0.0, -1.0, 0.0];
         c[1] = [2.0, 1.0, 0.5, 1000.0];
@@ -1578,7 +1578,7 @@ mod tests {
         let at = |bias: f32| {
             let mut k = c;
             k[0][3] += bias;
-            super::super::atmosphere::compute_scattering(&k, eye, center).1
+            blam_sim::sky_atm::atmosphere::compute_scattering(&k, eye, center).1
         };
         for (t, want) in [(d - r, at(-r)), (d + r, at(r))] {
             for i in 0..3 {
@@ -2252,7 +2252,7 @@ mod tests {
     /// pixel stage, a full shadow).
     fn alpha_tested_parts_cast_through_their_own_shadow_generate(game: crate::core::game::GameId, leaf: &str, solid: &str) {
         use super::super::level_frame::{Halo3LevelState, Halo3MaterialBuilder, MaterialAsk, base_layout};
-        use super::super::lightmaps::Halo3Lighting;
+        use blam_sim::render::lighting_interface::Halo3Lighting;
         use super::super::materials::skinned_layout;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
             eprintln!("no {game:?} kit, skipped");

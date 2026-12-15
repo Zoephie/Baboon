@@ -104,7 +104,7 @@ use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, Sce
 use crate::app::model_preview::next::effects::systems::ParticleSet;
 use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::effects::weather::{halo3_weather, weather_set};
-use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
+use blam_sim::sky_atm::atmosphere::skya_weather_effects;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::effects::distortion::{
     DistortionResolution, DistortionTargets, apply_stages, distortion_shaders, distortion_target, half_distortion_stage,
@@ -2190,7 +2190,7 @@ mod tests {
             let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
             let cleared = |v: &View| {
                 let frame = frame_with(&loaded, v, &post, 0);
-                rig.rig.set_view_fog(crate::app::model_preview::next::games::halo3::atmosphere::DISABLED, [1.0; 4]);
+                rig.rig.set_view_fog(blam_sim::sky_atm::atmosphere::DISABLED, [1.0; 4]);
                 frame
             };
             let control = shoot(&loaded, gpu, &mut caches, camera, Some(&cleared), &|_| true);

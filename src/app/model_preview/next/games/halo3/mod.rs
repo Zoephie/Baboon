@@ -1,19 +1,22 @@
 //! Halo 3 on the wgpu renderer.
 
-pub mod atmosphere;
+#[cfg(test)]
+mod atmosphere;
 pub mod camera_fx;
 pub mod chocolate_mountain;
 pub mod cubemaps;
 pub mod decals;
 pub mod decorators;
 pub mod device_animation;
-pub mod effects;
+#[cfg(test)]
+mod effects;
 pub mod exposure;
 pub mod flares;
 pub mod level_frame;
 pub mod level_screen;
 pub mod level_volumes;
-pub mod lightmaps;
+#[cfg(test)]
+mod lightmaps;
 pub mod lights;
 pub mod materials;
 pub mod object_decorators;

@@ -64,7 +64,7 @@ use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::games::halo3::effects::{WeatherEffect, weather_effects};
+use blam_sim::sky_atm::atmosphere::{WeatherEffect, weather_effects};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::translation;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
@@ -1123,7 +1123,7 @@ mod tests {
     #[test]
     fn snowbound_weather_starts_and_follows_the_camera() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
+        use blam_sim::sky_atm::atmosphere::skya_weather_effects;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::shader::CORNER_BYTES;
