@@ -491,7 +491,6 @@ mod tests {
     #[test]
     fn the_tested_levels_have_no_weather_sun_scale() {
         use blam_sim::effects::rain_reach::{RainParameters, reach_weather_load_path};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloReach);
         for scenario in ["levels\\multi\\forge_halo\\forge_halo", "levels\\solo\\m10\\m10"] {
             let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -499,7 +498,7 @@ mod tests {
                 crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
                 return;
             }
-            let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
             let weather = reach_weather_load_path(&mut provider, scenario, &mut Vec::new());
             assert_eq!(weather.sample([0.0, 0.0, 0.0]).dim_point_light, 1.0, "{scenario}");
         }

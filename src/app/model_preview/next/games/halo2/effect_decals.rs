@@ -134,7 +134,6 @@ mod tests {
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_sim::structures::structure_runtime_decals_halo2::{halo2_decal_definitions_load, structure_bsp_build_runtime_decals_halo2};
         use blam_tags::game::GameId;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let scenario = "scenarios\\multi\\elongation\\elongation";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -143,7 +142,7 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("elongation loads");
         let mut warnings = Vec::new();
         let definitions = halo2_decal_definitions_load(&mut provider, &level, &mut warnings);

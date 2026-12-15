@@ -1393,7 +1393,7 @@ pub(in crate::app::model_preview) struct H2ObjectBuilder<'a> {
     pose_failures: HashMap<String, usize>,
     /// Each definition's change colours (`objects.cpp`, W9b), read once.
     change_definitions: HashMap<String, Option<Arc<Halo2ChangeColors>>>,
-    change_provider: super::provider::SourceProvider,
+    change_provider: blam_sim::tag_files::BackendTags,
     change_warnings: Vec<String>,
     /// Each BSP's lighting environments, read once (F16 H2-MAT).
     probes: HashMap<BspIndex, Arc<Vec<H2Probe>>>,
@@ -1420,7 +1420,7 @@ impl<'a> H2ObjectBuilder<'a> {
             object_failures: HashMap::new(),
             pose_failures: HashMap::new(),
             change_definitions: HashMap::new(),
-            change_provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
+            change_provider: crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root),
             change_warnings: Vec::new(),
             probes: HashMap::new(),
             shader_layers: Default::default(),
@@ -1976,7 +1976,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let mut decal_sources = Vec::new();
     if !assembly.decals.is_empty() {
         use crate::app::model_preview::next::games::halo2::decals::{DECAL_SAMPLER, H2DecalMaterial, decal_mesh};
-        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut warnings = Vec::new();
         let definitions = blam_sim::structures::structure_runtime_decals_halo2::halo2_decal_definitions_load(&mut provider, level, &mut warnings);
         notes.extend(warnings);
@@ -2052,7 +2052,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             notes.push(format!("effect colonies: {colonies} colony parts make nothing (the `colonies` global is off at load)"));
         }
         if !parts.is_empty() {
-            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             let mut warnings = Vec::new();
             let mut definitions = HashMap::new();
             let heads: Vec<blam_sim::tag_files::TagRef> = parts.iter().map(|p| blam_sim::tag_files::TagRef { group: "decal".to_owned(), path: p.part.decal.clone() }).collect();
@@ -2358,7 +2358,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         tags.extend(fog.skies.iter().flatten().filter_map(|sky| sky.patchy.as_ref().and_then(|p| p.tag.clone())));
         tags.extend(fog.planar_palette.iter().flatten().filter_map(|planar| planar.patchy.as_ref().and_then(|(p, _)| p.tag.clone())));
         if !tags.is_empty() {
-            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             for tag in tags {
                 let key = tag.path.to_ascii_lowercase();
                 if patchy_definitions.contains_key(&key) {
@@ -2414,7 +2414,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         let media = {
             use blam_sim::tag_files::TagProvider as _;
             use crate::app::model_preview::next::effects::scenery::h2_media_planes;
-            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             let materials: Vec<String> = provider
                 .read_tag("globals", "globals\\globals")
                 .ok()
@@ -2542,7 +2542,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         }
         counts.weather_entries = palette.len();
         if !palette.is_empty() {
-            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             for entry in palette {
                 let reference = &level.scenario.weather_palette[entry];
                 let system = match halo2_weather_system_load(&mut provider, reference) {
@@ -2622,7 +2622,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         use blam_sim::tag_files::TagProvider as _;
         use crate::app::model_preview::next::games::halo2::lens_flares::{H2LensFlareMaterial, SPRITE_CORNERS};
         use crate::app::model_preview::next::games::halo2::screen::H2_SCREEN;
-        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut definitions: HashMap<String, Option<Arc<LensFlareDefinition>>> = HashMap::new();
         // One reflection's material, its placeholder sprite mesh (the
         // stage sets the corners) and its instance, for a sky's flare and a
@@ -2948,7 +2948,7 @@ fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -
     use blam_sim::scenario::wind_halo2::H2Wind;
     use blam_sim::scenario::wind_halo2::WindDefinition;
     use blam_sim::scenario::wind_halo2::WindEntry;
-    let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let scenario = provider.read_tag("scenario", &level.scenario.path).ok()?;
     let mut merges = blam_sim::scenario::scenario::MergeLog::default();
     let resources = blam_sim::scenario::scenario_resources::load_resources(&mut provider, scenario.root(), &mut merges);
@@ -3026,7 +3026,7 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
     if level.scenario.light_volumes.is_empty() && records.is_empty() {
         return Vec::new();
     }
-    let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let mut warnings = Vec::new();
     let mut known: HashMap<String, Option<Arc<Halo2LightDefinition>>> = HashMap::new();
     /// `tag`'s definition, read once.
@@ -3283,7 +3283,7 @@ fn place_lightmap_shadows(
         notes.push("lightmap shadows: no structure part is lightmapped, so no object casts (`render_lightmap_shadows`)".to_owned());
         return (shared, None);
     }
-    let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let mut warnings = Vec::new();
     let castings = halo2_shadow_castings_load(&mut provider, level, &mut warnings);
     notes.extend(warnings.into_iter().map(|w| format!("lightmap shadows: {w}")));
@@ -4074,7 +4074,6 @@ mod tests {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::scene::instance::Picked;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
         let scenario = "scenarios\\multi\\zanzibar\\zanzibar";
@@ -4084,7 +4083,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("zanzibar loads");
         let assembly = halo2_level_assembly(&level, &mut provider);
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -4122,7 +4121,6 @@ mod tests {
         use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
         use blam_sim::scenario::scenario_zone_sets::BspSelection;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::scene::VertexKind;
         use crate::app::model_preview::next::scene::instance::Picked;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
@@ -4133,7 +4131,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("05a loads");
         let assembly = halo2_level_assembly(&level, &mut provider);
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -4226,7 +4224,6 @@ mod tests {
         use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
         use blam_sim::scenario::scenario_zone_sets::BspSelection;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::scene::instance::Picked;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
         let scenario = "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa";
@@ -4235,7 +4232,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(1)), &CreationOptions::default()).expect("03a loads");
         let assembly = halo2_level_assembly(&level, &mut provider);
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -4487,7 +4484,6 @@ mod tests {
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::visible_level;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::scene::{Scene, VisibleSet};
         use crate::app::model_preview::next::stages::{FrameStats, run_frame};
 
@@ -4619,7 +4615,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -4790,7 +4786,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, bsp.map(BspSelection::SingleBsp), &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             // The clusters' palette indices come from the cluster data
@@ -4902,7 +4898,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(2)), &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -4987,7 +4983,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -5115,7 +5111,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -5326,7 +5322,7 @@ mod tests {
                 let Some(gpu) = device::gpu_for(scenario) else { return };
                 levels += 1;
                 let definitions = crate::core::bundled::locate_definitions_root();
-                let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+                let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
                 let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
                 let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
                 let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -5449,7 +5445,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -5567,7 +5563,7 @@ mod tests {
                 return;
             }
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -5611,7 +5607,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -5723,7 +5719,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -5841,7 +5837,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(1)), &CreationOptions::default()).expect("03a loads");
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -6022,7 +6018,7 @@ mod tests {
             }
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -6149,7 +6145,6 @@ mod tests {
 mod object_builder_tests {
     use super::*;
     use crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting;
-    use crate::app::model_preview::next::level::provider::SourceProvider;
     use crate::app::model_preview::next::scene::instance::Picked;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};
@@ -6168,7 +6163,7 @@ mod object_builder_tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
         let level = level_load(&mut provider, SCENARIO, None, &CreationOptions::default()).expect("07a loads");
         let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
         let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -6254,7 +6249,7 @@ mod object_builder_tests {
     #[test]
     fn one_object_lighting_sample_matches_the_assembly() {
         let Some((level, source, assembly, mut scene)) = highcharity() else { return };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut lighting = H2ObjectLighting::new(&level, &mut provider);
         assert_eq!(assembly.object_lights.len(), level.objects.len());
         for (index, expected) in assembly.object_lights.iter().enumerate() {
@@ -6298,7 +6293,6 @@ mod shadow_selection_tests {
     use super::*;
     use crate::app::model_preview::next::camera::free::FreeCamera;
     use crate::app::model_preview::next::games::halo2::shadows::caster_alphas;
-    use crate::app::model_preview::next::level::provider::SourceProvider;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::render::render_lightmap_shadows_halo2::{halo2_casts_at_rest, halo2_shadow_castings_load};
     use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};
@@ -6326,7 +6320,7 @@ mod shadow_selection_tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("06a loads");
         let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
         let mut warnings = Vec::new();

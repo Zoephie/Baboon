@@ -2858,7 +2858,7 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
             (overrides, layer(entry.settings))
         })
         .collect();
-    let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     // `game_is_multiplayer() && atmosphere_palette.count <= 1` (Ares
     // `atmosphere.cpp:540`): the preview plays a scenario as its `type`.
     let multiplayer = match blam_sim::tag_files::TagProvider::read_tag(&mut provider, "scenario", &level.scenario.path) {

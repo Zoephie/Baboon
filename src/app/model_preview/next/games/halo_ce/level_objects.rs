@@ -94,7 +94,6 @@ use crate::app::model_preview::materials::ResolveCaches;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::games::halo3::objects::placement_transform;
 use crate::app::model_preview::next::gpu::pipeline::CompareKey;
-use crate::app::model_preview::next::level::provider::SourceProvider;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::{
@@ -780,7 +779,7 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
     object: &CreatedObject,
     light: Option<&Halo1ObjectLight>,
     builder: &mut CeObjectBuilder<'_>,
-    provider: &mut SourceProvider,
+    provider: &mut blam_sim::tag_files::BackendTags,
     caches: &mut CeObjectCaches,
     scene: &mut Scene,
     notes: &mut Vec<String>,
@@ -1020,7 +1019,7 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
     level: &Level,
     assembly: &Halo1LevelAssembly,
     builder: &mut CeObjectBuilder<'_>,
-    provider: &mut SourceProvider,
+    provider: &mut blam_sim::tag_files::BackendTags,
     scene: &mut Scene,
 ) -> CeLevelObjects {
     let mut out = CeLevelObjects::default();
@@ -1195,7 +1194,7 @@ mod tests {
             return None;
         }
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
         let assembly = halo1_level_assembly(&level, &mut provider);
         let scene = crate::app::model_preview::next::level::ce_compose::build_halo1_level_scene(&level, &source, assembly);
@@ -1221,7 +1220,7 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
         let assembly = halo1_level_assembly(&level, &mut provider);
         let tag_source = source.tag_source();
@@ -1263,7 +1262,7 @@ mod tests {
         }
         let full_lights: Vec<CeDynamicLight> = ce.objects.lights.iter().map(|l| (**l).clone()).collect();
         let tag_source = source.tag_source();
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut builder = CeObjectBuilder::new(&tag_source);
         builder.fog = Some(Arc::clone(&ce.view));
         let mut caches = CeObjectCaches::default();
@@ -1486,7 +1485,7 @@ mod tests {
         let Some((level, source, built)) = a10() else { return };
         let ce = built.ce.as_ref().expect("a CE part");
         let assembly = Arc::clone(&ce.view.assembly);
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut lighting = CeObjectLighting::new(&level, &mut provider);
         assert_eq!(assembly.object_lights.len(), level.objects.len());
         for index in 0..level.objects.len() {
@@ -1503,7 +1502,7 @@ mod tests {
         let mut caches = CeObjectCaches::default();
         let mut scratch = Scene::default();
         let mut notes = Vec::new();
-        let mut build_provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut build_provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut build = |placement: &Placement, object: &CreatedObject, index: usize, light: &Halo1ObjectLight| {
             ce_build_level_object(&level, &assembly, index, Some(placement), object, Some(light), &mut builder, &mut build_provider, &mut caches, &mut scratch, &mut notes).instance
         };

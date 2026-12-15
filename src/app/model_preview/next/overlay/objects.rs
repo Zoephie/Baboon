@@ -534,7 +534,7 @@ pub fn read_debug_models(roots: &KitRoots, definitions: &[(String, String)]) -> 
     use crate::app::model_preview::load::TagReader;
     use crate::app::model_preview::load::overlays::{OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
     use blam_sim::tag_files::TagProvider as _;
-    let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&roots.tags_root, roots.game, &roots.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&roots.tags_root, roots.game, &roots.definitions_root);
     let source = crate::core::source::TagSource::LooseFolder {
         root: roots.tags_root.clone(),
         game: Some(roots.game),

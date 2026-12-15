@@ -395,7 +395,7 @@ pub(in crate::app::model_preview) mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, game, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let options = CreationOptions::default();
         let mut level = level_load(&mut provider, scenario, None, &options).expect("the level loads");
         let template = level

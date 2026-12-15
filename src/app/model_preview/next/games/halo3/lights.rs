@@ -1361,7 +1361,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
         let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
@@ -1403,7 +1403,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
         let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
         let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
@@ -1725,7 +1725,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\solo\\040_voi\\040_voi", None, &CreationOptions::default()).expect("040_voi loads");
         let lights = halo3_level_lights(&level, &[], None, &mut provider);
         println!(

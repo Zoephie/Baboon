@@ -922,7 +922,6 @@ mod tests {
         use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
         use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
         use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;
         use crate::app::model_preview::next::stages::run_frame;
         use blam_sim::objects::object_placement::CreationOptions;
@@ -938,7 +937,7 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let assembly = reach_level_assembly(&level, &mut provider);
         let mut scene = build_reach_level_scene(&level, &source, &assembly);

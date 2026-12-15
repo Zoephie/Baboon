@@ -822,7 +822,6 @@ mod tests {
         use crate::app::model_preview::next::games::halo3::objects::compose;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::level::object_patch::{object_builder, placement_delta};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
         use crate::app::model_preview::next::scene::cull;
         use blam_sim::math::bounds::Aabb;
@@ -845,7 +844,7 @@ mod tests {
 
         impl Kit {
             fn provider(&self, document: &TagFile) -> Box<dyn TagProvider> {
-                Box::new(SourceProvider::loose(&self.tags, self.game, &self.definitions).with_document(&self.target.0, &self.target.1, document.clone()))
+                Box::new(crate::core::source::store::loose_tags(&self.tags, self.game, &self.definitions).with_document(&self.target.0, &self.target.1, document.clone()))
             }
         }
 
@@ -875,7 +874,7 @@ mod tests {
             }
             let mut kit = Kit { tags, definitions: crate::core::bundled::locate_definitions_root(), game, target: ("scenario".to_owned(), scenario.to_owned()) };
             let original = {
-                let mut provider = SourceProvider::loose(&kit.tags, game, &kit.definitions);
+                let mut provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
                 provider.read_tag("scenario", scenario).unwrap_or_else(|e| panic!("{scenario} reads: {e:?}"))
             };
             let request = LevelRequest {
@@ -954,7 +953,7 @@ mod tests {
             let original = match tag {
                 EditTag::Scenario => original,
                 EditTag::Merged { group, path } => {
-                    let mut provider = SourceProvider::loose(&kit.tags, game, &kit.definitions);
+                    let mut provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
                     let resource = provider.read_tag(&group, &path).unwrap_or_else(|e| panic!("{path} reads: {e:?}"));
                     println!("{scenario}: the placement lives in {path}.{group}");
                     kit.target = (group, path);

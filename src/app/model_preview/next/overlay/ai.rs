@@ -1408,7 +1408,6 @@ mod tests {
     /// the AI shapes draw areas and hints (counts printed).
     #[test]
     fn kit_levels_draw_their_ai() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::tag_files::TagProvider as _;
         let levels = [
             (GameId::HaloCe, "levels\\a10\\a10"),
@@ -1422,7 +1421,7 @@ mod tests {
                 println!("{game:?}: no kit, skipped");
                 continue;
             }
-            let mut provider = SourceProvider::loose(&tags, game, &definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
             let tag = match provider.read_tag("scenario", path) {
                 Ok(tag) => tag,
                 Err(error) => {

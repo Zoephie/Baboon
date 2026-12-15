@@ -1976,7 +1976,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
         for (group, path, expected) in [("biped", "objects\\characters\\spartans\\spartans", 0.449_023), ("vehicle", "objects\\vehicles\\human\\warthog\\warthog", 1.183_607)] {
             let tag = provider.read_tag(group, path).expect("definition reads");
             let stored = blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0).and_then(|o| o.read_real("bounding radius"));

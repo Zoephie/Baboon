@@ -1066,7 +1066,6 @@ mod tests {
         use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/cyberdyne/cyberdyne.scenario");
@@ -1075,7 +1074,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\cyberdyne\\cyberdyne", None, &CreationOptions::default()).expect("cyberdyne loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
@@ -1113,7 +1112,6 @@ mod tests {
         use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/cyberdyne/cyberdyne.scenario");
@@ -1122,7 +1120,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\cyberdyne\\cyberdyne", None, &CreationOptions::default()).expect("cyberdyne loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
@@ -1167,7 +1165,6 @@ mod tests {
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/riverworld/riverworld.scenario");
@@ -1176,7 +1173,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let make = || EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS).sets(&level, STILL_TIME, None);
@@ -1219,7 +1216,6 @@ mod tests {
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
@@ -1228,7 +1224,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("the map loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
@@ -1276,7 +1272,6 @@ mod tests {
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::effects::particles::ParticleField;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -1286,7 +1281,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("the map loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
@@ -1334,7 +1329,6 @@ mod tests {
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         use blam_sim::objects::object_placement::{CreationOptions, ObjectType};
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         // `BABOON_CENSUS_MAP` names another multiplayer map (s3d_edge).
@@ -1345,7 +1339,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, &format!("levels\\multi\\{map}\\{map}"), None, &CreationOptions::default()).expect("the map loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let placed: Vec<usize> = level.scenario.placements.iter().enumerate().filter(|(_, p)| p.kind == ObjectType::EffectScenery).map(|(i, _)| i).collect();

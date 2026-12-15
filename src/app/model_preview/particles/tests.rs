@@ -1904,7 +1904,6 @@ fn s3d_turf_steam_probe() {
     use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
-    use crate::app::model_preview::next::level::provider::SourceProvider;
     let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
     let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
     if !file.exists() {
@@ -1912,7 +1911,7 @@ fn s3d_turf_steam_probe() {
         return;
     }
     let definitions = crate::core::bundled::locate_definitions_root();
-    let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+    let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
     let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
     let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
     let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
@@ -1966,7 +1965,6 @@ fn s3d_turf_vent_steam_is_drawn() {
     use blam_sim::game::game_time::STILL_TIME;
     use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
     use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
-    use crate::app::model_preview::next::level::provider::SourceProvider;
     use crate::core::game::GameId;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
@@ -1977,7 +1975,7 @@ fn s3d_turf_vent_steam_is_drawn() {
         return;
     }
     let definitions = crate::core::bundled::locate_definitions_root();
-    let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+    let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
     let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
     let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
     let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);

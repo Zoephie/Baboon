@@ -121,6 +121,23 @@ pub(crate) fn read(source: &TagSource, tag: &TagFileName, how: Use) -> Result<Ar
     instances().tag_load(source, tag, flags, current().as_ref())
 }
 
+/// `game`'s tags in `source` as the engine's level readers read them
+/// (`blam_sim::tag_files::BackendTags`): through the instance table, in this
+/// thread's load scope, so open documents and read recording apply.
+pub(crate) fn source_tags(source: TagSource, game: blam_tags::game::GameId, definitions_root: &std::path::Path) -> blam_sim::tag_files::BackendTags {
+    blam_sim::tag_files::BackendTags::new(Arc::new(source), game, definitions_root).with_instances(instances().clone(), current())
+}
+
+/// [`source_tags`] for a loose kit's tags folder.
+pub(crate) fn loose_tags(
+    tags_root: &std::path::Path,
+    game: blam_tags::game::GameId,
+    definitions_root: &std::path::Path,
+) -> blam_sim::tag_files::BackendTags {
+    let source = TagSource::LooseFolder { root: tags_root.to_path_buf(), game: Some(game), definitions_root: definitions_root.to_path_buf() };
+    source_tags(source, game, definitions_root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +303,54 @@ mod tests {
         let again = crate::core::source::read_entry_shared(&source, &entry).expect("reads");
         assert!(Arc::ptr_eq(&shared, &again));
         assert_ne!(again.header.group_version, own.header.group_version, "the kept tag is not the copy");
+    }
+
+    /// The kit's guardian scenario read the way the level readers read tags
+    /// ([`loose_tags`]): the bytes parse as the scenario group, the read is
+    /// recorded, and a missing tag does not read.
+    #[test]
+    fn a_loose_kit_scenario_reads_through_the_source() {
+        use blam_sim::tag_files::TagProvider as _;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let rel = "levels\\multi\\guardian\\guardian";
+        let file = tags.join("levels/multi/guardian/guardian.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = loose_tags(&tags, GameId::Halo3, &definitions);
+        let tag = provider.read_tag("scenario", rel).expect("guardian reads");
+        assert_eq!(tag.header.group_tag, u32::from_be_bytes(*b"scnr"));
+        assert_eq!(provider.reads, [format!("scenario:{rel}")]);
+        let missing = provider.read_tag("scenario", "levels\\multi\\guardian\\no_such_level");
+        assert!(matches!(missing, Err(blam_sim::tag_files::TagLoadError::NotFound(_))), "a missing tag must not read");
+    }
+
+    /// F15: the scenario's open resource tags are read from the editor's
+    /// copies as the scenario is. Each copy given is served, a later copy of
+    /// a tag replaces the earlier one, and, the control, a tag with no copy
+    /// still reads from the kit.
+    #[test]
+    fn every_copy_given_is_read_instead_of_its_file() {
+        use blam_sim::tag_files::TagProvider as _;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let rel = "levels\\multi\\guardian\\guardian";
+        let weapons = "levels\\multi\\guardian\\resources\\guardian";
+        let file = tags.join("levels/multi/guardian/resources/guardian.scenario_weapons_resource");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let copy = |group: &str| TagFile::new(definitions.join(format!("halo3_mcc/{group}.json"))).unwrap();
+        let group = |tag: &TagFile| tag.header.group_tag.to_be_bytes();
+        let mut provider = loose_tags(&tags, GameId::Halo3, &definitions)
+            .with_document("scenario", rel, copy("sound"))
+            .with_document("scenario_scenery_resource", "Levels/Multi/Guardian/Resources/Guardian", copy("bitmap"))
+            .with_document("scenario", rel, copy("shader"));
+        assert_eq!(group(&provider.read_tag("scenario", rel).unwrap()), *b"rmsh", "the later copy of the scenario");
+        assert_eq!(group(&provider.read_tag("scenario_scenery_resource", weapons).unwrap()), *b"bitm", "the resource tag's copy");
+        assert_eq!(group(&provider.read_tag("scenario_weapons_resource", weapons).unwrap()), *b"*eap", "control: no copy, the kit's file");
     }
 }

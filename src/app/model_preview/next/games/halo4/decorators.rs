@@ -812,14 +812,13 @@ pub fn decorator_wind_offset(constants: [[f32; 4]; 2], sample: &dyn Fn([f32; 2])
 /// kit is missing.
 #[cfg(test)]
 pub(crate) fn wind_moves_decorators(game: crate::core::game::GameId, scenario: &str, rule: WindRule) -> Option<()> {
-    use crate::app::model_preview::next::level::provider::SourceProvider;
     let tags = crate::core::test_kits::kit_tags(game);
     let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
     if !file.is_file() {
         crate::core::test_kits::skip_missing_kit_file(game.as_str(), &file);
         return None;
     }
-    let mut p = SourceProvider::loose(&tags, game, &crate::core::bundled::locate_definitions_root());
+    let mut p = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
     let wind = H4DecoratorWind::read_gen3(&mut p, scenario, rule, &mut |_| None);
     let (_, bsp_wind) = wind.by_bsp.iter().find(|(b, _)| *b == 0).unwrap_or_else(|| panic!("{scenario}: BSP 0 names a wind"));
     assert!(wind.default.is_some(), "the globals' default wind reads");

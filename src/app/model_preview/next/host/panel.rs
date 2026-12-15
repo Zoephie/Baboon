@@ -322,7 +322,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
         let creation = crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key);
         let mut builder = crate::app::model_preview::next::level::object_patch::object_builder(&loaded);
         let provider = || {
-            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tag.tags_root?, tag.game?, tag.definitions_root?)
+            let mut provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
             for (group, path, document) in crate::app::model_preview::next::editor::edit::load_documents(&merged_docs) {
                 provider = provider.with_document(&group, &path, document);
@@ -355,7 +355,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     // pathfinding, each once per level, only when due.
     if let Some(loaded) = inner.loaded.clone() {
         crate::app::model_preview::next::overlay::structure::prime(ui.ctx(), tag.key, &loaded, || {
-            let provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tag.tags_root?, tag.game?, tag.definitions_root?)
+            let provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
             Some(Box::new(provider) as Box<dyn blam_sim::tag_files::TagProvider>)
         });

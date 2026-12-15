@@ -66,7 +66,6 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
 use blam_sim::tag_files::TagProvider;
 
-use super::provider::SourceProvider;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -580,7 +579,7 @@ pub fn compose_halo3_layers(
 ) -> Halo3Composed {
     let mut out = Halo3Composed::default();
     let mut timings = super::scene_build::Timings::start();
-    let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let tag_source = source.tag_source();
 
     // 1. Objects (B-7 placed, B-5 meshed and shaded).
@@ -884,7 +883,7 @@ fn compose_effects(
     level: &Level,
     assembly: &Halo3LevelAssembly,
     source: &LevelSource,
-    provider: &mut SourceProvider,
+    provider: &mut blam_sim::tag_files::BackendTags,
     scene: &mut Scene,
     notes: &mut Vec<String>,
     loader: &mut EffectSceneryLoader<'_>,
@@ -1002,7 +1001,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let names = |objects: SceneryObjects| -> Vec<String> {
@@ -1428,7 +1427,6 @@ mod tests {
         use crate::app::model_preview::next::effects::flocks::flock_instances_read;
         use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxValues, ColorGrading, camera_fx_values};
         use crate::app::model_preview::next::level::halo3_compose::LayerCounts;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::scene::DrawableTags;
         use blam_sim::tag_files::TagProvider;
         use std::sync::Arc;
@@ -1863,7 +1861,7 @@ mod tests {
             let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
             let flocks = halo3.frame.flocks.as_ref().expect("composing reads the flocks");
             let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
             let tag = provider.read_tag("scenario", &loaded.level.scenario.path).expect("the scenario reads");
             let instances = flock_instances_read(&tag.root());
             let expected: usize = instances

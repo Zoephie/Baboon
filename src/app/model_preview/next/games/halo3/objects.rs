@@ -2896,7 +2896,7 @@ mod tests {
         // 010_jungle's palms stand in BSPs its first zone set (`set_null`)
         // leaves out: zone set 24, `all`.
         let load = |scenario: &str, selection: Option<blam_sim::scenario::scenario_zone_sets::BspSelection>| {
-            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
             let level = level_load(&mut provider, scenario, selection, &CreationOptions::default()).expect("the level loads");
             let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
             (level, objects)
@@ -2983,7 +2983,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\guardian\\guardian", None, &CreationOptions::default()).expect("guardian loads");
         let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
         let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
@@ -3194,7 +3194,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
         let path_of = |i: usize| objects.definition_of(i).map(|d| d.tag.path.to_ascii_lowercase()).unwrap_or_default();
@@ -3269,11 +3269,10 @@ mod tests {
 #[cfg(test)]
 mod single_object_tests {
     use super::*;
-    use crate::app::model_preview::next::level::provider::SourceProvider;
     use blam_tags::game::GameId;
 
     /// A kit level and its provider; `None` (skipped) without the kit.
-    fn kit_level(game: GameId, scenario: &str) -> Option<(Level, SourceProvider)> {
+    fn kit_level(game: GameId, scenario: &str) -> Option<(Level, blam_sim::tag_files::BackendTags)> {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         let tags = crate::core::test_kits::kit_tags(game);
@@ -3283,7 +3282,7 @@ mod single_object_tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, game, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         Some((level, provider))
     }
@@ -3892,7 +3891,6 @@ mod stored_pose_tests {
     /// the default pose. Prints the counts.
     #[test]
     fn citadels_placed_dead_bipeds_take_their_stored_poses() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_sets::BspSelection;
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -3902,7 +3900,7 @@ mod stored_pose_tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
         // The beach (`bsp_010`, BSP 0), where the user's corpse lies.
         let level = level_load(&mut provider, "levels\\solo\\100_citadel\\100_citadel", Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("citadel loads");
         let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
@@ -3939,7 +3937,6 @@ mod stored_pose_tests {
     /// is never posed. Prints the counts by type.
     #[test]
     fn the_arks_crates_keep_their_stored_poses() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -3948,7 +3945,7 @@ mod stored_pose_tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
         let level = level_load(&mut provider, "levels\\solo\\040_voi\\040_voi", None, &CreationOptions::default()).expect("the ark loads");
         let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -4150,14 +4147,13 @@ mod stored_pose_tests {
     /// ship's holds (1 frame); the control: the ghost's graph has none.
     #[test]
     fn the_idle_lookup_finds_each_graphs_idle() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("objects/cinematics/texture_camera/texture_camera.model_animation_graph");
         if !file.exists() {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let mut p = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let mut p = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
         let mut frames = |path: &str| {
             let graph = p.read_tag("model_animation_graph", path).unwrap_or_else(|e| panic!("{path}: {e:?}"));
             idle_frame_count(&mut p, graph)

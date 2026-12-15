@@ -186,7 +186,7 @@ pub fn object_builder(loaded: &LoadedLevel) -> Option<Box<dyn ObjectBuilder + '_
 struct CeAdapter<'l> {
     loaded: &'l LoadedLevel,
     tag_source: crate::core::source::TagSource,
-    provider: super::provider::SourceProvider,
+    provider: blam_sim::tag_files::BackendTags,
     /// The object-lighting context, made on the first rebuild.
     lighting: Option<crate::app::model_preview::next::games::halo_ce::level_objects::CeObjectLighting>,
     /// The last build, for [`ObjectBuilder::commit`]: the object and the
@@ -203,7 +203,7 @@ impl<'l> CeAdapter<'l> {
         CeAdapter {
             loaded,
             tag_source: source.tag_source(),
-            provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
+            provider: crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root),
             lighting: None,
             pending: None,
         }
@@ -271,7 +271,7 @@ impl ObjectBuilder for CeAdapter<'_> {
 struct H2Adapter<'l> {
     loaded: &'l LoadedLevel,
     tag_source: crate::core::source::TagSource,
-    provider: super::provider::SourceProvider,
+    provider: blam_sim::tag_files::BackendTags,
     /// The object-lighting context, made on the first rebuild (the load
     /// drops the assembly's).
     lighting: Option<crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting>,
@@ -288,7 +288,7 @@ impl<'l> H2Adapter<'l> {
         H2Adapter {
             loaded,
             tag_source: source.tag_source(),
-            provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
+            provider: crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root),
             lighting: None,
             pending: None,
             pending_cloth: None,
@@ -368,7 +368,7 @@ impl ObjectBuilder for H2Adapter<'_> {
 struct H3Adapter<'l> {
     loaded: &'l LoadedLevel,
     tag_source: crate::core::source::TagSource,
-    provider: super::provider::SourceProvider,
+    provider: blam_sim::tag_files::BackendTags,
     /// The last build's object table (the loaded one with the family
     /// spliced in) and the family's slots in it, for [`ObjectBuilder::commit`].
     pending: Option<(crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects, Vec<u32>)>,
@@ -380,7 +380,7 @@ impl<'l> H3Adapter<'l> {
         H3Adapter {
             loaded,
             tag_source: source.tag_source(),
-            provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
+            provider: crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root),
             pending: None,
         }
     }

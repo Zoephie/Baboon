@@ -572,7 +572,6 @@ mod tests {
     fn cyberdyne_jump_fans_turn() {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/cyberdyne/cyberdyne.scenario");
@@ -581,7 +580,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\cyberdyne\\cyberdyne", None, &CreationOptions::default()).expect("cyberdyne loads");
         let mut objects = super::super::objects::halo3_level_objects(&level, &Default::default(), &mut provider);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
@@ -606,7 +605,6 @@ mod tests {
     /// closed (the control), and open but reversed rests as closed does.
     #[test]
     fn a_door_rests_open_or_closed_by_its_placement() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let path = "objects\\levels\\solo\\070_waste\\waste_door_small\\waste_door_small";
@@ -616,7 +614,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let mut warnings = Vec::new();
         let (_, model) = super::super::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("the door reads");
@@ -637,7 +635,6 @@ mod tests {
     /// `1 / seconds` a second, decodes its `device:position`, and its rows
     /// move between two moments; the control: at velocity 0 they hold.
     fn a_kit_gear_turns(game: crate::core::game::GameId, path: &str, seconds: f32) {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let tags = crate::core::test_kits::kit_tags(game);
         let file = tags.join(format!("{}.device_machine", path.replace('\\', "/")));
         if !file.exists() {
@@ -645,7 +642,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, game, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let (powered, _, _) = gear_rates(&mut provider, &tag).expect("a gear");
         assert!((powered - 1.0 / seconds).abs() < 1e-6, "{powered}");
@@ -718,7 +715,6 @@ mod tests {
     /// gear.
     #[test]
     fn zanzibar_big_wheel_is_a_one_node_gear() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let wheel = "scenarios\\objects\\multi\\zanzibar\\big_wheel\\big_wheel";
@@ -728,7 +724,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
         let tag = |path: &str| TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let (powered, depowered, drops) = gear_rates(&mut provider, &tag(wheel)).expect("a gear");
         assert!((powered - 1.0 / 30.0).abs() < 1e-6 && depowered == 0.0 && !drops, "{powered} {depowered} {drops}");
@@ -796,7 +792,6 @@ mod tests {
     /// either way. The Halo 3 kit lays power ([`lays_power`]).
     #[test]
     fn a_bfg_rests_at_its_power_clips_first_frame() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let bfg = "objects\\levels\\shared\\bfg\\bfg";
@@ -806,7 +801,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         assert!(lays_power(&source), "Halo 3 lays the power channel");
         let mut rows = |path: &str, power: bool| {
@@ -909,13 +904,12 @@ mod tests {
     #[test]
     fn ff82_control_panels_rest_posed_by_power_in_the_level() {
         use crate::app::model_preview::next::games::reach::attached_lights::tests::kit_objects_with;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let options = blam_sim::objects::object_placement::CreationOptions { not_automatically: true, ..Default::default() };
         let Some((mut objects, source)) = kit_objects_with(GameId::Halo4, "levels\\firefight\\ff82_scurve\\ff82_scurve", None, &options) else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo4, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let panels: Vec<usize> = (0..objects.objects.len())
             .filter(|&i| objects.definition_of(i).is_some_and(|d| d.tag.path.to_ascii_lowercase().ends_with("dm_scurve_controlpanel")))
             .collect();

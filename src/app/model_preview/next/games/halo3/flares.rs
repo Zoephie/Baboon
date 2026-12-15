@@ -1542,7 +1542,7 @@ mod tests {
     }
 
     /// A kit level and its provider, or `None` (skip printed).
-    fn kit_level(path: &str) -> Option<(Level, crate::app::model_preview::next::level::provider::SourceProvider)> {
+    fn kit_level(path: &str) -> Option<(Level, blam_sim::tag_files::BackendTags)> {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
@@ -1553,7 +1553,7 @@ mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, path, None, &CreationOptions::default()).expect("the level loads");
         Some((level, provider))
     }

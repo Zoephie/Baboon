@@ -1116,7 +1116,6 @@ mod tests {
     fn forge_halo_water_draws_at_reachs_exposure() {
         use blam_sim::render::render_exposure::stops_exposure;
         use crate::app::model_preview::next::games::halo3::level_frame::{LevelSource, halo3_global};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
@@ -1130,7 +1129,7 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("forge_halo loads");
         let assembly = reach_level_assembly(&level, &mut provider);
         let scene = build_reach_level_scene(&level, &source, &assembly);

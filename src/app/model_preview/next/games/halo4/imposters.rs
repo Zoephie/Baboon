@@ -292,7 +292,6 @@ mod tests {
     #[test]
     fn warhouse_imposters_place_and_show_from_afar() {
         use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_sim::structures::structure_instance_imposters_reach::instance_imposters_load;
@@ -303,7 +302,7 @@ mod tests {
         };
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo4);
         let scenario = "levels\\multi\\ca_warhouse\\ca_warhouse";
-        let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let found = instance_imposters_load(&mut provider, &level);
         let mut scene = Scene::default();

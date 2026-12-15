@@ -2220,7 +2220,6 @@ mod tests {
         use crate::app::model_preview::next::host::gizmo;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::level::object_patch::PlacementPose;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::document::journal::StepState;
 
         const RESOURCE_KEY: &str = "file:resource";
@@ -2273,7 +2272,7 @@ mod tests {
             }
 
             fn provider(&self, tags: &std::path::Path, game: GameId, definitions: &std::path::Path, scenario: &str) -> Box<dyn TagProvider> {
-                let mut provider = SourceProvider::loose(tags, game, definitions).with_document("scenario", scenario, self.scenario.tag().clone());
+                let mut provider = crate::core::source::store::loose_tags(tags, game, definitions).with_document("scenario", scenario, self.scenario.tag().clone());
                 for (group, path, tag) in load_documents(&self.merged()) {
                     provider = provider.with_document(&group, &path, tag);
                 }
@@ -2290,7 +2289,7 @@ mod tests {
             }
             let definitions = locate_definitions_root();
             let read = |group: &str, path: &str| {
-                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+                crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
             let request = LevelRequest {
@@ -2538,7 +2537,7 @@ mod tests {
             }
             let definitions = locate_definitions_root();
             let read = |group: &str, path: &str| {
-                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+                crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
             let request = LevelRequest {
@@ -2775,7 +2774,7 @@ mod tests {
             }
             let definitions = locate_definitions_root();
             let read = |group: &str, path: &str| {
-                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+                crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
             let request = LevelRequest {

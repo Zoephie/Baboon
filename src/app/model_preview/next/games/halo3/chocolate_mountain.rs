@@ -349,9 +349,8 @@ mod tests {
 mod level_tests {
     use super::*;
     use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
-    use crate::app::model_preview::next::level::provider::SourceProvider;
 
-    fn kit_level(game: GameId, scenario: &str) -> Option<(Level, SourceProvider)> {
+    fn kit_level(game: GameId, scenario: &str) -> Option<(Level, blam_sim::tag_files::BackendTags)> {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         let tags = crate::core::test_kits::kit_tags(game);
@@ -361,7 +360,7 @@ mod level_tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, game, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         Some((level, provider))
     }

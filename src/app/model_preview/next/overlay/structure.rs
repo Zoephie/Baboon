@@ -1192,7 +1192,6 @@ mod tests {
     mod kits {
         use super::*;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
 
         fn load(game: GameId, var: &str, scenario: &str) -> Option<(Arc<LoadedLevel>, std::path::PathBuf)> {
             let tags = crate::core::test_kits::kit_tags(game);
@@ -1250,7 +1249,7 @@ mod tests {
 
             // Palettes: with the kit's provider (Halo CE / Halo 2 read their
             // sbsps), one row per cluster of each active BSP.
-            let mut provider = SourceProvider::loose(&tags, game, &crate::core::bundled::locate_definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
             let table = ClusterPaletteTable::read(level, Some(&mut provider as &mut dyn TagProvider));
             assert!(table.notes.is_empty(), "{scenario}: {:?}", table.notes);
             for b in &level.bsps {
@@ -1364,7 +1363,7 @@ mod tests {
 
             // Pathfinding (H2 to Reach): P2-F's reader, drawn.
             if matches!(game, GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach) {
-                let mut provider = SourceProvider::loose(&tags, game, &crate::core::bundled::locate_definitions_root());
+                let mut provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
                 let read = read_level_pathfinding(&mut provider, &level.scenario.path).expect("the pathfinding reads");
                 let draw = PathfindingDraw::from_level(&read);
                 println!("{scenario}: pathfinding {} sectors ({} broken), {} ledge/threshold links, missing {:?}", draw.sectors.len(), draw.broken, draw.special_links.len(), read.missing);

@@ -627,7 +627,6 @@ mod tests {
     #[test]
     fn warhouse_and_valhalla_decals_dress() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_sim::structures::structure_runtime_decals_halo4::halo4_decals_load;
@@ -638,7 +637,7 @@ mod tests {
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo4);
         let exposure = Arc::new(H4Exposure::preview());
         for scenario in ["levels\\multi\\ca_warhouse\\ca_warhouse", "levels\\multi\\z11_valhalla\\z11_valhalla"] {
-            let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
             let (inputs, decals) = halo4_decals_load(&mut provider, &level);
             let mut scene = Scene::default();

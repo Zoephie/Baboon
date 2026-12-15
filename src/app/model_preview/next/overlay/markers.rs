@@ -510,7 +510,6 @@ mod tests {
         use crate::app::model_preview::next::editor::selection::project_to_screen;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
         use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
 
@@ -535,7 +534,7 @@ mod tests {
                 eprintln!("skip {scenario}: {} missing", file.display());
                 continue;
             }
-            let mut provider = SourceProvider::loose(&tags, game, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
             let table = read_subjects_merged(&mut provider, scenario).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
             let counts: Vec<String> = Marker::ALL.iter().map(|m| format!("{:?} {}", m, table.count(m.block()))).collect();
             println!("{scenario}: {}", counts.join(", "));

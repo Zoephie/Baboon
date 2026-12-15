@@ -330,7 +330,6 @@ mod tests {
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
         use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let scenario = "scenarios\\multi\\ascension\\ascension";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -339,7 +338,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("ascension loads");
         let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
         let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
@@ -364,7 +363,6 @@ mod tests {
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
         use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let scenario = "scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -373,7 +371,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
         // Sapien's `not automatically` option, so the script's phantoms are
         // among the level's objects (and the control can tell).
         let options = CreationOptions { not_automatically: true, ..CreationOptions::default() };

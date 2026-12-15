@@ -332,7 +332,6 @@ mod tests {
     fn a_turning_gears_attached_light_follows_its_position() {
         use blam_sim::objects::object_functions::DeviceRestValues;
         use blam_sim::objects::object_functions::halo3_rest_inputs;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::tag_files::TagRef;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
@@ -343,7 +342,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo4, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let mut warnings = Vec::new();
         let (definition, model) = crate::app::model_preview::next::games::halo3::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("reads");

@@ -779,7 +779,6 @@ mod tests {
     #[test]
     fn kit_water_places_its_parts() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::geometry::water_halo4::halo4_water_load;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -791,7 +790,7 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let mut placed = Vec::new();
         for scenario in ["levels\\multi\\z11_valhalla\\z11_valhalla", "levels\\multi\\ca_gore_valley\\ca_gore_valley", "levels\\multi\\ca_warhouse\\ca_warhouse"] {
-            let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo4, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
             let mut warnings = Vec::new();
             let water = halo4_water_load(&mut provider, &level, &mut warnings);

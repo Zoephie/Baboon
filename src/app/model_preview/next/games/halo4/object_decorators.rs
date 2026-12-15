@@ -122,7 +122,7 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
         TagSource::LooseFolder { definitions_root, .. } => definitions_root.clone(),
         _ => crate::core::bundled::locate_definitions_root(),
     };
-    let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::new(source.clone(), game, &definitions_root);
+    let mut provider = crate::core::source::store::source_tags(source.clone(), game, &definitions_root);
     let sampler = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };
     let mut texture = |path: &str| Some(BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
     // Each level's distance measured through the preview's lens, as the GL

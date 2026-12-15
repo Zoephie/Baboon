@@ -631,7 +631,7 @@ pub(in crate::app::model_preview) mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, game, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let mut level = level_load(&mut provider, scenario, None, options).expect("the level loads");
         if let Some(name) = zone_set {
             let index = level.scenario.zone_sets.iter().position(|z| z.name.eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("{scenario} has {name}"));

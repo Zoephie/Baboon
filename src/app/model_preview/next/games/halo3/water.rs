@@ -2462,7 +2462,6 @@ mod tests {
     #[test]
     fn riverworld_water_reads_and_packs() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/riverworld/riverworld.scenario");
@@ -2481,7 +2480,7 @@ mod tests {
             selection: None,
         };
         let loaded = load_level(request).expect("riverworld loads");
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let inputs = water_inputs_load(&mut provider, &loaded.level);
         let (mut parts, mut triangles, mut conflicts, mut shifted_conflicts) = (0usize, 0usize, 0usize, 0usize);
         let (mut patch_bytes, mut instance_bytes) = (0usize, 0usize);
@@ -2922,7 +2921,6 @@ mod tests {
     /// it is not in that instance.
     #[test]
     fn jungle_water_volumes_hold_their_surfaces() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/solo/010_jungle/010_jungle.scenario");
@@ -2931,7 +2929,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let volumes = water_volumes_read(&mut provider, "levels\\solo\\010_jungle\\010_jungle", None);
         let named = volumes.instances.iter().filter(|v| v.group.is_some()).count();
         let (mut probed, mut inside, mut own, mut matched) = (0usize, 0usize, 0usize, 0usize);
@@ -2965,7 +2963,6 @@ mod tests {
     /// ordered duration range.
     #[test]
     fn a_kit_ripple_definition_reads() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("fx/water/default_small.render_water_ripple");
@@ -2974,7 +2971,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let definition = RippleDefinition::load(&mut provider, "fx\\water\\default_small").unwrap();
         println!("default_small ripple: {definition:?}");
         assert!(definition.radius > 0.0 && definition.amplitude > 0.0, "{definition:?}");
@@ -3231,7 +3228,6 @@ mod tests {
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::gpu::{read_back_rgba8, with_error_scope};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::scene::cull::cull;
         use crate::app::model_preview::next::stages::desc::{ClearValues, FrameDesc, TargetDesc};
         use crate::app::model_preview::next::stages::executor::run_frame;
@@ -3255,7 +3251,7 @@ mod tests {
             selection: None,
         };
         let loaded = load_level(request).expect("riverworld loads");
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let inputs = water_inputs_load(&mut provider, &loaded.level);
         let source = kit_source_at(&root, GameId::Halo3);
         let state = Arc::new(Halo3LevelState::default());

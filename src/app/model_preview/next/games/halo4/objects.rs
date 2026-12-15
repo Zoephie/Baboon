@@ -639,7 +639,7 @@ mod tests {
             eprintln!("BLAM_TEST_H2AEK unset, skipped");
             return;
         }
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
         let level = level_load(&mut provider, "levels\\sway\\ca_relic\\ca_relic", None, &CreationOptions::default()).expect("ca_relic loads");
         let sampler = Halo4ObjectLightingSampler::load(&level, &mut provider);
         for (created, object) in level.objects.iter().enumerate() {
@@ -676,10 +676,9 @@ mod tests {
     fn h2amp_spawn_points_take_their_blue_change_color() {
         use crate::app::model_preview::h4::materials::submit::object_parameters;
         use crate::app::model_preview::next::games::halo3::objects::{definition_change_colors, halo3_object_definition};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2Amp) else { return };
-        let mut provider = SourceProvider::new(source, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::source_tags(source, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
         let reference = blam_sim::tag_files::TagRef { group: "scenery".into(), path: "objects\\multi\\spawning\\initial_spawn_point".into() };
         let (definition, _) = halo3_object_definition(&mut provider, &reference, &mut Vec::new()).expect("the spawn point reads");
         assert_eq!(definition.change_colors.len(), 1);

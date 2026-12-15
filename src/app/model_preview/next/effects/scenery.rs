@@ -1022,7 +1022,7 @@ impl<'a> EffectSceneryLoader<'a> {
         }
         let mut inputs = Halo1DecalInputs::default();
         if let crate::core::source::TagSource::LooseFolder { root, definitions_root, .. } = self.source {
-            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(root, self.game, definitions_root);
+            let mut provider = crate::core::source::store::loose_tags(root, self.game, definitions_root);
             halo1_decal_inputs_add(&mut provider, &mut inputs, paths.into_iter().map(|path| blam_sim::tag_files::TagRef { group: "decal".to_owned(), path }));
         }
         inputs
@@ -2232,7 +2232,7 @@ mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, game, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let Ok(level) = level_load(&mut provider, scenario, selection, &CreationOptions::default()) else { panic!("the level loads") };
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         Some((level, source))
@@ -2390,7 +2390,7 @@ mod tests {
         let Some((level, source)) = kit_level(GameId::HaloCe, "levels\\a30\\a30") else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::HaloCe);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloCe, &definitions);
         let assembly = Arc::new(halo1_level_assembly(&level, &mut provider));
         let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
         let mut sets = loader.ce_sets(&level, STILL_TIME, Some(&assembly));
@@ -2546,7 +2546,7 @@ mod tests {
         let Some((level, _)) = kit_level(GameId::Halo3, "levels\\multi\\guardian\\guardian") else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let assembly = blam_sim::scenario::scenario_level_assembly::halo3_level_assembly(&level, &mut provider);
         let mut by_source: HashMap<String, (usize, usize)> = HashMap::new();
         for light in &assembly.object_lights {
@@ -2595,7 +2595,7 @@ mod tests {
                 return;
             }
             let Some((level, source)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kit_level_in(GameId::HaloCe, scenario, selection))).ok().flatten() else { continue };
-            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloCe, &definitions);
             let assembly = Arc::new(halo1_level_assembly(&level, &mut provider));
             let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
             let mut sets = loader.ce_sets(&level, STILL_TIME, Some(&assembly));
@@ -2722,7 +2722,7 @@ mod tests {
         let Some((level, _)) = kit_level(GameId::HaloCe, "levels\\b30\\b30") else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::HaloCe);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloCe, &definitions);
         let assembly = Arc::new(halo1_level_assembly(&level, &mut provider));
         let collision = Arc::new(level.collision.clone());
         let mut found = None;
@@ -2775,7 +2775,7 @@ mod tests {
         let Some((level, _)) = kit_level(GameId::HaloCe, "levels\\b30\\b30") else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::HaloCe);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloCe, &definitions);
         let assembly = halo1_level_assembly(&level, &mut provider);
         let mut checked = 0;
         for bsp in &assembly.bsps {
@@ -2850,7 +2850,7 @@ mod tests {
         let level = {
             let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let options = CreationOptions { not_automatically: true, ..CreationOptions::default() };
             level_load(&mut provider, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa", None, &options).expect("03a loads")
         };
@@ -3255,7 +3255,7 @@ mod tests {
         // rig would have drawn it.
         let definitions = crate::core::bundled::locate_definitions_root();
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let parts = loader.projectile_flares(&level, STILL_TIME);
         let mut flares = crate::app::model_preview::next::games::halo3::flares::Halo3Flares::default();
         let moving = crate::app::model_preview::next::games::halo3::flares::add_projectile_flares(&mut flares, &parts, &mut provider);
@@ -3540,7 +3540,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
         let options = CreationOptions { not_automatically: true, ..CreationOptions::default() };
         let Ok(level) = level_load(&mut provider, scenario, None, &options) else { panic!("the level loads") };
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::HaloReach);

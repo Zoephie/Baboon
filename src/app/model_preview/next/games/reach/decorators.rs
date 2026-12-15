@@ -1018,7 +1018,6 @@ mod tests {
     #[test]
     fn forge_halo_wind_constants_follow_the_game() {
         use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WIND_STEP, WindRule};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let scenario = "levels\\multi\\forge_halo\\forge_halo";
@@ -1026,8 +1025,8 @@ mod tests {
             crate::core::test_kits::skip_missing_kit_file("HaloReach", &tags.join("levels/multi/forge_halo/forge_halo.scenario"));
             return;
         }
-        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
-        let read = |rule| H4DecoratorWind::read_gen3(&mut SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root()), scenario, rule, &mut |_| None);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let read = |rule| H4DecoratorWind::read_gen3(&mut crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root()), scenario, rule, &mut |_| None);
         let winds = H4DecoratorWind::read_gen3(&mut provider, scenario, WindRule::Reach, &mut |_| None);
         let wind = std::sync::Arc::clone(&winds.by_bsp.iter().find(|(bsp, _)| *bsp == 0).expect("BSP 0 names forge_halo_wind").1);
         assert_eq!(wind.gust_size, 25.0);
@@ -1149,7 +1148,6 @@ mod tests {
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::level::debug_frame::visible_level;
         use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
 
         const SHOT: [u32; 2] = [1476, 946];
@@ -1170,7 +1168,7 @@ mod tests {
             let started = std::time::Instant::now();
             let loaded = load_level(request).expect("forge_halo loads");
             println!("forge_halo loaded in {:.2?}", started.elapsed());
-            let mut provider = SourceProvider::loose(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
             let decorators = reach_level_assembly(&loaded.level, &mut provider).decorators;
             // The pine set's subparts as the layer meshes them.
             let model = decorators
@@ -1334,7 +1332,7 @@ mod tests {
             let Some((loaded, _, _)) = forge_halo() else { return };
             let level = &loaded.level;
             let game = GameId::HaloReach;
-            let mut provider = SourceProvider::loose(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
             let mappings = level_sampling_load(&mut provider, level, SamplingOptions { albedo: false });
             let flags = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
             let (mut hits, mut contained, mut control_contained) = (0, 0, 0);

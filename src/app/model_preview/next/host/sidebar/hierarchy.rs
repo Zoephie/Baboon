@@ -1338,7 +1338,6 @@ mod tests {
     fn kit_counts_equal_the_engine_subject_tables() {
         use blam_sim::scenario::scenario_subjects::read_subjects;
         use blam_sim::tag_files::TagProvider as _;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let levels = [
             (GameId::HaloCe, "levels\\a10\\a10"),
             (GameId::Halo2, "scenarios\\solo\\07a_highcharity\\07a_highcharity"),
@@ -1349,7 +1348,7 @@ mod tests {
         ];
         for (game, path) in levels {
             let Some(tags) = crate::app::model_preview::harness::kit::kit_root(game) else { continue };
-            let mut provider = SourceProvider::loose(&tags, game, &definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
             let tag = match provider.read_tag("scenario", path) {
                 Ok(tag) => tag,
                 Err(error) => {

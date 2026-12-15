@@ -449,7 +449,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let mut warnings = Vec::new();
         let lights = sky_lights(&level, &mut provider, &mut warnings);
@@ -508,7 +508,7 @@ mod tests {
         let Some(level) = kit_level("levels\\multi\\construct\\construct") else { return };
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, blam_tags::game::GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo3, &definitions);
         let mut warnings = Vec::new();
         let lights = sky_lights(&level, &mut provider, &mut warnings);
         let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
@@ -562,7 +562,7 @@ mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         Some(level_load(&mut provider, path, None, &CreationOptions::default()).expect("the level loads"))
     }
 
@@ -658,7 +658,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, blam_tags::game::GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo3, &definitions);
         let scenery = provider.read_tag("scenery", "levels\\multi\\riverworld\\sky\\riverworld").expect("riverworld's sky scenery");
         // Both blocks are the object struct's (`scenery → object`): the root has neither.
         let object = blam_sim::geometry::geometry_sampling::object_struct(scenery.root(), 0).expect("the sky scenery's object struct");

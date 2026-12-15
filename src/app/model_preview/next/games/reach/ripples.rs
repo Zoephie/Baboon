@@ -365,7 +365,6 @@ mod tests {
     fn the_interaction_distance_is_the_tags_or_forty() {
         assert_eq!(RippleDefinition { interaction_distance: 12.0, ..RippleDefinition::default() }.interaction_max_distance(), 12.0);
         assert_eq!(RippleDefinition::default().interaction_max_distance(), 40.0);
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let file = tags.join("fx/water_ripples/large_drips.render_water_ripple");
@@ -373,7 +372,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
             return;
         }
-        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
         let drips = RippleDefinition::load(&mut provider, "fx\\water_ripples\\large_drips").expect("large_drips reads");
         assert_eq!((drips.flags, drips.radius, drips.amplitude, drips.duration_min, drips.duration_max), (0xF, 0.15, 0.1, 2.5, 3.0));
         assert_eq!((drips.foam_out_radius, drips.foam_duration, drips.foam_fade_function), (0.3, 0.65, 3), "the foam after Reach's extra word");
@@ -389,7 +388,6 @@ mod tests {
     /// is not; Halo 3's rules (no scale) keep the murkiness as authored.
     #[test]
     fn reachs_underwater_fog_is_the_instances_times_log2_e() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
@@ -401,7 +399,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("30_settlement loads");
         let volumes = reach_water_volumes_load(&mut provider, &level);
         let under = volumes.underwater([116.97, 226.97, 37.2]).expect("under the pool's top");
@@ -421,7 +419,6 @@ mod tests {
     #[test]
     fn the_settlement_drainage_pipe_ripples_its_pool() {
         use crate::app::model_preview::next::games::halo3::water::water_volumes_load;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
@@ -434,7 +431,7 @@ mod tests {
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let source = TagSource::LooseFolder { root: tags.clone(), game: Some(GameId::HaloReach), definitions_root: definitions.clone() };
-        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("30_settlement loads");
         let volumes = reach_water_volumes_load(&mut provider, &level);
         assert_eq!(volumes.instances.len(), 219, "the design's water instances; warnings {:?}", volumes.warnings);

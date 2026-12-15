@@ -277,7 +277,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let tag = provider.read_tag("bitmap", PATH).expect("the cubemap bitmap reads");
         let bitmap = Bitmap::new(&tag).expect("a bitmap");
         assert!(!bitmap.is_empty());
@@ -307,7 +307,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\guardian\\guardian", None, &CreationOptions::default()).expect("guardian loads");
         let mut cubemaps = Halo3Cubemaps::new(&level);
         let warnings = cubemaps.read_image_counts(&mut provider);

@@ -459,7 +459,6 @@ mod tests {
     #[test]
     fn guardian_effect_scenery_and_flocks_read() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/guardian/guardian.scenario");
@@ -471,7 +470,7 @@ mod tests {
         let scenario = "levels\\multi\\guardian\\guardian".to_owned();
         let request = LevelRequest { tags_root: tags.clone(), kit_root: None, game: GameId::Halo3, definitions_root: definitions.clone(), scenario: scenario.clone(), document: None, selection: None };
         let loaded = load_level(request).expect("guardian loads");
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let scenery = effect_scenery(&loaded.level, &mut provider);
         let tag = provider.read_tag("scenario", &scenario).expect("the scenario reads");
         let flocks = flocks_read(&tag.root());

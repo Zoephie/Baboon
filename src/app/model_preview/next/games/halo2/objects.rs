@@ -324,7 +324,6 @@ mod tests {
         use crate::app::model_preview::next::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::visible_level;
         use crate::app::model_preview::next::level::halo2_compose::{H2FrameToggles, build_halo2_level_scene};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::scene_build::point3d;
         use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
         use crate::app::model_preview::next::scene::{Scene, VisibleSet};
@@ -368,7 +367,7 @@ mod tests {
             let Some(gpu) = device::gpu_for(scenario) else { return };
             levels += 1;
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions, kit_root: None };

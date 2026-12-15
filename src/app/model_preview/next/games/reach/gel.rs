@@ -145,7 +145,7 @@ mod tests {
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let definitions = crate::core::bundled::locate_definitions_root();
         let source = crate::core::source::TagSource::LooseFolder { root: tags.clone(), game: Some(GameId::HaloReach), definitions_root: definitions.clone() };
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
         let mut load = |scenario: &str| -> Option<Arc<ReachGel>> {
             let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
             if !file.exists() {

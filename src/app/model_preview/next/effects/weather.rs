@@ -1123,7 +1123,6 @@ mod tests {
     #[test]
     fn snowbound_weather_starts_and_follows_the_camera() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
@@ -1150,7 +1149,7 @@ mod tests {
             selection: None,
         };
         let loaded = load_level(request).expect("snowbound loads");
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let assembly = halo3_level_assembly(&loaded.level, &mut provider);
         let skya = assembly.atmosphere.as_ref().expect("snowbound has an atmosphere").tag.clone();
         let skya = provider.read_tag(&skya.group, &skya.path).expect("the sky reads");

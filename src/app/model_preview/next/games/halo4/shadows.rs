@@ -1131,7 +1131,6 @@ mod tests {
     #[test]
     fn gore_valley_casters_follow_their_samples() {
         use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo4::halo4_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -1141,7 +1140,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
             return;
         }
-        let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
         let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
         let assembly = halo4_level_assembly(&level, &mut provider);
         let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);

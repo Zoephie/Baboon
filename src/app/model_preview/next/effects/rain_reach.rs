@@ -453,7 +453,6 @@ mod tests {
         use crate::app::model_preview::next::games::reach::level_frame::ReachSlot;
         use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
         use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;
         use crate::app::model_preview::next::level::scene_build::starting_camera;
         use crate::app::model_preview::next::scene::VisibleSet;
@@ -467,7 +466,7 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let reader = TagReader::new(&source.tag_source());
         let mut warnings = Vec::new();
 

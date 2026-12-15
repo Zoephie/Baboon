@@ -62,7 +62,6 @@ use super::OverlayOut;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::level::provider::SourceProvider;
 use blam_sim::math::bounds::Aabb;
 
 /// The collision edges: `global_real_argb_green` (Halo 2 MCC `0xC76290`,
@@ -153,7 +152,7 @@ pub fn world_bounds(structures: &[TagRef], provider: &mut dyn TagProvider) -> Op
 #[cfg(test)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub fn level_world_bounds(level: &Level, source: &LevelSource) -> Option<Aabb> {
-    let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     world_bounds(&active_structures(level), &mut provider)
 }
 
@@ -201,7 +200,7 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
         std::thread::Builder::new()
             .name("outside-bsp world bounds".to_owned())
             .spawn(move || {
-                let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+                let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
                 let _ = filled.set(world_bounds(&structures, &mut provider));
                 ctx.request_repaint();
             })

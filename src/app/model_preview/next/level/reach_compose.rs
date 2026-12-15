@@ -83,7 +83,6 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use blam_tags::render_model::GeometryPartType;
 
 use super::debug_frame::material_colour;
-use super::provider::SourceProvider;
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, starting_camera};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -857,7 +856,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     let mut timings = Timings::start();
     let mut notes: Vec<String> = assembly.warnings.iter().map(|w| format!("assembly: {w}")).collect();
     let tag_source = source.tag_source();
-    let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let mut shaders = ReachShaders::new(&tag_source);
 
     // The light table: the objects' (by object index), the sky's, then the
@@ -1833,7 +1832,7 @@ struct AddedSkies {
 /// ([`ReachPart::keep_visible_sky`]). A sky whose model sets `If sky
 /// attaches to camera` follows the camera by its `Sky parallax percent`
 /// ([`crate::app::model_preview::next::games::reach::materials::SkyFollow`]).
-fn add_skies(level: &Level, provider: &mut SourceProvider, scene: &mut Scene, meshes: &mut ReachObjectMeshes<'_>, lights: &[u32], notes: &mut Vec<String>) -> AddedSkies {
+fn add_skies(level: &Level, provider: &mut blam_sim::tag_files::BackendTags, scene: &mut Scene, meshes: &mut ReachObjectMeshes<'_>, lights: &[u32], notes: &mut Vec<String>) -> AddedSkies {
     let mut out = AddedSkies { ranges: Vec::new(), follow: Default::default() };
     if level.scenario.skies.is_empty() {
         notes.push("sky: the scenario has none".to_owned());
@@ -1884,7 +1883,7 @@ fn add_skies(level: &Level, provider: &mut SourceProvider, scene: &mut Scene, me
 /// `get_object_values` (the 360's 0x830701b8) sets the render value flag
 /// `adjust_sky_object_position` reads from that model flag and stores the
 /// parallax × 255 beside it.
-pub(crate) fn sky_camera_parallax(provider: &mut SourceProvider, scenery: &str) -> Option<f32> {
+pub(crate) fn sky_camera_parallax(provider: &mut blam_sim::tag_files::BackendTags, scenery: &str) -> Option<f32> {
     use blam_sim::tag_files::TagProvider;
     let tag = provider.read_tag("scenery", scenery).ok()?;
     let model = tag.root().field("object").and_then(|f| f.as_struct())?.read_tag_ref_path("model")?;
@@ -2295,7 +2294,7 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let assembly = reach_level_assembly(&level, &mut provider);
         let scene = build_reach_level_scene(&level, &source, &assembly);
@@ -2520,7 +2519,7 @@ mod tests {
             return None;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let assembly = reach_level_assembly(&level, &mut provider);
         let scene = build_reach_level_scene(&level, &source, &assembly);
@@ -2602,7 +2601,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &tags);
             return;
         }
-        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
         let parallax = sky_camera_parallax(&mut provider, corvette).expect("the corvette sky attaches to the camera");
         assert!((parallax - 0.6).abs() < 1e-6, "{parallax}");
         assert_eq!(sky_camera_parallax(&mut provider, "levels\\multi\\forge_halo\\sky_halo\\sky_halo"), None, "control: forge_halo's sky");
@@ -3500,7 +3499,7 @@ mod tests {
         let part = scene.reach.as_ref().expect("a Reach part");
         let flocks = part.flocks.as_ref().expect("composing reads the flocks");
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
-        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
         let tag = provider.read_tag("scenario", &level.scenario.path).expect("the scenario reads");
         let instances = flock_instances_read(&tag.root());
         let expected: usize = instances
@@ -3666,7 +3665,7 @@ mod tests {
                 crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
                 return None;
             }
-            let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
             Some(level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}")))
         };
         let Some(corvette) = load("levels\\firefight\\ff45_corvette\\ff45_corvette") else { return };
@@ -3708,7 +3707,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let assembly = reach_level_assembly(&level, &mut provider);
         let (direction, colour) = assembly.skies.first().and_then(|s| s.sun).expect("forge_halo's sky has a sun");

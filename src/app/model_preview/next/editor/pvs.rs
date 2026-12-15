@@ -195,7 +195,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, game, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let tag = provider.read_tag("scenario", "levels\\multi\\riverworld\\riverworld").expect("riverworld");
         let before = validity(&tag, game, &mut provider, 0);
         println!("riverworld zone set 0 before: {before:?}");

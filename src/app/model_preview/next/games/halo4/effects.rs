@@ -702,7 +702,7 @@ mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\z11_valhalla\\z11_valhalla", None, &CreationOptions::default()).expect("z11_valhalla loads");
         let options = Halo4AssemblyOptions { object_lighting: false, decorators: false, light_decorators: false };
         let assembly = halo4_level_assembly_with(&level, &mut provider, &options);
@@ -1476,7 +1476,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\ca_warhouse\\ca_warhouse", None, &CreationOptions::default()).expect("ca_warhouse loads");
         let options = Halo4AssemblyOptions { object_lighting: false, decorators: false, light_decorators: false };
         let assembly = halo4_level_assembly_with(&level, &mut provider, &options);
@@ -1685,7 +1685,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions);
+        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let level = level_load(&mut provider, "levels\\multi\\z05_cliffside\\z05_cliffside", None, &CreationOptions::default()).expect("z05_cliffside loads");
         let lit = halo4_level_assembly_with(&level, &mut provider, &Halo4AssemblyOptions { object_lighting: true, decorators: false, light_decorators: false });
         assert_eq!(lit.effect_samples.len(), lit.effects.len());

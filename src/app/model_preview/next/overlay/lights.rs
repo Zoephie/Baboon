@@ -74,7 +74,6 @@ use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel};
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
-use crate::app::model_preview::next::level::provider::SourceProvider;
 use crate::app::model_preview::next::stages::overlay::OverlayLines;
 
 // ---------------------------------------------------------------------------
@@ -368,8 +367,8 @@ pub fn with_element<R>(owners: &mut OwnerTags, p: &mut dyn TagProvider, table: &
 }
 
 /// A provider over `request`'s kit, reading its document for the scenario.
-pub fn provider_for(request: &LevelRequest) -> SourceProvider {
-    let provider = SourceProvider::loose(&request.tags_root, request.game, &request.definitions_root);
+pub fn provider_for(request: &LevelRequest) -> blam_sim::tag_files::BackendTags {
+    let provider = crate::core::source::store::loose_tags(&request.tags_root, request.game, &request.definitions_root);
     match &request.document {
         Some(document) => provider.with_document("scenario", &request.scenario, document.clone()),
         None => provider,
@@ -1174,7 +1173,7 @@ mod tests {
                 data.warnings
             );
             assert!(with_definition > 0, "{scenario}: the gate level has light volumes with definitions");
-            let mut provider = SourceProvider::loose(&tags, game, &crate::core::bundled::locate_definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
             let mut checked = 0;
             for l in data.lights.iter().filter(|l| !l.custom_geometry) {
                 let Some(path) = &l.definition else {

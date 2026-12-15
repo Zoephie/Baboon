@@ -1,6 +1,6 @@
 //! The level load job, on a worker. Owned by B-4 (stage 2).
 //!
-//! A load reads the scenario's level through [`SourceProvider`] with
+//! A load reads the scenario's level through [`blam_sim::tag_files::BackendTags`] with
 //! `blam_sim::scenario::scenario_zone_state::level_load` (Sapien's initial
 //! selection, or the zone set or BSP picked), builds its scene (a Halo 3
 //! level's with its game frame: materials resolved and their passes
@@ -21,7 +21,6 @@ use blam_tags::TagFile;
 use blam_tags::game::GameId;
 use eframe::egui;
 
-use super::provider::SourceProvider;
 use super::scene_build::{LevelScene, build_level_scene_with, build_odst_level_scene};
 use blam_sim::scenario::scenario_level_assembly_odst::{
     OdstLevelAssembly, odst_level_assembly_with,
@@ -193,7 +192,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
     stopped()?;
     let started = Instant::now();
     let LevelRequest { tags_root, kit_root, game, definitions_root, scenario, document, selection } = request;
-    let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
+    let mut provider = crate::core::source::store::loose_tags(&tags_root, game, &definitions_root);
     for (group, path, tag) in documents {
         provider = provider.with_document(&group, &path, tag);
     }
@@ -315,7 +314,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
 /// The scenario's first `player starting locations` element: its position
 /// and the yaw it faces (`facing`, an euler pair from Halo 3 on, one angle
 /// in Halo CE and Halo 2), none when the block is empty or will not read.
-fn first_player_spawn(provider: &mut SourceProvider, scenario: &str) -> Option<([f32; 3], f32)> {
+fn first_player_spawn(provider: &mut blam_sim::tag_files::BackendTags, scenario: &str) -> Option<([f32; 3], f32)> {
     use blam_sim::tag_files::TagProvider as _;
     let tag = provider.read_tag("scenario", scenario).ok()?;
     let root = tag.root();

@@ -513,7 +513,6 @@ mod tests {
     /// Kit levels: the grid's rows over every objective equal the tasks (counts printed).
     #[test]
     fn kit_grids_list_every_task() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::tag_files::TagProvider as _;
         for (game, path) in [
             (GameId::Halo3, "levels\\solo\\040_voi\\040_voi"),
@@ -525,7 +524,7 @@ mod tests {
                 println!("{game:?}: no kit, skipped");
                 continue;
             }
-            let mut provider = SourceProvider::loose(&tags, game, &definitions_root());
+            let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
             let tag = match provider.read_tag("scenario", path) {
                 Ok(tag) => tag,
                 Err(error) => {
