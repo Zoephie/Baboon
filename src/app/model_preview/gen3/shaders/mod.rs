@@ -6,10 +6,7 @@
 //! Halo 3, the definition's own `location` in Reach. The sources live in
 //! `.hlsl_include` tags, read from the user's kit.
 
-use blam_sim::bitmaps::bitmap_images::ImageTexels;
-use blam_sim::bitmaps::bitmap_images::Sampler;
 
-use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_shade::hlsl::emit::Translated;

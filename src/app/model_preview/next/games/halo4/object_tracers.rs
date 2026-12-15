@@ -57,7 +57,7 @@ use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
-use crate::app::model_preview::gen3::shaders::Gen3Values;
+use blam_sim::render_methods::render_method_types::Gen3Values;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::h4::tracers::{H4TracerDraw, H4TracerField};

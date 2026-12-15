@@ -53,7 +53,7 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
-use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
+use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value};
 use blam_sim::models::models::RenderModelVertex;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_exposure::stops_alt_exposure;

@@ -479,8 +479,8 @@ mod tests {
         assert!(!kit.open_tabs.iter().any(|key| key == MODEL_LIBRARY_KEY));
     }
 
-    fn vertex(position: [f32; 3]) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(position: [f32; 3]) -> RenderModelVertex {
+        RenderModelVertex {
             position,
             ..Default::default()
         }
@@ -494,7 +494,7 @@ mod tests {
                 vertex([0.0, 0.0, 1.0]),
             ],
             indices: vec![0, 1, 2],
-            batches: vec![RenderModelPreviewBatch {
+            batches: vec![RenderModelBatch {
                 material_index: 0,
                 index_start: 0,
                 index_count: 3,

@@ -39,7 +39,7 @@ use super::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::data::{RenderModelPreview};
 use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial};
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::{H4_DEFAULT_VMF, h4_frame_value};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;

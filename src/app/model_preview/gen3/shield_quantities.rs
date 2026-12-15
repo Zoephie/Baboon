@@ -1,7 +1,7 @@
 //! What a gen3 shield impact reads of its object: whether it shows, its
 //! damage and overshield quantities, and its bounding sphere.
 
-use super::shaders::Gen3ObjectShield;
+use blam_sim::render_methods::render_method_types::Gen3ObjectShield;
 
 /// The object function values behind the shield's two quantities.
 pub(in crate::app::model_preview) const SHIELD_DAMAGE: &str = "current_shield_damage";

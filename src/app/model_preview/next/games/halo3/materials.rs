@@ -57,9 +57,9 @@ use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
-use crate::app::model_preview::gen3::shaders::Gen3Texture;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::gen3::shaders::SCENE_LDR_TEXTURE;
+use blam_sim::render_methods::render_method_types::Gen3Texture;
+use blam_sim::render_methods::render_method_types::Gen3Value;
+use blam_sim::render_methods::render_method_types::SCENE_LDR_TEXTURE;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -1019,7 +1019,7 @@ pub fn gen3_texture(texture: &Gen3Texture, frame: Option<usize>) -> BoundTexture
 /// finds it: by the source name, a `LocalTexture_` prefix stripped
 /// (`LOCAL_SAMPLER_2D(shield_impact_noise_texture1, 0)` translates as
 /// `LocalTexture_shield_impact_noise_texture1`).
-pub(in crate::app::model_preview) fn shield_noise<'a>(settings: &'a crate::app::model_preview::gen3::shaders::Gen3ShieldSettings, binding: &str) -> Option<&'a Gen3Texture> {
+pub(in crate::app::model_preview) fn shield_noise<'a>(settings: &'a blam_sim::render_methods::render_method_types::Gen3ShieldSettings, binding: &str) -> Option<&'a Gen3Texture> {
     let bare = super::transparents::explicit_sampler_name(binding);
     settings.textures.iter().find(|texture| texture.uniform == bare)
 }
@@ -1203,7 +1203,7 @@ pub struct Halo3ObjectValues {
 /// posed `bound_sphere` (`gen3_bound_sphere`; `None` keeps the preview's).
 #[derive(Debug, Clone)]
 pub struct Halo3ShieldDraw {
-    pub settings: Arc<crate::app::model_preview::gen3::shaders::Gen3ShieldSettings>,
+    pub settings: Arc<blam_sim::render_methods::render_method_types::Gen3ShieldSettings>,
     pub quantities: [f32; 4],
     pub bound: Option<[f32; 4]>,
 }
@@ -1739,7 +1739,7 @@ impl Halo3Material {
 
     /// The global shield settings the GL preview gave it (`gen3_shield`),
     /// which an object's own model's override replaces.
-    pub fn shield_settings(&self) -> Option<&Arc<crate::app::model_preview::gen3::shaders::Gen3ShieldSettings>> {
+    pub fn shield_settings(&self) -> Option<&Arc<blam_sim::render_methods::render_method_types::Gen3ShieldSettings>> {
         self.gen3.shield.as_ref().map(|shield| &shield.settings)
     }
 
@@ -2755,7 +2755,7 @@ mod tests {
     /// noise finds its own map.
     #[test]
     fn the_shield_noise_binds_by_its_source_name() {
-        use crate::app::model_preview::gen3::shaders::Gen3ShieldSettings;
+        use blam_sim::render_methods::render_method_types::Gen3ShieldSettings;
         use blam_sim::bitmaps::bitmap_texels::TextureImage;
         let image = |width| {
             Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![0; 4 * width].into()), width, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }))

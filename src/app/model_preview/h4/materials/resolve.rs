@@ -101,7 +101,7 @@ fn screen_material(
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
     let submit = H4Submit::new(baked, 0, 0, None);
     let mut values = submit.baked_values();
-    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
+    blam_sim::render_methods::render_method_types::insert_lod_biases(&mut values, &textures);
     Ok(H4ScreenMaterial {
         values,
         submit,
@@ -459,7 +459,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 h3.textures.push(read);
             }
             // The textures' sampler LOD bias, for every pass's writer.
-            crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut h3.values, &h3.textures);
+            blam_sim::render_methods::render_method_types::insert_lod_biases(&mut h3.values, &h3.textures);
             // `c_render_active_camo` binds `globals`' distortion texture at s13.
             let camo_texture = caches
                 .h4
@@ -551,7 +551,7 @@ pub(in crate::app::model_preview) fn resolve_h4_water_material(
         textures.push(read);
     }
     let mut values = values;
-    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
+    blam_sim::render_methods::render_method_types::insert_lod_biases(&mut values, &textures);
     let lit = Arc::new(Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms: Vec::new(), textures: wanted });
     Ok(Gen3Material {
         dialect: Gen3MaterialDialect::Halo4(Arc::new(submit)),

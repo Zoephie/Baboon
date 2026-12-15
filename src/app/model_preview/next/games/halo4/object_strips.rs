@@ -75,7 +75,7 @@ use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
-use crate::app::model_preview::gen3::shaders::{Gen3Value, Gen3Values};
+use blam_sim::render_methods::render_method_types::{Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::h4::materials::H4EffectMaterial;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};

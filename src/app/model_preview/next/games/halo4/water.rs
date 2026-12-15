@@ -68,7 +68,8 @@ use super::fog::view_inverse;
 use super::level_frame::{BILINEAR_CLAMP, H4Slot};
 use super::materials::{H4LevelGlobals, engine_sampler_groups, slot_states};
 use super::shaders::H4Shaders;
-use crate::app::model_preview::gen3::shaders::{Gen3Material, Gen3Value};
+use crate::app::model_preview::gen3::shaders::{Gen3Material};
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::materials::resolve_h4_water_material;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::load::TagReader;
@@ -263,7 +264,7 @@ fn water_arrays(gen3: &Gen3Material, interface: &WgpuInterface, source: &TagSour
 }
 
 impl H4WaterMaterial {
-    fn value(&self, name: &str, draw: &DrawContext<'_>, drawn: &crate::app::model_preview::gen3::shaders::Gen3Values) -> Option<MemberValue> {
+    fn value(&self, name: &str, draw: &DrawContext<'_>, drawn: &blam_sim::render_methods::render_method_types::Gen3Values) -> Option<MemberValue> {
         let view = draw.view;
         let floats = |v: [f32; 4]| Some(MemberValue::Value(Gen3Value::Floats(v)));
         match name {

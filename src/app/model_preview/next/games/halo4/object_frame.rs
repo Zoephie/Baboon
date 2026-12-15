@@ -81,7 +81,7 @@ use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::grading::h4_grading_scale_offset;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
 use crate::app::model_preview::h4::matrices::h4_hologram_node;

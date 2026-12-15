@@ -12,7 +12,7 @@ use std::sync::Arc;
 use blam_tags::TagFile;
 
 use blam_sim::objects::object_functions::FunctionValues;
-use crate::app::model_preview::gen3::shaders::Gen3Texture;
+use blam_sim::render_methods::render_method_types::Gen3Texture;
 use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
 
 /// The shield's settings and its textures under Halo 4's names (the wgpu

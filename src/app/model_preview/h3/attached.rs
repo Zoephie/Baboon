@@ -44,12 +44,12 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     preview
         .h3
         .object_shields
-        .push(crate::app::model_preview::gen3::shaders::Gen3ObjectShield::read(
+        .push(blam_sim::render_methods::render_method_types::Gen3ObjectShield::read(
             owner,
             object.header.group_tag.to_be_bytes(),
             model.as_ref().map(|model| model.root()),
             settings,
-            crate::app::model_preview::gen3::shaders::Gen3BoundSphere::read(object, frame),
+            blam_sim::render_methods::render_method_types::Gen3BoundSphere::read(object, frame),
         ));
 
     let lights = blam_sim::objects::object_lights_halo3::read_h3_lights(reader, object, owner, markers, frame);

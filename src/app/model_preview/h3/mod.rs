@@ -15,10 +15,10 @@ pub(in crate::app::model_preview) mod shadow;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H3Features {
     /// The model's own `shield impact parameter override`.
-    pub shield: Option<std::sync::Arc<super::gen3::shaders::Gen3ShieldSettings>>,
+    pub shield: Option<std::sync::Arc<blam_sim::render_methods::render_method_types::Gen3ShieldSettings>>,
     /// What each object in the preview (the opened one, 0, and those
     /// attached) gives its own shield impact.
-    pub object_shields: Vec<super::gen3::shaders::Gen3ObjectShield>,
+    pub object_shields: Vec<blam_sim::render_methods::render_method_types::Gen3ObjectShield>,
     pub lights: Vec<blam_sim::objects::object_lights_halo3::H3Light>,
     pub leaves: Vec<std::sync::Arc<blam_sim::effects::leaves_halo3::H3LeavesAt>>,
     /// ODST's VISR, for an object with an effect that turns it on.

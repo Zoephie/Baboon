@@ -43,7 +43,7 @@ use blam_sim::math::real_math::rows4_inverse;
 use blam_sim::math::real_math::rows_product;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::{h4_frame_value, h4_frame_values};
 use blam_sim::objects::object_lights_halo4::H4LightBlend;
 use blam_sim::objects::object_lights_halo4::H4LitLight;

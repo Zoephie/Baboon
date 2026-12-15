@@ -50,8 +50,8 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::gen3::shaders::Gen3Values;
+use blam_sim::render_methods::render_method_types::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant_in_view, object_parameters};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -1310,7 +1310,7 @@ impl MaterialPasses for H4Material {
     }
 }
 
-pub(in crate::app::model_preview) use crate::app::model_preview::gen3::shaders::LOD_BIAS_SUFFIX;
+pub(in crate::app::model_preview) use blam_sim::render_methods::render_method_types::LOD_BIAS_SUFFIX;
 
 /// What a level draw's instance is lit by, for [`H4LevelGlobals`]
 /// implementations: the BSP of a lightmapped instance.

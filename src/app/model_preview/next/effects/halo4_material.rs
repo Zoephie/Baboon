@@ -72,7 +72,7 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_view::ViewFrame;
-use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value, Gen3Values};
+use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::effects::emitter_draw::H4EmitterDraw;
 use crate::app::model_preview::h4::effects::particles::{H4ParticleRender, custom_vert_registers};
 use crate::app::model_preview::h4::lighting::h4_frame_value;

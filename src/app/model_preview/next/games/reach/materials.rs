@@ -53,7 +53,7 @@ use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -698,7 +698,7 @@ fn parse_texture_kind(kind: InterfaceTextureKind) -> blam_shade::hlsl::parse::Te
 /// Whether a parameter texture's image is of the shape its binding declares
 /// (else [`bound_texture`]'s fallback of that kind binds, as for the
 /// material's own).
-fn parameter_kind_fits(texture: &crate::app::model_preview::gen3::shaders::Gen3Texture, kind: InterfaceTextureKind) -> bool {
+fn parameter_kind_fits(texture: &blam_sim::render_methods::render_method_types::Gen3Texture, kind: InterfaceTextureKind) -> bool {
     let image = match &*texture.image {
         Image::Flat(_) => InterfaceTextureKind::D2,
         Image::Cube { .. } => InterfaceTextureKind::Cube,
@@ -909,7 +909,7 @@ pub struct ReachMaterial {
     gen3: Arc<Gen3Material>,
     /// The method's parameter textures its passes read that `gen3`'s own
     /// passes do not (`bind_parameter_textures`).
-    parameter_textures: Vec<crate::app::model_preview::gen3::shaders::Gen3Texture>,
+    parameter_textures: Vec<blam_sim::render_methods::render_method_types::Gen3Texture>,
     /// The 2D-array parameter textures its passes read, by uniform: bound
     /// by path (the GL preview's images hold no arrays, and its rule gives
     /// every array binding the black array).
@@ -1398,7 +1398,7 @@ impl ReachMaterial {
         // the window's height.
         if let Some(texture) = name.strip_suffix(crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX) {
             let _ = texture;
-            let bias = crate::app::model_preview::gen3::shaders::kept_lod_bias(&self.gen3.values, name).map_or(0.0, |bias| bias.at(values.view_height));
+            let bias = blam_sim::render_methods::render_method_types::kept_lod_bias(&self.gen3.values, name).map_or(0.0, |bias| bias.at(values.view_height));
             return Some(MemberValue::Value(Gen3Value::Floats([bias, 0.0, 0.0, 0.0])));
         }
         let change_color = self.gen3.change_colors.iter().find(|(uniform, _)| uniform == name).map(|(_, channel)| {
@@ -1782,7 +1782,7 @@ impl ReachMaterial {
     /// Tests: the parameter texture bound for `uniform` beyond the GL
     /// preview's material's own.
     #[cfg(test)]
-    pub(crate) fn parameter_texture(&self, uniform: &str) -> Option<&crate::app::model_preview::gen3::shaders::Gen3Texture> {
+    pub(crate) fn parameter_texture(&self, uniform: &str) -> Option<&blam_sim::render_methods::render_method_types::Gen3Texture> {
         self.parameter_textures.iter().find(|texture| texture.uniform == uniform)
     }
 
@@ -1811,7 +1811,7 @@ impl ReachMaterial {
 
 impl MaterialPasses for ReachMaterial {
     fn lod_biases(&self) -> Vec<(String, blam_sim::bitmaps::bitmap_images::LodBias)> {
-        crate::app::model_preview::gen3::shaders::kept_lod_biases(&self.gen3.values)
+        blam_sim::render_methods::render_method_types::kept_lod_biases(&self.gen3.values)
     }
 
 

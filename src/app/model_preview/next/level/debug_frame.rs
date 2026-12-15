@@ -3660,7 +3660,7 @@ mod live_post {
 mod lod_bias_walk {
     use super::DebugColour;
     use blam_sim::bitmaps::bitmap_images::LodBias;
-    use crate::app::model_preview::gen3::shaders::LOD_BIAS_SUFFIX;
+    use blam_sim::render_methods::render_method_types::LOD_BIAS_SUFFIX;
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use crate::app::model_preview::next::scene::DrawContext;

@@ -430,7 +430,7 @@ fn bind_pass_textures(
         {
             let bound = parameter_bitmap(values, uniform).map(|(path, _, _)| path).unwrap_or_default();
             let bias = reach_lod_bias(reader, values.method, name, &bound);
-            super::super::shaders::keep_lod_bias(&mut material.values, uniform, bias);
+            blam_sim::render_methods::render_method_types::keep_lod_bias(&mut material.values, uniform, bias);
         }
         let animated = material.animations.iter().any(|animation| {
             animation.writes == Gen3Animated::Frame && animation.uniform == *uniform

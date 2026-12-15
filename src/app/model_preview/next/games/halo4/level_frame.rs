@@ -45,7 +45,7 @@ use blam_tags::bitmap::BitmapFormat;
 
 use super::materials::{H4_LEVEL_STRIDE, H4LevelGlobals, lit_bsp, tangent_sign};
 use super::object_frame::COMPOSITE;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_DEFAULT_VMF, H4_PREVIEW_STOPS, h4_exposure, h4_frame_value, h4_illum_scale};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;

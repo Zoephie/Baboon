@@ -3969,7 +3969,7 @@ mod tests {
         let lit = part.lighting.analytic.iter().position(Option::is_some).expect("one analytic instance");
         let instance = &scene.scene.instances[lit];
         let view = crate::app::model_preview::next::camera::View::default();
-        assert_eq!(part.lighting.global("ps_boolean_using_analytic_light", &view, Some(instance)), Some(crate::app::model_preview::gen3::shaders::Gen3Value::Integer(1)));
+        assert_eq!(part.lighting.global("ps_boolean_using_analytic_light", &view, Some(instance)), Some(blam_sim::render_methods::render_method_types::Gen3Value::Integer(1)));
         assembly.lighting_info.clear();
         let mut bare = super::super::scene_build::build_level_scene(&level);
         let control = dress_halo4(&level, &mut bare, &source, Some(&assembly));

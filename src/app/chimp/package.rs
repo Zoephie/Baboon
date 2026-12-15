@@ -509,28 +509,28 @@ fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
         let index_count =
             section.num_triangles.saturating_mul(3).min(preview.indices.len() as u32 - index_start);
         if index_count > 0 {
-            preview.batches.push(RenderModelPreviewBatch {
+            preview.batches.push(RenderModelBatch {
                 region_name: "mesh".to_owned(),
                 permutation_name: "default".to_owned(),
                 material_index: section.material_index,
                 index_start,
                 index_count,
                 flat_color: None,
-                layer: ModelPreviewLayer::Render,
+                layer: RenderModelLayer::Render,
                 outline: Default::default(),
                 sort_position: None,
             });
         }
     }
     if preview.batches.is_empty() && !preview.indices.is_empty() {
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: "mesh".to_owned(),
             permutation_name: "default".to_owned(),
             material_index: 0,
             index_start: 0,
             index_count: preview.indices.len() as u32,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -546,14 +546,14 @@ fn chimp_static_mesh_preview(mesh: StaticMesh) -> RenderModelPreview {
         mesh.indices,
     );
     if !preview.indices.is_empty() {
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: "mesh".to_owned(),
             permutation_name: "default".to_owned(),
             material_index: 0,
             index_start: 0,
             index_count: preview.indices.len() as u32,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -580,7 +580,7 @@ fn chimp_mesh_preview_base(
             preview.bounds_min[axis] = preview.bounds_min[axis].min(position[axis]);
             preview.bounds_max[axis] = preview.bounds_max[axis].max(position[axis]);
         }
-        preview.vertices.push(RenderModelPreviewVertex {
+        preview.vertices.push(RenderModelVertex {
             position,
             normal,
             // UE meshes reach the preview without a resolved tangent frame;

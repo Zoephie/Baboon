@@ -103,7 +103,7 @@ use crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind;
 use super::shaders::{ReachExplicit, ReachShaders};
 use super::stipple::{FadeDraw, MODE_FADE, MODE_FADE_INVERTED, SINGLE_PASS_BITS, fade_byte, set_fade_byte};
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;

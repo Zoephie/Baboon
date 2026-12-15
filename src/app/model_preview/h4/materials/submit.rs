@@ -9,9 +9,8 @@ use blam_tags::material::{
 
 use std::sync::Arc;
 
-use crate::app::model_preview::gen3::shaders::{
-    Gen3Material, Gen3MaterialExtension, Gen3Texture, Gen3Value, Gen3Values,
-};
+use crate::app::model_preview::gen3::shaders::{Gen3Material};
+use blam_sim::render_methods::render_method_types::{Gen3MaterialExtension, Gen3Texture, Gen3Value, Gen3Values};
 
 /// `e_material_extern`s 35 to 41: a hologram's key, fill and rim light
 /// directions (odd) and the scalars beside them (even).

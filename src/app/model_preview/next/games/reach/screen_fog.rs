@@ -35,7 +35,7 @@ use blam_tags::math::RealPoint3d;
 use super::level_frame::FOG_TABLE_TARGET;
 use super::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4};

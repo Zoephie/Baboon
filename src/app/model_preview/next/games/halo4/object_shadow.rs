@@ -52,7 +52,7 @@ use super::shadows::{SHADOW_SIDE, across_source, down_source};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 #[cfg(test)]
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::common::camera::DEPTH_UNITS;
 use blam_sim::render::render_lightmap_shadows_halo4::DEPTH_BIAS;
 use blam_sim::render::render_lightmap_shadows_halo4::DIRECT_FLOOR;

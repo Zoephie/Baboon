@@ -56,7 +56,7 @@ use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position};
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
+use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value};
 #[cfg(test)]
 use crate::app::model_preview::h4::flares::H4FlareDraw;
 use crate::app::model_preview::h4::flares::{H4FlareView, H4OcclusionRule, H4ReflectionDraw};

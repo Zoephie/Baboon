@@ -126,7 +126,7 @@ impl CheapExposure {
                 [exposure, exposure]
             }
             Self::Halo4(exposure) => {
-                use crate::app::model_preview::gen3::shaders::Gen3Value;
+                use blam_sim::render_methods::render_method_types::Gen3Value;
                 let at = |name: &str, k: usize| match exposure.value(name) {
                     Some(Gen3Value::Floats(value)) => value[k],
                     _ => 1.0,

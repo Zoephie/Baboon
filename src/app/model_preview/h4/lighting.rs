@@ -3,7 +3,7 @@
 //! setup_default_lighting(true)` leaves in the constants (X360 0x82A72368,
 //! MCC `sub_1408C3E60`), exposure, and the final composite.
 
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::{frame::ModelGpuFrame, load::TagReader};
 
 /// `s_dual_vmf_basis::SetDefaultLighting` (X360 0x82A3CF50, MCC

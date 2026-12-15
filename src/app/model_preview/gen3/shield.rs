@@ -11,7 +11,7 @@ use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::has_flag;
 use blam_sim::math::random_math::hashed_real;
 use blam_sim::objects::object_functions::FunctionValues;
-use crate::app::model_preview::gen3::shaders::Gen3Texture;
+use blam_sim::render_methods::render_method_types::Gen3Texture;
 use blam_sim::bitmaps::bitmap_images::Sampler;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};

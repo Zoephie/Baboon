@@ -9,9 +9,9 @@
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
-use crate::app::model_preview::gen3::shaders::Gen3MaterialDialect;
+use blam_sim::render_methods::render_method_types::Gen3MaterialDialect;
 use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
-use crate::app::model_preview::gen3::shaders::Gen3Texture;
+use blam_sim::render_methods::render_method_types::Gen3Texture;
 use blam_sim::bitmaps::bitmap_images::Sampler;
 use blam_tags::bitmap::SamplerKind;
 use blam_shade::hlsl::parse::TextureKind;

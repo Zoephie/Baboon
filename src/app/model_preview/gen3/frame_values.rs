@@ -11,7 +11,7 @@ use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
 use super::probe::dominant_light;
 use super::probe::frame_probe;
 use super::probe::lighting_constants;
-use super::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 
 /// The preview lens' half angle, in `PERSPECTIVE_FOV_Y`'s terms.
 pub(in crate::app::model_preview) const HALF_LENS: f32 = 30.0 * std::f32::consts::PI / 180.0;

@@ -38,7 +38,7 @@ use blam_sim::structures::structure_instance_imposters_reach::{InstanceImposter,
 use super::decorators::{h4_stencil_mode, share_slot_samplers, translated_pass};
 use super::level_frame::{ALBEDO_TARGET, H4Slot, NORMAL_TARGET};
 use super::shaders::H4Shaders;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::h4_frame_value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;

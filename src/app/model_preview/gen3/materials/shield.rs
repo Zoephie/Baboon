@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) fn read_shield_settings(
             0.0,
         ])
     };
-    let mut values = crate::app::model_preview::gen3::shaders::Gen3Values::new();
+    let mut values = blam_sim::render_methods::render_method_types::Gen3Values::new();
     let mut set = |name: &str, value: Gen3Value| {
         values.insert(name.to_owned(), value);
     };

@@ -37,7 +37,7 @@ use super::fog::fog_layout;
 use super::level_frame::{BILINEAR_CLAMP, H4Exposure, h4_level_frame_value};
 use super::shaders::H4Shaders;
 use blam_sim::tag_files::tag_fields::elements;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;

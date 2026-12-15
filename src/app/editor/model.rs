@@ -15,7 +15,7 @@ pub(in crate::app) fn is_object_family_group(group_tag: u32, game: Option<GameId
     }
 }
 
-pub(in crate::app) use blam_sim::tag_files::tag_fields::{OBJECT_PARENTS, object_reference, object_struct};
+pub(in crate::app) use blam_sim::tag_files::tag_fields::{OBJECT_PARENTS, object_reference};
 
 /// The variant an object starts in, when it names one.
 pub(in crate::app) fn object_default_variant(tag: &TagFile) -> Option<String> {

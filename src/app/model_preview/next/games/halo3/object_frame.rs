@@ -756,9 +756,9 @@ pub(in crate::app::model_preview) fn shield_draw(frame: &ModelGpuFrame, index: u
 /// game sets it ([`super::materials::ACTIVE_CAMO_FACTOR`]: the GL preview
 /// turns its refraction's y over for a screen that runs up; wgpu's runs
 /// down, as the game's does).
-fn object_global(frame: &ModelGpuFrame, name: &str, size: [i32; 2]) -> Option<crate::app::model_preview::gen3::shaders::Gen3Value> {
+fn object_global(frame: &ModelGpuFrame, name: &str, size: [i32; 2]) -> Option<blam_sim::render_methods::render_method_types::Gen3Value> {
     if name == "k_ps_active_camo_factor" {
-        return Some(crate::app::model_preview::gen3::shaders::Gen3Value::Floats(super::materials::ACTIVE_CAMO_FACTOR));
+        return Some(blam_sim::render_methods::render_method_types::Gen3Value::Floats(super::materials::ACTIVE_CAMO_FACTOR));
     }
     plain_frame_values(frame, name, size, 0.0)
 }

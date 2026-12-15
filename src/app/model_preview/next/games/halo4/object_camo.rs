@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use super::materials::{CAMO, CAMO_DEPTH, H4LevelGlobals};
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_sim::render::render_active_camo_halo4::H4CamoDraw;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo2::screen::screen_instance;

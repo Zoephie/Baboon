@@ -46,7 +46,7 @@ use super::shaders::H4Shaders;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
-use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
+use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value};
 use crate::app::model_preview::gen3::shield::draws_shield;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;

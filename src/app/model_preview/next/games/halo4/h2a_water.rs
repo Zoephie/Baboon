@@ -33,7 +33,7 @@ use super::level_frame::{H4Exposure, h4_level_frame_value};
 use super::materials::H4LevelGlobals;
 use super::shaders::H4Shaders;
 use blam_sim::tag_files::tag_fields::elements;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;

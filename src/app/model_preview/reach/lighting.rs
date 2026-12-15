@@ -10,7 +10,7 @@ use blam_sim::render::render_exposure::DEFAULT_LIGHT_COLOR;
 use blam_sim::render::render_exposure::DEFAULT_LIGHT_DIRECTION;
 use blam_sim::render::render_exposure::stops_alt_exposure;
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_sim::math::real_math::unit_or_unchanged;
 
 /// What `setup_object_lighting_for_pass` (the 360's 0x826DD650) gives an

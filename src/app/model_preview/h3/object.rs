@@ -48,12 +48,12 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         .read_tag_ref_path("shield impact parameter override")
         .filter(|path| !path.is_empty())
         .and_then(|path| crate::app::model_preview::gen3::materials::read_shield_settings(reader, &path));
-    preview.h3.object_shields = vec![crate::app::model_preview::gen3::shaders::Gen3ObjectShield::read(
+    preview.h3.object_shields = vec![blam_sim::render_methods::render_method_types::Gen3ObjectShield::read(
         0,
         model_tag.header.group_tag.to_be_bytes(),
         Some(model.root()),
         preview.h3.shield.clone(),
-        crate::app::model_preview::gen3::shaders::Gen3BoundSphere::read(model_tag, &frame),
+        blam_sim::render_methods::render_method_types::Gen3BoundSphere::read(model_tag, &frame),
     )];
     crate::app::model_preview::weapons::attached::read_extension_weapons(&cx, preview);
     // After the extension weapons, whose screen effects join the object's:

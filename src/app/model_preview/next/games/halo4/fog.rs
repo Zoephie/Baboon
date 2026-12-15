@@ -42,7 +42,7 @@ use super::shaders::H4Shaders;
 use blam_sim::math::real_math::Rows;
 use blam_sim::math::real_math::rows4_inverse;
 use blam_sim::math::real_math::rows_product;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;

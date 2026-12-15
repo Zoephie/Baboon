@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub(crate) struct H4EffectMaterial {
     pub(crate) pass: Arc<Gen3Pass>,
     pub(crate) submit: H4Submit,
-    pub(crate) values: crate::app::model_preview::gen3::shaders::Gen3Values,
+    pub(crate) values: blam_sim::render_methods::render_method_types::Gen3Values,
     /// Each sampler's bitmap; a texture array's carries every image in
     /// `frames`, its layers in order.
     pub(crate) textures: Vec<Gen3Texture>,
@@ -111,7 +111,7 @@ fn resolve_with_shader(
     // The textures' sampler LOD bias (`material_submit`'s texture loop, H2AMP
     // sapien 0x140C269C0), which the particle, strip and decal passes read.
     let mut values = submit.baked_values();
-    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
+    blam_sim::render_methods::render_method_types::insert_lod_biases(&mut values, &textures);
     Ok(H4EffectMaterial {
         pass,
         values,

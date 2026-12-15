@@ -80,7 +80,7 @@ use super::level_frame::{ALBEDO_TARGET, NORMAL_TARGET};
 use super::materials::H4LevelGlobals;
 use super::shaders::H4Shaders;
 use blam_sim::tag_files::tag_fields::elements;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::h4_frame_value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;

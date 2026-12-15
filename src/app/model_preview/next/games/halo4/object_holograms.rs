@@ -62,7 +62,7 @@ use super::shaders::H4Shaders;
 use crate::app::model_preview::common::camera::clip_position;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
+use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::holograms::{HologramCamera, HologramScreen, IDENTITY_CURVE, draws_as_hologram, hologram_screen, hologram_sphere};
 use crate::app::model_preview::h4::lighting::{H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;

@@ -89,9 +89,9 @@ use crate::app::model_preview::gen3::frame_values::plain_frame_values;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
-use crate::app::model_preview::gen3::shaders::Gen3Texture;
-use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::gen3::shaders::SCENE_LDR_TEXTURE;
+use blam_sim::render_methods::render_method_types::Gen3Texture;
+use blam_sim::render_methods::render_method_types::Gen3Value;
+use blam_sim::render_methods::render_method_types::SCENE_LDR_TEXTURE;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -491,8 +491,8 @@ impl ScreenShaderMaterial {
             .filter_map(|name| {
                 let value = if VERTEX_SCREEN_XFORMS.contains(&name) {
                     Some(Gen3Value::Floats([1.0, 1.0, 0.0, 0.0]))
-                } else if name.ends_with(crate::app::model_preview::gen3::shaders::LOD_BIAS_SUFFIX) {
-                    let bias = crate::app::model_preview::gen3::shaders::kept_lod_bias(&self.gen3.values, name).map_or(0.0, |bias| bias.at(height));
+                } else if name.ends_with(blam_sim::render_methods::render_method_types::LOD_BIAS_SUFFIX) {
+                    let bias = blam_sim::render_methods::render_method_types::kept_lod_bias(&self.gen3.values, name).map_or(0.0, |bias| bias.at(height));
                     Some(Gen3Value::Floats([bias, 0.0, 0.0, 0.0]))
                 } else {
                     global(name)
