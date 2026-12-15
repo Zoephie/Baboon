@@ -12,7 +12,7 @@
 //! `ONE, ONE` (reverse-subtracted for a light that takes away), colour
 //! writes RGB (`RenderSSLightInternal`'s mask 7), reading the albedo, normal
 //! and depth at its pixel. A light whose (physical, technique) the preview
-//! did not translate a GL pass for (`H4Features::light_passes`) is skipped,
+//! did not translate a GL pass for (`ObjectPasses::h4_light_passes`) is skipped,
 //! as the GL preview skips it.
 //!
 //! The pixel stage is the level's ([`super::lights::light_pixel_stage`]);
@@ -64,7 +64,7 @@ use crate::core::source::TagSource;
 pub const OBJECT_LIGHTS: DrawableTags = DrawableTags::H4_OBJECT_LIGHTS;
 
 /// A (physically correct, technique) pair: the GL preview's
-/// `H4Features::light_passes` key.
+/// `ObjectPasses::h4_light_passes` key.
 pub type LightKey = (bool, usize);
 
 /// The matrix taking `(pixel x, pixel y, stored depth, 1)` to the world less
@@ -283,7 +283,7 @@ pub struct H4ObjectLights {
 impl H4ObjectLights {
     /// A slot per attached `light` and `cheap_light` of `frame` (each gives
     /// at most one lit light a frame), the pixel stages of every key the GL
-    /// preview translated (`H4Features::light_passes`); `None` when the
+    /// preview translated (`ObjectPasses::h4_light_passes`); `None` when the
     /// object has no light. A key that does not translate is noted and its
     /// lights skipped, as the GL preview's are.
     pub(in crate::app::model_preview) fn new(shaders: &mut H4Shaders, source: &TagSource, frame: &ModelGpuFrame, notes: &mut Vec<String>) -> Option<Self> {
@@ -292,7 +292,7 @@ impl H4ObjectLights {
             return None;
         }
         let mut stages = BTreeMap::new();
-        for &(physical, technique) in frame.preview.h4.light_passes.keys() {
+        for &(physical, technique) in frame.passes.h4_light_passes.keys() {
             let index = if physical { super::lights::POINT_PHYSICALLY_CORRECT } else { super::lights::GOBO_SPECULAR };
             match light_pixel_stage(shaders, source, index, technique) {
                 Ok(stage) => {

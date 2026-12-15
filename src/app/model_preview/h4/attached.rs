@@ -46,7 +46,6 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     );
     preview.h4.lights.extend(cx.named(lights));
     preview.h4.cheap_lights.extend(cx.named(cheap));
-    crate::app::model_preview::h4::light_programs::read_h4_light_passes(reader, preview);
     let particles = blam_sim::effects::particles::read_particles(reader, object, owner, markers, frame);
     preview
         .particles
@@ -57,12 +56,6 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     read_reach_cheap_emitters(cx, preview);
     let flares = blam_sim::effects::lens_flares_halo4::read_h4_flares(reader, object, owner, markers, frame);
     preview.h4.flares.extend(cx.named(flares));
-    if !preview.h4.flares.is_empty() && preview.h4.flare_pass.is_none() {
-        preview.h4.flare_pass = crate::app::model_preview::h4::flares::h4_flare_pass(reader)
-            .map_err(|error| reader.note(format!("Halo 4 lens flare pass not translated: {error}")))
-            .ok()
-            .map(Arc::new);
-    }
     read_reach_antennas(cx, preview);
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
 }

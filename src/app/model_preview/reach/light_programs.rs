@@ -42,25 +42,26 @@ impl Gen3Sources {
 /// `light_apply` passes the object's lights draw with, compiled once.
 pub(in crate::app::model_preview) fn read_reach_light_passes(
     reader: &TagReader,
-    preview: &mut RenderModelPreview,
-) {
+    preview: &RenderModelPreview,
+) -> Vec<Option<Arc<Gen3Pass>>> {
     let lit = !(preview.reach.lights.is_empty() && preview.reach.cheap_lights.is_empty());
-    if lit && preview.reach.light_passes.is_empty() {
-        let mut sources = Gen3Sources::new(reader.source());
-        let files = [
-            "light_apply",
-            "light_apply_frustum",
-            "light_apply_specular",
-            "light_apply_frustum_specular",
-        ];
-        preview.reach.light_passes = files
-            .iter()
-            .map(|file| {
-                sources
-                    .reach_light_pass(file)
-                    .map_err(|error| reader.note(format!("Reach {file} not translated: {error}")))
-                    .ok()
-            })
-            .collect();
+    if !lit {
+        return Vec::new();
     }
+    let mut sources = Gen3Sources::new(reader.source());
+    let files = [
+        "light_apply",
+        "light_apply_frustum",
+        "light_apply_specular",
+        "light_apply_frustum_specular",
+    ];
+    files
+        .iter()
+        .map(|file| {
+            sources
+                .reach_light_pass(file)
+                .map_err(|error| reader.note(format!("Reach {file} not translated: {error}")))
+                .ok()
+        })
+        .collect()
 }

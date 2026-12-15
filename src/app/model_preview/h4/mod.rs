@@ -28,21 +28,15 @@ mod shadow;
 pub(super) mod tracers;
 pub(super) mod weapons;
 
-/// What only a Halo 4 object brings to its preview: its lights and their
-/// passes, flares, camo, shield, self shadow, tracers, colour grading and
+/// What only a Halo 4 object brings to its preview: its lights, flares, camo, shield, self shadow, tracers, colour grading and
 /// bounding sphere.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H4Features {
     /// Halo 4's attached `light`s and `cheap_light`s.
     pub lights: Vec<blam_sim::objects::object_lights_halo4::H4Light>,
     pub cheap_lights: Vec<blam_sim::objects::object_lights_halo4::H4CheapLight>,
-    /// Explicit 187 and 204's screen-space passes, by (physically correct,
-    /// technique).
-    pub light_passes:
-        std::collections::BTreeMap<(bool, usize), std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
-    /// Halo 4's attached `lens_flare`s, and explicit 46's pass that draws them.
+    /// Halo 4's attached `lens_flare`s.
     pub flares: Vec<blam_sim::effects::lens_flares_halo4::H4FlareAt>,
-    pub flare_pass: Option<std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
     /// `globals`' active camo, for a Halo 4 object.
     pub camo: Option<std::sync::Arc<blam_sim::render::render_active_camo_halo4::H4Camo>>,
     /// A Halo 4 object's shield impact.

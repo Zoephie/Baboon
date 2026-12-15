@@ -59,6 +59,7 @@ pub(in crate::app::model_preview) fn build_frame(
     }
     let mut frame = ModelGpuFrame {
         preview,
+        passes: Arc::clone(&data.passes),
         geometry_id: data.geometry_id,
         mesh_id: data.mesh_id,
         textures_id: data.textures_id,
@@ -149,6 +150,8 @@ fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) 
 #[derive(Clone)]
 pub(in crate::app::model_preview) struct ModelGpuFrame {
     pub(in crate::app::model_preview) preview: Arc<RenderModelPreview>,
+    /// See `ModelPreviewData::passes`.
+    pub(in crate::app::model_preview) passes: Arc<super::passes::ObjectPasses>,
     pub(in crate::app::model_preview) geometry_id: u64,
     /// See `ModelPreviewData::mesh_id`.
     pub(in crate::app::model_preview) mesh_id: u64,

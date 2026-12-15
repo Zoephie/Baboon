@@ -28,6 +28,7 @@ pub(in crate::app) mod load;
 pub(in crate::app) mod materials;
 pub(in crate::app) mod material_editor;
 mod panel;
+mod passes;
 pub(crate) mod particles;
 pub(crate) mod pose;
 mod reach;

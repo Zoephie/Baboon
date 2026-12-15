@@ -382,7 +382,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
         "NOTE H4 {} lights, {} cheap lights, {} light passes, {} flares, {} particle systems ({} on materials), {} light volumes ({} on materials), {} tracers",
         data.preview.h4.lights.len(),
         data.preview.h4.cheap_lights.len(),
-        data.preview.h4.light_passes.len(),
+        data.passes.h4_light_passes.len(),
         data.preview.h4.flares.len(),
         data.preview.particles.len(),
         data.preview

@@ -698,7 +698,7 @@ impl ObjectLights {
             }
             // `draw_screen_lights` skips a light whose combo pass the kit lacks.
             let combo = usize::from(light.frustum) + 2 * usize::from(light.specular);
-            if frame.preview.reach.light_passes.get(combo).is_none_or(Option::is_none) {
+            if frame.passes.reach_light_passes.get(combo).is_none_or(Option::is_none) {
                 continue;
             }
             let fade = near_fade(light, eye);

@@ -8,7 +8,7 @@ features!(super::H4Features {
     cheap_lights => "h4.cheap_lights",
     flares => "h4.flares",
     tracers => "h4.tracers";
-    skip light_passes, flare_pass, camo, shield, shadow_caster, color_grading, bounding_sphere, change_color_count, vertex_alpha, texcoord1
+    skip camo, shield, shadow_caster, color_grading, bounding_sphere, change_color_count, vertex_alpha, texcoord1
 });
 
 attached_feature!(blam_sim::objects::object_lights_halo4::H4Light, moves: |at| at.animates(), inputs: |at| at.inputs().collect());

@@ -18,16 +18,13 @@ pub(in crate::app::model_preview) mod screen_noise;
 #[cfg(test)]
 mod shadow;
 
-/// What only a Reach object brings to its preview: its lights and their
-/// screen-space passes, shield, camo, self shadow and composite noise.
+/// What only a Reach object brings to its preview: its lights,
+/// shield, camo, self shadow and composite noise.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ReachFeatures {
     /// Reach's attached `light`s and `cheap_light`s.
     pub lights: Vec<blam_sim::objects::object_lights_reach::ReachLight>,
     pub cheap_lights: Vec<blam_sim::objects::object_lights_reach::CheapLight>,
-    /// `light_apply`, `_frustum`, `_specular` and `_frustum_specular`, by
-    /// `combo` (frustum 1, specular 2), for its screen-space lights.
-    pub light_passes: Vec<Option<std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>>,
     /// Reach's shield impact, as its damage sections choose it.
     pub shield: Option<std::sync::Arc<blam_sim::render::render_shield_reach::ReachShield>>,
     /// `globals`' active camo curves, for a Reach object.

@@ -57,5 +57,4 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
     }
     read_reach_antennas(cx, preview);
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
-    super::light_programs::read_reach_light_passes(reader, preview);
 }

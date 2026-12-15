@@ -15,7 +15,11 @@ use std::sync::Arc;
 /// correct, technique): explicit 187 or 204's `tiny_position` pixel shader
 /// over a full-screen triangle. A spot's cone may close to a point's, so a
 /// spot brings both.
-pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModelPreview) {
+pub(crate) fn read_h4_light_passes(
+    reader: &TagReader,
+    preview: &RenderModelPreview,
+    light_passes: &mut std::collections::BTreeMap<(bool, usize), Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
+) {
     let mut wanted: Vec<(bool, usize)> = Vec::new();
     for light in &preview.h4.lights {
         let tag = &light.tag;
@@ -32,7 +36,7 @@ pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModel
     if !preview.h4.cheap_lights.is_empty() {
         wanted.push((false, 0));
     }
-    wanted.retain(|key| !preview.h4.light_passes.contains_key(key));
+    wanted.retain(|key| !light_passes.contains_key(key));
     if wanted.is_empty() {
         return;
     }
@@ -48,7 +52,7 @@ pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModel
         };
         match blam_shade::shader_compiler::global_shaders_halo4::h4_light_pass(program, key.1) {
             Ok(pass) => {
-                preview.h4.light_passes.insert(key, Arc::new(pass));
+                light_passes.insert(key, Arc::new(pass));
             }
             Err(error) => reader.note(format!(
                 "Halo 4 light pass {} not translated: {error}",

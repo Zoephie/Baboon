@@ -627,7 +627,7 @@ impl H4ObjectFeatures {
             strips: frame.preview.gen3.light_volumes.iter().any(|at| at.h4_material().is_some()) || h4.tracers.iter().any(|at| !at.trails()),
             trails: h4.tracers.iter().any(|at| at.trails()),
             // The GL preview draws none without explicit 46.
-            flares: !h4.flares.is_empty() && h4.flare_pass.is_some(),
+            flares: !h4.flares.is_empty() && frame.passes.h4_flare_pass.is_some(),
             holograms: !camo_hides_base && shows_holograms(frame),
         }
     }

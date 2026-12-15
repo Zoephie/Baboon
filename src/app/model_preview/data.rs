@@ -125,6 +125,7 @@ pub(super) fn model_preview_data(
         notes: Vec::new(),
         shader_inputs: Default::default(),
         editor_materials: Default::default(),
+        passes: Default::default(),
     }
 }
 
@@ -195,6 +196,9 @@ pub(in crate::app) struct ModelPreviewData {
     /// frame's highlight ask for on every paint.
     pub(in crate::app::model_preview) editor_materials:
         PreviewMemo<Arc<[super::material_editor::EditorMaterial]>>,
+    /// The passes the preview's lights and flares draw through, compiled
+    /// once the load has read them (`passes::compile_object_passes`).
+    pub(in crate::app::model_preview) passes: Arc<super::passes::ObjectPasses>,
 }
 
 /// What was worked out from one preview and one set of textures, by object:

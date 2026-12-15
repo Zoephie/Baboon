@@ -75,6 +75,11 @@ pub(super) fn load_model_preview(
     let preview = Arc::make_mut(&mut data.preview);
     preview.game = game;
     preview.generation = Some(generation);
+    // The passes its lights and flares draw through: the renderer's, kept
+    // beside the load's preview.
+    if let Some(reader) = reader {
+        data.passes = Arc::new(crate::app::model_preview::passes::compile_object_passes(reader, &data.preview));
+    }
     games::read_model_features(reader, &mut data);
     // What readers with no notes of their own left out (`TagReader::note`).
     if let Some(reader) = reader {
