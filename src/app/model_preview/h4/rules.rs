@@ -33,13 +33,13 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         effect_vector_up_in_world: true,
         bitmap_texels: Some(ImageTexels::of_halo4),
         luminance_as_red: true,
+        // Halo 4's tag_test lays a template under a shader as Reach's tool
+        // does (`get_reference_shader`, 0x14087ABE0).
+        reference_shaders: true,
         ..SimRules::DEFAULT
     },
     gen3: Gen3Rules {
         light_volume_reader: Some(super::effects::light_volumes::read_h4_definition),
-        // Halo 4's tag_test lays a template under a shader as Reach's tool
-        // does (`get_reference_shader`, 0x14087ABE0).
-        reference_shaders: true,
         ..Gen3Rules::DEFAULT
     },
     textures: true,

@@ -18,11 +18,11 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         effect_vectors_at_origin: true,
         strip_terms: true,
         screen_effect_terms: true,
+        render_method_dialect: RenderMethodDialect::Reach,
+        reference_shaders: true,
         ..SimRules::DEFAULT
     },
     gen3: Gen3Rules {
-        dialect: RenderMethodDialect::Reach,
-        reference_shaders: true,
         clock: Gen3Clock::PeriodicIndexShift,
         screen_clock: Gen3Clock::PeriodicIndexShift,
         single_pass_entries: true,

@@ -57,7 +57,7 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
     if takes_shield_impact(
         compiled.blend,
         compiled.decal,
-        reader.rules().gen3.dialect == RenderMethodDialect::Halo3,
+        reader.rules().sim.render_method_dialect == RenderMethodDialect::Halo3,
     ) {
         material.shield = gen3_shield(reader, caches);
     }
@@ -425,7 +425,7 @@ fn bind_pass_textures(
         // each postprocess texture a mode (Reach tool 0x1411623C0) and the
         // submit sets it before binding the bitmap or the extern
         // (haloreach.dll 0x1802637F4).
-        if reader.rules().gen3.dialect == RenderMethodDialect::Reach
+        if reader.rules().sim.render_method_dialect == RenderMethodDialect::Reach
             && let Some(name) = uniform.strip_prefix("UserParameterTexture_")
         {
             let bound = parameter_bitmap(values, uniform).map(|(path, _, _)| path).unwrap_or_default();
@@ -496,21 +496,7 @@ pub(in crate::app::model_preview) fn reach_lod_bias(reader: &TagReader, method: 
     reach_lod_bias_with(reader, own.map(|parameter| (parameter.bitmap_flags, parameter.bitmap_sharpen_mode)), bitmap)
 }
 
-/// [`reach_lod_bias`] from the parameter's own `(bitmap flags, bitmap
-/// sharpen mode)` when it names a bitmap of its own.
-pub(in crate::app::model_preview) fn reach_lod_bias_with(reader: &TagReader, own: Option<(i16, i16)>, bitmap: &str) -> blam_sim::bitmaps::bitmap_images::LodBias {
-    const SHARPEN: i16 = 0x20;
-    let mode = match own {
-        Some((flags, sharpen)) if flags & SHARPEN != 0 => (sharpen & 0xF) as u8,
-        _ => 10,
-    };
-    let by_height = reader
-        .load(bitmap, "bitmap", *b"bitm")
-        .ok()
-        .and_then(|tag| tag.root().read_enum_name("Usage"))
-        .is_some_and(|usage| usage.eq_ignore_ascii_case("self-illum map"));
-    blam_sim::bitmaps::bitmap_images::LodBias { mode, by_height }
-}
+pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::reach_lod_bias_with;
 
 /// The bitmap (path, image, the sampler its parameter bakes) a user texture
 /// `uniform` names, as [`parameter_texture`] reads it.

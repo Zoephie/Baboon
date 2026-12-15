@@ -429,7 +429,7 @@ pub(in crate::app::model_preview) fn reach_read_method(reader: &crate::app::mode
     use crate::app::model_preview::gen3::materials::{reference_shader, shader_version_update};
     let tag = reader.load(path, extension, group.to_be_bytes()).map_err(|error| format!("{path}: {error}"))?;
     let mut method = RenderMethod::from_tag(&tag).map_err(|error| format!("{path}: {error:?}"))?;
-    if reader.rules().gen3.reference_shaders
+    if reader.rules().sim.reference_shaders
         && let Some(definition) = reader.render_method_definition(&method.definition_path)
     {
         shader_version_update(&mut method, &definition);

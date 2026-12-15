@@ -246,7 +246,7 @@ fn resolve_one_material(
         &mut caches.definitions,
     );
     if let Some(definition) = &definition
-        && reader.rules().gen3.reference_shaders
+        && reader.rules().sim.reference_shaders
     {
         shader_version_update(&mut render_method, definition);
         let reference = reference_shader(

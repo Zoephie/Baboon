@@ -1,15 +1,14 @@
 //! What one preview load reads tags through: the engine's per-load reader
 //! ([`TagLoader`]), with what the preview still keeps beside it: the source
 //! it reads (for the preview's own reads of it), the kit's root folder, and
-//! the material resolver's caches, all held by the host half the loader
-//! hands its decoding to ([`HostDecode`]).
+//! the material resolver's caches, held as the loader's host state.
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
 #[cfg(test)]
 use blam_tags::TagFile;
-use blam_sim::tag_files::tag_loader::{HostDecode, TagLoader};
+use blam_sim::tag_files::tag_loader::TagLoader;
 use crate::core::source::TagSource;
 
 /// The source a preview load reads from: the engine's [`TagLoader`], which
@@ -23,8 +22,8 @@ use crate::core::source::TagSource;
 #[repr(transparent)]
 pub(in crate::app) struct TagReader(TagLoader);
 
-/// The preview's half of a load's reader: what the loader decodes through
-/// the preview's renderer, and the state that decoding keeps.
+/// The preview's half of a load's reader, kept as the loader's host state:
+/// the source, the kit's root and the material resolver's caches.
 struct Preview {
     source: TagSource,
     /// See [`TagReader::kit_root`].
@@ -61,14 +60,16 @@ impl TagReader {
             crate::core::game_cache::bundled_definitions_root(),
             &super::rules(source.game()).sim,
             game_shaders,
-            Box::new(preview),
         )
+        .with_host_state(Box::new(preview))
         .with_instances(crate::core::source::store::instances().clone(), crate::core::source::store::current);
         Self(loader)
     }
 
     /// The reader a loader was made as: every loader the preview hands the
-    /// simulation is one ([`Self::new`]).
+    /// simulation is one ([`Self::new`]). Only Halo 4's particle material
+    /// reader asks, as the simulation hands it a loader and it compiles its
+    /// pass through the preview's resolve caches.
     pub(in crate::app::model_preview) fn of(loader: &TagLoader) -> &Self {
         // SAFETY: `TagReader` is `repr(transparent)` over `TagLoader`, so the
         // two share a layout and a reference to one is a valid reference to
@@ -77,7 +78,7 @@ impl TagReader {
     }
 
     fn preview(&self) -> &Preview {
-        self.0.host().as_any().downcast_ref().expect("a preview loader's host is the preview")
+        self.0.host_state().and_then(|state| state.downcast_ref()).expect("a preview loader's host state is the preview")
     }
 
     /// The source the load reads.
@@ -90,7 +91,7 @@ impl TagReader {
     /// its tags folder isn't the root's own `tags`.
     pub(in crate::app::model_preview) fn with_kit_root(mut self, kit_root: Option<std::path::PathBuf>) -> Self {
         let preview: &mut Preview =
-            self.0.host_mut().as_any_mut().downcast_mut().expect("a preview loader's host is the preview");
+            self.0.host_state_mut().and_then(|state| state.downcast_mut()).expect("a preview loader's host state is the preview");
         preview.kit_root = kit_root;
         self
     }
@@ -123,26 +124,6 @@ impl TagReader {
     /// ([`TagLoader::rules`]) with the preview's own.
     pub(in crate::app::model_preview) fn rules(&self) -> &'static super::GameRules {
         super::rules(self.source().game())
-    }
-}
-
-/// The preview's decoding, which the engine's loader forwards to until it
-/// moves into the engine.
-impl HostDecode for Preview {
-    fn read_sprite_shader(
-        &self,
-        loader: &TagLoader,
-        shader: blam_tags::TagStruct<'_>,
-    ) -> Option<blam_sim::effects::particles::SpriteShader> {
-        crate::app::model_preview::gen3::materials::read_sprite_shader(TagReader::of(loader), shader)
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 

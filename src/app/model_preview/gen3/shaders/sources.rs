@@ -15,12 +15,8 @@ use blam_tags::render_method::dialect::RenderMethodDialect;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The render method definition at `path`, read through `reader`.
-pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3Definition> {
-    let dialect = crate::app::model_preview::load::rules(reader.source().game()).gen3.dialect;
-    let tag = reader.load(path, "render_method_definition", *b"rmdf").ok()?;
-    Gen3Definition::read(tag.root(), path, dialect)
-}
+/// A gen3 render method definition, read by the kit's dialect: the engine's.
+pub(crate) use blam_sim::render_methods::render_method_types::read_gen3_definition as read_h3_definition;
 
 /// [`blam_shade::shader_compiler::shader_prewarm_gen3::prewarm_passes`],
 /// each thread reading `source` through its own [`Gen3Sources`].
@@ -53,7 +49,7 @@ pub(crate) struct Gen3Sources {
 impl Gen3Sources {
     pub(crate) fn new(source: &TagSource) -> Self {
         crate::app::model_preview::common::shader_cache_policy::install();
-        let dialect = crate::app::model_preview::load::rules(source.game()).gen3.dialect;
+        let dialect = crate::app::model_preview::load::rules(source.game()).sim.render_method_dialect;
         Self {
             compiler: Gen3Compiler::new(TagReader::new(source), dialect),
             passes: HashMap::new(),

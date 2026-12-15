@@ -26,8 +26,6 @@ pub(in crate::app::model_preview) use bitmap::*;
 use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 mod resolve;
 pub(in crate::app::model_preview) use resolve::*;
-mod sprite;
-pub(in crate::app::model_preview) use sprite::*;
 mod parameters;
 pub(in crate::app::model_preview) use parameters::*;
 mod prepare;

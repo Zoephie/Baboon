@@ -4,7 +4,7 @@ use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::read_sprite_shader;
+use blam_sim::effects::particles::read_sprite_shader;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]

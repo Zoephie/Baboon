@@ -4,17 +4,11 @@
 use crate::app::model_preview::load::TagReader;
 use super::effects::light_volumes::Gen3VolumeDefinition;
 use blam_sim::render::parameter_animation_gen3::Gen3Clock;
-use blam_tags::render_method::dialect::RenderMethodDialect;
 use blam_tags::TagStruct;
 
 /// One game's gen3 choices, flag by flag.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Gen3Rules {
-    /// Whose tool lays out a render method's sources.
-    pub(crate) dialect: RenderMethodDialect,
-    /// Whether a render method takes its definition's version update and
-    /// its reference shader before it resolves, as Reach's tool does.
-    pub(crate) reference_shaders: bool,
     /// The clock a material's animated parameters run by, and a screen
     /// shader's.
     pub(crate) clock: Gen3Clock,
@@ -41,8 +35,6 @@ pub(crate) type LightVolumeReader = fn(&TagReader, TagStruct<'_>) -> Option<Gen3
 impl Gen3Rules {
     /// Halo 3's, which the others start from.
     pub(crate) const DEFAULT: Self = Self {
-        dialect: RenderMethodDialect::Halo3,
-        reference_shaders: false,
         clock: Gen3Clock::IndexShift,
         screen_clock: Gen3Clock::IndexShift,
         single_pass_entries: false,

@@ -2352,7 +2352,7 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
     let (mut params, bitmaps, dynamic) = method_parameters(method, &resolved, reader.source().game());
     // Reach's samplers' LOD bias for each parameter's own bitmap, as
     // `(mode, by height)`: `MethodValues::value` takes it at the view's height.
-    if reader.rules().gen3.dialect == blam_tags::render_method::dialect::RenderMethodDialect::Reach {
+    if reader.rules().sim.render_method_dialect == blam_tags::render_method::dialect::RenderMethodDialect::Reach {
         // Every bitmap parameter, an extern's too: the bake gives each
         // postprocess texture a mode and the submit sets it before binding
         // the bitmap or the extern (haloreach.dll 0x1802637F4).
