@@ -9,7 +9,6 @@ use crate::app::kits::{
 use crate::app::tag_ops::NewTagGroup;
 use crate::app::browser::tag_file_name;
 use crate::app::mods::OverwriteConfirm;
-use crate::app::references::collect_tag_dependency_refs;
 use crate::app::chimp::ChimpLevelPhase;
 use crate::core::document::value::unsaveable_reason;
 use crate::core::source::reads::Changed;

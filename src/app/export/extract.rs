@@ -44,7 +44,7 @@ impl Baboon {
         for entry in source.full_entry_set() {
             let rel = dependency_entry_reference_path(entry, self.model.names());
             by_dependency_key
-                .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
+                .entry(crate::core::source::tag_dependency_key(entry.group_tag, &rel))
                 .or_insert(entry);
         }
         let report = tag_reference_tree_text(index, &by_dependency_key, &root);

@@ -8,7 +8,6 @@
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
 
-use crate::app::references::collect_tag_dependency_refs;
 use std::fmt::Write as _;
 // Re-exported, not merely imported: the `app` module pulls this one in with
 // `use conversion::*`, and the handlers, dialogs and document state all reach the
@@ -652,7 +651,7 @@ pub(in crate::app) fn run_folder_conversion_job(
     // What the converted tags turned out to need, gathered as they are read
     // so nothing is parsed twice for it.
     let wants_outside_report = matches!(job.scope, FolderConversionScope::CacheSubtree { .. });
-    let mut reached: Vec<DependencyRef> = Vec::new();
+    let mut reached: Vec<TagDependency> = Vec::new();
     let selected = queue.len();
 
     let mut report = FolderConversionReport {
@@ -692,7 +691,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         // Filled by the closure below whether the tag converted or not: a tag
         // that failed, and a tag held back pending an answer, both still name
         // the tags they need, and the held-back one may yet be accepted.
-        let mut discovered: Vec<DependencyRef> = Vec::new();
+        let mut discovered: Vec<TagDependency> = Vec::new();
         let landed = landing_group_for(
             &entry,
             &source_groups,
@@ -876,7 +875,7 @@ fn convert_one(
     claimed_outputs: &mut HashSet<String>,
     entry: &TagEntry,
     destination: Result<PathBuf, String>,
-    discovered: &mut Vec<DependencyRef>,
+    discovered: &mut Vec<TagDependency>,
 ) -> Result<FileOutcome, String> {
     let mut output = destination?;
     let key = normalize_conversion_path(&output)
@@ -891,7 +890,7 @@ fn convert_one(
     let source_tag = read_entry(&run.job.source, entry)
         .map_err(|error| format!("Could not read source tag: {error:#}"))?;
     if run.wants_outside_report {
-        collect_tag_dependency_refs(source_tag.root(), discovered);
+        discovered.extend(crate::core::source::TagDependencies::of_tag(source_tag.root()));
     }
     let mut draft = match convert_tag_outcome(
         &source_tag,
@@ -1075,7 +1074,7 @@ struct OutsideWalk<'a> {
 fn discover_outside_references(
     job: &FolderConversionJob,
     walk: OutsideWalk<'_>,
-    seed_refs: Vec<DependencyRef>,
+    seed_refs: Vec<TagDependency>,
     landing: &mut HashMap<u32, Landing>,
     tx: &Sender<WorkerMessage>,
 ) -> (Vec<OutsideReference>, BTreeSet<String>, bool) {
@@ -1085,7 +1084,7 @@ fn discover_outside_references(
     let mut found: Vec<OutsideReference> = Vec::new();
     // The tags this run converts count as seen without copying their set.
     let mut seen: HashSet<String> = HashSet::new();
-    let mut queue: VecDeque<DependencyRef> = seed_refs.into();
+    let mut queue: VecDeque<TagDependency> = seed_refs.into();
     while let Some(reference) = queue.pop_front() {
         if job.cancel.load(Ordering::Relaxed) {
             cancelled = true;
@@ -1132,7 +1131,7 @@ fn discover_outside_references(
         match read_entry(&job.source, entry) {
             Ok(tag) => {
                 let mut refs = Vec::new();
-                collect_tag_dependency_refs(tag.root(), &mut refs);
+                refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
                 queue.extend(refs);
             }
             Err(error) => {
@@ -2295,7 +2294,7 @@ mod tests {
         {
             let tag = TagFile::read(output).unwrap();
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(tag.root(), &mut refs);
+            refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
             for reference in refs {
                 let wanted = reference.rel_path.to_ascii_lowercase();
                 if !accounted.contains(&wanted) {

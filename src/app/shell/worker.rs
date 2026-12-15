@@ -716,7 +716,7 @@ pub(in crate::app) enum WorkerMessage {
     /// against staleness after a source reload.
     ReverseDependenciesBuilt {
         stamp: KitStamp,
-        index: ReverseDependencyIndex,
+        index: TagDependencies,
         /// Tags left out because the thread reading them crashed. Non-zero
         /// means the index is incomplete, so it is used but not saved.
         missing: usize,
@@ -769,7 +769,7 @@ pub(in crate::app) struct FolderRefactorFinished {
     pub(in crate::app) lines: Vec<String>,
     pub(in crate::app) tree: TagTree,
     pub(in crate::app) all_entries: Vec<TagEntry>,
-    pub(in crate::app) reverse_dependencies: Option<ReverseDependencyIndex>,
+    pub(in crate::app) reverse_dependencies: Option<TagDependencies>,
     pub(in crate::app) old_to_new_keys: HashMap<String, String>,
     pub(in crate::app) moved: bool,
     /// For a folder that moved (rename or move, not copy), its old and new

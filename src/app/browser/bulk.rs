@@ -539,7 +539,7 @@ fn run_files(
     destination: Option<&Path>,
     request: BulkRequest,
     known: KnownEntries,
-    mut index: Option<ReverseDependencyIndex>,
+    mut index: Option<TagDependencies>,
     note: Option<String>,
 ) -> Result<BulkOutcome, String> {
     let BulkJob { root, names, game, context, tx } = job;
@@ -784,7 +784,7 @@ fn delete_review(
     snapshot: &std::collections::BTreeMap<PathBuf, disk::Fingerprint>,
     entries: &[TagEntry],
     deleting: &HashSet<String>,
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
     cancelled: &dyn Fn() -> bool,
 ) -> review::ReviewKind {
     let BulkJob { root, names, game, context, .. } = job;
@@ -839,7 +839,7 @@ fn delete_files(
     job: BulkJob,
     paths: &[(String, PathBuf)],
     mut previous: Arc<Vec<TagEntry>>,
-    index: Option<ReverseDependencyIndex>,
+    index: Option<TagDependencies>,
 ) -> Result<(FolderRefactorFinished, Vec<String>), String> {
     let BulkJob { root, names, game, context, tx } = job;
     use crate::app::tag_ops::refactor;

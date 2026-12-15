@@ -102,7 +102,7 @@ struct LoadedKit {
     names: TagNameIndex,
     entries: Vec<TagEntry>,
     tree: TagTree,
-    index: crate::core::source::ReverseDependencyIndex,
+    index: crate::core::source::TagDependencies,
 }
 
 fn load_kit(rows: &mut Rows, label: &str, root: &std::path::Path, game: GameId) -> LoadedKit {

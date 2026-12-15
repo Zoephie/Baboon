@@ -5,10 +5,10 @@ use super::*;
 use blam_tags::tag_files::tag_files_sync::TagFileStamp;
 use blam_tags::tag_file_backends::single_tag_file_backend;
 pub use blam_tags::tag_file_backends::single_tag_file_backend::{normalize_blob_index_path, path_on_root, path_spelled_on_disk};
+use blam_tags::tag_file_backends::tag_files_iostore::{AddedContainer, ContainerTag, MountedContainerSet, mount_container_set};
 pub use blam_tags::tag_file_backends::tag_files_iostore::{
-    container_tag_path, find_paks_dir, install_root_for_paks, is_shipped_container_path, mount_order, mounted_containers_at,
-    paths_are_same_file, read_shipped_entry, read_shipped_entry_bytes, reopen_container_archive, sibling_reference_archives,
-    utocs_under,
+    find_paks_dir, install_root_for_paks, mount_order, mounted_containers_at, read_shipped_entry,
+    read_shipped_entry_bytes, reopen_container_archive, utocs_under,
 };
 
 /// Loads one self-describing non-classic tag and seeds the document cache with it.
@@ -273,106 +273,29 @@ pub fn mount_additional_container(
     pending_folders: &[String],
 ) -> Result<usize> {
     let names = source.names.clone();
-    let (root, mounted_paths, container_index) = {
-        let TagSource::IoStoreContainerSet {
-            root, containers, ..
-        } = &source.source
-        else {
-            anyhow::bail!("not a Campaign Evolved container source");
-        };
-        if containers
-            .iter()
-            .any(|mounted| paths_are_same_file(&mounted.utoc_path, utoc))
-        {
-            return Ok(0);
-        }
-        (
-            root.clone(),
-            containers
-                .iter()
-                .map(|mounted| mounted.utoc_path.clone())
-                .collect::<Vec<_>>(),
-            containers.len(),
-        )
-    };
-    // Whether the container already mounted at an index sorts after this one
-    // in the mount order, and so keeps what both carry: the game, and the
-    // next launch's full mount, read the tag from it, so a Save must too.
-    let mount_paths = mounted_paths.clone();
-    let outranks = |existing: usize| {
-        mount_paths
-            .get(existing)
-            .is_some_and(|path| blam_tags::iostore::world::compare_mount_paths(path, utoc) == std::cmp::Ordering::Greater)
-    };
-    let mut archive = IoStoreArchive::open(utoc)?;
-    // Decided before recovery fills in the missing names, exactly as the mount
-    // does: shipping no directory index at all is the strongest signal there
-    // is, and `recover_entries` erases it.
-    let is_mod = archive.entries().is_empty() || !is_shipped_container_path(&root, utoc);
-    if archive.entries().is_empty() {
-        let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
-            anyhow::bail!("not a Campaign Evolved container source");
-        };
-        let mut mounted = mounted_paths;
-        mounted.push(utoc.to_path_buf());
-        let references = sibling_reference_archives(&root, &mounted);
-        let bases: Vec<&IoStoreArchive> = containers
-            .iter()
-            .map(|c| c.archive.as_ref())
-            .chain(references.iter())
-            .collect();
-        archive.recover_entries(&bases, None);
-    }
-    let chunk_label = container_chunk_label(utoc);
-    let ArchiveContents { packages: pending_packages, tags } =
-        index_archive(&archive, &chunk_label, container_index, &names);
-    let mut fresh: Vec<TagEntry> = Vec::with_capacity(tags.len());
-    let mut pending_index: Vec<(String, String)> = Vec::with_capacity(tags.len());
-    for tag in tags {
-        pending_index.push((tag.layer_key, tag.rel_path));
-        fresh.push(tag.entry);
-    }
-    // A container with cooked packages but no tags (audio or other assets, or
-    // a mod overriding only those) is still kept, exactly as the full mount
-    // keeps it: sounds and other imports resolve through its packages, and
-    // `containers[idx]` is how they are read.
-    if fresh.is_empty() && pending_packages.is_empty() {
+    let Some(AddedContainer { container, tags }) = source.source.mount_additional_container(utoc, &names)? else {
         return Ok(0);
-    }
-    {
-        let TagSource::IoStoreContainerSet {
-            containers,
-            index,
-            packages,
-            ..
-        } = &mut source.source
-        else {
-            anyhow::bail!("not a Campaign Evolved container source");
-        };
-        for (key, rel_path) in pending_index {
-            let index = Arc::make_mut(index);
-            if !index.container_for(&key).is_some_and(outranks) {
-                index.insert(key, container_index, rel_path);
-            }
-        }
-        for (package, rel_path) in pending_packages {
-            Arc::make_mut(packages).insert_below(package, container_index, rel_path, outranks);
-        }
-        // Not added to the shipped index: a mod's copy of a tag is never what
-        // the game ships, and that distinction is what "what does this mod
-        // change?" is answered from.
-        containers.push(MountedContainer {
-            utoc_path: utoc.to_path_buf(),
-            chunk_label,
-            is_mod,
-            archive: Arc::new(archive),
-        });
-    }
+    };
+    let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
+        anyhow::bail!("not a Campaign Evolved container source");
+    };
+    let chunk_label = &containers[container].chunk_label;
+    let fresh: Vec<TagEntry> = tags
+        .into_iter()
+        .map(|tag| {
+            let location = TagEntryLocation::Container { container, rel_path: tag.rel_path.clone() };
+            container_entry(chunk_label, tag, location, &names)
+        })
+        .collect();
     let contributed = fresh.len();
     if contributed == 0 {
         // Packages only: no entry, folder or group changes to lay out.
         return Ok(0);
     }
+    // Whether the container already mounted at an index sorts after this one
+    // in the mount order, and so keeps what both carry: the game, and the
+    // next launch's full mount, read the tag from it, so a Save must too.
+    let outranks = |existing: usize| source.source.container_outranks(existing, utoc);
     for entry in fresh {
         // Last-wins, exactly as the mount layers packs: a mod taking over a tag
         // replaces the entry rather than adding a second one beside it.
@@ -438,68 +361,17 @@ fn layer_entry(entries: &mut Vec<TagEntry>, entry: TagEntry, outranks: impl Fn(u
     }
 }
 
-/// One container's tags and cooked packages, named as the mount names them.
-struct ArchiveContents {
-    /// Each cooked package's name and its path in the container.
-    packages: Vec<(String, String)>,
-    tags: Vec<ArchiveTag>,
-}
-
-/// One tag a container carries.
-struct ArchiveTag {
-    /// `{group:08x}:{logical path}`: the key containers layer the tag by.
-    layer_key: String,
-    /// The payload's path in the container, in its original case.
-    rel_path: String,
-    entry: TagEntry,
-}
-
-/// What `archive`, mounted as container `container_index`, carries. The full
-/// mount and mounting one more container both read a container through
-/// here, so the two always list a container's tags alike.
-fn index_archive(
-    archive: &IoStoreArchive,
-    chunk_label: &str,
-    container_index: usize,
-    names: &TagNameIndex,
-) -> ArchiveContents {
-    let packages = archive
-        .entries()
-        .iter()
-        .filter_map(|e| container_package_name(&e.path).map(|package| (package, e.path.clone())))
-        .collect();
-    let mut tags = Vec::new();
-    for e in archive.ublock_entries() {
-        let Some((tag_name, group_longname)) = parse_ublock_stem(&e.path) else {
-            continue;
-        };
-        // A known group long-name yields the FOURCC and also filters out
-        // non-tag `.ubulk` bulk data whose fake "group" isn't a real group.
-        let Some(group_tag) = names.group_tag_for(group_longname) else {
-            continue;
-        };
-        // Strip the `Tags/` root (that folder IS the Halo tags root, so the
-        // remainder is tag-reference-relative), then lowercase folders/name
-        // for consistency with lowercase tag references. `rel_path` keeps
-        // ORIGINAL case for the case-sensitive container read.
-        let logical = container_tag_path(&e.path, tag_name);
-        let display_path = display_str_with_friendly_extension(&logical, group_tag, names);
-        tags.push(ArchiveTag {
-            layer_key: format!("{group_tag:08x}:{logical}"),
-            rel_path: e.path.clone(),
-            entry: TagEntry {
-                key: container_entry_key(chunk_label, &e.path),
-                display_path,
-                group_tag,
-                group_name: crate::core::source::indexed_group_name(names, group_tag),
-                location: TagEntryLocation::Container {
-                    container: container_index,
-                    rel_path: e.path.clone(),
-                },
-            },
-        });
+/// The entry of a container tag, filed under the key of the container that
+/// first mounted it (`first_label` is that container's chunk label) and read
+/// from `location`.
+fn container_entry(first_label: &str, tag: ContainerTag, location: TagEntryLocation, names: &TagNameIndex) -> TagEntry {
+    TagEntry {
+        key: container_entry_key(first_label, &tag.rel_path),
+        display_path: display_str_with_friendly_extension(&tag.logical_path, tag.group_tag, names),
+        group_tag: tag.group_tag,
+        group_name: tag.group_name,
+        location,
     }
-    ArchiveContents { packages, tags }
 }
 
 fn build_container_set(
@@ -511,129 +383,18 @@ fn build_container_set(
     let names = TagNameIndex::load_game(definitions_root, GameId::CampaignEvolved)
         .unwrap_or_else(|_| fallback_names.clone());
 
-    let mut containers: Vec<MountedContainer> = Vec::new();
-    let mut entries: Vec<TagEntry> = Vec::new();
-    // Dedup/layer by lowercase logical key; later packs (higher chunk) win.
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    // Same key → the payload the mount resolved it to, for reference lookups.
-    let mut index = ContainerTagIndex::default();
-    // Cooked package names over the same containers, for following UE imports.
-    let mut packages = ContainerPackageIndex::default();
-    // The same payloads as the game's own packs have them, mods excluded.
-    let mut shipped = ShippedTagIndex::default();
-    let mut opened_any = false;
-
-    // Open every container up front. A mod/override container addresses its
-    // chunks by id and so ships with no directory index at all; naming its
-    // contents needs the containers it overrides as reference, which may not
-    // have been opened yet at its turn in the list.
-    let mut opened: Vec<(PathBuf, Option<IoStoreArchive>)> = Vec::new();
-    for utoc in utocs {
-        // Skip containers we can't parse (e.g. index-less globals).
-        if let Ok(archive) = IoStoreArchive::open(&utoc) {
-            opened.push((utoc, Some(archive)));
-        }
-    }
-    let needs_recovery = |slot: &Option<IoStoreArchive>| matches!(slot, Some(archive) if archive.entries().is_empty());
-    // Which of these are mods, decided before recovery fills in the missing
-    // names: shipping no directory index at all is the strongest signal there
-    // is, and it is gone the moment `recover_entries` runs.
-    let is_mod: Vec<bool> = opened
-        .iter()
-        .map(|(utoc, archive)| needs_recovery(archive) || !is_shipped_container_path(&root, utoc))
-        .collect();
-    // Naming an index-less container's chunks means resolving their ids against
-    // the containers it overrides. On the "open one chunk" path — a mod sitting
-    // in the game's own Paks folder — those aren't in the set, so pull the
-    // siblings in as references. They name chunks and contribute no tags.
-    let references: Vec<IoStoreArchive> = if opened.iter().any(|(_, a)| needs_recovery(a)) {
-        let mounted: Vec<PathBuf> = opened.iter().map(|(p, _)| p.clone()).collect();
-        sibling_reference_archives(&root, &mounted)
-    } else {
-        Vec::new()
+    let MountedContainerSet { source, tags } = mount_container_set(root, utocs, &names)?;
+    let TagSource::IoStoreContainerSet { root, containers, .. } = &source else {
+        unreachable!("a container set mounts as one");
     };
-    for i in 0..opened.len() {
-        if !needs_recovery(&opened[i].1) {
-            continue;
-        }
-        // Lift the target out so the rest can be borrowed as its references.
-        let Some(mut archive) = opened[i].1.take() else {
-            continue;
-        };
-        let bases: Vec<&IoStoreArchive> = opened
-            .iter()
-            .filter_map(|(_, a)| a.as_ref())
-            .chain(references.iter())
-            .collect();
-        archive.recover_entries(&bases, None);
-        opened[i].1 = Some(archive);
-    }
-
-    for (position, (utoc, archive)) in opened.into_iter().enumerate() {
-        let Some(archive) = archive else { continue };
-        let is_mod = is_mod.get(position).copied().unwrap_or(false);
-        opened_any = true;
-        let chunk_label = container_chunk_label(&utoc);
-        let container_index = containers.len();
-        let archive = Arc::new(archive);
-        // Packages are only committed once we know the container is kept —
-        // `container_index` is provisional until then, because packs that
-        // contribute neither tags nor packages are dropped and the next pack
-        // reuses the slot.
-        let ArchiveContents { packages: pending_packages, tags } =
-            index_archive(&archive, &chunk_label, container_index, &names);
-        let contributed = !tags.is_empty();
-
-        for ArchiveTag { layer_key: dedup_key, rel_path, entry } in tags {
-            // Later packs win, matching the `entries[existing] = entry` override.
-            index.insert(dedup_key.clone(), container_index, rel_path.clone());
-            // The shipped layer records only the game's own packs, so a mod
-            // taking over a tag leaves the base copy reachable.
-            if !is_mod {
-                shipped.insert(&rel_path, container_index);
-            }
-            match seen.get(&dedup_key) {
-                // A later container overriding a tag is what a mod does. The
-                // tag keeps the key it was first mounted under, as it does when
-                // a mod is mounted later (`layer_entry`): otherwise a tab saved
-                // after an export carries the base pak's key, and the next
-                // launch's full mount files the tag under the mod's.
-                Some(&existing) => {
-                    supersede_entry(&mut entries[existing], entry);
-                }
-                None => {
-                    seen.insert(dedup_key, entries.len());
-                    entries.push(entry);
-                }
-            }
-        }
-
-        // Keep packs that contributed tags or cooked packages (drops empty
-        // stubs). A package-only container (audio or other assets, or a mod
-        // overriding only those) is how tags reach their `AkAudioEvent`s and
-        // other imports: dropped with its packages, those resolved to nothing.
-        if contributed || !pending_packages.is_empty() {
-            for (pkg, rel) in pending_packages {
-                packages.insert(pkg, container_index, rel);
-            }
-            containers.push(MountedContainer {
-                utoc_path: utoc,
-                chunk_label,
-                is_mod,
-                archive,
-            });
-        }
-    }
-
-    if !opened_any {
-        anyhow::bail!("no readable IoStore containers found in {}", root.display());
-    }
-    // Containers that carry no tag (audio-only or Blueprint-only mods, or a
-    // non-Halo container) can leave nothing to browse.
-    if entries.is_empty() {
-        anyhow::bail!("no Halo tags found in {}", root.display());
-    }
-
+    // A tag a later container overrides (a mod) keeps the key it was first
+    // mounted under, as it does when a mod is mounted later (`layer_entry`):
+    // otherwise a tab saved after an export carries the base pak's key, and
+    // the next launch's full mount files the tag under the mod's.
+    let mut entries: Vec<TagEntry> = tags
+        .into_iter()
+        .map(|mounted| container_entry(&containers[mounted.first_container].chunk_label, mounted.tag, mounted.location, &names))
+        .collect();
     entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     let mods = containers.iter().filter(|c| c.is_mod).count();
     let label = format!(
@@ -652,13 +413,7 @@ fn build_container_set(
     let group_tree = build_group_tree(&entries);
     Ok(LoadedSourceData {
         label,
-        source: TagSource::IoStoreContainerSet {
-            root,
-            containers,
-            index: Arc::new(index),
-            packages: Arc::new(packages),
-            shipped: Arc::new(shipped),
-        },
+        source,
         names,
         game: Some(GameId::CampaignEvolved),
         all_entries: Vec::new().into(),

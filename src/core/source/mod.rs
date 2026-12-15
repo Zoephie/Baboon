@@ -8,8 +8,7 @@ use std::sync::{
 };
 use std::time::UNIX_EPOCH;
 
-use anyhow::{Context, Result, anyhow};
-use blam_tags::iostore::{IoStoreArchive, parse_ublock_stem};
+use anyhow::{Context, Result};
 use blam_tags::monolithic::MonolithicCache;
 use blam_tags::paths::group_tag_to_extension;
 use blam_tags::{TagFile, format_group_tag};
@@ -21,25 +20,30 @@ use crate::core::game::GameId;
 use crate::core::tag_key::file_key_path;
 use crate::core::tag_path;
 
-#[derive(Clone, Copy, Debug, Default)]
-/// Snapshot reported while a background loose-folder index scan is running.
-/// Counts are advisory UI progress and never define the resulting entry set.
-pub struct EntryIndexScanProgress {
-    pub processed: usize,
-    pub total: usize,
-    pub matched: usize,
-}
+/// Snapshot reported while a background loose-folder index scan is running
+/// (the engine's scan progress). Counts are advisory UI progress and never
+/// define the resulting entry set.
+pub use blam_tags::tag_file_backends::tag_files_scan::TagFileScanProgress as EntryIndexScanProgress;
 
 // The stores tags are read from, and their entries, are the engine's
 // (`blam_tags::tag_file_backends`); named here as the rest of Baboon has
 // always named them.
+// Which tag references which is the engine's (`tag_group_dependencies`);
+// its persistence (`index.rs`) is Baboon's.
+pub use blam_tags::tag_files::tag_group_dependencies::{
+    TagDependencies, TagDependency, normalize_tag_dependency_path, tag_dependency_key,
+};
+
 pub use blam_tags::tag_file_backends::{
     KitLayout, NewContainerTemplate, TagEntry, TagEntryLocation, TagSource, indexed_group_name, intern_group_name,
 };
 pub use blam_tags::tag_file_backends::tag_files_iostore::{
-    ContainerPackageIndex, ContainerTagIndex, MountedContainer, ShippedTagIndex, container_package_name,
+    ContainerPackageIndex, ContainerTagIndex, MountedContainer, container_package_name,
     container_ref_key,
 };
+// Named by tests that build container sources by hand.
+#[cfg(test)]
+pub use blam_tags::tag_file_backends::tag_files_iostore::{ShippedTagIndex, container_chunk_label};
 
 /// Browser and index state associated with the currently loaded source.
 ///
@@ -197,7 +201,7 @@ pub struct LoadedSourceData {
     /// folder moves so future refactors can touch only dependent tags.
     /// Shared, so a worker can read it while the UI thread goes on: a change
     /// copies it only while such a reader still holds it.
-    pub reverse_dependencies: Option<Arc<ReverseDependencyIndex>>,
+    pub reverse_dependencies: Option<Arc<TagDependencies>>,
     pub initial_tag: Option<(String, TagFile)>,
     /// Where each looked-up key was last found. See [`Self::entry_for_key`].
     pub key_hints: EntryKeyHints,
@@ -525,7 +529,7 @@ pub struct EntryIndexRefresh {
     pub removed_keys: Vec<String>,
     /// References of each touched tag, read by whoever applies the refresh.
     /// Empty from [`crate::core::source::refresh_entry_index`] itself.
-    pub touched_dependencies: Vec<(String, Vec<DependencyRef>)>,
+    pub touched_dependencies: Vec<(String, Vec<TagDependency>)>,
     /// What could not be read or written while applying the refresh to the
     /// on-disk indexes, for the status line. Empty from the refresh itself.
     pub errors: Vec<String>,
@@ -563,88 +567,6 @@ struct EntryFingerprint {
     size: u64,
     modified_secs: u64,
     modified_nanos: u32,
-}
-
-#[derive(Clone, Debug, Default)]
-/// Bidirectional lookup between tags and the tag references they contain.
-/// Paths are normalized into stable dependency keys; both directions must be
-/// updated together when a tag is replaced or removed.
-pub struct ReverseDependencyIndex {
-    by_tag: BTreeMap<String, Vec<DependencyRef>>,
-    by_dependency: BTreeMap<String, Vec<String>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-/// One normalized outbound tag reference recorded in the dependency index.
-pub struct DependencyRef {
-    pub group_tag: u32,
-    pub rel_path: String,
-}
-
-impl ReverseDependencyIndex {
-    pub fn set_tag_dependencies<I>(&mut self, tag_key: String, deps: I)
-    where
-        I: IntoIterator<Item = DependencyRef>,
-    {
-        self.clear_tag(&tag_key);
-        let mut deps = deps.into_iter().collect::<Vec<_>>();
-        // Each key built once, not twice per comparison.
-        deps.sort_by_cached_key(|dep| dependency_key(dep.group_tag, &dep.rel_path));
-        deps.dedup_by(|a, b| {
-            a.group_tag == b.group_tag && a.rel_path.eq_ignore_ascii_case(&b.rel_path)
-        });
-        for dep in &deps {
-            let key = dependency_key(dep.group_tag, &dep.rel_path);
-            let tags = self.by_dependency.entry(key).or_default();
-            // Kept sorted by inserting in place: a shared target (globals, a
-            // common shader) has thousands of dependents, and a push plus a
-            // whole sort for each one was quadratic over an index load.
-            if let Err(at) = tags.binary_search(&tag_key) {
-                tags.insert(at, tag_key.clone());
-            }
-        }
-        self.by_tag.insert(tag_key, deps);
-    }
-
-    pub fn clear_tag(&mut self, tag_key: &str) {
-        let Some(deps) = self.by_tag.remove(tag_key) else {
-            return;
-        };
-        for dep in deps {
-            let key = dependency_key(dep.group_tag, &dep.rel_path);
-            if let Some(tags) = self.by_dependency.get_mut(&key) {
-                tags.retain(|existing| existing != tag_key);
-                if tags.is_empty() {
-                    self.by_dependency.remove(&key);
-                }
-            }
-        }
-    }
-
-    pub fn dependents_for(&self, group_tag: u32, rel_path: &str) -> &[String] {
-        self.by_dependency
-            .get(&dependency_key(group_tag, rel_path))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-
-    /// The dependencies a tag declares (what it references).
-    pub fn dependencies_of(&self, tag_key: &str) -> &[DependencyRef] {
-        self.by_tag.get(tag_key).map(Vec::as_slice).unwrap_or(&[])
-    }
-
-    /// An indexed tag with no references is distinct from a tag not read yet.
-    pub fn contains_tag(&self, tag_key: &str) -> bool {
-        self.by_tag.contains_key(tag_key)
-    }
-
-    pub fn tag_keys(&self) -> impl Iterator<Item = &str> {
-        self.by_tag.keys().map(String::as_str)
-    }
-
-    pub fn len(&self) -> usize {
-        self.by_tag.len()
-    }
 }
 
 #[derive(Debug)]

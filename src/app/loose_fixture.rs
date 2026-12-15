@@ -341,7 +341,7 @@ pub(in crate::app) fn app() -> Baboon {
 
 impl LooseKit {
     /// The reference index a full build over this kit makes.
-    pub(in crate::app) fn index(&self) -> ReverseDependencyIndex {
+    pub(in crate::app) fn index(&self) -> TagDependencies {
         build_reverse_dependency_index_parallel(&self.tag_source(), &self.entries(), |_| {}).0
     }
 

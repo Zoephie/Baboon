@@ -56,7 +56,7 @@ fn directory_names(dir: &Path) -> Vec<String> {
 /// left out: it moves with the folder and is rewritten either way.
 pub(in crate::app) fn outside_referrer_keys(
     inside: &[TagEntry],
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
     names: &TagNameIndex,
 ) -> BTreeSet<String> {
     let inside_keys = inside
@@ -327,11 +327,11 @@ mod tests {
                 "tags/objects/vehicles/creep/shadow.model",
             )),
         };
-        let reference = |group_tag, rel_path: &str| DependencyRef {
+        let reference = |group_tag, rel_path: &str| TagDependency {
             group_tag,
             rel_path: rel_path.to_owned(),
         };
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         // The vehicle references its own model: inside -> inside.
         index.set_tag_dependencies(
             inside_vehicle.key.clone(),

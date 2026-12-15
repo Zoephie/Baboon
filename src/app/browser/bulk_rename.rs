@@ -236,7 +236,7 @@ type ReferencesStamp = ((u64, bool), (usize, usize, bool));
 struct ReferencesSnapshot {
     entries: std::sync::Arc<Vec<TagEntry>>,
     names: TagNameIndex,
-    index: std::sync::Arc<crate::core::source::ReverseDependencyIndex>,
+    index: std::sync::Arc<crate::core::source::TagDependencies>,
     complete_scan: bool,
 }
 
@@ -1557,7 +1557,7 @@ mod tests {
         // The preview consumes the reference catalogue, independently of how
         // many fields in a referring tag point at each target.
         let group = group_tag(kit.game, "render_model");
-        let dependency = |path: &str| crate::core::source::DependencyRef {
+        let dependency = |path: &str| crate::core::source::TagDependency {
             group_tag: group,
             rel_path: path.into(),
         };

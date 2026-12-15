@@ -179,7 +179,7 @@ pub fn upsert_entry_with_dependencies(
     game: &str,
     root: &Path,
     entry: &TagEntry,
-    references: Option<&[DependencyRef]>,
+    references: Option<&[TagDependency]>,
 ) -> Result<bool> {
     let mut conn = open_index_db()?;
     let Some(source_id) = source_id(&conn, game, root)? else {
@@ -203,7 +203,7 @@ pub fn patch_refactor_indexes(
     root: &Path,
     removed: &[String],
     changed: &[TagEntry],
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
 ) -> Result<bool> {
     let mut conn = open_index_db()?;
     let Some(source_id) = source_id(&conn, game, root)? else { return Ok(false); };
@@ -221,7 +221,7 @@ pub fn patch_refactor_indexes(
         statement.query_map(params![source_id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<HashSet<_>>>()?
     };
-    for (key, deps) in &index.by_tag {
+    for (key, deps) in index.tags() {
         if !saved_keys.contains(key) {
             replace_tag_dependencies_unchecked(&tx, source_id, key, Some(deps))?;
         }
@@ -275,7 +275,7 @@ impl EntryIndexWriter {
         &mut self,
         root: &Path,
         entry: &TagEntry,
-        references: Option<&[DependencyRef]>,
+        references: Option<&[TagDependency]>,
         stamp: ReadStamp,
     ) -> Result<()> {
         let tx = self
@@ -487,7 +487,7 @@ pub fn save_tag_dependencies(
     game: &str,
     root: &Path,
     tag_key: &str,
-    deps: Option<&[DependencyRef]>,
+    deps: Option<&[TagDependency]>,
 ) -> Result<bool> {
     let mut conn = open_index_db()?;
     let Some(source_id) = source_id(&conn, game, root)? else {
@@ -506,7 +506,7 @@ fn replace_tag_dependencies(
     tx: &Connection,
     source_id: i64,
     tag_key: &str,
-    deps: Option<&[DependencyRef]>,
+    deps: Option<&[TagDependency]>,
 ) -> Result<bool> {
     let has_index: bool = tx
         .query_row(
@@ -528,7 +528,7 @@ fn replace_tag_dependencies_unchecked(
     tx: &Connection,
     source_id: i64,
     tag_key: &str,
-    deps: Option<&[DependencyRef]>,
+    deps: Option<&[TagDependency]>,
 ) -> Result<()> {
     tx.execute(
         "DELETE FROM dependencies WHERE source_id = ?1 AND tag_key = ?2",
@@ -1243,13 +1243,13 @@ fn file_fingerprint(path: &Path) -> Result<Option<EntryFingerprint>> {
 pub fn save_reverse_dependency_index(
     game: &str,
     root: &Path,
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
 ) -> Result<()> {
     save_reverse_dependency_index_to_db(game, root, index)
 }
 
 /// Loads a dependency index only when its canonical source root still matches.
-pub fn load_reverse_dependency_index(game: &str, root: &Path) -> Option<ReverseDependencyIndex> {
+pub fn load_reverse_dependency_index(game: &str, root: &Path) -> Option<TagDependencies> {
     flush_index_row_writes();
     if let Some(index) = load_reverse_dependency_index_from_db(game, root) {
         return Some(index);
@@ -1267,7 +1267,7 @@ pub fn load_reverse_dependency_index(game: &str, root: &Path) -> Option<ReverseD
 fn load_reverse_dependency_index_from_json(
     game: &str,
     root: &Path,
-) -> Option<ReverseDependencyIndex> {
+) -> Option<TagDependencies> {
     let text = std::fs::read_to_string(reverse_dependency_index_path(game)).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     if value.get("version").and_then(|v| v.as_u64())? != 1 {
@@ -1277,7 +1277,7 @@ fn load_reverse_dependency_index_from_json(
     if cache_root_str_key(saved_root) != cache_root_key(root) {
         return None;
     }
-    let mut index = ReverseDependencyIndex::default();
+    let mut index = TagDependencies::default();
     for item in value.get("tags")?.as_array()? {
         let key = item.get("key")?.as_str()?.to_owned();
         let deps = item
@@ -1285,7 +1285,7 @@ fn load_reverse_dependency_index_from_json(
             .as_array()?
             .iter()
             .filter_map(|dep| {
-                Some(DependencyRef {
+                Some(TagDependency {
                     group_tag: u32::try_from(dep.get("group_tag")?.as_u64()?).ok()?,
                     rel_path: dep.get("rel_path")?.as_str()?.to_owned(),
                 })
@@ -1564,7 +1564,7 @@ fn load_entry_index_from_conn(
 fn save_reverse_dependency_index_to_db(
     game: &str,
     root: &Path,
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
 ) -> Result<()> {
     let mut conn = open_index_db()?;
     let tx = conn
@@ -1595,7 +1595,7 @@ fn save_reverse_dependency_index_to_db(
                  ) VALUES (?1, ?2, ?3, ?4)",
             )
             .context("prepare reverse dependency insert")?;
-        for (tag_key, deps) in &index.by_tag {
+        for (tag_key, deps) in index.tags() {
             insert_tag
                 .execute(params![source_id, tag_key])
                 .context("insert indexed tag row")?;
@@ -1619,7 +1619,7 @@ fn save_reverse_dependency_index_to_db(
 fn load_reverse_dependency_index_from_db(
     game: &str,
     root: &Path,
-) -> Option<ReverseDependencyIndex> {
+) -> Option<TagDependencies> {
     let conn = open_index_db().ok()?;
     let source_id = source_id(&conn, game, root).ok().flatten()?;
     let mut tags_stmt = conn
@@ -1633,7 +1633,7 @@ fn load_reverse_dependency_index_from_db(
     let tag_rows = tags_stmt
         .query_map(params![source_id], |row| row.get::<_, String>(0))
         .ok()?;
-    let mut grouped: BTreeMap<String, Vec<DependencyRef>> = BTreeMap::new();
+    let mut grouped: BTreeMap<String, Vec<TagDependency>> = BTreeMap::new();
     for row in tag_rows {
         grouped.entry(row.ok()?).or_default();
     }
@@ -1656,24 +1656,16 @@ fn load_reverse_dependency_index_from_db(
         let Ok(group_tag) = u32::try_from(group_tag) else {
             continue;
         };
-        grouped.entry(tag_key).or_default().push(DependencyRef { group_tag, rel_path });
+        grouped.entry(tag_key).or_default().push(TagDependency { group_tag, rel_path });
     }
     if grouped.is_empty() {
         return None;
     }
-    let mut index = ReverseDependencyIndex::default();
+    let mut index = TagDependencies::default();
     for (tag_key, deps) in grouped {
         index.set_tag_dependencies(tag_key, deps);
     }
     Some(index)
-}
-
-pub(crate) fn dependency_key(group_tag: u32, rel_path: &str) -> String {
-    format!("{group_tag:08x}\t{}", normalize_dependency_path(rel_path))
-}
-
-pub(crate) fn normalize_dependency_path(rel_path: &str) -> String {
-    rel_path.to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -2942,10 +2934,10 @@ mod tests {
         fs::create_dir_all(root.join("objects")).unwrap();
         let tag_key = file_entry_key(&root.join("objects/a.model"));
         let empty_key = file_entry_key(&root.join("objects/empty.model"));
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(
             tag_key.clone(),
-            vec![DependencyRef {
+            vec![TagDependency {
                 group_tag: u32::from_be_bytes(*b"bitm"),
                 rel_path: "objects\\tex".to_owned(),
             }],
@@ -2974,10 +2966,10 @@ mod tests {
         let game = unique_game("delete_row_references");
         fs::create_dir_all(root.join("objects")).unwrap();
         let tag_key = file_entry_key(&root.join("objects/a.model"));
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(
             tag_key.clone(),
-            vec![DependencyRef {
+            vec![TagDependency {
                 group_tag: u32::from_be_bytes(*b"bitm"),
                 rel_path: "objects\\tex".to_owned(),
             }],

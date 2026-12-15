@@ -459,7 +459,7 @@ impl Baboon {
         }
         let references = self.model.kits[kit].parsed_tags.get(key).map(|document| {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(document.tag().root(), &mut refs);
+            refs.extend(crate::core::source::TagDependencies::of_tag(document.tag().root()));
             refs
         });
         self.model.kits[kit].set_tag_references(key, None);
@@ -503,7 +503,7 @@ impl Baboon {
         // both directions, and to the tag tree's children view.
         let dependencies = {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(tag.root(), &mut refs);
+            refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
             refs
         };
         self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
@@ -528,7 +528,7 @@ impl Baboon {
         // references, and deleting it left the copy dangling.
         let dependencies = {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(tag.root(), &mut refs);
+            refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
             refs
         };
         self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
