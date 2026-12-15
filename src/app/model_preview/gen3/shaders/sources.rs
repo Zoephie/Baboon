@@ -224,7 +224,7 @@ impl Gen3Sources {
             format!("{program}|{entry}|{stage:?}|{:?}|{:?}|{:?}{kind}{bias}", options.backend, options.sampler_states, options.integer_inputs)
         });
         // Kept on disk between runs too (TAG-LOAD step 3).
-        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
+        let kit = self.reader.source().loose_root().map(std::path::Path::to_path_buf);
         let disk_key = key.clone();
         crate::app::model_preview::common::program_memo::memo_translation(key, || {
             crate::app::model_preview::common::translation_cache::get_or_make(disk_key.as_deref(), kit.as_deref(), || {
@@ -257,7 +257,7 @@ impl Gen3Sources {
     /// What [`Self::program`] keeps its program by: the kit, the dialect,
     /// `main` and `defines` (`None` for a source that is not a loose kit).
     fn program_key(&self, defines: &[(String, String)], main: &str) -> Option<String> {
-        self.reader.source.loose_root().map(|root| format!("gen3|{}|{:?}|{main}|{defines:?}", root.display(), self.dialect))
+        self.reader.source().loose_root().map(|root| format!("gen3|{}|{:?}|{main}|{defines:?}", root.display(), self.dialect))
     }
 
     /// A decorator set's explicit shader, `file`, as its reflection (no

@@ -769,7 +769,7 @@ fn translated_layer_passes(
     let shader = reader.load(shader_path, "shader", *b"shad").map_err(|e| format!("{shader_path}: {e}"))?;
     let load = |p: &str, extension: &str, group: &[u8; 4]| reader.load(p, extension, *group).ok();
     let passes = resolve_h2_layer_passes(&shader, load, layer, 0)?;
-    let kit = reader.source.loose_root().ok_or("not a loose kit: no pixel shader sources")?;
+    let kit = reader.source().loose_root().ok_or("not a loose kit: no pixel shader sources")?;
     let root = shader.root();
     let specular = root.read_real("lightmap specular brightness").unwrap_or(1.0);
     let mut cases = HashMap::from(["specular", "lightmap"].map(|name| (format!("{name}_type"), root.read_int_any(&format!("{name} type")).unwrap_or(0) as i32)));

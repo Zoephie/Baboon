@@ -88,7 +88,7 @@ pub(crate) struct Gen3Definition {
 }
 
 pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3Definition> {
-    let dialect = RenderMethodDialect::of(&reader.source);
+    let dialect = RenderMethodDialect::of(reader.source());
     let tag = reader
         .load(path, "render_method_definition", *b"rmdf")
         .ok()?;

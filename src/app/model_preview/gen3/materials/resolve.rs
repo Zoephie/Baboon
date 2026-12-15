@@ -102,7 +102,7 @@ pub(in crate::app::model_preview) fn read_resolved_map(
         filter: binding.filter_mode,
         mips: [None; 2],
     }
-    .sampled_by(reader.source.game());
+    .sampled_by(reader.source().game());
     Some((bitmap, sampler))
 }
 

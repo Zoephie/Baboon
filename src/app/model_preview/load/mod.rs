@@ -108,7 +108,7 @@ fn load_tag_preview(
         return load_render_tag(
             model_tag,
             entry,
-            reader.and_then(|reader| reader.source.game()),
+            reader.and_then(|reader| reader.source().game()),
             settings.detail_level,
         );
     }
@@ -129,7 +129,7 @@ fn load_tag_preview(
     }
     if crate::app::editor::is_object_family_group(
         model_tag.header.group_tag,
-        reader.and_then(|reader| reader.source.game()),
+        reader.and_then(|reader| reader.source().game()),
     ) {
         return load_object(model_tag, entry, names, reader, settings);
     }

@@ -25,7 +25,7 @@ pub(super) fn load_object(
         return Err("Object preview requires a loaded source.".to_owned());
     };
     // Previewing the object itself again would come straight back here.
-    let Some(model) = preview_model_tag(&reader.source, model_tag)? else {
+    let Some(model) = preview_model_tag(reader.source(), model_tag)? else {
         return Err("This object has no model to preview.".to_owned());
     };
     let model = &model;
@@ -97,11 +97,11 @@ impl ObjectLoad<'_> {
             return;
         }
         data.change_colors = feature(notes, "its change colors", || read_change_colors(model_tag));
-        let functions = || super::games::object_functions(reader.source.game(), model_tag, Some(model));
+        let functions = || super::games::object_functions(reader.source().game(), model_tag, Some(model));
         data.object_functions = feature(notes, "its functions", functions);
         // The shield, which a play of its shield effects runs
         // (`functions::shield`, confirmed per game in its MCC binaries).
-        data.shield = match reader.source.game() {
+        data.shield = match reader.source().game() {
             Some(crate::core::game::GameId::Halo3 | crate::core::game::GameId::Halo3Odst) => blam_sim::objects::object_functions::read_halo3_shield_rules(model),
             Some(crate::core::game::GameId::HaloReach | crate::core::game::GameId::Halo4) => blam_sim::objects::object_functions::read_reach_shield_rules(model),
             Some(crate::core::game::GameId::Halo2) => blam_sim::objects::object_functions::read_halo2_shield_rules(model),

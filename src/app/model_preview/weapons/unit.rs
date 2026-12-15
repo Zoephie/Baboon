@@ -282,7 +282,7 @@ pub(in crate::app::model_preview) fn list_unit_weapons(
     reader: &TagReader,
     unit: &TagFile,
 ) -> Vec<Equippable> {
-    let Some(root) = reader.source.loose_root() else {
+    let Some(root) = reader.source().loose_root() else {
         return Vec::new();
     };
     let Some(tag) = unit_graph(reader, unit) else {

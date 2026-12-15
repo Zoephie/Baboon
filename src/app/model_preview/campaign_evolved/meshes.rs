@@ -53,7 +53,7 @@ pub(super) fn resolve_ce_model_meshes(
     // 1. Resolve the skeleton_model (node skeleton + markers + regions) through
     //    the container tag index — the same read the browser tree performs.
     let skel = reader
-        .source
+        .source()
         .read_container_tag_by_ref(u32::from_be_bytes(*b"skel"), skel_ref)
         .map_err(|e| e.to_string())?;
 

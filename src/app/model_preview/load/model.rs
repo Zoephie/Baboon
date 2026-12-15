@@ -20,7 +20,7 @@ pub(super) fn load_model(
     detail_level: Option<usize>,
 ) -> Result<ModelPreviewData, String> {
     let (render_entry, normalized, render_tag) = read_model_render(model_tag, names, reader)?;
-    let game = reader.and_then(|reader| reader.source.game());
+    let game = reader.and_then(|reader| reader.source().game());
     let mut preview = build_render_preview_at(&render_tag, game, detail_level)?;
     if preview.batches.is_empty() {
         return Err("Referenced render_model has no previewable draw batches.".to_owned());
@@ -79,7 +79,7 @@ pub(super) fn read_model_render(
         return Err("This model tag has an empty render model reference.".to_owned());
     }
     let Some((reader, root)) =
-        reader.and_then(|reader| Some((reader, reader.source.loose_root()?)))
+        reader.and_then(|reader| Some((reader, reader.source().loose_root()?)))
     else {
         return Err("Render model preview requires a loaded loose-folder editing kit.".to_owned());
     };
@@ -106,6 +106,6 @@ pub(super) fn read_model_render(
         location: TagEntryLocation::LooseFile(path),
     };
     let render_tag =
-        read_entry(&reader.source, &render_entry).map_err(|error| error.to_string())?;
+        read_entry(reader.source(), &render_entry).map_err(|error| error.to_string())?;
     Ok((render_entry, normalized, render_tag))
 }

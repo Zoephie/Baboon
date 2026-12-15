@@ -165,7 +165,7 @@ pub fn flag_markers(names: &[String]) -> Vec<RenderModelPreviewMarker> {
 /// `default_mp_big` entry 0 has scale 1 and `disable particles continue
 /// offscreen`.
 pub fn h4_particle_throttle(reader: &TagReader, scenario: &str) -> ParticleThrottle {
-    crate::app::model_preview::next::effects::systems::level_particle_throttle(reader, scenario, crate::app::model_preview::next::games::halo4::engine_game(reader.source.game()))
+    crate::app::model_preview::next::effects::systems::level_particle_throttle(reader, scenario, crate::app::model_preview::next::games::halo4::engine_game(reader.source().game()))
 }
 
 /// The ten lighting constants a scenery set's gen3 quads read: the probe's

@@ -421,7 +421,7 @@ impl H2LevelResolver {
         let tag = self.reader.load(FOG_PLANAR_PASS, "shader_pass", *b"spas").map_err(|error| format!("{FOG_PLANAR_PASS}: {error}"))?;
         let none = super::passes::Parameters::new();
         let pass = super::passes::read_pass(FOG_PLANAR_PASS, tag.root(), implementation, &none, &none)?;
-        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf).ok_or("not a loose kit: no pixel shader sources")?;
+        let kit = self.reader.source().loose_root().map(std::path::Path::to_path_buf).ok_or("not a loose kit: no pixel shader sources")?;
         let directory = kit.join("rasterizer").join("pixel_shaders_dx9");
         let scales = BitmapScales { authored: HashMap::new(), defaults: HashMap::new() };
         let vertex = (Dx9VertexStage::Default, Arc::<str>::from(fog_planar_stage_source()));
@@ -444,7 +444,7 @@ impl H2LevelResolver {
             },
             ..H2LevelShader::default()
         };
-        let Some(kit) = self.reader.source.loose_root().map(std::path::Path::to_path_buf) else {
+        let Some(kit) = self.reader.source().loose_root().map(std::path::Path::to_path_buf) else {
             out.notes.push(format!("{path}: not a loose kit: no pixel shader sources"));
             return out;
         };
@@ -515,7 +515,7 @@ impl H2LevelResolver {
             let frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)> = (0..count)
                 .filter_map(|index| {
                     let image = Arc::new(decode_image(&self.reader, path, kind, index)?);
-                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&self.reader.source, path, &tag, index, &image));
+                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(self.reader.source(), path, &tag, index, &image));
                     Some((image, Some(mips)))
                 })
                 .collect();

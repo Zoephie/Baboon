@@ -175,7 +175,7 @@ fn compile_passes(
 ) -> Result<CompiledPasses, String> {
     let sources = caches
         .gen3_sources
-        .get_or_insert_with(|| Gen3Sources::new(&reader.source));
+        .get_or_insert_with(|| Gen3Sources::new(reader.source()));
     // A level load translates no entry here (LOAD-PERF E3): each pass is
     // kept empty, for what the material draws through, and the bindings
     // come from its parameters ([`parameter_pass`]).
@@ -454,7 +454,7 @@ fn parameter_texture(
 ) -> Option<Gen3Texture> {
     let (path, index, sampler) = parameter_bitmap(values, uniform)?;
     // The stored filter mode as this game's renderer samples it.
-    let sampler = sampler.map(|sampler| sampler.sampled_by(reader.source.game()));
+    let sampler = sampler.map(|sampler| sampler.sampled_by(reader.source().game()));
     let kind = match kind {
         TextureKind::Cube => SamplerKind::Cube,
         TextureKind::Volume => SamplerKind::Volume,
@@ -563,7 +563,7 @@ pub(in crate::app::model_preview) fn parameter_bitmaps(
     uniforms
         .iter()
         .filter_map(|uniform| {
-            parameter_bitmap(&values, uniform).map(|(path, index, sampler)| (uniform.clone(), path, index, sampler.map(|sampler| sampler.sampled_by(reader.source.game()))))
+            parameter_bitmap(&values, uniform).map(|(path, index, sampler)| (uniform.clone(), path, index, sampler.map(|sampler| sampler.sampled_by(reader.source().game()))))
         })
         .collect()
 }

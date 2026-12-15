@@ -103,7 +103,7 @@ fn decode_gen3_bitmap(
         });
         let mut mips: Option<Vec<Image>> = tag
             .as_ref()
-            .map(|tag| gen3_stored_mips(&reader.source, path, tag, index.max(0) as usize, &image).to_vec());
+            .map(|tag| gen3_stored_mips(reader.source(), path, tag, index.max(0) as usize, &image).to_vec());
         let alpha = format == Some(blam_tags::bitmap::BitmapFormat::A8);
         let red = reader.rules().gen3.luminance_as_red
             && matches!(
@@ -127,7 +127,7 @@ fn decode_gen3_bitmap(
         // recolored decode has no stored twin.
         // `decode_image` registered the classic (linear) reading of a flat;
         // this decode's texels replace it, or drop it where recolored.
-        match tag.as_ref().filter(|_| !alpha && !red).and_then(|tag| stored_blocks_of(&reader.source, path, tag, index.max(0) as usize, texels)) {
+        match tag.as_ref().filter(|_| !alpha && !red).and_then(|tag| stored_blocks_of(reader.source(), path, tag, index.max(0) as usize, texels)) {
             Some(blocks) => register_stored_blocks(&image, Arc::new(blocks)),
             None => forget_stored_blocks(&image),
         }

@@ -324,7 +324,7 @@ fn prepare_h2_passes(
         camo_bump,
         decorator,
     } = request;
-    let Some(root) = reader.source.loose_root() else {
+    let Some(root) = reader.source().loose_root() else {
         return Ok(Vec::new());
     };
     let load =
@@ -562,7 +562,7 @@ pub(in crate::app::model_preview) fn h2_stored_mips(
     let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     Some(
         crate::app::model_preview::materials::stored_levels(image)
-            .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&reader.source, path, &tag, 0, image)),
+            .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(reader.source(), path, &tag, 0, image)),
     )
 }
 

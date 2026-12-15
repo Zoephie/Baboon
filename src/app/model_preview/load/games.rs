@@ -81,7 +81,7 @@ pub(super) fn read_object_features(
         object: model_tag,
         model,
     } = *object;
-    match reader.source.game() {
+    match reader.source().game() {
         Some(GameId::Halo3 | GameId::Halo3Odst) => {
             object.read_colors_and_functions(data, notes);
             let preview = std::sync::Arc::make_mut(&mut data.preview);
@@ -152,7 +152,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
     preview: &mut RenderModelPreview,
 ) {
     let center = || crate::app::model_preview::common::camera::preview_center(attached);
-    match cx.reader.source.game() {
+    match cx.reader.source().game() {
         Some(GameId::Halo4 | GameId::Halo2Amp) => {
             crate::app::model_preview::h4::attached::read_h4_attached_features(cx, center(), preview);
         }
@@ -187,7 +187,7 @@ pub(in crate::app::model_preview) fn read_extension_weapon_features<
 /// 4's colour grading, for Game Shaders.
 pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPreviewData) {
     if let Some(reader) = reader.filter(|reader| {
-        reader.game_shaders() && matches!(reader.source.game(), Some(GameId::Halo4 | GameId::Halo2Amp))
+        reader.game_shaders() && matches!(reader.source().game(), Some(GameId::Halo4 | GameId::Halo2Amp))
     }) {
         // Just built: no other handle shares it, so this does not copy.
         Arc::make_mut(&mut data.preview).h4.color_grading =
@@ -208,7 +208,7 @@ pub(super) fn own_object_overlays(
     model: &TagFile,
     reader: &TagReader,
 ) -> Option<(super::overlays::Overlay, super::overlays::Overlay)> {
-    let object = is_object_family_group(model.header.group_tag, reader.source.game());
+    let object = is_object_family_group(model.header.group_tag, reader.source().game());
     (blam_tags::game::Game::of(model) == blam_tags::game::Game::Halo1 && object).then(|| {
         (
             crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(model, reader),
@@ -328,7 +328,7 @@ pub(super) fn load_own_object(
 ) -> Option<Result<ModelPreviewData, String>> {
     let object = is_object_family_group(
         model_tag.header.group_tag,
-        reader.and_then(|reader| reader.source.game()),
+        reader.and_then(|reader| reader.source().game()),
     );
     (blam_tags::game::Game::of(model_tag) == blam_tags::game::Game::Halo1 && object)
         .then(|| crate::app::model_preview::ce::object::load_ce_object(model_tag, entry, reader, settings))

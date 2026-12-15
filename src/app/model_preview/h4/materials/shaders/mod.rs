@@ -257,7 +257,7 @@ pub(crate) fn h4_explicit_path(
 /// error is [`H4ShaderSource::read`]'s or the parse's, as before.
 pub(crate) fn h4_parsed(reader: &TagReader, path: &str) -> Result<std::sync::Arc<Program>, String> {
     use crate::app::model_preview::common::program_memo::memo_program;
-    let key = reader.source.loose_root().map(|root| format!("h4|{}|{path}", root.display()));
+    let key = reader.source().loose_root().map(|root| format!("h4|{}|{path}", root.display()));
     memo_program(key, || H4ShaderSource::read(reader, path)?.program(&H4_DEFINES))
 }
 

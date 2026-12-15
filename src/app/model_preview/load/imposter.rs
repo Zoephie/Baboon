@@ -52,7 +52,7 @@ pub(super) fn append_imposter(
     preview: &mut RenderModelPreview,
 ) -> Option<StandIn> {
     use crate::core::game::GameId;
-    let game = reader.and_then(|reader| reader.source.game());
+    let game = reader.and_then(|reader| reader.source().game());
     if !matches!(game, Some(GameId::HaloReach | GameId::Halo2Amp)) {
         return None;
     }

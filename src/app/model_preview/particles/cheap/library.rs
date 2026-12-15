@@ -109,7 +109,7 @@ impl CheapRenderTexture {
             .map(|level| {
                 let (across, down) = ((width >> level).max(1), (height >> level).max(1));
                 (0..layers).all(|layer| crate::app::model_preview::materials::array_layer_bytes(&image, layer, level).is_some()).then(|| {
-                    let (source, path) = (reader.source.clone(), path.to_owned());
+                    let (source, path) = (reader.source().clone(), path.to_owned());
                     std::sync::Arc::new(blam_sim::bitmaps::bitmap_texels::Texels::lazy(across as usize, down as usize * layers as usize, move || {
                         let decode = || -> Option<Vec<u8>> {
                             let tag = crate::app::export::load_referenced_tag_from_source(&source, &path, "bitmap", *b"bitm").ok()?;
@@ -127,7 +127,7 @@ impl CheapRenderTexture {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let blocks = crate::app::model_preview::gen3::materials::stored_blocks_of(&reader.source, path, &tag, 0, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear)
+        let blocks = crate::app::model_preview::gen3::materials::stored_blocks_of(reader.source(), path, &tag, 0, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear)
             .filter(|blocks| blocks.array.is_some())
             .map(std::sync::Arc::new);
         Some(Self {

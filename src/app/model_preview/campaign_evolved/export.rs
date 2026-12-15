@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) fn load_campaign_evolved_preview(
     high_detail: bool,
 ) -> Option<Result<ModelPreviewData, String>> {
     let reader = reader?;
-    let mount = CevMount::of(&reader.source)?;
+    let mount = CevMount::of(reader.source())?;
     // Classic hlmt references a `render model`; CE references a `skeleton model`.
     if !is_campaign_evolved_model(model_tag) {
         return None;

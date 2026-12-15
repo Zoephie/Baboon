@@ -25,7 +25,7 @@ pub(in crate::app::model_preview) fn hlmt_collision_overlay(
     let collision = reader
         .load(&reference, "collision_model", *b"coll")
         .map_err(|error| format!("Could not load {reference}.collision_model: {error}"))?;
-    let skeleton = skeleton.get_or_init(|| model_skeleton(&reader.source, model_tag));
+    let skeleton = skeleton.get_or_init(|| model_skeleton(reader.source(), model_tag));
     let built = build_collision_preview(&collision, skeleton.as_ref().map(|s| s.nodes()));
     built
         .map(Some)
@@ -54,11 +54,11 @@ pub(in crate::app::model_preview) fn hlmt_physics_overlay(
     let physics = reader
         .load(&reference, "physics_model", *b"phmo")
         .map_err(|error| format!("Could not load {reference}.physics_model: {error}"))?;
-    let skeleton = skeleton.get_or_init(|| model_skeleton(&reader.source, model_tag));
+    let skeleton = skeleton.get_or_init(|| model_skeleton(reader.source(), model_tag));
     let built = build_physics_preview(&physics, skeleton.as_ref().map(|s| s.nodes()));
     built
         .map(|mut preview| {
-            preview.joint_limits = crate::app::model_preview::pose::read_joint_limits(&physics, reader.source.game());
+            preview.joint_limits = crate::app::model_preview::pose::read_joint_limits(&physics, reader.source().game());
             Some(preview)
         })
         .map_err(|error| format!("{reference}.physics_model: {error}"))

@@ -21,7 +21,7 @@ pub(in crate::app::model_preview) fn read_decorator_set(
     notes: &mut Vec<String>,
 ) -> Result<DecoratorSet, String> {
     let root = tag.root();
-    let game = reader.and_then(|reader| reader.source.game());
+    let game = reader.and_then(|reader| reader.source().game());
     let shader_name = render_shader_name(root, game);
     let shader = DecoratorShader::from_option_name(&shader_name);
     if shader.is_none() {

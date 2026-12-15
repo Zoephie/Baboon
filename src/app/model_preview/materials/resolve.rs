@@ -227,7 +227,7 @@ fn resolve_one_material(
     // though: a definition that will not parse still leaves every explicitly
     // authored bitmap working, which is nearly all of them.
     let definition = cached_render_method_definition(
-        &reader.source,
+        reader.source(),
         &render_method.definition_path,
         &mut caches.definitions,
     );
@@ -248,7 +248,7 @@ fn resolve_one_material(
         ResolvedRenderMethod::resolve(&render_method, &definition, |option_path| {
             // The engine's resolver takes owned options; this runs once per
             // texture resolve on a worker, not per frame.
-            cached_render_method_option(&reader.source, option_path, &mut caches.options)
+            cached_render_method_option(reader.source(), option_path, &mut caches.options)
                 .map(|option| (*option).clone())
         })
     });
@@ -404,7 +404,7 @@ pub(in crate::app::model_preview) fn decode_image(
     if kind == SamplerKind::Texture2D {
         // Decoded only when a CPU reader asks (`Texels`): a map the GPU takes
         // as its stored blocks keeps no capped copy (H4-WARTHOG).
-        let (rgba, width, height) = lazy_thumbnail(&reader.source, path, &tag, index)?;
+        let (rgba, width, height) = lazy_thumbnail(reader.source(), path, &tag, index)?;
         let image = Image::Flat(TextureImage {
             rgba: Arc::clone(&rgba),
             width,
@@ -416,13 +416,13 @@ pub(in crate::app::model_preview) fn decode_image(
         // MIP-RULE: the levels the game uploads past it, found again by
         // its texels wherever the image goes (`stored_levels`), each decoded
         // only when read.
-        register_flat_levels(&rgba, lazy_stored_levels(&reader.source, path, &tag, index, width, height));
+        register_flat_levels(&rgba, lazy_stored_levels(reader.source(), path, &tag, index, width, height));
         // The bitmap's own levels at its own size, read as Halo 2's and
         // Halo CE's dx9 passes read a decode (linear), for a renderer that
         // uploads them as the game does (H4-WARTHOG); a gen3 decode replaces
         // this with its own texels (`read_gen3_bitmap`).
         if let Some(blocks) = crate::app::model_preview::gen3::materials::stored_blocks_of(
-            &reader.source,
+            reader.source(),
             path,
             &tag,
             index,
@@ -445,13 +445,13 @@ pub(in crate::app::model_preview) fn decode_image(
             return None;
         }
         let faces = std::array::from_fn(|face| {
-            lazy_from_tag(&reader.source, path, index, width as usize, height as usize, move |image, palette| {
+            lazy_from_tag(reader.source(), path, index, width as usize, height as usize, move |image, palette| {
                 let format = image.format().ok()?;
                 blam_tags::bitmap::decode::decode_to_rgba8(format, image.width(), image.height(), image.cube_face_bytes(face as u32).ok()?, palette).ok()
             })
         });
         let image = Image::Cube { size: width as usize, faces };
-        register_cube_blocks(&reader.source, path, &tag, index, &image);
+        register_cube_blocks(reader.source(), path, &tag, index, &image);
         return Some(image);
     }
     let depth = image.depth() as usize;
@@ -459,7 +459,7 @@ pub(in crate::app::model_preview) fn decode_image(
     if !slices_there {
         return None;
     }
-    let rgba = lazy_from_tag(&reader.source, path, index, width as usize, height as usize * depth, move |image, palette| {
+    let rgba = lazy_from_tag(reader.source(), path, index, width as usize, height as usize * depth, move |image, palette| {
         let format = image.format().ok()?;
         let mut rgba = Vec::new();
         for at in 0..image.depth() {
@@ -570,7 +570,7 @@ pub(in crate::app::model_preview) fn decode_game_image(
     if !matches!(*image, Image::Flat(_))
         && let Ok(tag) = reader.load(path, "bitmap", *b"bitm")
     {
-        register_whole_levels(&image, bitmap_stored_levels_lazy(&reader.source, path, &tag, index, &image));
+        register_whole_levels(&image, bitmap_stored_levels_lazy(reader.source(), path, &tag, index, &image));
     }
     Some(image)
 }

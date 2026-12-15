@@ -117,10 +117,10 @@ fn game_material(
     texture: &str,
     caches: &mut ResolveCaches,
 ) -> Result<Gen3Material, String> {
-    let name = super::read::render_shader_name(set.root(), reader.source.game());
+    let name = super::read::render_shader_name(set.root(), reader.source().game());
     let shader = DecoratorShader::from_option_name(&name)
         .ok_or_else(|| format!("no decorator shader is named \"{name}\""))?;
-    let (lit, dialect) = if matches!(reader.source.game(), Some(GameId::Halo4 | GameId::Halo2Amp)) {
+    let (lit, dialect) = if matches!(reader.source().game(), Some(GameId::Halo4 | GameId::Halo2Amp)) {
         let lit = halo_4_pass(reader, shader.source_file())?;
         (
             lit,
@@ -129,7 +129,7 @@ fn game_material(
     } else {
         let sources = caches
             .gen3_sources
-            .get_or_insert_with(|| Gen3Sources::new(&reader.source));
+            .get_or_insert_with(|| Gen3Sources::new(reader.source()));
         (
             sources.decorator_pass(shader.source_file())?,
             sources.dialect().into(),

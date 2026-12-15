@@ -142,7 +142,7 @@ impl H4Shaders {
         what: &str,
         make: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
-        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
+        let kit = self.reader.source().loose_root().map(std::path::Path::to_path_buf);
         let key = kit.as_ref().map(|root| format!("h4|{}|{}|{what}", root.display(), paths.join("|")));
         let sources: Vec<std::path::PathBuf> = kit
             .as_ref()
@@ -177,7 +177,7 @@ impl H4Shaders {
         }
         // Kept on disk between runs (TAG-LOAD step 3): a pass is made from
         // its `material_shader` alone, which carries its sources.
-        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
+        let kit = self.reader.source().loose_root().map(std::path::Path::to_path_buf);
         let disk_key = kit.as_ref().map(|root| format!("h4 pass|lod bias|{}|{path}|{technique}|{}|{states:?}", root.display(), vertex.pass()));
         let sources: Vec<std::path::PathBuf> =
             kit.as_ref().map(|root| crate::core::tag_path::resolve_tag_path(root, path, "material_shader")).into_iter().collect();

@@ -1280,7 +1280,7 @@ impl ReachMaterial {
             if cfg!(test) && std::env::var_os("BABOON_P2_TRACE_PARAMS").is_some() {
                 eprintln!("P2 TRACE array parameter {uniform}: {path} #{index}");
             }
-            let texture = crate::app::model_preview::next::games::halo3::level_frame::BitmapSource { source: reader.source.clone(), path, image: index, kind: InterfaceTextureKind::D2Array }.texture(state);
+            let texture = crate::app::model_preview::next::games::halo3::level_frame::BitmapSource { source: reader.source().clone(), path, image: index, kind: InterfaceTextureKind::D2Array }.texture(state);
             self.array_parameters.push((uniform, texture));
         }
     }

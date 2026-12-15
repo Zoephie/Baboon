@@ -2348,7 +2348,7 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
         .definition(&method.definition_path)
         .ok_or_else(|| format!("{what}: {} has no shader source", method.definition_path))?;
     let resolved = ResolvedRenderMethod::resolve(method, &rmdf, |path| reader.render_method_option(path).map(|o| (*o).clone()));
-    let (mut params, bitmaps, dynamic) = method_parameters(method, &resolved, reader.source.game());
+    let (mut params, bitmaps, dynamic) = method_parameters(method, &resolved, reader.source().game());
     // Reach's samplers' LOD bias for each parameter's own bitmap, as
     // `(mode, by height)`: `MethodValues::value` takes it at the view's height.
     if reader.rules().gen3.dialect == crate::app::model_preview::gen3::shaders::RenderMethodDialect::Reach {

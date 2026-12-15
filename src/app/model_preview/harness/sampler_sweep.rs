@@ -303,7 +303,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
                 blam_tags::render_method::ResolvedRenderMethod::resolve(&method, &rmdf, |option| reader.render_method_option(option).map(|o| (*o).clone()))
             });
             if let Some(resolved) = resolved {
-                let groups = crate::app::model_preview::next::games::halo3::level_frame::level_sampler_groups(&method, &resolved, reader.source.game());
+                let groups = crate::app::model_preview::next::games::halo3::level_frame::level_sampler_groups(&method, &resolved, reader.source().game());
                 for (pass, textures) in &candidates {
                     refused |= count_pass(&mut tally, "level", &format!("{game:?} {path}.{extension} {pass}"), textures, &groups);
                 }

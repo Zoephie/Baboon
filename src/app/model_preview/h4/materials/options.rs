@@ -131,7 +131,7 @@ pub(super) fn read_shader(reader: &TagReader, path: &str) -> Result<H4Shader, St
         .map_err(|error| error.to_string())?;
     Ok(H4Shader {
         shader: MaterialShader::from_tag(&tag),
-        program: LazyProgram { source: reader.source.clone(), path: path.to_owned(), parsed: std::sync::OnceLock::new() },
+        program: LazyProgram { source: reader.source().clone(), path: path.to_owned(), parsed: std::sync::OnceLock::new() },
         passes: HashMap::new(),
     })
 }

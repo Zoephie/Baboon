@@ -143,7 +143,7 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
         let render = child_tag.root().read_tag_ref_path("render model");
         let render = render.and_then(|path| reader.load(&path, "render_model", *b"mode").ok());
         let Some(attached) =
-            render.and_then(|render| build_render_preview(&render, reader.source.game()).ok())
+            render.and_then(|render| build_render_preview(&render, reader.source().game()).ok())
         else {
             continue;
         };
