@@ -1,6 +1,6 @@
 //! A material prepared for draw: its passes compiled, their values, textures and animations bound.
 
-use blam_sim::render::render_blend::Gen3DefinitionBlend;
+use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use crate::app::model_preview::{materials::{ResolveCaches, Values}, load::TagReader};
 use super::bitmap::read_gen3_bitmap;
 use super::parameters::{

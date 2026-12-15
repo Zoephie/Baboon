@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use super::stipple::{OdstStencilMode, stencil_mode};
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::next::games::halo3::shaders::{Halo3Shaders, Halo3Stage, Halo3Vertex, halo3_layout};
 use crate::app::model_preview::next::gpu::{CullKey, PassState, ShaderId};
 use crate::app::model_preview::next::scene::PassRef;
@@ -101,7 +101,7 @@ impl OdstShaders {
 
     /// The render method definition at `path`, read once.
     #[cfg(test)]
-    pub fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
+    pub fn definition(&mut self, path: &str) -> Option<Arc<RenderMethodDefinition>> {
         self.halo3.definition(path)
     }
 
@@ -117,7 +117,7 @@ impl OdstShaders {
     /// drawn only for opaque instance parts (`render_instance_mesh_part`
     /// runs in the albedo and static lighting passes, which draw opaque
     /// parts; 1-odst section 4.1).
-    pub fn stipple_pass(&mut self, definition: &Gen3Definition, options: &[usize], vertex: Halo3Vertex) -> Result<PassRef, String> {
+    pub fn stipple_pass(&mut self, definition: &RenderMethodDefinition, options: &[usize], vertex: Halo3Vertex) -> Result<PassRef, String> {
         if !definition.entry_points.iter().any(|known| known == STIPPLE_ENTRY) {
             return Err(format!("{} has no stipple entry point (an ODST definition lists it as entry 18)", definition.path));
         }
@@ -225,7 +225,7 @@ mod tests {
             if definition.name == "water" {
                 continue;
             }
-            let opaque = blam_sim::render::render_blend::Gen3DefinitionBlend::blend(&*definition, options) == blam_sim::render::render_blend::Gen3Blend::Opaque;
+            let opaque = blam_sim::render::render_blend::RenderMethodDefinitionBlend::blend(&*definition, options) == blam_sim::render::render_blend::Gen3Blend::Opaque;
             for vertex in [Halo3Vertex::World, Halo3Vertex::Rigid] {
                 for entry in LEVEL_ENTRIES.iter().filter(|e| definition.entry_points.iter().any(|k| k == *e)) {
                     match shaders.halo3().method_pass(&definition, options, entry, vertex, &[]) {

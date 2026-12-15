@@ -23,12 +23,12 @@
 //! and a `NOTE` summary per game, and fails on any refusal. Without it, a
 //! fixed sample per game runs.
 
-use blam_sim::render::render_blend::Gen3DefinitionBlend;
+use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use super::kit::{kit_root, kit_source_at, tags_under};
 use super::wgpu_sweeps::h4_reflect;
 use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::render::render_blend::Gen3Blend;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
 use blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_RIGID;
@@ -159,7 +159,7 @@ fn material_tags(root: &std::path::Path, extensions: &[&str], stride: usize) -> 
 /// reflects (world, and skinned or rigid as it lists them), and each
 /// definition entry's engine index.
 struct Family {
-    definition: Gen3Definition,
+    definition: RenderMethodDefinition,
     vertex_types: Vec<usize>,
     indices: Vec<(String, usize)>,
 }

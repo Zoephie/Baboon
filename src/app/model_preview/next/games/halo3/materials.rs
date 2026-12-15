@@ -56,7 +56,7 @@ use blam_sim::bitmaps::bitmap_images::Sampler;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::render_blend::Gen3Blend;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use blam_sim::render_methods::render_method_types::Gen3Texture;
 use blam_sim::render_methods::render_method_types::Gen3Value;
@@ -1464,7 +1464,7 @@ pub static SELF_SHADOW_OWN_OFF: std::sync::atomic::AtomicBool = std::sync::atomi
 /// `render/render_mesh.cpp:141`).
 pub const VERTEX_COLOR_ENTRY_SOURCE: &str = "static_per_vertex_color";
 
-pub fn lit_entry(definition: &Gen3Definition) -> Option<&'static str> {
+pub fn lit_entry(definition: &RenderMethodDefinition) -> Option<&'static str> {
     if definition.is_decal() {
         return Some("default");
     }

@@ -40,7 +40,7 @@
 //!   orientation under `FrontFace::Cw`) and, under direct depth, no GL z
 //!   fix-up.
 
-use blam_sim::render::render_blend::Gen3DefinitionBlend;
+use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use blam_sim::bitmaps::bitmap_images::LodBias;
 use crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX;
 use std::collections::HashMap;
@@ -70,7 +70,7 @@ use crate::app::model_preview::gen3::materials::parameter_animations;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::parameter_animation_gen3::Gen3Animation;
 use blam_sim::render::render_blend::Gen3Blend;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -1907,7 +1907,7 @@ const SHADOW_GENERATE_ENTRY: &str = "shadow_generate";
 /// of a dynamic light's shadow map with (a method that does not
 /// alpha-test draws the same depth through the rig's shared caster,
 /// `shadows::ShadowGenerateMaterial`).
-fn level_entries(definition: &Gen3Definition, options: &[usize], transparent: bool, lighting: Halo3Lighting) -> Vec<&'static str> {
+fn level_entries(definition: &RenderMethodDefinition, options: &[usize], transparent: bool, lighting: Halo3Lighting) -> Vec<&'static str> {
     if transparent {
         return vec![lighting.entry()];
     }
@@ -2000,7 +2000,7 @@ fn draw_frames(textures: &mut [MaterialTexture], framed: &[FramedBinding], frame
 
 /// A render method read and resolved.
 struct Method {
-    definition: Arc<Gen3Definition>,
+    definition: Arc<RenderMethodDefinition>,
     options: Vec<usize>,
     params: HashMap<String, BlockValue>,
     /// The animated parameters that run on the clock (`Gen3Animation::moves`;
@@ -2303,7 +2303,7 @@ impl Halo3MaterialBuilder {
 /// A level material's render method as the builder built it.
 #[derive(Clone)]
 pub struct BuiltMethod {
-    pub definition: Arc<Gen3Definition>,
+    pub definition: Arc<RenderMethodDefinition>,
     pub options: Vec<usize>,
     /// The vertex types its instances draw on.
     pub vertices: Vec<VertexKind>,

@@ -351,6 +351,7 @@ pub(in crate::app) fn install_render_method(
             shared_vertex_shaders_path: String::new(),
             flags: 0,
             version: 0,
+            ..Default::default()
         })),
     );
 }

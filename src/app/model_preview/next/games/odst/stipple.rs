@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::shaders::OdstShaders;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{
@@ -150,7 +150,7 @@ pub struct OdstStipplePass {
 /// registered under the cache's ids.
 pub fn stipple_passes(
     shaders: &mut OdstShaders,
-    definition: &Gen3Definition,
+    definition: &RenderMethodDefinition,
     options: &[usize],
     vertices: &[VertexKind],
     layout: VertexLayoutId,

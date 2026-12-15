@@ -497,7 +497,7 @@ fn decode_chimp_mesh_preview(
     (kind, preview, state)
 }
 
-fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
+fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> LoadedRenderModel {
     let mut preview = chimp_mesh_preview_base(
         mesh.vertices
             .iter()
@@ -538,7 +538,7 @@ fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
     preview
 }
 
-fn chimp_static_mesh_preview(mesh: StaticMesh) -> RenderModelPreview {
+fn chimp_static_mesh_preview(mesh: StaticMesh) -> LoadedRenderModel {
     let mut preview = chimp_mesh_preview_base(
         mesh.vertices
             .iter()
@@ -564,8 +564,8 @@ fn chimp_static_mesh_preview(mesh: StaticMesh) -> RenderModelPreview {
 fn chimp_mesh_preview_base(
     vertices: impl IntoIterator<Item = ([f32; 3], [f32; 3])>,
     indices: Vec<u32>,
-) -> RenderModelPreview {
-    let mut preview = RenderModelPreview {
+) -> LoadedRenderModel {
+    let mut preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "mesh".to_owned(),
             permutations: vec!["default".to_owned()],

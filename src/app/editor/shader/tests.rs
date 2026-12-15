@@ -125,6 +125,7 @@ fn render_method_caches(categories: usize) -> RenderMethodCaches {
             shared_vertex_shaders_path: String::new(),
             flags: 0,
             version: 0,
+            ..Default::default()
         })),
     );
     RenderMethodCaches { rmdf, rmop, ..RenderMethodCaches::default() }

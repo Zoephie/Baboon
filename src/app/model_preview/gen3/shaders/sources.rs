@@ -10,7 +10,7 @@ use blam_shade::shader_compiler::shader_compile_gen3::{Gen3Compiler, stage_optio
 use blam_shade::shader_compiler::shader_compiler_gen3::{Gen3Pass, VERTEX_SKINNED, reflection_of, without_text};
 use blam_shade::shader_compiler::shader_define_gen3::base_defines;
 use blam_shade::shader_compiler::shader_prewarm_gen3::PrewarmPass;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use blam_tags::render_method::dialect::RenderMethodDialect;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,7 +60,7 @@ impl Gen3Sources {
         self.compiler.dialect()
     }
 
-    pub(crate) fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
+    pub(crate) fn definition(&mut self, path: &str) -> Option<Arc<RenderMethodDefinition>> {
         self.compiler.definition(path)
     }
 
@@ -111,7 +111,7 @@ impl Gen3Sources {
     /// reflection (no text), as [`Self::pass`]'s.
     pub(in crate::app::model_preview) fn screen_pass(
         &mut self,
-        definition: &Gen3Definition,
+        definition: &RenderMethodDefinition,
         options: &[usize],
     ) -> Result<Arc<Gen3Pass>, String> {
         let mut pass = without_text(&*self.reflected(definition, options, "default", false)?);
@@ -130,7 +130,7 @@ impl Gen3Sources {
         &mut self,
         backend: Backend,
         sampler_states: &[(&str, u32)],
-        definition: &Gen3Definition,
+        definition: &RenderMethodDefinition,
         options: &[usize],
         entry: &str,
         vertex_type: usize,
@@ -143,7 +143,7 @@ impl Gen3Sources {
     /// end (`reflect`: no text, so past the sampler limit too): what a
     /// sweep groups sampler states by.
     #[cfg(test)]
-    pub(crate) fn reflect_entry_for(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, vertex_type: usize, own_albedo: bool) -> Result<(Translated, Translated), String> {
+    pub(crate) fn reflect_entry_for(&mut self, definition: &RenderMethodDefinition, options: &[usize], entry: &str, vertex_type: usize, own_albedo: bool) -> Result<(Translated, Translated), String> {
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
         self.compiler.stages(true, definition, options, entry, vertex_type, own_albedo, wgpu)
     }
@@ -154,7 +154,7 @@ impl Gen3Sources {
     /// reflects too). No OpenGL translation is made.
     /// `p4_material_reflections_agree_in_every_kit_shader` holds it equal to
     /// the OpenGL pass's.
-    pub(in crate::app::model_preview) fn reflected(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, own_albedo: bool) -> Result<Arc<Gen3Pass>, String> {
+    pub(in crate::app::model_preview) fn reflected(&mut self, definition: &RenderMethodDefinition, options: &[usize], entry: &str, own_albedo: bool) -> Result<Arc<Gen3Pass>, String> {
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
         let (vertex, pixel) = self.compiler.stages(true, definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu)?;
         Ok(Arc::new(reflection_of(vertex, pixel, MAX_PREVIEW_BONES)))
@@ -170,7 +170,7 @@ impl Gen3Sources {
     /// its wgpu reflection (uniforms and textures, no text).
     pub(in crate::app::model_preview) fn pass(
         &mut self,
-        definition: &Gen3Definition,
+        definition: &RenderMethodDefinition,
         options: &[usize],
         entry: &str,
         own_albedo: bool,

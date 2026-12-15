@@ -17,12 +17,12 @@
 //! sampler states); its stages are kept by [`ShaderId`] (a hash of the
 //! linked source), which the renderer's shader cache turns into modules.
 
-use blam_sim::render::render_blend::Gen3DefinitionBlend;
+use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_sim::render::render_blend::Gen3Blend;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
 use blam_shade::shader_compiler::shader_define_gen3::base_defines;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
@@ -251,7 +251,7 @@ impl Halo3Shaders {
     }
 
     /// The render method definition at `path`, read once.
-    pub fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
+    pub fn definition(&mut self, path: &str) -> Option<Arc<RenderMethodDefinition>> {
         self.sources.definition(path)
     }
 
@@ -265,7 +265,7 @@ impl Halo3Shaders {
     #[cfg(test)]
     pub fn halo3_passes(
         &mut self,
-        definition: &Gen3Definition,
+        definition: &RenderMethodDefinition,
         options: &[usize],
         entry: &str,
         vertex: VertexKind,
@@ -281,7 +281,7 @@ impl Halo3Shaders {
     /// What [`Self::method_pass`] translates for `definition`'s `entry` on
     /// `vertex` with `states`, for a prewarm (LOAD-PERF F); `None` where it
     /// translates nothing.
-    pub(in crate::app::model_preview) fn prewarm_pass(definition: &Arc<Gen3Definition>, options: &[usize], entry: &str, vertex: Halo3Vertex, states: &[(&str, u32)]) -> Option<blam_shade::shader_compiler::shader_prewarm_gen3::PrewarmPass> {
+    pub(in crate::app::model_preview) fn prewarm_pass(definition: &Arc<RenderMethodDefinition>, options: &[usize], entry: &str, vertex: Halo3Vertex, states: &[(&str, u32)]) -> Option<blam_shade::shader_compiler::shader_prewarm_gen3::PrewarmPass> {
         if entry == "stipple" || !definition.entry_points.iter().any(|known| known == entry) {
             return None;
         }
@@ -299,7 +299,7 @@ impl Halo3Shaders {
 
     pub fn method_pass(
         &mut self,
-        definition: &Gen3Definition,
+        definition: &RenderMethodDefinition,
         options: &[usize],
         entry: &str,
         vertex: Halo3Vertex,

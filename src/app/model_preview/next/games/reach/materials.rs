@@ -974,7 +974,7 @@ impl std::fmt::Debug for ReachMaterial {
 #[allow(clippy::type_complexity)]
 fn translate_entry(
     shaders: &mut ReachShaders,
-    definition: &blam_tags::render_method::definition_gen3::Gen3Definition,
+    definition: &blam_tags::render_method::RenderMethodDefinition,
     options: &[usize],
     name: &str,
     spec: &ReachVertexSpec,
@@ -1200,7 +1200,7 @@ impl ReachMaterial {
     /// that does not translate leaves the depth-only one. Whether added.
     ///
     /// [`SHADOW_GENERATE`]: crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE
-    pub fn add_shadow_generate(&mut self, shaders: &mut ReachShaders, definition: &blam_tags::render_method::definition_gen3::Gen3Definition, method: &RenderMethod, spec: &ReachVertexSpec, depth: DepthConvention) -> bool {
+    pub fn add_shadow_generate(&mut self, shaders: &mut ReachShaders, definition: &blam_tags::render_method::RenderMethodDefinition, method: &RenderMethod, spec: &ReachVertexSpec, depth: DepthConvention) -> bool {
         use crate::app::model_preview::next::games::halo3::shadows::{SHADOW_GENERATE, alpha_tested};
         let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
         if self.gen3.blend != Gen3Blend::Opaque || self.gen3.decal || self.albedo_decal || !definition.entry_points.iter().any(|e| e == "shadow_generate") || self.entry_pass(SHADOW_GENERATE).is_some() {

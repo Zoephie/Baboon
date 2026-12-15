@@ -136,7 +136,7 @@ impl blam_shade::ShaderSources for TagReader {
         Some(tag.root().field("include file")?.as_data()?.to_vec())
     }
 
-    fn render_method_definition(&self, path: &str) -> Option<blam_tags::render_method::definition_gen3::Gen3Definition> {
+    fn render_method_definition(&self, path: &str) -> Option<blam_tags::render_method::RenderMethodDefinition> {
         crate::app::model_preview::gen3::shaders::read_h3_definition(self, path)
     }
 

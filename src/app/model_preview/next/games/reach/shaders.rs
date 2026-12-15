@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
-use blam_tags::render_method::definition_gen3::Gen3Definition;
+use blam_tags::render_method::RenderMethodDefinition;
 use blam_shade::shader_compiler::shader_define_gen3::base_defines;
 use crate::app::model_preview::next::games::halo3::shaders::{Halo3Shaders, Halo3Stage, Halo3Vertex};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
@@ -235,7 +235,7 @@ impl ReachShaders {
     }
 
     /// The render method definition at `path`, read once.
-    pub fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
+    pub fn definition(&mut self, path: &str) -> Option<Arc<RenderMethodDefinition>> {
         self.methods.definition(path)
     }
 
@@ -247,7 +247,7 @@ impl ReachShaders {
     /// `definition`'s pass for `entry` on `vertex`, its textures sharing
     /// sampler slots by `states` (S-2's `method_pass`; Reach's sources take
     /// no `maybe_calc_albedo`, so the blend never changes the pass).
-    pub fn method_pass(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, vertex: Halo3Vertex, states: &[(&str, u32)]) -> Result<PassRef, String> {
+    pub fn method_pass(&mut self, definition: &RenderMethodDefinition, options: &[usize], entry: &str, vertex: Halo3Vertex, states: &[(&str, u32)]) -> Result<PassRef, String> {
         self.methods.method_pass(definition, options, entry, vertex, states)
     }
 

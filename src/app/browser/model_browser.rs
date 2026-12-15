@@ -58,7 +58,7 @@ fn normalized_tag_stem(display_path: &str) -> String {
 /// every model every frame. Flat shading from the face normal with the flat
 /// per-material palette, in the same default pose as the editor's preview.
 pub(in crate::app) fn rasterize_model_thumbnail(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     max_edge: u32,
 ) -> Result<ThumbnailImage, String> {
     if preview.vertices.is_empty() || preview.indices.is_empty() || preview.batches.is_empty() {
@@ -486,8 +486,8 @@ mod tests {
         }
     }
 
-    fn triangle_preview() -> RenderModelPreview {
-        RenderModelPreview {
+    fn triangle_preview() -> LoadedRenderModel {
+        LoadedRenderModel {
             vertices: vec![
                 vertex([0.0, 0.0, 0.0]),
                 vertex([1.0, 0.0, 0.0]),
@@ -530,7 +530,7 @@ mod tests {
     /// keep as if it had succeeded.
     #[test]
     fn a_preview_with_no_geometry_is_an_error_not_a_blank_image() {
-        assert!(rasterize_model_thumbnail(&RenderModelPreview::default(), 64).is_err());
+        assert!(rasterize_model_thumbnail(&LoadedRenderModel::default(), 64).is_err());
     }
 
     /// Every vertex on one point: the radius clamps, every triangle is zero-area,
