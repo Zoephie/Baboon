@@ -2,11 +2,16 @@
 
 use blam_sim::game::game_rules::SimRules;
 use crate::app::model_preview::load::GameRules;
+use blam_sim::game::game_rules::LoadRules;
 use blam_sim::effects::particles::OwnParticleSystem;
 use blam_sim::effects::particles::ParticleRules;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
-    unit_weapons: true,
+    load: LoadRules {
+        unit_weapons: true,
+        textures: true,
+        ..LoadRules::DEFAULT
+    },
     sim: SimRules {
         particles: ParticleRules {
             own_system: Some(OwnParticleSystem {
@@ -27,6 +32,5 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         },
         ..SimRules::DEFAULT
     },
-    textures: true,
     ..GameRules::DEFAULT
 };

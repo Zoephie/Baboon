@@ -4,15 +4,20 @@ use blam_sim::game::game_rules::SimRules;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::load::GameRules;
+use blam_sim::game::game_rules::LoadRules;
 use blam_sim::effects::particles::ParticleRules;
 use crate::app::model_preview::reach::rules::SIMULATION;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
-    unit_weapons: true,
-    legacy_weapon_ik: false,
-    none_instance_takes_all: true,
-    weapon_hand_marker: Some(super::weapons::weapon_specific_marker),
-    ik_markers_on_weapons: true,
+    load: LoadRules {
+        unit_weapons: true,
+        legacy_weapon_ik: false,
+        none_instance_takes_all: true,
+        weapon_hand_marker: Some(super::weapons::weapon_specific_marker),
+        ik_markers_on_weapons: true,
+        textures: true,
+        ..LoadRules::DEFAULT
+    },
     sim: SimRules {
         // Halo 4's simulation is Reach's, with terms of its own.
         particles: ParticleRules {
@@ -42,7 +47,6 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     gen3: Gen3Rules {
         ..Gen3Rules::DEFAULT
     },
-    textures: true,
     ..GameRules::DEFAULT
 };
 

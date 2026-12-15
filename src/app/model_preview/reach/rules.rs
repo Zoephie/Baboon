@@ -5,12 +5,17 @@ use crate::app::model_preview::gen3::rules::Gen3Rules;
 use blam_sim::render::parameter_animation_gen3::Gen3Clock;
 use blam_tags::render_method::dialect::RenderMethodDialect;
 use crate::app::model_preview::load::GameRules;
+use blam_sim::game::game_rules::LoadRules;
 use blam_sim::effects::particles::ParticleRules;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
-    unit_weapons: true,
-    none_instance_takes_all: true,
-    ik_markers_on_weapons: true,
+    load: LoadRules {
+        unit_weapons: true,
+        none_instance_takes_all: true,
+        ik_markers_on_weapons: true,
+        textures: true,
+        ..LoadRules::DEFAULT
+    },
     sim: SimRules {
         particles: REACH_PARTICLES,
         effect_vectors: true,
@@ -30,7 +35,6 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         shadow_generate: true,
         environment_maps: true,
     },
-    textures: true,
     ..GameRules::DEFAULT
 };
 
