@@ -204,7 +204,7 @@ pub struct H4LevelShieldSource {
     pub point: [f32; 3],
     /// The object's functions at rest, which the shield's functions read by
     /// name.
-    pub values: crate::app::model_preview::functions::FunctionValues,
+    pub values: blam_sim::objects::object_functions::FunctionValues,
 }
 
 /// The shield on the object's parts (module doc).

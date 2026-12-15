@@ -1,9 +1,10 @@
 //! Cheap particle emitters: the emitter tag, its spawn maths, the definitions and their markers on an object.
 
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use blam_sim::effects::particles::rules::particle_game_time;
 use blam_sim::math::random_math::Random;
-use crate::app::model_preview::common::view::PartFollow;
+use blam_sim::render::render_view::PartFollow;
 use super::library::{CheapLibrary, CheapTexels};
 use super::{
     ALPHA, CHEAP_PARTICLE_EMITTER, CORRELATE, DEFAULT_POSITION, DEFAULT_VELOCITY, EffectTimes,

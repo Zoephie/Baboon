@@ -6,7 +6,7 @@ use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
 use blam_sim::math::real_math::length;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::game::game_clock::SimClock;
 #[allow(unused_imports)]

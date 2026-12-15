@@ -34,7 +34,7 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::bitmaps::bitmap_images::Sampler;
 use blam_sim::render::render_quads::GlobalSortLayer;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::games::halo3::materials::{next_level, pass_state};

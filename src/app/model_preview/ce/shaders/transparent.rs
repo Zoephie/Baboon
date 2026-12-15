@@ -1,6 +1,6 @@
 //! The transparent generic and chicago shaders' passes, with their stages, fades and maps.
 
-use crate::app::model_preview::dx9::passes::PassVisibility;
+use blam_sim::render::pass_animation_dx9::PassVisibility;
 use blam_sim::effects::halo1::shader_animation::CeColorAnimation;
 use blam_sim::effects::halo1::shader_animation::CeMapAnimation;
 use blam_sim::effects::halo1::shader_animation::CeModelAnimation;

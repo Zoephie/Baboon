@@ -14,7 +14,9 @@ use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
+use blam_sim::render::render_view::PartFollow;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::EffectTimes;
 #[allow(unused_imports)]
@@ -26,7 +28,7 @@ use blam_sim::effects::effects::part_markers;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::read_part_placement;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::effects::lens_flares::CoronaRotation;
 #[allow(unused_imports)]
@@ -50,11 +52,13 @@ use blam_tags::tag_function::transition_function_evaluate;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 #[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
+use crate::app::model_preview::load::TagReader;
+#[allow(unused_imports)]
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
@@ -230,7 +234,7 @@ fn flares_read_their_occlusion_offset_direction() {
 fn distant_flare(far_fade: [f32; 2]) -> Gen3FlareAt {
     use blam_sim::bitmaps::bitmap_images::Image;
     use blam_sim::bitmaps::bitmap_images::ImageTexels;
-    use crate::app::model_preview::materials::TextureImage;
+    use blam_sim::bitmaps::bitmap_texels::TextureImage;
     let image = Arc::new(Image::Flat(TextureImage {
         rgba: Arc::new(vec![0; 4].into()),
         width: 1,

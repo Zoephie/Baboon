@@ -1475,7 +1475,7 @@ pub fn ripple_apply_state() -> PassState {
         write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4],
         ..PassState::default()
     };
-    state.blend[0] = super::level_frame::blend_key(crate::app::model_preview::gen3::shaders::Gen3Blend::Additive);
+    state.blend[0] = super::level_frame::blend_key(blam_sim::render::render_blend::Gen3Blend::Additive);
     state
 }
 

@@ -71,7 +71,7 @@ pub struct H4EffectShieldPart {
 /// The `shit` parts object `index`'s started effects submit at rest (module
 /// doc).
 pub(in crate::app::model_preview) fn h4_effect_shield_parts(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<H4EffectShieldPart> {
-    use crate::app::model_preview::functions::object_value;
+    use blam_sim::objects::object_functions::object_value;
     let parts = crate::app::model_preview::next::games::reach::level_shield::effect_shield_parts(objects, index, tag, reader);
     if parts.is_empty() {
         return Vec::new();

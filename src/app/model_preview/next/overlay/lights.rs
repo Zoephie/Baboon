@@ -804,7 +804,7 @@ pub(crate) fn polyline_loop(lines: &mut OverlayLines, points: &[[f32; 3]], colou
 
 /// A world-axis box of half edge `half` round `c`.
 pub(crate) fn small_box(lines: &mut OverlayLines, c: [f32; 3], half: f32, colour: [u8; 4]) {
-    lines.aabb(&crate::app::model_preview::next::scene::Aabb { min: sub(c, [half; 3]), max: add(c, [half; 3]) }, colour);
+    lines.aabb(&blam_sim::math::bounds::Aabb { min: sub(c, [half; 3]), max: add(c, [half; 3]) }, colour);
 }
 
 /// A kind's output, kept per tab until its data changes (the kinds are

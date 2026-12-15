@@ -20,9 +20,11 @@ use blam_sim::effects::lens_flares::OcclusionOffset;
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::periodic_evaluate;
+use blam_sim::render::render_view::posed_on;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::periodic::periodic_evaluate;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::transition::transition_evaluate;
 #[allow(unused_imports)]
@@ -70,7 +72,8 @@ use blam_sim::effects::halo1::lights::point::read_light_tag;
 #[allow(unused_imports)]
 use std::sync::Arc;
 
-use crate::app::model_preview::{state::ModelRegionSelection, data::RenderModelPreviewMarker};
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::lights::light::*;
 use std::collections::HashMap;

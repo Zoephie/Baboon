@@ -38,7 +38,7 @@ use blam_sim::structures::structure_runtime_decals_halo2::DecalRandom;
 
 use blam_sim::tag_files::tag_fields::has_flag;
 use blam_sim::objects::object_markers::MarkerFrame;
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::effects::effects::EffectTimes;
 use blam_sim::effects::effects::ONE_TICK;
 use blam_sim::effects::effects::for_each_attached_part;

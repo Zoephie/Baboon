@@ -224,7 +224,7 @@ mod tests {
             if definition.name == "water" {
                 continue;
             }
-            let opaque = definition.blend(options) == crate::app::model_preview::gen3::shaders::Gen3Blend::Opaque;
+            let opaque = definition.blend(options) == blam_sim::render::render_blend::Gen3Blend::Opaque;
             for vertex in [Halo3Vertex::World, Halo3Vertex::Rigid] {
                 for entry in LEVEL_ENTRIES.iter().filter(|e| definition.entry_points.iter().any(|k| k == *e)) {
                     match shaders.halo3().method_pass(&definition, options, entry, vertex, &[]) {

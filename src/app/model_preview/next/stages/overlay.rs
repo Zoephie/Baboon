@@ -18,7 +18,7 @@ use wgpu::util::DeviceExt as _;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-use crate::app::model_preview::next::scene::Aabb;
+use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::transform_point;
 
 /// One end of a line: a world point and its colour (sRGB-encoded, alpha

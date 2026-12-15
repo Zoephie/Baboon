@@ -67,7 +67,8 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
-use crate::app::model_preview::reach::screen_noise::{REACH_DARK_MULTIPLIER, reach_composite_gamma};
+use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
+use crate::app::model_preview::reach::screen_noise::reach_composite_gamma;
 use crate::app::model_preview::reach::lighting::reach_frame_values;
 use crate::core::source::TagSource;
 use blam_tags::render_method::RenderMethod;

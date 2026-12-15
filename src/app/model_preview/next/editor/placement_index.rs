@@ -26,13 +26,17 @@ use blam_sim::scenario::scenario::Placement;
 use blam_sim::scenario::scenario_constants::LevelFamily;
 use blam_sim::scenario::scenario_zone_state::Level;
 
-use super::subjects::{ObjectType, SubjectRef};
+use blam_sim::objects::object_placement::ObjectType;
+use super::subjects::SubjectRef;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 #[cfg(test)]
 use crate::app::model_preview::next::level::picking::Picked;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
 use crate::app::model_preview::next::scene::instance::Picked as PickKind;
-use crate::app::model_preview::next::scene::{Aabb, DrawableTags, PickId, Scene};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::Scene;
 
 /// The half size of the box a placement with nothing drawn is shown and
 /// band-selected by (a sound scenery, an object without a model).

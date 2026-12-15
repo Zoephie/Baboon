@@ -67,7 +67,7 @@ use super::stages::{LinkedStages, kit_vertex_stage, link, read_source};
 use blam_sim::effects::halo1::options::CeOption;
 use blam_sim::effects::halo1::options::PeriodicFunction;
 use crate::app::model_preview::ce::shaders::ShaderFlags;
-use crate::app::model_preview::ce::shaders::periodic_evaluate;
+use blam_sim::effects::halo1::periodic::periodic_evaluate;
 use crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader;
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::ref_path;
@@ -75,7 +75,7 @@ use blam_sim::tag_files::tag_fields::rgb;
 use blam_sim::tag_files::tag_fields::scale_or_one;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
-use crate::app::model_preview::dx9::passes::Dx9Layer;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{ResolveCaches, decode_game_image};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -1629,7 +1629,7 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
                 // a dynamic mirror, samples the mirror target.
                 let mirror_glass = is_mirror_glass(&shader.group, assembled) && builder.fog.is_some();
                 let tint_count = if mirror_glass {
-                    passes.iter().take_while(|pass| pass.blend().is_some_and(|blend| blend.destination == crate::app::model_preview::dx9::passes::Dx9BlendFactor::SrcColor)).count()
+                    passes.iter().take_while(|pass| pass.blend().is_some_and(|blend| blend.destination == blam_sim::render::render_blend_dx9::Dx9BlendFactor::SrcColor)).count()
                 } else {
                     0
                 };

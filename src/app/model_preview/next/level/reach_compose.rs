@@ -116,9 +116,22 @@ use crate::app::model_preview::next::games::reach::decorators::{decorator_stage,
 use crate::app::model_preview::next::games::reach::screen_fog::{ReachScreenFog, SCREEN_FOG_TAGS, fog_table_stage, screen_fog_stage, screen_quad_mesh};
 use crate::app::model_preview::next::games::reach::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::{
-    Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, RegionMask, Scene, SortPoint,
-};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::FadeRange;
+use crate::app::model_preview::next::scene::Instance;
+use crate::app::model_preview::next::scene::InstanceLighting;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshEntry;
+use crate::app::model_preview::next::scene::MeshId;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::RegionMask;
+use crate::app::model_preview::next::scene::Scene;
+use crate::app::model_preview::next::scene::SortPoint;
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
@@ -1502,12 +1515,13 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     let (effect_scenery, effect_feeds, effect_parts, effect_cheap, screen_effects) = {
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, object_cluster, place_in_cluster};
-        use crate::app::model_preview::next::effects::systems::{STILL_TIME, default_probe_lighting};
+        use blam_sim::game::game_time::STILL_TIME;
+        use crate::app::model_preview::next::effects::systems::default_probe_lighting;
         use crate::app::model_preview::next::stages::desc::TargetRef;
         // REACH-FX-AUDIT: one collision heap for the view, its sets run
         // together (`particles::collision_heap`).
         let heap = Arc::new(blam_sim::effects::particles::collision_heap::CollisionHeap::default());
-        let object_colliders: Arc<dyn crate::app::model_preview::next::effects::object_collision::ObjectColliders> =
+        let object_colliders: Arc<dyn blam_sim::physics::collisions::ObjectColliders> =
             Arc::new(crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game));
         let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_collision_heap(Arc::clone(&heap)).with_object_collision(object_colliders);
         let mut sets = loader.sets(level, STILL_TIME, None);

@@ -116,7 +116,8 @@ fn visible_instances(preview: &RenderModelPreview, state: &ModelPreviewState) ->
     chosen.copied().unwrap_or(0) & allowed.fold(0, |mask, permutation| mask | permutation)
 }
 
-pub(in crate::app::model_preview) use blam_sim::models::render_model_markers::marker_active;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::marker_active;
 
 pub(in crate::app::model_preview) fn model_layer_visible(
     state: &ModelPreviewState,
@@ -150,11 +151,12 @@ pub(in crate::app::model_preview) fn model_layer_visible(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::{
-        materials::MaterialTextures,
-        data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch},
-        state::{ModelPreviewState, ModelRegionSelection},
-    };
+    use crate::app::model_preview::materials::MaterialTextures;
+    use crate::app::model_preview::data::ModelPreviewLayer;
+    use crate::app::model_preview::data::RenderModelPreview;
+    use crate::app::model_preview::data::RenderModelPreviewBatch;
+    use crate::app::model_preview::state::ModelPreviewState;
+    use blam_sim::models::render_model_markers::ModelRegionSelection;
     use super::*;
     use std::collections::HashMap;
 

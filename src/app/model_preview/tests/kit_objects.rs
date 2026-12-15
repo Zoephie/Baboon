@@ -9,6 +9,8 @@ use blam_sim::objects::object_attachments::Attached;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::app::model_preview::harness::kit::{kit_preview, kit_preview_with};
 use crate::app::model_preview::load::*;
+#[allow(unused_imports)]
+use blam_sim::game::game_rules::SimRules;
 use crate::core::game::GameId;
 
 /// Halo CE's cyborg holding `rifle`, from the kit's tags folder `root`.
@@ -174,7 +176,7 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
         tip[0] < rest[0],
         "toward where it leans: {tip:?} against {rest:?}, {forward:?}"
     );
-    let view = crate::app::model_preview::common::view::ViewFrame {
+    let view = blam_sim::render::render_view::ViewFrame {
         eye: [0.0, -3.0, 1.0],
         forward: [0.0, 1.0, 0.0],
         right: [1.0, 0.0, 0.0],
@@ -254,7 +256,7 @@ fn kit_reach_flag_hangs_from_all_ten_markers() {
     let data = kit_preview(&root, GameId::HaloReach, path, "weapon", *b"weap");
     let cloths = &data.preview.cloth;
     assert_eq!(cloths.len(), 1);
-    assert_eq!(cloths[0].game(), crate::app::model_preview::cloth::ClothGame::Reach);
+    assert_eq!(cloths[0].game(), blam_sim::objects::cloth::ClothGame::Reach);
     assert_eq!(
         cloths[0].pinned_vertices(),
         [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
@@ -286,7 +288,7 @@ fn kit_halo_3_cloth_and_antennas_stay_halo_3s() {
     let data = kit_preview(&root, GameId::Halo3, path, "weapon", *b"weap");
     let cloths = &data.preview.cloth;
     assert_eq!(cloths.len(), 1);
-    assert_eq!(cloths[0].game(), crate::app::model_preview::cloth::ClothGame::Halo3);
+    assert_eq!(cloths[0].game(), blam_sim::objects::cloth::ClothGame::Halo3);
     assert!(cloths[0].pinned_vertices().len() <= 6);
     let path = "objects\\vehicles\\warthog\\warthog";
     let data = kit_preview(&root, GameId::Halo3, path, "vehicle", *b"vehi");
@@ -396,7 +398,7 @@ fn a_halo_3_child_object_has_its_own_change_colors() {
         .iter()
         .find(|attached| attached.change_colors != [[1.0; 3]; 4]);
     let colored = colored.expect("a child with change colors");
-    let hull = crate::app::model_preview::functions::change_colors_for(&data.change_colors, "default");
+    let hull = blam_sim::objects::object_functions::change_colors_for(&data.change_colors, "default");
     assert_ne!(colored.change_colors, hull);
     let owned = data
         .preview

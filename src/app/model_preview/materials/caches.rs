@@ -1,7 +1,7 @@
 //! The caches a resolve shares across a model's materials.
 
 use crate::app::TagNameIndex;
-use crate::app::model_preview::materials::TextureImage;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use super::{Gen3Shield, Gen3Sources, Image, SamplerKind};
 use blam_tags::render_method::{RenderMethod, RenderMethodDefinition, RenderMethodOption};
 use std::collections::HashMap;

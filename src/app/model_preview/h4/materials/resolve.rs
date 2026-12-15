@@ -3,9 +3,11 @@
 use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
-use crate::app::model_preview::{
-    materials::{MaterialTextures, ResolveCaches, TextureImage, TextureSlot}, load::TagReader,
-};
+use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolveCaches;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
+use crate::app::model_preview::materials::TextureSlot;
+use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFile;
 use super::options::{
     ENTRY_ALBEDO, ENTRY_DEFAULT, ENTRY_SINGLE_PASS_SINGLE_PROBE, ENTRY_STATIC_PROBE, H4Shader,

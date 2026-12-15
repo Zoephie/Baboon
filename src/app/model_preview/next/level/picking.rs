@@ -14,7 +14,7 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, mesh_vertex_position};
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
-use crate::app::model_preview::next::scene::Aabb;
+use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshDesc, Scene};
 use blam_sim::math::bounds::max_axis_scale;
 use blam_sim::math::bounds::transform_point;
@@ -478,10 +478,19 @@ mod tests {
 
     use super::*;
     use blam_sim::math::bounds::translation;
-    use crate::app::model_preview::next::scene::{
-        Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind,
-        PickId, Scene, VertexLayout,
-    };
+    use blam_sim::math::bounds::Aabb;
+    use crate::app::model_preview::next::scene::DrawableTags;
+    use crate::app::model_preview::next::scene::FadeRange;
+    use crate::app::model_preview::next::scene::Instance;
+    use crate::app::model_preview::next::scene::InstanceLighting;
+    use crate::app::model_preview::next::scene::MeshDesc;
+    use crate::app::model_preview::next::scene::MeshEntry;
+    use crate::app::model_preview::next::scene::MeshId;
+    use crate::app::model_preview::next::scene::MeshPart;
+    use crate::app::model_preview::next::scene::PartKind;
+    use crate::app::model_preview::next::scene::PickId;
+    use crate::app::model_preview::next::scene::Scene;
+    use crate::app::model_preview::next::scene::VertexLayout;
     use crate::app::model_preview::next::level::scene_build::{test_triangle, vertex_bytes};
 
     #[test]
@@ -605,7 +614,9 @@ mod tests {
     }
 
     fn marker(i: u32, origin: [f32; 3], shape: MarkerShape) -> AnalyticSubject {
-        use crate::app::model_preview::next::editor::subjects::{ElementIndex, SubjectBlockId, SubjectSource};
+        use blam_sim::scenario::scenario_subjects::ElementIndex;
+        use blam_sim::scenario::scenario_subjects::SubjectBlockId;
+        use crate::app::model_preview::next::editor::subjects::SubjectSource;
         AnalyticSubject { subject: SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::TriggerVolume, ElementIndex::new(&[i])), origin, shape }
     }
 

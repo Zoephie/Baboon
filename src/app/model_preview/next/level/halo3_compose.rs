@@ -103,7 +103,8 @@ use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts 
 use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
 use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted, sort_effects};
 use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, SceneryObjects};
-use crate::app::model_preview::next::effects::systems::{ParticleSet, STILL_TIME};
+use crate::app::model_preview::next::effects::systems::ParticleSet;
+use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::effects::weather::{halo3_weather, weather_set};
 use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
 use crate::app::model_preview::load::TagReader;
@@ -672,7 +673,7 @@ pub fn compose_halo3_layers(
     // And placed objects, for colliders that `collide with scenery`,
     // `vehicles` or `bipeds` (CE-FX-AUDIT, `next::effects::object_collision`).
     // The assembly's, when its object lighting placed them.
-    let placed_objects: Arc<dyn crate::app::model_preview::next::effects::object_collision::ObjectColliders> =
+    let placed_objects: Arc<dyn blam_sim::physics::collisions::ObjectColliders> =
         match &assembly.object_colliders {
             Some(objects) => Arc::clone(objects),
             None => {
@@ -824,7 +825,7 @@ pub fn compose_halo3_layers(
     out.notes.extend(lights.warnings.iter().cloned());
     let mut flares = halo3_flare_sources(level, &objects, &lights, 0.0, &mut provider);
     // PROJ: the flares of projectiles' own effects, which ride their flights.
-    let projectile_flares = effect_loader.projectile_flares(level, crate::app::model_preview::next::effects::systems::STILL_TIME);
+    let projectile_flares = effect_loader.projectile_flares(level, blam_sim::game::game_time::STILL_TIME);
     let moving_flares = crate::app::model_preview::next::games::halo3::flares::add_projectile_flares(&mut flares, &projectile_flares, &mut provider);
     out.notes.extend(flares.warnings.iter().cloned());
     let targets = RigTargets::halo3();
@@ -990,7 +991,7 @@ mod tests {
     /// the counts.
     #[test]
     fn riverworld_man_cannons_start_their_effects() {
-        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use blam_sim::game::game_time::STILL_TIME;
         use blam_sim::objects::object_placement::{CreationOptions, ObjectType};
         use blam_sim::scenario::scenario_zone_state::level_load;
         use crate::core::game::GameId;

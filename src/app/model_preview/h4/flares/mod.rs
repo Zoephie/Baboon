@@ -7,12 +7,13 @@
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::has_flag;
 use blam_sim::math::function_definitions::tag_function_at;
-use crate::app::model_preview::common::view::posed_on;
-use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::functions::object_value;
+use blam_sim::render::render_view::posed_on;
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_sim::objects::object_functions::object_value;
 use blam_sim::effects::lens_flares_gen3::rotation_function;
 use blam_sim::effects::lens_flares::OcclusionOffset;
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 use blam_sim::objects::object_attachments::attached;
 use blam_sim::objects::object_attachments::ObjectAttachment;
 use blam_sim::objects::object_attachments::object_attachments;

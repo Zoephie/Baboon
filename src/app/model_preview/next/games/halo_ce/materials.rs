@@ -19,12 +19,21 @@ use blam_tags::bitmap::SubresourceOrder;
 use super::stages::{LinkedStages, PIXEL_VARYINGS, link, object_vertex_stage};
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
-use crate::app::model_preview::dx9::passes::{
-    DX9_REFLECTION_SCALE, Dx9Address, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull,
-    Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource, normalization_face,
-};
-use crate::app::model_preview::dx9::stage::{CE_POINT_LIGHT_ROWS, Dx9VertexStage};
-use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
+use crate::app::model_preview::dx9::passes::Dx9Address;
+use blam_sim::render::render_blend_dx9::Dx9Blend;
+use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
+use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+use blam_sim::render::pass_animation_dx9::Dx9Clock;
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+use crate::app::model_preview::dx9::passes::Dx9Cull;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
+use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use crate::app::model_preview::dx9::passes::normalization_face;
+use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -621,7 +630,7 @@ impl CeWaterTint {
 /// that gives its ripple registers (c2–c6, c7's fade and map size) and its
 /// ripple map.
 pub struct CeRippleSource {
-    animation: Arc<dyn crate::app::model_preview::dx9::passes::PassAnimation>,
+    animation: Arc<dyn blam_sim::render::pass_animation_dx9::PassAnimation>,
     texture: MaterialTexture,
 }
 
@@ -864,7 +873,7 @@ impl CePassMaterial {
     }
 
     /// The pass's blend (the glass tint's is `ZERO, SRCCOLOR`).
-    pub(in crate::app::model_preview) fn blend(&self) -> Option<crate::app::model_preview::dx9::passes::Dx9Blend> {
+    pub(in crate::app::model_preview) fn blend(&self) -> Option<blam_sim::render::render_blend_dx9::Dx9Blend> {
         self.draw.blend
     }
 
@@ -994,10 +1003,10 @@ impl CePassMaterial {
         if let (Some((source, _)), Some((own, _))) = (self.ripple_source(draw), self.ripples.as_ref())
             && !Arc::ptr_eq(&source, own)
         {
-            for register in crate::app::model_preview::ce::shaders::water_ripple_registers() {
+            for register in blam_sim::effects::halo1::shader_water::water_ripple_registers() {
                 let mut value = [0.0; 4];
                 source.animation.constant(register, &mut value, time, &values.change_colors, &outputs);
-                if register == crate::app::model_preview::ce::shaders::water_ripple_registers().end - 1 {
+                if register == blam_sim::effects::halo1::shader_water::water_ripple_registers().end - 1 {
                     let mut mine = [0.0; 4];
                     own.animation.constant(register, &mut mine, time, &values.change_colors, &outputs);
                     // Its levels past the source's were never built: read
@@ -1116,8 +1125,10 @@ mod tests {
     /// stores (none registered) loads the generated chain to 1×1.
     #[test]
     fn a_halo_ce_map_loads_its_stored_levels_only() {
-        use crate::app::model_preview::materials::{TextureImage, register_flat_levels, register_whole_levels};
-        let flat = |rgba: Arc<crate::app::model_preview::materials::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
+        use blam_sim::bitmaps::bitmap_texels::TextureImage;
+        use crate::app::model_preview::materials::register_flat_levels;
+        use crate::app::model_preview::materials::register_whole_levels;
+        let flat = |rgba: Arc<blam_sim::bitmaps::bitmap_texels::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
         let load = |image: Arc<Image>| match (CeImageSource { image }).load().unwrap() {
             OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),
             OwnedTexture::Bitmap { .. } => panic!("raw"),
@@ -1176,7 +1187,7 @@ mod tests {
     /// unit, the placeholder of the kind the shader samples.
     #[test]
     fn units_bind_their_image_or_the_placeholder() {
-        let flat = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+        let flat = Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: Arc::new(vec![9; 16].into()),
             width: 2,
             height: 2,
@@ -1222,7 +1233,7 @@ mod tests {
         let source = kit_source_at(root, GameId::HaloCe);
         let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "shader_transparent_water", *b"swat").expect("the water loads");
         let ripple_map = |side: usize| {
-            Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+            Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
                 rgba: Arc::new(vec![128; side * side * 4].into()),
                 width: side,
                 height: side,

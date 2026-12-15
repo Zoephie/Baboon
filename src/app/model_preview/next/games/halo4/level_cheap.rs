@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AttachedAtFlag, Halo4LevelAssembly};
 
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::reach::level_cheap::{CheapHost, object_hosts};
 use crate::core::source::TagSource;
@@ -126,7 +126,7 @@ mod tests {
         let attach = |hosts: Vec<CheapHost>| {
             let mut scene = crate::app::model_preview::next::scene::Scene::default();
             let exposure = CheapExposure::Halo4(Arc::new(crate::app::model_preview::next::games::halo4::level_frame::H4Exposure::preview()));
-            ReachLevelCheap::attach_hosts(&objects, hosts, &source, &mut scene, 0.0, crate::app::model_preview::next::effects::systems::STILL_TIME, exposure)
+            ReachLevelCheap::attach_hosts(&objects, hosts, &source, &mut scene, 0.0, blam_sim::game::game_time::STILL_TIME, exposure)
         };
         let sparks = flag("levels\\multi\\z05_cliffside\\fx\\sparks\\spark_burst");
         let host = flag_host(&reader, &sparks, 1.0, &definitions).expect("the flag's stand-in");

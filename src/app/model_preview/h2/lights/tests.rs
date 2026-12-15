@@ -12,17 +12,21 @@ use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::{Dx9Layer, Dx9Light};
+use blam_sim::render::render_view::posed_on;
+#[allow(unused_imports)]
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+#[allow(unused_imports)]
+use blam_sim::render::render_lights_dx9::Dx9Light;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::for_each_attached_part;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::part_markers;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::object_input;
+use blam_sim::objects::object_functions::object_input;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]

@@ -1,6 +1,7 @@
 //! Halo 4's lens flares: their flags, curves and reflections, read off the tag and placed on an object.
 
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use super::{
     Gen3Bitmap, MarkerFrame, ObjectAttachment, OcclusionOffset, SamplerKind, attached, elements, has_flag, object_attachments, read_gen3_bitmap,
     rotation_function, tag_function_at,
@@ -13,7 +14,7 @@ use blam_sim::effects::lens_flares::CoronaRotation;
 use blam_sim::effects::lens_flares::FlareColorCurve;
 use blam_sim::effects::lens_flares::bitmap_aspect;
 use blam_sim::effects::lens_flares::block_function;
-use crate::app::model_preview::common::view::ViewFrame;
+use blam_sim::render::render_view::ViewFrame;
 use std::sync::Arc;
 
 pub(super) const SMALLEST: f32 = 1e-4;

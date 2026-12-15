@@ -40,10 +40,24 @@ use blam_tags::render_model::GeometryPartType;
 
 #[cfg(test)]
 use blam_sim::math::bounds::transform_point;
-use crate::app::model_preview::next::scene::{
-    Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry,
-    MeshId, MeshPart, PartKind, PickId, Scene, SortPlane, SortPoint, VertexLayout, VisibleSet,
-};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::FadeRange;
+use crate::app::model_preview::next::scene::Instance;
+use crate::app::model_preview::next::scene::InstanceLighting;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshEntry;
+use crate::app::model_preview::next::scene::MeshId;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::Scene;
+use crate::app::model_preview::next::scene::SortPlane;
+use crate::app::model_preview::next::scene::SortPoint;
+use crate::app::model_preview::next::scene::VertexLayout;
+use crate::app::model_preview::next::scene::VisibleSet;
 
 use super::debug_frame::{DebugColour, debug_frame, material_colour};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;

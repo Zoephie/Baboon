@@ -12,7 +12,7 @@ use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::ViewFrame;
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::EffectOnsets;
 #[allow(unused_imports)]
@@ -24,13 +24,13 @@ use blam_sim::effects::effects::for_each_attached_effect;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::part_runs_by;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::effects::strips::Gen3StripAt;
 #[allow(unused_imports)]
 use blam_sim::effects::strips::read_carried_strips;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::Gen3Bitmap;
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 #[allow(unused_imports)]
@@ -40,9 +40,9 @@ use blam_sim::render::render_exposure::stops_alt_exposure;
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::stops_exposure;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 #[allow(unused_imports)]
-use crate::app::model_preview::materials::TextureImage;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]

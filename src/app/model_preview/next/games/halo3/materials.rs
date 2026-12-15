@@ -52,8 +52,14 @@ use super::shaders::{Halo3Shaders, Halo3Vertex};
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::bitmaps::bitmap_images::Sampler;
-use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Definition, Gen3Material, Gen3Texture, Gen3Value, SCENE_LDR_TEXTURE};
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_sim::render::parameter_animation_gen3::Gen3Animated;
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use crate::app::model_preview::gen3::shaders::Gen3Material;
+use crate::app::model_preview::gen3::shaders::Gen3Texture;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::shaders::SCENE_LDR_TEXTURE;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -1346,8 +1352,8 @@ pub fn level_global(name: &str, view: &View, light: Option<&Halo3ObjectLight>) -
             floats(light.map_or([1.0; 4], |l| [l.sample.dominant_intensity[0], l.sample.dominant_intensity[1], l.sample.dominant_intensity[2], 1.0]))
         }
         "Camera_Position_PS" => floats([eye[0], eye[1], eye[2], 0.0]),
-        "g_exposure" => floats([crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE, 128.0, 1.0, 1.0]),
-        "g_alt_exposure" => floats([1.0, crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE, 0.0, 0.0]),
+        "g_exposure" => floats([blam_sim::render::render_exposure::H3_RENDER_EXPOSURE, 128.0, 1.0, 1.0]),
+        "g_alt_exposure" => floats([1.0, blam_sim::render::render_exposure::H3_RENDER_EXPOSURE, 0.0, 0.0]),
         "v_atmosphere_constant_1" => floats([0.0, 0.0, 0.0, -1.0]),
         "dynamic_environment_blend" => floats([1.0, 0.0, 0.0, 0.0]),
         "sprite" => floats([0.0, 0.0, 1.0, 1.0]),
@@ -2463,8 +2469,9 @@ mod tests {
     /// bitmap stores generates its chain.
     #[test]
     fn a_gen3_map_loads_its_stored_levels_only() {
-        use crate::app::model_preview::materials::{TextureImage, register_flat_levels};
-        let flat = |rgba: Arc<crate::app::model_preview::materials::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
+        use blam_sim::bitmaps::bitmap_texels::TextureImage;
+        use crate::app::model_preview::materials::register_flat_levels;
+        let flat = |rgba: Arc<blam_sim::bitmaps::bitmap_texels::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
         let load = |image: Image, mips: Option<Arc<[Image]>>| match (ImageSource { image: Arc::new(image), texels: ImageTexels::Linear, mips }).load().unwrap() {
             OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),
             OwnedTexture::Bitmap { .. } => panic!("raw"),
@@ -2748,7 +2755,7 @@ mod tests {
     #[test]
     fn the_shield_noise_binds_by_its_source_name() {
         use crate::app::model_preview::gen3::shaders::Gen3ShieldSettings;
-        use crate::app::model_preview::materials::TextureImage;
+        use blam_sim::bitmaps::bitmap_texels::TextureImage;
         let image = |width| {
             Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![0; 4 * width].into()), width, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }))
         };

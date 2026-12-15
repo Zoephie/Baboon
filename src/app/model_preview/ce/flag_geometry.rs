@@ -4,9 +4,13 @@
 use blam_tags::{TagFile, TagStruct};
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::object_block;
-use crate::app::model_preview::{
-    data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex}, load::TagReader,
-};
+use crate::app::model_preview::data::ModelPreviewLayer;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewBatch;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use crate::app::model_preview::load::TagReader;
 use blam_sim::effects::halo1::markers::CeObjectMarkers;
 use blam_sim::physics::point_physics::PointPhysics;
 use blam_sim::effects::halo1::options::CeOption;

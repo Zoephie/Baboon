@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::Gen3Texture;
 use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
 

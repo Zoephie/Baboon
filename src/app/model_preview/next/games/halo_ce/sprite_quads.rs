@@ -54,8 +54,8 @@ use super::materials::image_texture;
 use crate::app::model_preview::common::camera::PERSPECTIVE_NEAR_FRACTION;
 use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::common::view::ViewFrame;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::pass_state;
@@ -643,7 +643,7 @@ pub fn patch_share(depth_at: impl Fn([i32; 2]) -> f32, size: [u32; 2], center: [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::materials::TextureImage;
+    use blam_sim::bitmaps::bitmap_texels::TextureImage;
 
     fn image() -> Arc<Image> {
         Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))

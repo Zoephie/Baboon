@@ -1,9 +1,11 @@
 //! Scenarios and structure BSPs: the BSP list, each BSP rebranded as one toggle, and their labels.
 
-use crate::app::{
-    model_preview::data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewRegion, model_preview_data},
-    TagEntry, tag_path,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::model_preview_data;
+use crate::app::TagEntry;
+use crate::app::tag_path;
 use blam_tags::{TagFile, paths::tag_ref_path};
 use crate::app::model_preview::common::geometry::zero_unreached_bounds;
 use super::jobs::PreviewLoadSettings;

@@ -1,8 +1,10 @@
 //! A stage's GLSL: its outputs, its drawn position and its full source.
 
 use crate::app::model_preview::common::glsl::fill;
-use super::ce::{CE_POINT_LIGHT_ROWS, CE_TRANSPARENT_CUBE};
-use super::kind::{DX9_TEXTURE_ROWS, Dx9VertexStage};
+use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
+use super::ce::CE_TRANSPARENT_CUBE;
+use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
+use super::kind::Dx9VertexStage;
 use super::{H2_PRT_REGISTERS, model_vertex_prelude};
 
 impl Dx9VertexStage {

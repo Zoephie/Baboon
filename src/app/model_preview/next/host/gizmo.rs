@@ -59,7 +59,8 @@ use crate::app::model_preview::next::camera::{FreeCamera, View};
 use crate::app::model_preview::next::editor::edit::{self, EditAction, ResetZDirection, ResetZParams, ToolRequest};
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection, project_to_screen};
-use crate::app::model_preview::next::editor::subjects::{SubjectBlockId, SubjectRef};
+use blam_sim::scenario::scenario_subjects::SubjectBlockId;
+use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::level::debug_frame::{camera_ray, tan_half};
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use crate::app::model_preview::next::level::object_patch::PlacementPose;
@@ -1707,7 +1708,7 @@ fn draw_handle(lines: &mut OverlayLines, view: &View, camera: &FreeCamera, frame
                 if handle == Handle::Scale {
                     // A small box at the tip.
                     let half = size * 0.4;
-                    let b_box = crate::app::model_preview::next::scene::Aabb { min: b.map(|v| v - half), max: b.map(|v| v + half) };
+                    let b_box = blam_sim::math::bounds::Aabb { min: b.map(|v| v - half), max: b.map(|v| v + half) };
                     lines.aabb(&b_box, colour);
                 } else {
                     // An arrowhead: four lines from the tip back to a ring.
@@ -1738,7 +1739,9 @@ fn draw_handle(lines: &mut OverlayLines, view: &View, camera: &FreeCamera, frame
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::editor::subjects::{ElementIndex, ObjectType, SubjectSource};
+    use blam_sim::scenario::scenario_subjects::ElementIndex;
+    use blam_sim::objects::object_placement::ObjectType;
+    use crate::app::model_preview::next::editor::subjects::SubjectSource;
 
     fn subject(i: u32) -> SubjectRef {
         SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: i }

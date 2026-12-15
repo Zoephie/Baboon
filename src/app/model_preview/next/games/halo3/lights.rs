@@ -669,7 +669,7 @@ fn effect_part_lights(
 /// The game time object lights read their attachments' functions at: the
 /// level's still moment ([`STILL_TIME`](crate::app::model_preview::next::effects::systems::STILL_TIME)),
 /// which a periodic function's value depends on.
-pub const OBJECT_FUNCTION_TIME: f32 = crate::app::model_preview::next::effects::systems::STILL_TIME;
+pub const OBJECT_FUNCTION_TIME: f32 = blam_sim::game::game_time::STILL_TIME;
 
 /// `light_prepare_for_window`: `size = clamp(lod_radius / (max(d, 0.1) ·
 /// 2 · fov_scale), 0, 1) ^ power[transition]`, priority between far and near

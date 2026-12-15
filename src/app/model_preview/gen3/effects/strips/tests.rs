@@ -6,7 +6,9 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::materials::read_sprite_shader;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::EffectOnsets;
 #[allow(unused_imports)]
@@ -18,7 +20,7 @@ use blam_sim::effects::effects::part_frame;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::read_part_placement;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::effects::particles::ParticleCorner;
 #[allow(unused_imports)]
@@ -51,8 +53,8 @@ use blam_sim::effects::strips::field::*;
 use blam_sim::render::render_exposure::stops_alt_exposure;
 use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::{TagSource, export::load_referenced_tag_from_source};
-use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::effects::strips::contrail::RunningContrail;
 use blam_sim::effects::strips::geometry::*;
 use crate::app::model_preview::harness::kit::kit_source;
@@ -275,7 +277,7 @@ fn carried_strip() -> Arc<Gen3StripAt> {
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
-        follow: crate::app::model_preview::common::view::PartFollow::Turned,
+        follow: blam_sim::render::render_view::PartFollow::Turned,
         carried: true,
         end: None,
         only_under: None,
@@ -297,7 +299,8 @@ fn carried_strip() -> Arc<Gen3StripAt> {
 /// marker, is not. Control: with both at markers nothing moves.
 #[test]
 fn a_beams_far_end_is_placed_by_its_own_location() {
-    use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
+    use blam_sim::render::render_view::PartFollow;
+    use blam_sim::render::render_view::PlacementTurn;
     let turn = PlacementTurn::of(&[0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0, 20.0, 30.0]);
     let at_marker = Gen3StripAt { carried: false, end: Some((0, [1.0, 0.0, 0.0], PartFollow::Turned)), ..(*carried_strip()).clone() };
     assert!(at_marker.placed_by(&turn).is_none(), "the control: both ends turn with the object");
@@ -648,7 +651,7 @@ fn profiles_age_out() {
 /// still lands, on the object's origin, as a start's does.
 #[test]
 fn a_beam_ends_at_the_marker_under_its_starts_permutation() {
-    use crate::app::model_preview::data::RenderModelPreviewMarker;
+    use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
     let marker = |name: &str, x: f32, under: Option<(&str, &str)>| RenderModelPreviewMarker {
         name: name.to_owned(),
         node_index: 0,

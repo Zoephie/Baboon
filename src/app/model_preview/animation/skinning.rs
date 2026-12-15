@@ -1,9 +1,9 @@
 //! A pose made world: muted nodes, world and bind matrices, skinning rows, weapon IK and the armature.
 
-use crate::app::model_preview::{
-    common::model_glsl::MAX_PREVIEW_BONES, data::{ModelPreviewData, RenderModelPreviewNode},
-    state::ModelPreviewState,
-};
+use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::animations::animation_playback::sampled_frames;
 use blam_sim::animations::animation_pose::blend_transforms;

@@ -543,7 +543,7 @@ impl ReachStructureBuilder {
             if definition.name == "water" {
                 continue;
             }
-            let transparent = method.gen3.blend != crate::app::model_preview::gen3::shaders::Gen3Blend::Opaque;
+            let transparent = method.gen3.blend != blam_sim::render::render_blend::Gen3Blend::Opaque;
             let wanted = if definition.is_decal() {
                 decal_entries(&definition.entry_points, method.gen3.after_lighting).unwrap_or_default()
             } else {
@@ -581,7 +581,7 @@ impl ReachStructureBuilder {
         if definition.name == "water" {
             return Err(format!("{}: water draws on its own vertex (stage 11), not ported", definition.path));
         }
-        let transparent = method.gen3.blend != crate::app::model_preview::gen3::shaders::Gen3Blend::Opaque;
+        let transparent = method.gen3.blend != blam_sim::render::render_blend::Gen3Blend::Opaque;
         let wanted = if definition.is_decal() {
             decal_entries(&definition.entry_points, method.gen3.after_lighting).unwrap_or_default()
         } else {

@@ -44,7 +44,9 @@ use blam_tags::bitmap::BitmapType;
 use super::materials::{h2_pass_state, pass_textures, write_member};
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, level_pass_stages};
 use crate::app::model_preview::data::RenderModelPreviewVertex;
-use crate::app::model_preview::dx9::passes::{DX9_REFLECTION_SCALE, Dx9Clock, Dx9DrawPass};
+use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
+use blam_sim::render::pass_animation_dx9::Dx9Clock;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelPass;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -393,7 +395,7 @@ pub(in crate::app::model_preview) fn stage_addresses(level_pass: &H2LevelPass) -
 /// the draw's placement), `c170`/`c171` the position decompression and
 /// `c172` the texcoord's (identity: raw vertices). The rest 0, among them a
 /// decorator's own `c203..c207` (its placement rows, not composed yet).
-pub fn engine_bank(view: &View, bones: &[[f32; 4]; 3], rows: &[[f32; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS], back: [f32; 3]) -> Vec<[f32; 4]> {
+pub fn engine_bank(view: &View, bones: &[[f32; 4]; 3], rows: &[[f32; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS], back: [f32; 3]) -> Vec<[f32; 4]> {
     let mut bank = vec![[0.0f32; 4]; 208];
     let vp = view.view_projection();
     for (r, slot) in bank.iter_mut().take(4).enumerate() {
@@ -546,7 +548,7 @@ pub struct H2ObjectState {
     /// The definition's change colours and the four the object chose.
     pub change: Option<(Arc<blam_sim::objects::object_change_colors_halo2::Halo2ChangeColors>, [[f32; 3]; 4])>,
     /// The definition's functions (the object preview's evaluator).
-    pub functions: Option<crate::app::model_preview::functions::ObjectFunctions>,
+    pub functions: Option<blam_sim::objects::object_functions::ObjectFunctions>,
     /// Identity the evaluator keys its inputs by (none are set: at rest).
     pub geometry_id: u64,
     /// The names asked for so far, and the values at the last time asked.
@@ -556,13 +558,13 @@ pub struct H2ObjectState {
 #[derive(Default)]
 struct H2FunctionCache {
     names: Vec<String>,
-    last: Option<(u32, usize, Arc<crate::app::model_preview::functions::FunctionValues>)>,
+    last: Option<(u32, usize, Arc<blam_sim::objects::object_functions::FunctionValues>)>,
 }
 
 impl H2ObjectState {
     pub fn new(
         change: Option<(Arc<blam_sim::objects::object_change_colors_halo2::Halo2ChangeColors>, [[f32; 3]; 4])>,
-        functions: Option<crate::app::model_preview::functions::ObjectFunctions>,
+        functions: Option<blam_sim::objects::object_functions::ObjectFunctions>,
         geometry_id: u64,
     ) -> Self {
         Self { change, functions, geometry_id, cache: Mutex::new(H2FunctionCache::default()) }
@@ -572,7 +574,7 @@ impl H2ObjectState {
     /// object, `object_type_export_function_values` giving each export's
     /// rest value), with every name in `wanted` answered (an export the
     /// object lacks reads its type's idle value). `None` without functions.
-    pub fn values(&self, time: f32, wanted: &[&str]) -> Option<Arc<crate::app::model_preview::functions::FunctionValues>> {
+    pub fn values(&self, time: f32, wanted: &[&str]) -> Option<Arc<blam_sim::objects::object_functions::FunctionValues>> {
         let functions = self.functions.as_ref()?;
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         for name in wanted {
@@ -586,7 +588,7 @@ impl H2ObjectState {
         {
             return Some(Arc::clone(values));
         }
-        let rest = crate::app::model_preview::functions::FunctionInputs::default();
+        let rest = blam_sim::objects::object_functions::FunctionInputs::default();
         let values = Arc::new(functions.values(&rest, self.geometry_id, &cache.names, time, 0));
         cache.last = Some((key.0, key.1, Arc::clone(&values)));
         Some(values)
@@ -594,7 +596,7 @@ impl H2ObjectState {
 
     /// The four change colours the passes read now: the chosen ones worked
     /// by the colours' functions at `values` (white without change colours).
-    pub fn change_colors(&self, values: Option<&crate::app::model_preview::functions::FunctionValues>) -> [[f32; 3]; 4] {
+    pub fn change_colors(&self, values: Option<&blam_sim::objects::object_functions::FunctionValues>) -> [[f32; 3]; 4] {
         let Some((definition, chosen)) = &self.change else { return [[1.0; 3]; 4] };
         let lookup = |name: &str| values.and_then(|v| v.get(name).copied());
         blam_sim::objects::object_change_colors_halo2::compute_change_colors(definition, chosen, &lookup)
@@ -738,7 +740,7 @@ impl H2LevelPassMaterial {
             instances,
             default_lightmap,
             fog,
-            specular_light: level_pass.layer == crate::app::model_preview::dx9::passes::Dx9Layer::LightSpecular,
+            specular_light: level_pass.layer == blam_sim::render::render_layers_dx9::Dx9Layer::LightSpecular,
             flipbooks,
             carried_bumpenv: level_pass.carried_bumpenv.clone(),
             carried_water: None,
@@ -1097,7 +1099,7 @@ mod tests {
         };
         let chosen = [[0.8, 0.4, 0.2], [1.0; 3], [1.0; 3], [1.0; 3]];
         let state = H2ObjectState::new(Some((Arc::new(definition), chosen)), None, 7);
-        let values: crate::app::model_preview::functions::FunctionValues = [("glow".to_owned(), 0.5)].into_iter().collect();
+        let values: blam_sim::objects::object_functions::FunctionValues = [("glow".to_owned(), 0.5)].into_iter().collect();
         assert_eq!(state.change_colors(Some(&values))[0], [0.4, 0.2, 0.1]);
         assert_eq!(state.change_colors(None)[0], [0.0; 3]);
         assert_eq!(state.change_colors(None)[1], [1.0; 3], "a colour without functions keeps its choice");
@@ -1126,7 +1128,7 @@ mod tests {
         use crate::app::model_preview::next::camera::FreeCamera;
         let view = FreeCamera { yaw: 0.3, pitch: -0.2, ..FreeCamera::default() }.view([64, 64]);
         let bones = bone_rows(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 6.0, 7.0]);
-        let mut rows = [[0.0; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS];
+        let mut rows = [[0.0; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS];
         rows[2] = [9.0; 4];
         let bank = engine_bank(&view, &bones, &rows, [0.0, 0.0, 1.0]);
         let p = [10.0, 2.0, 3.0, 1.0];

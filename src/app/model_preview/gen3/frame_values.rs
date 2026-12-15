@@ -5,10 +5,12 @@ use crate::app::model_preview::{
     common::camera::{ModelGpuCamera, eye_position, rotate_view_vector, unrotate_view_vector},
     frame::ModelGpuFrame,
 };
-use super::probe::{
-    DOMINANT_DIRECTION, DOMINANT_INTENSITY, H3_RENDER_EXPOSURE, dominant_light, frame_probe,
-    lighting_constants,
-};
+use super::probe::DOMINANT_DIRECTION;
+use super::probe::DOMINANT_INTENSITY;
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
+use super::probe::dominant_light;
+use super::probe::frame_probe;
+use super::probe::lighting_constants;
 use super::shaders::Gen3Value;
 
 /// The preview lens' half angle, in `PERSPECTIVE_FOV_Y`'s terms.

@@ -3,7 +3,9 @@
 use crate::app::ui_kit::button_icons::ButtonIcon;
 use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, play_row, value_slider};
 use crate::app::ui_kit::ThemedCheckbox;
-use super::read::{FunctionInputs, FunctionValues, ObjectFunctions};
+use blam_sim::objects::object_functions::read::FunctionInputs;
+use blam_sim::objects::object_functions::read::FunctionValues;
+use blam_sim::objects::object_functions::read::ObjectFunctions;
 use eframe::egui;
 use eframe::egui::Ui;
 

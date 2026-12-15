@@ -48,7 +48,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::effects::strips::Gen3StripField;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
@@ -550,7 +550,7 @@ impl ReachLevelParts {
 
 /// The lightprobe an object's attached effects light their particles by
 /// (REACH-FX-AUDIT), as a set's ten lighting constants
-/// ([`pack_probe_lighting`](crate::app::model_preview::gen3::exposure::pack_probe_lighting)).
+/// ([`pack_probe_lighting`](blam_sim::render::render_exposure::pack_probe_lighting)).
 /// `effect_lightprobe_update_from_effect` (the 360's 0x82ED2688) takes an
 /// effect with an object, unless its definition is `force use own
 /// lightprobe` (none at rest in the census), to the object's cached render

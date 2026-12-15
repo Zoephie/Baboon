@@ -19,7 +19,7 @@ use super::systems::ParticleSet;
 use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};

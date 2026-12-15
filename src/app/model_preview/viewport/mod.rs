@@ -506,7 +506,7 @@ fn camera_settling(ui: &Ui, viewport: egui::Id, moving: bool) -> bool {
 
 /// The most nodes any joint has above it: the longest chain a drag can
 /// turn.
-pub(super) fn deepest_chain(nodes: &[crate::app::model_preview::data::RenderModelPreviewNode]) -> usize {
+pub(super) fn deepest_chain(nodes: &[blam_sim::models::render_model_markers::RenderModelPreviewNode]) -> usize {
     (0..nodes.len())
         .map(|joint| super::pose::chain_above(nodes, joint, nodes.len()).len())
         .max()

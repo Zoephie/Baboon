@@ -16,12 +16,19 @@ use blam_sim::tag_files::tag_fields::argb;
 use blam_sim::tag_files::tag_fields::has_flag;
 use blam_sim::tag_files::tag_fields::has_flag_in_any;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::dx9::passes::PassAnimation;
-use crate::app::model_preview::dx9::passes::{
-    Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
-    Dx9DrawTexture, Dx9TextureSource, PASS_GLSL_VERSION,
-};
-use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
+use blam_sim::render::pass_animation_dx9::PassAnimation;
+use blam_sim::render::render_blend_dx9::Dx9Blend;
+use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
+use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+use crate::app::model_preview::dx9::passes::Dx9Cull;
+use crate::app::model_preview::dx9::passes::Dx9Depth;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
+use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
 use blam_sim::effects::halo1::blend::FramebufferBlend;
 use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
 use crate::core::shader_translate::SamplerKind;
@@ -29,9 +36,11 @@ use crate::core::shader_translate::SamplerKind;
 mod base;
 pub(in crate::app::model_preview) mod resolve;
 pub(in crate::app::model_preview) use base::*;
-pub(in crate::app::model_preview) use blam_sim::effects::halo1::periodic::*;
 #[allow(unused_imports)]
-pub(in crate::app::model_preview) use blam_sim::effects::halo1::shader_animation::*;
+use blam_sim::effects::halo1::periodic::*;
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::shader_animation::*;
 mod model;
 pub(in crate::app::model_preview) use model::*;
 mod transparent;
@@ -43,7 +52,8 @@ mod glass;
 mod special;
 #[cfg(test)]
 mod water;
-pub(in crate::app::model_preview) use blam_sim::effects::halo1::shader_water::water_ripple_registers;
+#[allow(unused_imports)]
+use blam_sim::effects::halo1::shader_water::water_ripple_registers;
 pub(in crate::app::model_preview) use camo::*;
 #[cfg(test)]
 mod tests;

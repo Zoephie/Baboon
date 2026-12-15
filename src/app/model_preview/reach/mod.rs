@@ -38,5 +38,5 @@ pub(crate) struct ReachFeatures {
     pub shadow_caster: Option<blam_sim::render::object_shadow_reach::ReachShadowCaster>,
     /// Reach's final composite noise map, for an object with an area screen
     /// effect that adds bright or dark noise.
-    pub screen_noise: Option<super::gen3::materials::Gen3Bitmap>,
+    pub screen_noise: Option<blam_sim::bitmaps::bitmap_images::Gen3Bitmap>,
 }

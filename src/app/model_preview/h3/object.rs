@@ -1,7 +1,7 @@
 //! A Halo 3 or ODST object's own features, read when it opens.
 
 use blam_sim::objects::object_markers::own_marker_frame_on;
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::TagFile;

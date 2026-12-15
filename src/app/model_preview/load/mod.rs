@@ -45,9 +45,12 @@ pub(in crate::app::model_preview) use games::{
     resolve_own_shader, rules, shadow_passes, vertex_streams,
 };
 mod rules;
-pub(in crate::app::model_preview) use rules::{
-    GameRules, ObjectControls, OwnViewSettings, SectionControls, SimRules,
-};
+pub(in crate::app::model_preview) use rules::GameRules;
+pub(in crate::app::model_preview) use rules::ObjectControls;
+pub(in crate::app::model_preview) use rules::OwnViewSettings;
+pub(in crate::app::model_preview) use rules::SectionControls;
+#[allow(unused_imports)]
+use blam_sim::game::game_rules::SimRules;
 mod object;
 pub(in crate::app::model_preview) use object::*;
 mod model;

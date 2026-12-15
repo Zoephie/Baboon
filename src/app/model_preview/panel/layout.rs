@@ -9,10 +9,13 @@ use crate::app::ui_kit::dock::{
 };
 use crate::app::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
 use crate::app::{GameId, TagEntry, TagNameIndex};
-use crate::app::{
-    editor::{FieldEditContext, is_previewable_geometry_group_for_game},
-    model_preview::{state::{MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState}, data::ModelPreviewData, animation::PreviewAnimationPlayback},
-};
+use crate::app::editor::FieldEditContext;
+use crate::app::editor::is_previewable_geometry_group_for_game;
+use crate::app::model_preview::state::MAX_MODEL_SETUP_WIDTH;
+use crate::app::model_preview::state::MIN_MODEL_SETUP_WIDTH;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
 use crate::app::model_preview::state::ReloadingPreview;
 use super::animation::{animation_card_height, draw_animation_player};
 use super::functions::draw_setup_body;

@@ -20,7 +20,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Definition, Gen3Sources, base_defines};
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use crate::app::model_preview::gen3::shaders::base_defines;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::{PassRef, VertexKind};
 use crate::core::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, link};

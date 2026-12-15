@@ -53,7 +53,7 @@ use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
@@ -276,7 +276,7 @@ mod tests {
     use super::*;
     use blam_sim::bitmaps::bitmap_images::Image;
     use blam_sim::render::render_quads::AntennaQuad;
-    use crate::app::model_preview::materials::TextureImage;
+    use blam_sim::bitmaps::bitmap_texels::TextureImage;
     use crate::app::model_preview::next::games::halo_ce::sprite_quads::RECORD_FLOATS;
 
     fn image() -> Arc<Image> {

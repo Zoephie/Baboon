@@ -7,10 +7,12 @@ use std::collections::HashMap;
 
 use blam_tags::{RenderMesh, RenderModel, TagFile, TagStruct};
 
-use crate::app::model_preview::dx9::passes::{
-    DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_INDIRECT_COLOR, DEFAULT_INDIRECT_VECTOR,
-    DEFAULT_LIGHTS, light_direction,
-};
+use blam_sim::render::render_globals_dx9::DEFAULT_AMBIENT;
+use blam_sim::render::render_globals_dx9::DEFAULT_DIRECT_COLOR;
+use blam_sim::render::render_globals_dx9::DEFAULT_INDIRECT_COLOR;
+use blam_sim::render::render_globals_dx9::DEFAULT_INDIRECT_VECTOR;
+use blam_sim::render::render_lights_dx9::DEFAULT_LIGHTS;
+use blam_sim::render::render_lights_dx9::light_direction;
 use crate::app::model_preview::load::preview_mesh_order;
 
 /// `info->m_sh_order` is asserted to be 3 in the game.

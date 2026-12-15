@@ -10,7 +10,7 @@ use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 #[allow(unused_imports)]
 use blam_sim::effects::particles::AlbedoConstants;
 #[allow(unused_imports)]

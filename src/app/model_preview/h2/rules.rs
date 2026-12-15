@@ -1,6 +1,6 @@
 //! Halo 2's load rules.
 
-use crate::app::model_preview::load::SimRules;
+use blam_sim::game::game_rules::SimRules;
 use crate::app::model_preview::load::GameRules;
 use blam_sim::effects::particles::OwnParticleSystem;
 use blam_sim::effects::particles::ParticleRules;

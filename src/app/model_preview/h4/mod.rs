@@ -55,7 +55,7 @@ pub(crate) struct H4Features {
     pub tracers: Vec<super::h4::tracers::H4TracerAt>,
     /// Halo 4's final composite colour grading: the default camera fx
     /// settings' 16-cube lookup.
-    pub color_grading: Option<super::gen3::materials::Gen3Bitmap>,
+    pub color_grading: Option<blam_sim::bitmaps::bitmap_images::Gen3Bitmap>,
     /// A Halo 4 object's `bounding offset` (in its node 0's frame) and
     /// `bounding radius`, which its holograms frame their screen effects by.
     pub bounding_sphere: Option<([f32; 3], f32)>,

@@ -50,11 +50,13 @@ use blam_sim::math::bounds::transform_vector;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 
-pub use blam_sim::objects::object_placement::ObjectKinds;
+#[allow(unused_imports)]
+use blam_sim::objects::object_placement::ObjectKinds;
 
 /// What a level's particles and object lighting rays meet among its
 /// objects (module doc), and where.
-pub use blam_sim::physics::collisions::{ObjectColliders, ObjectHit};
+#[allow(unused_imports)]
+use blam_sim::physics::collisions::{ObjectColliders, ObjectHit};
 
 /// One collision BSP of one object, placed.
 #[derive(Debug)]

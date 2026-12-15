@@ -2,7 +2,8 @@
 
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagStruct;
-use super::bitmap::{Gen3Bitmap, read_gen3_bitmap};
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
+use super::bitmap::read_gen3_bitmap;
 use super::{Gen3Material, Gen3Pass, Gen3Texture, Sampler, SamplerKind};
 use blam_tags::render_method::{
     BitmapAddressMode, BitmapFilterMode, ParameterSource, RenderMethod, RenderMethodDefinition,

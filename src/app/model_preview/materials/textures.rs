@@ -3,7 +3,7 @@
 use crate::app::model_preview::materials::{SLOT_COUNT, TextureSlot};
 use super::{DX9_LAYER_COUNT, Dx9DrawPass, Gen3Material};
 use std::sync::Arc;
-use super::TextureImage;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 
 /// How a material's detail map combines with its base map.
 ///

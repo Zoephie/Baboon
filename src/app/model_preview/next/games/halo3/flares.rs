@@ -326,7 +326,8 @@ impl EffectFlarePart {
     pub fn world_place(&self, objects: &Halo3LevelObjects, index: usize, attachment_marker: &str, rules: &blam_sim::game::game_rules::SimRules) -> Option<([f32; 3], [f32; 3])> {
         use blam_sim::effects::effects::{ObjectEffect, REPLACE, WORLD_AXES, part_frame, vector_axes};
         use blam_sim::objects::object_markers::MarkerFrame;
-        use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
+        use blam_sim::render::render_view::PartFollow;
+        use blam_sim::render::render_view::PlacementTurn;
         use blam_sim::math::bounds::transform_point;
         use blam_sim::math::bounds::transform_vector;
         let effect = ObjectEffect {
@@ -957,10 +958,24 @@ use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
-use crate::app::model_preview::next::scene::{
-    Aabb, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry,
-    MeshId, MeshPart, PartKind, PassRef, PickId, VertexKind, VertexLayout,
-};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::FadeRange;
+use crate::app::model_preview::next::scene::Instance;
+use crate::app::model_preview::next::scene::InstanceLighting;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MaterialPasses;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshEntry;
+use crate::app::model_preview::next::scene::MeshId;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PassRef;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::VertexKind;
+use crate::app::model_preview::next::scene::VertexLayout;
 use crate::app::model_preview::next::stages::{ClearValues, StageDesc, TargetRef};
 
 /// Flare quads, drawn only by the flare stages.

@@ -1255,7 +1255,8 @@ fn draw_instance_actions(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameI
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::editor::subjects::{ElementIndex, SubjectBlockId};
+    use blam_sim::scenario::scenario_subjects::ElementIndex;
+    use blam_sim::scenario::scenario_subjects::SubjectBlockId;
     use crate::app::model_preview::next::host::panel::LevelViewInner;
     use crate::app::model_preview::next::host::sidebar::PanelRequests;
     use blam_tags::TagFile;

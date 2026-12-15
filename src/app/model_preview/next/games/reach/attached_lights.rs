@@ -46,7 +46,7 @@ use blam_sim::objects::object_placement::ObjectType;
 
 use super::lights::ReachScreenLight;
 use blam_sim::objects::object_markers::MarkerFrame;
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
@@ -376,7 +376,7 @@ pub(in crate::app::model_preview) fn cheap_screen_light(lit: &ReachLitLight, nea
 /// an event effect (`once`) waits on its event, which a level at rest
 /// never sends. Markers follow Reach's rule ([`world_markers`]).
 fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<ReachScreenLight> {
-    use crate::app::model_preview::functions::object_value;
+    use blam_sim::objects::object_functions::object_value;
     let Some(object) = objects.objects.get(index) else { return Vec::new() };
     let cheap_group = u32::from_be_bytes(*b"gldf");
     let markers = effect_markers(objects, index, tag, reader);
@@ -427,7 +427,7 @@ fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tag
 fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader, level: Option<&blam_sim::scenario::scenario_zone_state::Level>) -> Vec<(ReachLitLight, [f32; 3])> {
     use blam_sim::effects::effects::part_frame;
     use blam_sim::effects::effects::read_part_placement;
-    use crate::app::model_preview::functions::object_value;
+    use blam_sim::objects::object_functions::object_value;
     use crate::app::model_preview::next::games::halo3::lights::EffectLightClock;
     use blam_sim::objects::object_lights_reach::ReachLight;
     let light_group = u32::from_be_bytes(*b"ligh");

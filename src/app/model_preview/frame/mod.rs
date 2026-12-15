@@ -1,8 +1,8 @@
 //! What one paint of a preview draws: the frame snapshot the panel builds
 //! from its state, the visibility it derives and the function values.
 
-use super::dx9::passes::Dx9Layer;
-use super::functions::change_colors_for;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::objects::object_functions::change_colors_for;
 use crate::app::model_preview::{
     materials::MaterialTextures, common::{self, camera::{ModelGpuCamera, PreviewCamera}},
     data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview},
@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 mod visibility;
 pub(in crate::app::model_preview) use visibility::*;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::marker_active;
 mod functions;
 pub(in crate::app::model_preview) use functions::*;
 
@@ -181,9 +183,9 @@ pub(in crate::app::model_preview) struct ModelGpuFrame {
     /// Whether those change by themselves.
     pub(in crate::app::model_preview) object_moves: bool,
     /// What the game's shaders can read of the object's functions.
-    pub(in crate::app::model_preview) function_values: Option<super::functions::FunctionValues>,
+    pub(in crate::app::model_preview) function_values: Option<blam_sim::objects::object_functions::FunctionValues>,
     /// What a held weapon's own functions read, by owner.
-    pub(in crate::app::model_preview) attached_values: Vec<(u8, super::functions::FunctionValues)>,
+    pub(in crate::app::model_preview) attached_values: Vec<(u8, blam_sim::objects::object_functions::FunctionValues)>,
     /// Each attached Halo 2 or Halo 3 object's own change colors, by owner.
     pub(in crate::app::model_preview) attached_colors: Vec<(u8, [[f32; 3]; 4])>,
     /// Which of each feature show under the chosen regions.
@@ -252,7 +254,7 @@ impl ModelGpuFrame {
     pub(in crate::app::model_preview) fn function_values_of(
         &self,
         material: usize,
-    ) -> Option<&super::functions::FunctionValues> {
+    ) -> Option<&blam_sim::objects::object_functions::FunctionValues> {
         let object = self
             .preview
             .materials
@@ -264,7 +266,7 @@ impl ModelGpuFrame {
     pub(in crate::app::model_preview) fn function_values_of_object(
         &self,
         object: u8,
-    ) -> Option<&super::functions::FunctionValues> {
+    ) -> Option<&blam_sim::objects::object_functions::FunctionValues> {
         if object == 0 {
             return self.function_values.as_ref();
         }
@@ -435,7 +437,7 @@ mod tests {
         // As a load picks it.
         state.region_selections.insert(
             "body".to_owned(),
-            crate::app::model_preview::state::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+            blam_sim::models::render_model_markers::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
         );
         assert_eq!(frame_of(&state).visible_batches, [0, 1]);
         assert!(frame_of(&state).highlight.is_empty(), "nothing hovered");
@@ -447,7 +449,7 @@ mod tests {
         // Its region hidden, it has no part to light.
         state.region_selections.insert(
             "body".to_owned(),
-            crate::app::model_preview::state::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
+            blam_sim::models::render_model_markers::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
         );
         assert!(frame_of(&state).highlight.is_empty(), "hidden parts stay dark");
     }

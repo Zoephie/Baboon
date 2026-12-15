@@ -1,9 +1,9 @@
 //! A Reach object's own features, read when it opens.
 
 use blam_sim::objects::object_markers::own_marker_frame_on;
-use crate::app::model_preview::{
-    data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
-};
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFile;
 
 /// A Reach object's own shield, camo, shadow caster and IK markers, then

@@ -17,7 +17,7 @@
 use super::history::NavigationHistory;
 use super::subjects::SubjectRef;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::Aabb;
+use blam_sim::math::bounds::Aabb;
 
 /// What a click or a band does to the selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -330,7 +330,8 @@ impl EditorTabState {
 mod tests {
     use super::*;
     use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::editor::subjects::{ObjectType, SubjectSource};
+    use blam_sim::objects::object_placement::ObjectType;
+    use crate::app::model_preview::next::editor::subjects::SubjectSource;
     use blam_tags::math::RealPoint3d;
 
     fn s(i: u32) -> SubjectRef {

@@ -2,7 +2,10 @@
 //! textures, parameters, vertex constants and animations, before it becomes
 //! a `Dx9DrawPass`.
 
-use crate::app::model_preview::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Cull, Dx9Depth};
+use blam_sim::render::pass_animation_dx9::Dx9Animation;
+use blam_sim::render::render_blend_dx9::Dx9Blend;
+use crate::app::model_preview::dx9::passes::Dx9Cull;
+use crate::app::model_preview::dx9::passes::Dx9Depth;
 use crate::core::shader_translate::AlphaTest;
 
 #[derive(Debug, Clone, PartialEq)]

@@ -31,7 +31,8 @@ use crate::app::model_preview::next::editor::clipboard;
 use crate::app::model_preview::next::editor::edit::{
     self, AiPicks, DialogKind, EDIT_BINDINGS, EditAction, EditCommand, MassTransform, RenameScheme, ResetZDirection, ResetZParams, ToolRequest,
 };
-use crate::app::model_preview::next::editor::subjects::{ObjectType, object_type_key};
+use blam_sim::objects::object_placement::ObjectType;
+use crate::app::model_preview::next::editor::subjects::object_type_key;
 use super::state::with_tab_state;
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{

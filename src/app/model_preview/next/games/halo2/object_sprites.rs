@@ -51,7 +51,7 @@ use blam_sim::render::render_quads::AntennaQuad;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::effects::contrails_halo2::H2ContrailField;
 use blam_sim::effects::contrails_halo2::H2ContrailQuad;
 use blam_sim::objects::lights_halo2::AttachmentDraw;

@@ -34,13 +34,15 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::render::render_blend::Gen3Blend;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
 use blam_sim::game::game_clock::SimClock;
 #[allow(unused_imports)]

@@ -92,7 +92,7 @@ pub(crate) struct CheapRenderTexture {
     pub(crate) height: usize,
     pub(crate) layers: usize,
     /// Each level's layers together, decoded when first read (H4-WARTHOG).
-    pub(crate) levels: Vec<std::sync::Arc<crate::app::model_preview::materials::Texels>>,
+    pub(crate) levels: Vec<std::sync::Arc<blam_sim::bitmaps::bitmap_texels::Texels>>,
     /// The array's stored blocks, which the GPU takes as stored.
     pub(in crate::app::model_preview) blocks: Option<std::sync::Arc<crate::app::model_preview::gen3::materials::StoredBlocks>>,
 }
@@ -110,7 +110,7 @@ impl CheapRenderTexture {
                 let (across, down) = ((width >> level).max(1), (height >> level).max(1));
                 (0..layers).all(|layer| crate::app::model_preview::materials::array_layer_bytes(&image, layer, level).is_some()).then(|| {
                     let (source, path) = (reader.source.clone(), path.to_owned());
-                    std::sync::Arc::new(crate::app::model_preview::materials::Texels::lazy(across as usize, down as usize * layers as usize, move || {
+                    std::sync::Arc::new(blam_sim::bitmaps::bitmap_texels::Texels::lazy(across as usize, down as usize * layers as usize, move || {
                         let decode = || -> Option<Vec<u8>> {
                             let tag = crate::app::export::load_referenced_tag_from_source(&source, &path, "bitmap", *b"bitm").ok()?;
                             let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;

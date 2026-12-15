@@ -16,13 +16,15 @@ use blam_sim::math::function_definitions::NamedFunction;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::object_value;
+use blam_sim::objects::object_functions::object_value;
 #[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+#[allow(unused_imports)]
+use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]

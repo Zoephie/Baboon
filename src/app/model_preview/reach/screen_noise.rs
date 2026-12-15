@@ -5,7 +5,8 @@ use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
 
-pub(crate) use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
+#[allow(unused_imports)]
+use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
 
 /// `rasterizer_globals`' `default bitmaps` element the final composite's
 /// noise reads: `monochrome noise for screen effect` (its element label).
@@ -40,7 +41,7 @@ pub(in crate::app::model_preview) fn reach_noise_offset(frame: u32, random: [f32
 /// its bright and dark noise from (sampler 7 of MCC `sub_140841DE0`).
 pub(in crate::app::model_preview) fn read_reach_screen_noise(
     reader: &TagReader,
-) -> Option<crate::app::model_preview::gen3::materials::Gen3Bitmap> {
+) -> Option<blam_sim::bitmaps::bitmap_images::Gen3Bitmap> {
     let globals = reader
         .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;

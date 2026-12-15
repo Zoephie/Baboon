@@ -2,9 +2,9 @@
 
 use blam_sim::objects::object_markers::own_marker_frame;
 use crate::app::model_preview::load::{LoadCx, feature_into};
-use crate::app::model_preview::{
-    data::{ModelPreviewData, RenderModelPreviewMarker}, load::TagReader,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFile;
 
 /// A Halo 4 object's `bounding offset` and `bounding radius`

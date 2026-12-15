@@ -46,7 +46,7 @@ use crate::app::model_preview::common::features::paths::GEN3_STRIPS;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::strips::Gen3StripField;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;

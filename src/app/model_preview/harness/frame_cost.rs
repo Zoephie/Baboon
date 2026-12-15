@@ -24,7 +24,7 @@
 //! `BABOON_FRAME_COST_FRAMES` sets how many frames each runs (300).
 
 use crate::app::model_preview::*;
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::animation::armature_node_matrices;
 use crate::app::model_preview::animation::armature_node_positions;
 use crate::app::model_preview::common::camera::PreviewCamera;
@@ -389,7 +389,7 @@ fn frame_cost_pose_drag() {
 #[test]
 #[ignore = "manual: BLAM_TEST_H2EK and BABOON_TIMING_LOG=1"]
 fn frame_cost_h2_layer_passes() {
-    use crate::app::model_preview::dx9::passes::Dx9Layer;
+    use blam_sim::render::render_layers_dx9::Dx9Layer;
     let Some(root) = kit_root(GameId::Halo2) else {
         return;
     };

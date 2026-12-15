@@ -10,7 +10,9 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag_after;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::blend::FramebufferBlend;
 #[allow(unused_imports)]

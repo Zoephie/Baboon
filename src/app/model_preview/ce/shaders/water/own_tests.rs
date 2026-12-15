@@ -12,14 +12,29 @@ use blam_sim::tag_files::tag_fields::has_flag_in_any;
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::PassAnimation;
+use blam_sim::render::pass_animation_dx9::PassAnimation;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::{
-    Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
-    Dx9DrawTexture, Dx9TextureSource, PASS_GLSL_VERSION,
-};
+use blam_sim::render::render_blend_dx9::Dx9Blend;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
+use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
+#[allow(unused_imports)]
+use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::Dx9Cull;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::Dx9Depth;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::blend::FramebufferBlend;
 #[allow(unused_imports)]
@@ -64,7 +79,7 @@ const B30_WATER: &str = "levels\\b30\\shaders\\water";
 
 /// A `width` × `height` white map, as a ripple map's size is all the pass reads of it.
 fn map(width: usize, height: usize) -> Arc<Image> {
-    Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+    Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
         rgba: Arc::new(vec![255; width * height * 4].into()),
         width,
         height,

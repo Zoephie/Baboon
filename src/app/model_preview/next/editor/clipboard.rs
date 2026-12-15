@@ -224,7 +224,8 @@ pub fn copy(tag: &TagFile, game: GameId, source: ClipSource, subjects: &[Subject
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::editor::subjects::{ObjectType, SubjectSource};
+    use blam_sim::objects::object_placement::ObjectType;
+    use crate::app::model_preview::next::editor::subjects::SubjectSource;
     use crate::core::bundled::locate_definitions_root;
 
     fn scenario() -> TagFile {

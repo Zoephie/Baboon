@@ -58,8 +58,8 @@ use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprit
 use super::systems::{ParticleSet, view_frame_of};
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::objects::object_markers::MarkerFrame;
-use crate::app::model_preview::common::view::ViewFrame;
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::load::TagReader;
@@ -794,7 +794,7 @@ mod tests {
                 state: WeatherWindState::new(1),
             });
             let simulation = WeatherSimulation::new(populations, wind, 1, CE_WEATHER_FRAME_RATE);
-            let white = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }));
+            let white = Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }));
             CeWeatherFeed {
                 definitions: system.types.clone(),
                 frames: vec![Vec::new()],
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn s3d_turf_snow_fills_the_view_tile() {
         use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use blam_sim::game::game_time::STILL_TIME;
         use blam_tags::math::RealPoint3d;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("fx/scenery_fx/weather/snow/snow_turf/snow_turf.effect");
@@ -1037,7 +1037,7 @@ mod tests {
     #[test]
     fn sidewinder_snow_hides_under_a_roof() {
         use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use blam_sim::game::game_time::STILL_TIME;
         use blam_tags::math::RealPoint3d;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/dlc/sidewinder/sky/snow_sidewinder.effect");
@@ -1131,7 +1131,7 @@ mod tests {
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::shader::CORNER_BYTES;
-        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use blam_sim::game::game_time::STILL_TIME;
         use crate::app::model_preview::next::stages::desc::TargetRef;
         use blam_tags::math::RealPoint3d;
         use blam_sim::scenario::scenario_level_assembly::halo3_level_assembly;

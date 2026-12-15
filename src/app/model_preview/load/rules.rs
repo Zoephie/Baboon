@@ -3,7 +3,8 @@
 //! shared readers read its flags rather than naming a game.
 
 use crate::app::model_preview::gen3::rules::Gen3Rules;
-pub(crate) use blam_sim::game::game_rules::SimRules;
+#[allow(unused_imports)]
+use blam_sim::game::game_rules::SimRules;
 use blam_tags::TagFile;
 
 /// One game's choices, flag by flag.

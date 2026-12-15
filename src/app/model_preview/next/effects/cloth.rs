@@ -16,7 +16,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::cloth::{ClothAt, ClothField, MovedClothVertex};
+use blam_sim::objects::cloth::ClothAt;
+use blam_sim::objects::cloth::ClothField;
+use blam_sim::objects::cloth::MovedClothVertex;
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::meshes::MeshCache;

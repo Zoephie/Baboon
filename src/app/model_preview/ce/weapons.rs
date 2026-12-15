@@ -11,13 +11,18 @@ use blam_sim::animations::animation_ik::weapon::attached_marker_frame;
 use blam_sim::animations::animation_ik::weapon::weapon_ik;
 use blam_sim::objects::object_attachments::rename_region;
 use blam_sim::objects::object_markers::MarkerFrame;
-use crate::app::model_preview::functions::{ChangeColors, read_change_colors};
+use blam_sim::objects::object_functions::ChangeColors;
+use blam_sim::objects::object_functions::read_change_colors;
 use crate::app::model_preview::load::build_render_preview;
 use crate::app::model_preview::load::merge_attached;
-use crate::app::{
-    model_preview::{state::ModelRegionSelection, animation::PreviewAnimationEntry, data::{RenderModelPreview, RenderModelPreviewMarker}, load::{TagReader, loose_weapon_paths}},
-    editor::object_reference, tag_path,
-};
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::load::loose_weapon_paths;
+use crate::app::editor::object_reference;
+use crate::app::tag_path;
 use blam_sim::effects::halo1::functions::CeObjectFunctions;
 use blam_sim::effects::halo1::functions::read_ce_forced_permutation;
 use blam_sim::effects::halo1::functions::read_ce_object_functions;
@@ -514,9 +519,8 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::{
-        model_preview::animation::PreviewAnimationEntry, export::load_referenced_tag_from_source,
-    };
+    use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+    use crate::app::export::load_referenced_tag_from_source;
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;

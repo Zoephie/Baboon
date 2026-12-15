@@ -6,8 +6,9 @@
 
 use blam_sim::bitmaps::bitmap_images::Image;
 #[cfg(test)]
-use super::dx9::passes::Dx9Layer;
-use super::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::render::render_layers_dx9::DX9_LAYER_COUNT;
+use super::dx9::passes::Dx9DrawPass;
 use super::gen3::shaders::{Gen3Material, Gen3Shield, Gen3Sources};
 use crate::core::shader_translate::SamplerKind;
 
@@ -17,7 +18,8 @@ use super::gen3::materials::{
 
 mod slots;
 pub(in crate::app) use slots::*;
-pub(in crate::app) use blam_sim::bitmaps::bitmap_texels::*;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_texels::*;
 mod textures;
 pub(in crate::app) use textures::*;
 mod caches;
@@ -25,7 +27,8 @@ pub(in crate::app::model_preview) use caches::*;
 mod resolve;
 pub(in crate::app) use resolve::*;
 #[allow(unused_imports)]
-pub(in crate::app::model_preview) use blam_sim::render::rasterizer_glow::*;
+#[allow(unused_imports)]
+use blam_sim::render::rasterizer_glow::*;
 mod levels;
 pub(in crate::app::model_preview) use levels::*;
 mod binding;

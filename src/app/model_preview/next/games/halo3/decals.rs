@@ -65,7 +65,7 @@ use blam_sim::structures::structure_runtime_decals::{
 };
 use blam_tags::math::{RealPoint3d, RealVector3d};
 
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
 use crate::app::model_preview::next::gpu::PassState;
 use blam_sim::math::bounds::Aabb;

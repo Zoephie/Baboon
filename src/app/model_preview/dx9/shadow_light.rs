@@ -3,7 +3,8 @@
 //! borrow.
 
 use blam_sim::math::real_math::cross;
-use crate::app::model_preview::dx9::passes::{DEFAULT_LIGHTS, light_direction};
+use blam_sim::render::render_lights_dx9::DEFAULT_LIGHTS;
+use blam_sim::render::render_lights_dx9::light_direction;
 use crate::app::model_preview::{data::RenderModelPreview, frame::ModelGpuFrame};
 
 pub(in crate::app::model_preview) const SHADOW_MAP_SIZE: i32 = 2048;

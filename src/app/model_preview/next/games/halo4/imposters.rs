@@ -312,7 +312,7 @@ mod tests {
         println!("ca_warhouse imposters: {:?}; notes {:?}", built.placed, built.notes);
         assert!(built.placed.imposters > 100 && built.placed.notes.is_empty(), "{:?}", built.placed);
         assert_eq!(built.placed.rainbow_boxes, 0);
-        let bounds = scene.meshes.iter().fold(crate::app::model_preview::next::scene::Aabb::EMPTY, |b, m| b.union(m.desc.bounds));
+        let bounds = scene.meshes.iter().fold(blam_sim::math::bounds::Aabb::EMPTY, |b, m| b.union(m.desc.bounds));
         let (centre, radius) = (bounds.center(), bounds.radius());
         let camera = |at: [f32; 3]| {
             let d: [f32; 3] = std::array::from_fn(|k| centre[k] - at[k]);

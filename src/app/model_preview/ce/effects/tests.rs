@@ -16,7 +16,9 @@ use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use blam_sim::physics::point_physics::PointPhysics;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::lights::CeEffectLightDef;
 #[allow(unused_imports)]

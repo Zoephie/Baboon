@@ -1147,7 +1147,7 @@ mod tests {
     /// A camera a few units from scene instance `index`, looking at it.
     fn camera_at_instance(loaded: &LoadedLevel, index: usize) -> crate::app::model_preview::next::camera::FreeCamera {
         use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
-        use crate::app::model_preview::next::scene::Aabb;
+        use blam_sim::math::bounds::Aabb;
         let scene = &loaded.scene.scene;
         let instance = &scene.instances[index];
         let bounds = scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform);

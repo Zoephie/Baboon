@@ -1,7 +1,7 @@
 //! The function inputs and values a frame reads: the sliders, the attached objects' values and whether anything moves.
 
 use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::dx9::passes::Dx9Layer;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::{own_shield_gates, own_state_moves};
 use crate::app::model_preview::{
     materials::MaterialTextures, data::{ModelPreviewData, RenderModelPreview}, gen3,
@@ -143,17 +143,17 @@ pub(in crate::app::model_preview) fn shield_inputs(
     data: &ModelPreviewData,
     state: &crate::app::model_preview::state::ModelPreviewState,
     time: f32,
-) -> Option<crate::app::model_preview::functions::FunctionInputs> {
+) -> Option<blam_sim::objects::object_functions::FunctionInputs> {
     let rules = data.shield.as_ref()?;
     let play = state.shield_plays.get(&data.geometry_id)?;
-    Some(crate::app::model_preview::functions::with_shield(&state.function_inputs, data.geometry_id, rules, play, time))
+    Some(blam_sim::objects::object_functions::with_shield(&state.function_inputs, data.geometry_id, rules, play, time))
 }
 
 pub(in crate::app::model_preview) fn object_function_values(
     data: &ModelPreviewData,
-    set: &crate::app::model_preview::functions::FunctionInputs,
+    set: &blam_sim::objects::object_functions::FunctionInputs,
     time: f32,
-) -> crate::app::model_preview::functions::FunctionValues {
+) -> blam_sim::objects::object_functions::FunctionValues {
     let inputs = shader_input_names(data, 0);
     data.object_functions
         .as_ref()
@@ -167,11 +167,11 @@ pub(in crate::app::model_preview) fn object_function_values(
 pub(in crate::app::model_preview) fn attached_values(
     data: &ModelPreviewData,
     time: f32,
-) -> Vec<(u8, crate::app::model_preview::functions::FunctionValues)> {
+) -> Vec<(u8, blam_sim::objects::object_functions::FunctionValues)> {
     if data.attached.is_empty() {
         return Vec::new();
     }
-    let rest = crate::app::model_preview::functions::FunctionInputs::default();
+    let rest = blam_sim::objects::object_functions::FunctionInputs::default();
     let values = data.attached.iter().map(|attached| {
         let inputs = shader_input_names(data, attached.owner);
         (
@@ -195,9 +195,9 @@ pub(in crate::app::model_preview) fn attached_colors(
 
 pub(in crate::app::model_preview) fn function_values_for(
     data: &ModelPreviewData,
-    set: &crate::app::model_preview::functions::FunctionInputs,
+    set: &blam_sim::objects::object_functions::FunctionInputs,
     time: f32,
-) -> Option<crate::app::model_preview::functions::FunctionValues> {
+) -> Option<blam_sim::objects::object_functions::FunctionValues> {
     let features = data.preview.any_feature(|list| list.needs_values());
     let gen3 = data
         .textures
@@ -214,7 +214,7 @@ pub(in crate::app::model_preview) fn function_values_for(
 pub(in crate::app::model_preview) fn object_moves(
     data: &ModelPreviewData,
     functions_move: bool,
-    function_values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    function_values: Option<&blam_sim::objects::object_functions::FunctionValues>,
 ) -> bool {
     own_state_moves(data, function_values)
         || functions_move
@@ -262,8 +262,8 @@ pub(in crate::app::model_preview) fn has_effects(preview: &RenderModelPreview) -
 /// `held` from [`attached_values`].
 pub(in crate::app::model_preview) fn object_functions_move(
     data: &ModelPreviewData,
-    values: Option<&crate::app::model_preview::functions::FunctionValues>,
-    held: &[(u8, crate::app::model_preview::functions::FunctionValues)],
+    values: Option<&blam_sim::objects::object_functions::FunctionValues>,
+    held: &[(u8, blam_sim::objects::object_functions::FunctionValues)],
 ) -> bool {
     let held_move = data
         .attached

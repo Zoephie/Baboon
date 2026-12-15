@@ -63,8 +63,9 @@ use blam_sim::effects::halo1::sprite_sheet::CeSecondaryDraw;
 use crate::app::model_preview::common::camera::clip_position;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_quads::AntennaQuad;
-use crate::app::model_preview::common::view::{ViewFrame, camera_view_frame};
-use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
+use blam_sim::render::render_view::ViewFrame;
+use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::shader::particle_layout;
@@ -1012,7 +1013,7 @@ pub(in crate::app::model_preview) fn add_sprite_slots(scene: &mut Scene, entry: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::materials::TextureImage;
+    use blam_sim::bitmaps::bitmap_texels::TextureImage;
 
     fn image() -> Arc<Image> {
         Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))

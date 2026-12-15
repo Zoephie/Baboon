@@ -4,10 +4,11 @@
 //! their type's size (`c19 + type`: the sprite's texels times `size`).
 
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use crate::app::model_preview::data::{
-    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, RenderModelPreviewVertex,
-};
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewBatch;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
 use crate::app::model_preview::decorators::stream_vertex::DecoratorStreamVertex;
 use super::HaloCeCollection;

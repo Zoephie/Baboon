@@ -2,7 +2,8 @@
 //! JMA export would, with the rest pose from its gbxmodel.
 
 use crate::app::TagSource;
-use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
+use blam_sim::animations::animation_pose::DecodedAnimationPose;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use crate::app::{export::load_referenced_tag_from_source, editor::object_reference};
 use blam_tags::animation::classic::{CeAnimation, CeAnimations};
 use blam_tags::{JmaKind, NodeTransform, Skeleton, TagFile};

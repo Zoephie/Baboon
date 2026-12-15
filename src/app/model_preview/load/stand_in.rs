@@ -129,10 +129,11 @@ mod tests {
 
     #[test]
     fn a_stand_ins_error_points_bind_to_the_models_nodes_by_name() {
-        use crate::app::model_preview::data::{
-            ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelPreview,
-            RenderModelPreviewNode,
-        };
+        use crate::app::model_preview::data::ModelErrorPoint;
+        use crate::app::model_preview::data::ModelErrorPrimitive;
+        use crate::app::model_preview::data::ModelErrorShape;
+        use crate::app::model_preview::data::RenderModelPreview;
+        use blam_sim::models::render_model_markers::RenderModelPreviewNode;
         let node = |name: &str| RenderModelPreviewNode { name: name.to_owned(), ..Default::default() };
         let mut preview = RenderModelPreview {
             nodes: vec![node("root"), node("hand")],
@@ -165,10 +166,11 @@ mod tests {
     /// own instance mask at the same placement number.
     #[test]
     fn a_stand_ins_instances_draw_by_the_models_instance_mask() {
-        use crate::app::model_preview::{
-            state::{ModelPreviewState, ModelRegionSelection},
-            data::{RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex},
-        };
+        use crate::app::model_preview::state::ModelPreviewState;
+        use blam_sim::models::render_model_markers::ModelRegionSelection;
+        use crate::app::model_preview::data::RenderModelPreview;
+        use crate::app::model_preview::data::RenderModelPreviewBatch;
+        use crate::app::model_preview::data::RenderModelPreviewVertex;
         let batch = |region: &str| RenderModelPreviewBatch {
             region_name: region.to_owned(),
             permutation_name: if region.is_empty() { String::new() } else { "base".to_owned() },

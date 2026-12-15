@@ -1,6 +1,8 @@
 //! Binding a slot to its bitmap: parameters, values and the bitmap cache.
 
-use crate::app::model_preview::{materials::{ResolveCaches, TextureImage}, load::TagReader};
+use crate::app::model_preview::materials::ResolveCaches;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
+use crate::app::model_preview::load::TagReader;
 use super::gen3_xform;
 use blam_tags::render_method::{
     BitmapAddressMode, ParameterSource, RenderMethod, RenderMethodParameter, ResolvedRenderMethod,

@@ -3,14 +3,15 @@
 
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::has_flag;
-use crate::app::model_preview::functions::{change_colors_for, read_change_colors};
+use blam_sim::objects::object_functions::change_colors_for;
+use blam_sim::objects::object_functions::read_change_colors;
 use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::load::{
     AttachedVariant, merge_attached, read_attached_features, read_extension_weapon_features,
 };
-use crate::app::model_preview::{
-    data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
-};
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use blam_sim::animations::animation_ik::weapon::attached_marker_frame;
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_tags::TagFile;
@@ -75,7 +76,7 @@ pub(in crate::app::model_preview) fn fold_attached(
     // Its geometry is already merged and drawn, so functions that do not
     // read leave it with none rather than calling it unattached.
     let functions =
-        crate::app::model_preview::functions::read_object_functions(object, Some(model)).unwrap_or_default();
+        blam_sim::objects::object_functions::read_object_functions(object, Some(model)).unwrap_or_default();
     // `object_set_initial_change_colors`: each object its own, from its own tag.
     let change_colors = change_colors_for(&read_change_colors(object), variant);
     Some(AttachedObject {
@@ -128,6 +129,6 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
 pub(crate) struct AttachedObject {
     /// What its materials carry as `object`.
     pub(crate) owner: u8,
-    pub(crate) functions: crate::app::model_preview::functions::ObjectFunctions,
+    pub(crate) functions: blam_sim::objects::object_functions::ObjectFunctions,
     pub(crate) change_colors: [[f32; 3]; 4],
 }

@@ -89,7 +89,9 @@ use blam_sim::render::render_water_halo2::Halo2Water;
 use blam_tags::TagStruct;
 
 use super::decorators::{DecoratorVertex, decorator_layout};
-use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::render::pass_animation_dx9::animation_function;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
@@ -97,7 +99,9 @@ use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{Aabb, MeshDesc, MeshPart};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshPart;
 
 /// Vertices a grid row holds.
 pub const ROW: usize = 29;
@@ -1033,7 +1037,7 @@ mod tests {
         let water = kit_like();
         let view = FreeCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 9.0 }, yaw: 0.4, pitch: 0.0, ..FreeCamera::default() }.view([96, 64]);
         let placed = water_transform(&water, &WaterCamera::of(&view));
-        let rows = [[0.0; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS];
+        let rows = [[0.0; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS];
         let plain = decorator_bank(&view, &placed, true, &rows, None, fade_row(None));
         let mut turned = plain.clone();
         turn_bank_clip(&mut turned);
@@ -1280,7 +1284,7 @@ mod tests {
         eprintln!("DIAG {shader}: stage {:?}, reflection stages {:?}, named {:?}, signed {:?}", pass.stage, built.reflection, built.named, built.signed);
         eprintln!("DIAG rows {:?}", pass.texture_rows);
         for time in [0.0f32, 0.37] {
-            let rows = pass.texture_rows_at(crate::app::model_preview::dx9::passes::Dx9Clock { time, values: None }, &[0.0; 4]);
+            let rows = pass.texture_rows_at(blam_sim::render::pass_animation_dx9::Dx9Clock { time, values: None }, &[0.0; 4]);
             eprintln!("DIAG rows at {time}: {:?}", &rows[..4]);
         }
         eprintln!("DIAG animated rows {}, row values {}", pass.animated_rows.len(), pass.animated_row_values.len());

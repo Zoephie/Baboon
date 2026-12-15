@@ -9,7 +9,8 @@ use std::sync::Arc;
 /// One image of a bitmap, what its texels mean, and its stored mips: none
 /// for a bitmap built without them (MIP-RULE: uploaded as one level, as the
 /// game creates it). `None` only where the tag did not load.
-pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 
 /// Levels past the top, as the tag stores them (MIP-RULE: the game uploads
 /// these and generates none, `materials::bitmap_stored_levels`): the ones
@@ -368,7 +369,7 @@ impl StoredBlocks {
 /// flat's, a cube's first face, a volume's), which every clone of the
 /// decode shares, with a `Weak` that keeps the address from naming other
 /// texels while the entry lives.
-struct BlocksHolder(std::sync::Weak<crate::app::model_preview::materials::Texels>);
+struct BlocksHolder(std::sync::Weak<blam_sim::bitmaps::bitmap_texels::Texels>);
 
 impl BlocksHolder {
     fn alive(&self) -> bool {
@@ -404,7 +405,7 @@ pub(in crate::app::model_preview) fn stored_blocks_generation() -> u64 {
 
 /// An image's first texels, which every clone of it shares: what its
 /// blocks are keyed by.
-fn first_texels(image: &Image) -> &Arc<crate::app::model_preview::materials::Texels> {
+fn first_texels(image: &Image) -> &Arc<blam_sim::bitmaps::bitmap_texels::Texels> {
     match image {
         Image::Flat(flat) => &flat.rgba,
         Image::Cube { faces, .. } => &faces[0],
@@ -434,7 +435,7 @@ pub(in crate::app::model_preview) fn register_stored_blocks(image: &Arc<Image>, 
 
 /// Register `blocks` as what the flat decode whose texels are `rgba` was
 /// made from (`decode_image`, before it is wrapped).
-pub(in crate::app::model_preview) fn register_flat_blocks(rgba: &Arc<crate::app::model_preview::materials::Texels>, blocks: Arc<StoredBlocks>) {
+pub(in crate::app::model_preview) fn register_flat_blocks(rgba: &Arc<blam_sim::bitmaps::bitmap_texels::Texels>, blocks: Arc<StoredBlocks>) {
     register(Arc::as_ptr(rgba) as usize, BlocksHolder(Arc::downgrade(rgba)), blocks);
 }
 

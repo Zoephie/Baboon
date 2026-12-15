@@ -213,7 +213,7 @@ pub(in crate::app::model_preview) fn h4_frame_value(name: &str) -> Option<Gen3Va
 /// (`c_player_view::setup_camera_fx_parameters`, X360 0x82B704C8).
 pub(in crate::app::model_preview) fn read_h4_color_grading(
     reader: &TagReader,
-) -> Option<crate::app::model_preview::gen3::materials::Gen3Bitmap> {
+) -> Option<blam_sim::bitmaps::bitmap_images::Gen3Bitmap> {
     let settings = reader
         .load("globals\\defaults\\default", "camera_fx_settings", *b"cfxs")
         .ok()?;

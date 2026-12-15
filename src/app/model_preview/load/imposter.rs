@@ -5,10 +5,15 @@
 use crate::app::model_preview::common::geometry::{
     Overflow, empty_preview, part_indices, push_vertices, valid_triangles,
 };
-use crate::app::{
-    model_preview::data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, model_preview_data},
-    TagEntry,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::ModelPreviewLayer;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewBatch;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use crate::app::model_preview::data::model_preview_data;
+use crate::app::TagEntry;
 use blam_tags::TagFile;
 use super::render_model::{point3_to_array, vector3_to_array};
 use super::stand_in::StandIn;
@@ -388,7 +393,8 @@ mod tests {
     #[test]
     fn an_imposter_out_of_step_with_its_model_is_left_out() {
         use super::take_model_names;
-        use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewRegion};
+        use crate::app::model_preview::data::RenderModelPreview;
+        use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
         let region = |name: &str, permutations: &[&str]| RenderModelPreviewRegion {
             name: name.to_owned(),
             permutations: permutations.iter().map(|name| (*name).to_owned()).collect(),

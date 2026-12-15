@@ -129,7 +129,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, point3d, starting_camera};
-use crate::app::model_preview::dx9::passes::Dx9Layer;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::h2::shader::level_resolve::{H2LevelResolver, H2LevelUse, H2LightmapMode};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
@@ -152,10 +152,22 @@ use crate::app::model_preview::next::games::halo2::rest_pose::{GroundRay, rest_s
 use crate::app::model_preview::next::games::halo2::objects::{H2ObjectFlare, object_flares, posed_markers};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{
-    Aabb, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,
-    PartKind, PickId, SortPoint,
-};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::FadeRange;
+use crate::app::model_preview::next::scene::Instance;
+use crate::app::model_preview::next::scene::InstanceLighting;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MaterialPasses;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshEntry;
+use crate::app::model_preview::next::scene::MeshId;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::SortPoint;
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
 use crate::core::source::TagSource;
@@ -1134,7 +1146,7 @@ pub(in crate::app::model_preview) struct H2ObjectRecord {
 /// batch's shader and index range, and the model's markers (rest pose, G-H2d).
 pub(in crate::app::model_preview) struct ModelLightData {
     batches: Vec<(String, u32, u32)>,
-    markers: Vec<crate::app::model_preview::data::RenderModelPreviewMarker>,
+    markers: Vec<blam_sim::models::render_model_markers::RenderModelPreviewMarker>,
     /// The object preview's flares of the model (G-H2d) and the rest pose's skinning rows.
     flares: Vec<blam_sim::objects::lights_halo2::H2FlareAt>,
     rows: Option<Arc<[[f32; 4]]>>,
@@ -1356,7 +1368,7 @@ fn push_instance(out: &mut LevelScene, layer: u16, instance: Instance) -> u32 {
 
 /// An object model built once per (definition, variant, rest pose): its
 /// mesh, functions, geometry id, light data, and whether it is posed (G-H2c).
-type ObjectModel = Option<(MeshId, Option<crate::app::model_preview::functions::ObjectFunctions>, u64, Arc<ModelLightData>, bool)>;
+type ObjectModel = Option<(MeshId, Option<blam_sim::objects::object_functions::ObjectFunctions>, u64, Arc<ModelLightData>, bool)>;
 
 /// The object step's material builder and caches (P3-F1): one for a level
 /// build's whole object loop, or a fresh one per patch
@@ -2394,7 +2406,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let (effects, effect_counts, effect_feeds, effect_clusters, expensive_effects) = {
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, name_layer_origins, object_cluster, place_in_cluster};
-        use crate::app::model_preview::next::effects::systems::{STILL_TIME, default_probe_lighting};
+        use blam_sim::game::game_time::STILL_TIME;
+        use crate::app::model_preview::next::effects::systems::default_probe_lighting;
         use crate::app::model_preview::next::games::halo2::materials::FRAME_COPY_TARGET;
         // H2-FX-AUDIT: colliders that `collide with media` meet the planar
         // fog planes whose fog names a global material (`H2Media`).
@@ -3774,13 +3787,13 @@ fn level_variant_index(data: &crate::app::model_preview::data::ModelPreviewData,
 /// object's function at rest (`at_rest`, which answers the same), 0 for an
 /// object with none (the lookup's miss). The preview's loader keeps the
 /// shader as the material whose layer is `HologramBloom`.
-fn hologram_shader_on(preview: &crate::app::model_preview::data::RenderModelPreview, functions: Option<&crate::app::model_preview::functions::ObjectFunctions>) -> Option<String> {
+fn hologram_shader_on(preview: &crate::app::model_preview::data::RenderModelPreview, functions: Option<&blam_sim::objects::object_functions::ObjectFunctions>) -> Option<String> {
     let control = preview.h2.hologram_control.as_deref()?;
     let shader = preview.materials.iter().find(|material| material.shield_layer() == Some(Dx9Layer::HologramBloom))?;
     let value = match control {
         "" | "one" => 1.0,
         "zero" => 0.0,
-        name => functions.map_or(0.0, |functions| functions.at_rest(name, &crate::app::model_preview::functions::FunctionValues::new(), 0.0, 0).0),
+        name => functions.map_or(0.0, |functions| functions.at_rest(name, &blam_sim::objects::object_functions::FunctionValues::new(), 0.0, 0).0),
     };
     (value > 0.0).then(|| shader.shader_path.clone())
 }
@@ -3797,7 +3810,7 @@ struct BuiltModel {
     fog_parts: usize,
     /// Of the `parts`, those drawn in a hologram group (H2-HOLO).
     hologram_parts: usize,
-    functions: Option<crate::app::model_preview::functions::ObjectFunctions>,
+    functions: Option<blam_sim::objects::object_functions::ObjectFunctions>,
     geometry_id: u64,
     /// The rest pose asked for (G-H2c): the clip and frame drawn, or why the
     /// default pose stays.

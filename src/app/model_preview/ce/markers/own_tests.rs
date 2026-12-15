@@ -4,11 +4,13 @@
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::frame::marker_active;
+use blam_sim::models::render_model_markers::marker_active;
 #[allow(unused_imports)]
-use crate::app::model_preview::{
-    state::ModelRegionSelection, data::{RenderModelPreviewMarker, RenderModelPreviewRegion},
-};
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 #[allow(unused_imports)]
 use std::collections::HashMap;
 

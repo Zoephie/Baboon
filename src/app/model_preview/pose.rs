@@ -19,7 +19,7 @@
 //! about forward and its angle off the plane square to left; a limited
 //! hinge's turn about up, measured from left.
 
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use blam_sim::tag_files::tag_fields::elements;
 use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
 use crate::core::game::GameId;

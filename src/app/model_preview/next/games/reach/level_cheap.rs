@@ -31,7 +31,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -188,7 +188,7 @@ fn padded(mut floats: Vec<f32>) -> Vec<f32> {
 
 /// One object's field run to `time` from `frame`'s eye, and its quads
 /// facing `frame`, as the object view packs them.
-fn object_floats(object: &mut ObjectCheap, frame: &crate::app::model_preview::common::view::ViewFrame, time: f32) -> Vec<f32> {
+fn object_floats(object: &mut ObjectCheap, frame: &blam_sim::render::render_view::ViewFrame, time: f32) -> Vec<f32> {
     let Some(first) = object.emitters.first() else { return Vec::new() };
     let library = Arc::clone(first.library());
     let shown = vec![true; object.emitters.len()];
@@ -284,7 +284,7 @@ pub struct ReachLevelCheap {
 pub(in crate::app::model_preview) struct CheapHost {
     pub tag: Arc<blam_tags::TagFile>,
     /// Its effects' markers, in the world.
-    pub markers: Vec<crate::app::model_preview::data::RenderModelPreviewMarker>,
+    pub markers: Vec<blam_sim::models::render_model_markers::RenderModelPreviewMarker>,
     /// Where its part sits (the draw's sort and cull point).
     pub origin: [f32; 3],
     pub cluster: Option<(u8, u16)>,

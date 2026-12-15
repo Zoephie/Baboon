@@ -44,7 +44,16 @@ use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patc
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{Aabb, DrawableTags, EntryName, MaterialId, MaterialPasses, MeshDesc, MeshPart, PartKind, PassRef, VertexKind};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MaterialPasses;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PassRef;
+use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};
 use crate::core::hlsl::emit::Stage;

@@ -1,6 +1,6 @@
 //! What every feature reader is handed: the tag reader, the model's markers and the preview being built.
 
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_tags::TagFile;
 use super::TagReader;
 
@@ -37,7 +37,7 @@ impl<'a, F> LoadCx<'a, F> {
     }
 
     /// `found` renamed after this object when it is attached (see
-    /// [`named`](crate::app::model_preview::common::attached::named)).
+    /// [`named`](blam_sim::objects::object_attachments::named)).
     pub(in crate::app::model_preview) fn named<T, I>(&self, found: I) -> impl Iterator<Item = T> + use<'a, T, F, I>
     where
         T: blam_sim::objects::object_attachments::Attached,

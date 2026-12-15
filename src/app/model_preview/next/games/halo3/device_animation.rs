@@ -67,7 +67,7 @@ use blam_sim::animations::animation_pose::{PreviewNodeTransform, blend_transform
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::tag_files::{TagProvider, TagRef};
 
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 
 use super::objects::Halo3LevelObjects;
 
@@ -216,8 +216,8 @@ impl DeviceAnimation {
 /// power, for [`Self::values_at`] a position.
 #[derive(Debug, Clone)]
 pub struct DeviceFunctions {
-    functions: Option<Arc<crate::app::model_preview::functions::ObjectFunctions>>,
-    inputs: crate::app::model_preview::functions::FunctionValues,
+    functions: Option<Arc<blam_sim::objects::object_functions::ObjectFunctions>>,
+    inputs: blam_sim::objects::object_functions::FunctionValues,
     power: f32,
     object: u32,
 }
@@ -232,13 +232,13 @@ impl DeviceFunctions {
 
     /// `functions` read from `inputs` (a placement's rest inputs) for a
     /// device at `power`, object `object`.
-    pub fn new(functions: Option<Arc<crate::app::model_preview::functions::ObjectFunctions>>, inputs: crate::app::model_preview::functions::FunctionValues, power: f32, object: u32) -> Self {
+    pub fn new(functions: Option<Arc<blam_sim::objects::object_functions::ObjectFunctions>>, inputs: blam_sim::objects::object_functions::FunctionValues, power: f32, object: u32) -> Self {
         Self { functions, inputs, power, object }
     }
 
     /// The device's function values with its position at `position`
     /// ([`device_function_values`]), its functions read at `time`.
-    pub fn values_at(&self, position: f32, time: f32) -> crate::app::model_preview::functions::FunctionValues {
+    pub fn values_at(&self, position: f32, time: f32) -> blam_sim::objects::object_functions::FunctionValues {
         device_function_values(self.functions.as_deref(), &self.inputs, position, self.power, time, self.object)
     }
 }
@@ -250,13 +250,13 @@ impl DeviceFunctions {
 /// (`device_compute_function_value`, MCC `0x1409D7C50`: `position` the
 /// device's position, `power` its power; Halo 4 `0x1412BBD00` the same).
 pub fn device_function_values(
-    functions: Option<&crate::app::model_preview::functions::ObjectFunctions>,
-    inputs: &crate::app::model_preview::functions::FunctionValues,
+    functions: Option<&blam_sim::objects::object_functions::ObjectFunctions>,
+    inputs: &blam_sim::objects::object_functions::FunctionValues,
     position: f32,
     power: f32,
     time: f32,
     object: u32,
-) -> crate::app::model_preview::functions::FunctionValues {
+) -> blam_sim::objects::object_functions::FunctionValues {
     let mut inputs = inputs.clone();
     inputs.insert("position".to_owned(), position.clamp(0.0, 1.0));
     inputs.insert("loop".to_owned(), f32::from(u8::from(position <= 0.9)));
@@ -933,7 +933,7 @@ mod tests {
             let values = super::super::materials::Halo3LevelObjectState::functions_for(Some(&states), Some(pick), 0.0).expect("a device's values");
             let placed = objects.objects[i].device.expect("a device").power;
             assert_eq!(values["power"], placed, "panel {i} reads its placed power");
-            println!("panel {i}: power {} (idle default {})", values["power"], crate::app::model_preview::functions::object_input("power"));
+            println!("panel {i}: power {} (idle default {})", values["power"], blam_sim::objects::object_functions::object_input("power"));
         }
         for &i in &panels {
             let object = &objects.objects[i];

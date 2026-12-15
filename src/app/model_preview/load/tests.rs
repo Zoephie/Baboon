@@ -1,8 +1,9 @@
 use crate::core::format::TagNameIndexExt as _;
-use crate::app::{
-    kits::KitStamp, model_preview::data::{ModelPreviewData, RenderModelPreviewRegion}, read_entry,
-    tag_path,
-};
+use crate::app::kits::KitStamp;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::read_entry;
+use crate::app::tag_path;
 use blam_tags::RenderModel;
 use super::*;
 use crate::app::editor::{

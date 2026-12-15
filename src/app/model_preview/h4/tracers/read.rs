@@ -2,7 +2,8 @@
 
 #[allow(unused_imports)]
 use blam_sim::effects::tracer_properties_halo4::TracerPropertyExt;
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use super::definition::{H4TracerDefinition, TracerLod, TracerPath, read_tracer};
 use super::{
     EffectTimes, MarkerFrame, PartFollow, PlacementTurn, elements, for_each_attached_part, has_flag, part_frame,

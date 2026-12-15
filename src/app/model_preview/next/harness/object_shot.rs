@@ -579,7 +579,7 @@ mod tests {
         let unplaced: Vec<bool> = loaded.frame.preview.particles.iter().enumerate().filter(|(_, system)| system.only_under().is_none()).map(|(index, _)| loaded.frame.shown.is(PARTICLES, index)).collect();
         assert!(unplaced.iter().all(|shown| *shown), "control: a system on no permutation shows");
         // The control: the panel picks `armor_fx_00`.
-        loaded.state.region_selections.insert("armor_fx".to_owned(), crate::app::model_preview::state::ModelRegionSelection { enabled: true, permutation: "armor_fx_00".to_owned() });
+        loaded.state.region_selections.insert("armor_fx".to_owned(), blam_sim::models::render_model_markers::ModelRegionSelection { enabled: true, permutation: "armor_fx_00".to_owned() });
         let picked = crate::app::model_preview::frame::build_frame(&loaded.data, &loaded.state, loaded.rect, 2.0, loaded.frame.background, &[]);
         let flame = armor(&picked);
         assert!(flame.iter().any(|(permutation, shown)| permutation == "armor_fx_00" && *shown), "control: armor_fx_00's systems show: {flame:?}");
@@ -651,7 +651,9 @@ mod tests {
     #[test]
     #[allow(clippy::neg_cmp_op_on_partial_ord, reason = "the negated compare is meant: NaN takes the other branch")]
     fn halo3_shield_collapse_runs_the_shield() {
-        use crate::app::model_preview::functions::{CURRENT_SHIELD_DAMAGE, SHIELD_DEPLETED, SHIELD_VITALITY};
+        use blam_sim::objects::object_functions::CURRENT_SHIELD_DAMAGE;
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
         use crate::app::model_preview::gen3::shield_quantities::{gen3_shield_showing, object_shield_of};
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo3) else {
@@ -694,7 +696,9 @@ mod tests {
     /// effect's on. The control: nothing played keeps the shield whole.
     #[test]
     fn reach_shield_collapse_runs_the_section() {
-        use crate::app::model_preview::functions::{CURRENT_SHIELD_DAMAGE, SHIELD_DEPLETED, SHIELD_VITALITY};
+        use blam_sim::objects::object_functions::CURRENT_SHIELD_DAMAGE;
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::HaloReach) else {
             eprintln!("reach_shield_collapse_runs_the_section: kit skipped");
@@ -739,7 +743,8 @@ mod tests {
     /// shield whole.
     #[test]
     fn halo4_shield_collapse_runs_the_section() {
-        use crate::app::model_preview::functions::{SHIELD_DEPLETED, SHIELD_VITALITY};
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
             eprintln!("halo4_shield_collapse_runs_the_section: kit skipped");
@@ -778,7 +783,8 @@ mod tests {
     /// effect's input comes on. The control: nothing played leaves it whole.
     #[test]
     fn halo2_shield_collapse_runs_the_shield() {
-        use crate::app::model_preview::functions::{SHIELD_DEPLETED, SHIELD_VITALITY};
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
             eprintln!("halo2_shield_collapse_runs_the_shield: kit skipped");

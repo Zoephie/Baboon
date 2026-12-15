@@ -277,8 +277,8 @@ mod tests {
     use super::*;
     use blam_sim::bitmaps::bitmap_images::Image;
     use blam_sim::bitmaps::bitmap_images::ImageTexels;
-    use crate::app::model_preview::gen3::shaders::Gen3Blend;
-    use crate::app::model_preview::materials::TextureImage;
+    use blam_sim::render::render_blend::Gen3Blend;
+    use blam_sim::bitmaps::bitmap_texels::TextureImage;
     use crate::app::model_preview::next::camera::FreeCamera;
     use crate::app::model_preview::next::effects::layer::{add_part, particle_stage, placeholder_mesh};
     use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};

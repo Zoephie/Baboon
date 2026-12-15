@@ -3,11 +3,14 @@
 //! object has something for it.
 
 use crate::app::editor::fields::{BoxPart, draw_resettable_box};
-use crate::app::model_preview::{
-    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection},
-    selection::{compute_variant_selection, default_permutation, is_model_physics_overlay_region, reset_model_preview_selection},
-    frame,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use crate::app::model_preview::selection::compute_variant_selection;
+use crate::app::model_preview::selection::default_permutation;
+use crate::app::model_preview::selection::is_model_physics_overlay_region;
+use crate::app::model_preview::selection::reset_model_preview_selection;
+use crate::app::model_preview::frame;
 use super::rows::CardRows;
 use super::setup::draw_scenario_setup;
 use super::variants::{draw_variant_controls, draw_variant_selector};

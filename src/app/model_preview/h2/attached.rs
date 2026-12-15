@@ -1,10 +1,10 @@
 //! What hangs on a Halo 2 object, its own or one attached to another.
 
-use crate::app::model_preview::cloth::ClothGame;
+use blam_sim::objects::cloth::ClothGame;
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::{
-    data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
-};
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use blam_sim::objects::object_attachments::named;
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_tags::TagFile;

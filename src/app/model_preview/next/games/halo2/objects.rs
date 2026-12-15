@@ -61,8 +61,8 @@ use blam_sim::tag_files::{TagProvider, TagRef};
 
 use super::level::H2ObjectState;
 use blam_sim::math::real_math::unit_unless_under_micro;
-use crate::app::model_preview::common::view::posed_on;
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::render::render_view::posed_on;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::lights_halo2::H2FlareAt;
 use blam_sim::objects::lights_halo2::H2FlareSubmitParts;
 use blam_sim::math::bounds::max_axis_scale;

@@ -2,10 +2,15 @@
 
 use crate::app::model_preview::load::{build_render_preview_at, feature, feature_into};
 use crate::app::editor::object_reference;
-use crate::app::{
-    model_preview::{data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewMaterial, model_preview_data}, state::ModelRegionSelection, load::{PreviewLoadSettings, TagReader}, functions::read_change_colors},
-    TagEntry,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use crate::app::model_preview::data::model_preview_data;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use crate::app::model_preview::load::PreviewLoadSettings;
+use crate::app::model_preview::load::TagReader;
+use blam_sim::objects::object_functions::read_change_colors;
+use crate::app::TagEntry;
 use blam_sim::effects::halo1::markers::CeMarker;
 use blam_sim::effects::halo1::markers::CeObjectMarkers;
 use blam_tags::TagFile;

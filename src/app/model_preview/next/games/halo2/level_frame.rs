@@ -527,8 +527,8 @@ fn hologram_group_stages(world: &dyn Fn(&'static str, EntryName, TargetRef, Pass
 }
 
 /// The object frame's layer called `name` (its entry minus `h2 `).
-fn layer_named(name: &str) -> crate::app::model_preview::dx9::passes::Dx9Layer {
-    use crate::app::model_preview::dx9::passes::Dx9Layer;
+fn layer_named(name: &str) -> blam_sim::render::render_layers_dx9::Dx9Layer {
+    use blam_sim::render::render_layers_dx9::Dx9Layer;
     match name {
         "texaccum" => Dx9Layer::Texaccum,
         "light albedo" => Dx9Layer::LightAlbedo,

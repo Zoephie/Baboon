@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::h4::lighting::h4_frame_values;

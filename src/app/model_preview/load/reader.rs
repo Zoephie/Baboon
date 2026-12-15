@@ -9,7 +9,7 @@ use std::sync::Arc;
 use blam_tags::TagFile;
 use blam_tags::render_method::{RenderMethodDefinition, RenderMethodOption};
 
-use crate::app::model_preview::gen3::materials::Gen3Bitmap;
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 use crate::core::source::TagSource;
 
 /// A tag as one load asked for it: the reference exactly as given, its
@@ -262,7 +262,7 @@ impl blam_sim::tag_files::tag_loader::TagLoader for TagReader {
         TagReader::load(self, reference, extension, group)
     }
 
-    fn rules(&self) -> &'static crate::app::model_preview::load::SimRules {
+    fn rules(&self) -> &'static blam_sim::game::game_rules::SimRules {
         &TagReader::rules(self).sim
     }
 

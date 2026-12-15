@@ -1710,7 +1710,7 @@ mod tests {
     /// GEARPOSE: a two-node fan whose blade (node 1) turns a quarter turn a
     /// frame over five frames, at one turn a second.
     fn turning_fan() -> Arc<super::super::device_animation::DeviceAnimation> {
-        use crate::app::model_preview::data::RenderModelPreviewNode;
+        use blam_sim::models::render_model_markers::RenderModelPreviewNode;
         use blam_sim::animations::animation_pose::PreviewNodeTransform;
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         let node = |name: &str, parent: i16| RenderModelPreviewNode { name: name.to_owned(), parent, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity };

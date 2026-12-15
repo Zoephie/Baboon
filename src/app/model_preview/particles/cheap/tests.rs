@@ -1,13 +1,12 @@
-use crate::app::{
-    model_preview::data::RenderModelPreviewMarker, export::load_referenced_tag_from_source,
-};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::math::random_math::Random;
 use super::*;
 use blam_sim::effects::particles::SimFrame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::sync::Arc;
-use crate::app::model_preview::common::view::PartFollow;
+use blam_sim::render::render_view::PartFollow;
 
 fn texels(width: usize, height: usize, texels: Vec<[f32; 4]>) -> CheapTexels {
     CheapTexels {
@@ -700,9 +699,9 @@ fn an_anchored_world_oriented_emitter_moves_by_its_node_origin_alone() {
 /// instead of copying it computes exactly what the copy used to.
 #[test]
 fn a_cheap_step_reads_the_function_values_without_copying_them() {
-    use crate::app::model_preview::functions::{
-        copied_function_values, function_value_copies, FunctionValues,
-    };
+    use blam_sim::objects::object_functions::copied_function_values;
+    use blam_sim::objects::object_functions::function_value_copies;
+    use blam_sim::objects::object_functions::FunctionValues;
 
     let mut one = emitter(
         definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),

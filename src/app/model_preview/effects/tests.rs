@@ -8,7 +8,7 @@ use blam_sim::tag_files::tag_fields::function_slot_of;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
@@ -28,7 +28,7 @@ use blam_sim::effects::effects::events::*;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::placement::*;
 
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_tags::{TagFieldData, TagFile};
 
 fn location() -> MarkerFrame {

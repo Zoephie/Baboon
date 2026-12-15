@@ -83,10 +83,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::materials::{LIT, MemberValue, material_texture, pass_state, patch_stage, sampler_groups, sampler_state, skinned_layout, write_member};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::screen_effect::Gen3ScreenShader;
 use crate::app::model_preview::gen3::frame_values::plain_frame_values;
-use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Texture, Gen3Value, SCENE_LDR_TEXTURE};
+use blam_sim::render::parameter_animation_gen3::Gen3Animated;
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Material;
+use crate::app::model_preview::gen3::shaders::Gen3Texture;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::shaders::SCENE_LDR_TEXTURE;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -97,10 +102,26 @@ use crate::app::model_preview::next::gpu::Filter;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::VertexFormat;
-use crate::app::model_preview::next::scene::{
-    Aabb, DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId,
-    Scene, VertexKind, VertexLayout,
-};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawContext;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::FadeRange;
+use crate::app::model_preview::next::scene::Instance;
+use crate::app::model_preview::next::scene::InstanceLighting;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MaterialPasses;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshEntry;
+use crate::app::model_preview::next::scene::MeshId;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PassRef;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::Scene;
+use crate::app::model_preview::next::scene::VertexKind;
+use crate::app::model_preview::next::scene::VertexLayout;
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetRef, TargetSet};
 use crate::core::hlsl::emit::Stage;
 use crate::core::shader_interface::{UniformBlock, WgpuInterface};
@@ -896,7 +917,7 @@ mod tests {
         use blam_sim::bitmaps::bitmap_images::Image;
         use blam_sim::bitmaps::bitmap_images::ImageTexels;
         use blam_sim::bitmaps::bitmap_images::Sampler;
-        use crate::app::model_preview::materials::TextureImage;
+        use blam_sim::bitmaps::bitmap_texels::TextureImage;
         use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
         let image = || Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![0; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }));
         let sampled = |name: &str, address: BitmapAddressMode| {

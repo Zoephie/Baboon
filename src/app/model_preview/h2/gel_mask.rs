@@ -2,7 +2,11 @@
 //! before the light's pass.
 
 use crate::app::model_preview::common::glsl::fill;
-use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9DrawPass, Dx9Layer, PASS_GLSL_VERSION, shadow_pass};
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use crate::app::model_preview::dx9::passes::shadow_pass;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 
 /// The gel mask a frustum light with a gel draws first: the gel's alpha into

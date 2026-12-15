@@ -6,9 +6,15 @@ use crate::app::model_preview::functions::change_colors::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::shield::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::halo3::{DeviceRestValues, RestGame, halo3_rest_inputs, read_gen3_object_functions};
+use blam_sim::objects::object_functions::halo3::DeviceRestValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::halo3::halo3_test_functions;
+use blam_sim::objects::object_functions::halo3::RestGame;
+#[allow(unused_imports)]
+use blam_sim::objects::object_functions::halo3::halo3_rest_inputs;
+#[allow(unused_imports)]
+use blam_sim::objects::object_functions::halo3::read_gen3_object_functions;
+#[allow(unused_imports)]
+use blam_sim::objects::object_functions::halo3::halo3_test_functions;
 #[allow(unused_imports)]
 use crate::app::model_preview::functions::controls::*;
 

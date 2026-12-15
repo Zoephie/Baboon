@@ -19,7 +19,8 @@ use blam_sim::tag_files::tag_fields::object_block;
 use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::materials::decode_image;
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
 
 /// What Reach takes off a sprite's pixels besides its spacing:

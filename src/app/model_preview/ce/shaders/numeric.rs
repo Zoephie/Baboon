@@ -1,6 +1,6 @@
 //! A Halo CE pass that draws one digit of a number, by an object output.
 
-use crate::app::model_preview::dx9::passes::PassVisibility;
+use blam_sim::render::pass_animation_dx9::PassVisibility;
 
 /// A `numeric` shader: its first map holds digits, and which one draws comes
 /// from an object output, as `rasterizer_dx9_transparent_chicago_draw` has it.

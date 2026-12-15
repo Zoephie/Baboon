@@ -181,7 +181,7 @@ pub(crate) struct H4HologramPost {
 
 /// The drawn object, as a material's functions read it.
 pub(crate) struct DrawnObject<'a> {
-    pub(crate) values: Option<&'a crate::app::model_preview::functions::FunctionValues>,
+    pub(crate) values: Option<&'a blam_sim::objects::object_functions::FunctionValues>,
     pub(crate) time: f32,
     pub(crate) owner: u8,
 }
@@ -191,7 +191,7 @@ impl FunctionContext for DrawnObject<'_> {
     /// do not know reads as an idle object's.
     fn object_function(&self, name: &str) -> f32 {
         let known = self.values.and_then(|values| values.get(name)).copied();
-        known.unwrap_or_else(|| crate::app::model_preview::functions::object_input(name))
+        known.unwrap_or_else(|| blam_sim::objects::object_functions::object_input(name))
     }
 
     fn time(&self) -> f32 {
@@ -284,7 +284,7 @@ impl H4Submit {
     /// passes 1 to 3, or none for an opaque one, which `handle_object_part`
     /// leaves out of them; the scene's blend is forced opaque for every
     /// hologram, as passes 0 and 2 set their own states.
-    pub(crate) fn hologram_blend(&self) -> Option<crate::app::model_preview::gen3::shaders::Gen3Blend> {
+    pub(crate) fn hologram_blend(&self) -> Option<blam_sim::render::render_blend::Gen3Blend> {
         (self.alpha_blend_mode != MaterialAlphaBlendMode::Opaque)
             .then(|| super::options::h4_blend(self.alpha_blend_mode))
     }
@@ -604,7 +604,7 @@ mod tests {
     /// leaves an opaque one out.
     #[test]
     fn a_post_bloom_hologram_draws_by_its_own_blend() {
-        use crate::app::model_preview::gen3::shaders::Gen3Blend;
+        use blam_sim::render::render_blend::Gen3Blend;
         let mut baked = BakedMaterial::default();
         let opaque = H4Submit::new(baked.clone(), 1, 23, Some(HologramKind::Blended));
         assert_eq!(opaque.hologram_blend(), None, "an opaque hologram skips passes 2 and 3");
@@ -681,7 +681,7 @@ mod tests {
         let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
         let biped = read("objects/characters/storm_cortana/storm_cortana.biped");
         let functions =
-            crate::app::model_preview::functions::read_object_functions(&biped, None).unwrap();
+            blam_sim::objects::object_functions::read_object_functions(&biped, None).unwrap();
         let baked = bake_kit_material(
             root,
             "objects/characters/storm_cortana/materials/storm_cortana_default/storm_cortana_default_body.material",

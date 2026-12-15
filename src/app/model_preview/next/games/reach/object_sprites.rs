@@ -73,12 +73,12 @@ use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::strips::Gen3StripField;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::particles::cheap::{CheapField, CheapRenderTexture};
 use blam_sim::effects::particles::ParticleDraw;
 use blam_sim::effects::particles::ParticleField;
@@ -1067,12 +1067,12 @@ mod tests {
     /// level short of its size is refused (the GL's upload fails too).
     #[test]
     fn the_cheap_render_texture_goes_up_level_major() {
-        let render = CheapRenderTexture { width: 4, height: 2, layers: 3, levels: vec![crate::app::model_preview::materials::Texels::shared(vec![7; 4 * 2 * 3 * 4]), crate::app::model_preview::materials::Texels::shared(vec![9; 2 * 3 * 4])], blocks: None };
+        let render = CheapRenderTexture { width: 4, height: 2, layers: 3, levels: vec![blam_sim::bitmaps::bitmap_texels::Texels::shared(vec![7; 4 * 2 * 3 * 4]), blam_sim::bitmaps::bitmap_texels::Texels::shared(vec![9; 2 * 3 * 4])], blocks: None };
         let Ok(OwnedTexture::Raw { kind, width, height, mips, order, bytes, format }) = cheap_texture_bytes(&render) else { panic!("a raw texture") };
         assert_eq!((kind, width, height, mips, order, format), (TextureKind::D2Array(3), 4, 2, 2, SubresourceOrder::LevelMajor, wgpu::TextureFormat::Rgba8Unorm));
         assert_eq!(bytes.len(), 96 + 24);
         assert_eq!((bytes[95], bytes[96]), (7, 9));
-        let short = CheapRenderTexture { levels: vec![crate::app::model_preview::materials::Texels::shared(vec![0; 10])], ..render };
+        let short = CheapRenderTexture { levels: vec![blam_sim::bitmaps::bitmap_texels::Texels::shared(vec![0; 10])], ..render };
         assert!(cheap_texture_bytes(&short).is_err());
     }
 

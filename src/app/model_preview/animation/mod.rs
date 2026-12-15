@@ -12,12 +12,14 @@ mod blend_screens;
 #[cfg(test)]
 mod ik;
 
-pub(crate) use blam_sim::animations::animation_pose::*;
+#[allow(unused_imports)]
+use blam_sim::animations::animation_pose::*;
 #[cfg(test)]
 mod shot_pose;
 #[cfg(test)]
 pub(in crate::app::model_preview) use shot_pose::*;
-pub(crate) use blam_sim::animations::animation_playback::*;
+#[allow(unused_imports)]
+use blam_sim::animations::animation_playback::*;
 mod skinning;
 pub(in crate::app::model_preview) use skinning::*;
 mod decode;

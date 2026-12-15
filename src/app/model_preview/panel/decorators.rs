@@ -4,9 +4,9 @@
 use crate::app::editor::fields::BoxPart;
 use crate::app::ui_kit::style::subtle_dark;
 use crate::app::model_preview::decorators::{DecoratorSet, Layout};
-use crate::app::model_preview::{
-    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection},
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
 use super::functions::setup_section;
 use super::rows::{CardRows, name_cell, name_column_width, row_font};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;

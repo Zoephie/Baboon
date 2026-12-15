@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::app::model_preview::state::ModelRegionSelection;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::frame::marker_active;
+use blam_sim::models::render_model_markers::marker_active;
 
 /// One of the things a preview carries.
 pub(in crate::app::model_preview) trait Feature {
@@ -475,7 +475,7 @@ impl Feature for blam_sim::objects::antennas::Antenna {
     }
 }
 
-impl Feature for crate::app::model_preview::cloth::ClothAt {
+impl Feature for blam_sim::objects::cloth::ClothAt {
     fn moves(&self) -> bool {
         true
     }
@@ -691,7 +691,8 @@ mod tests {
     #[test]
     fn kit_reach_antenna_shows_only_with_its_permutation() {
         use crate::app::model_preview::harness::kit::kit_root;
-        use crate::app::model_preview::state::{ModelPreviewState, ModelRegionSelection};
+        use crate::app::model_preview::state::ModelPreviewState;
+        use blam_sim::models::render_model_markers::ModelRegionSelection;
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::HaloReach) else {
             return;

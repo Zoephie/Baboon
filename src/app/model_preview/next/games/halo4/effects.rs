@@ -59,7 +59,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::objects::object_markers::MarkerFrame;
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
@@ -69,7 +69,8 @@ use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts}
 #[cfg(test)]
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
-use crate::app::model_preview::next::effects::systems::{ParticleSet, STILL_TIME};
+use crate::app::model_preview::next::effects::systems::ParticleSet;
+use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::effects::weather::stand_in_object;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::games::halo3::objects::frame;
@@ -419,7 +420,7 @@ pub fn h4_effects_layer(
     // REACH-FX-AUDIT: one collision heap for the view; the sets come back
     // unrun and run together below.
     let heap = Arc::new(blam_sim::effects::particles::collision_heap::CollisionHeap::default());
-    let object_colliders: Arc<dyn crate::app::model_preview::next::effects::object_collision::ObjectColliders> =
+    let object_colliders: Arc<dyn blam_sim::physics::collisions::ObjectColliders> =
         Arc::new(crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game));
     let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_collision_heap(Arc::clone(&heap)).with_object_collision(object_colliders);
     for mut set in loader.sets(level, STILL_TIME, None) {
@@ -661,7 +662,7 @@ mod tests {
         fades.sort_by(|a, b| a[1].total_cmp(&b[1]));
         assert_eq!(fades, [[12.0, 18.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [0.000_1, 10_000.0]]);
         let origin = beams.origin();
-        let probe = crate::app::model_preview::common::view::ViewFrame { eye: [origin[0] + 12.0, origin[1], origin[2] + 2.0], forward: [-1.0, 0.0, 0.0], right: [0.0, 1.0, 0.0], up: [0.0, 0.0, 1.0] };
+        let probe = blam_sim::render::render_view::ViewFrame { eye: [origin[0] + 12.0, origin[1], origin[2] + 2.0], forward: [-1.0, 0.0, 0.0], right: [0.0, 1.0, 0.0], up: [0.0, 0.0, 1.0] };
         let streams: Vec<usize> = (0..beams.len()).filter(|&k| beams.system(k).far_fade == [25.0, 40.0]).collect();
         for k in streams {
             let live: Vec<_> = beams.live_emitters(k, &probe).into_iter().flat_map(|emitter| emitter.particles).collect();
@@ -733,7 +734,7 @@ mod tests {
     /// 10.4) are not these.
     #[test]
     fn valhalla_launch_pad_streams_stand_where_the_game_puts_them() {
-        use crate::app::model_preview::common::view::ViewFrame;
+        use blam_sim::render::render_view::ViewFrame;
         use blam_sim::math::bounds::normalize;
         use blam_sim::math::bounds::transform_point;
         use blam_sim::math::bounds::transform_vector;
@@ -802,7 +803,7 @@ mod tests {
     /// pad)` for each live particle of `set`'s stream systems (far fade 25
     /// over 40), read from `eye`.
     fn stream_offsets(set: &mut ParticleSet, pad: [f32; 3], eye: [f32; 3]) -> Vec<f32> {
-        use crate::app::model_preview::common::view::ViewFrame;
+        use blam_sim::render::render_view::ViewFrame;
         use blam_sim::math::bounds::transform_point;
         let probe = ViewFrame { eye, forward: [-0.6, -0.6, -0.5], right: [0.707, -0.707, 0.0], up: [0.0, 0.0, 1.0] };
         let transform = set.transform;
@@ -1332,7 +1333,7 @@ mod tests {
     /// view, they are drawn again.
     #[test]
     fn valhalla_falls_off_screen_freeze_unseen() {
-        use crate::app::model_preview::common::view::ViewFrame;
+        use blam_sim::render::render_view::ViewFrame;
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
@@ -1467,7 +1468,7 @@ mod tests {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AssemblyOptions, halo4_level_assembly_with};
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::common::view::ViewFrame;
+        use blam_sim::render::render_view::ViewFrame;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
         let file = tags.join("levels/multi/ca_warhouse/ca_warhouse.scenario");
         if !file.exists() {
@@ -1714,7 +1715,7 @@ mod tests {
     /// are placed and have live particles.
     #[test]
     fn valhalla_falls_particle_census() {
-        use crate::app::model_preview::common::view::ViewFrame;
+        use blam_sim::render::render_view::ViewFrame;
         use blam_sim::math::bounds::normalize;
         use blam_sim::math::bounds::transform_point;
         use blam_sim::math::bounds::transform_vector;

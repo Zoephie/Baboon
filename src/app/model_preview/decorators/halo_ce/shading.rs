@@ -10,10 +10,14 @@
 //! type's from `c19` with no cap, then a sprite's from `c29`, over the types
 //! past the tenth as in the game).
 
-use crate::app::model_preview::dx9::passes::{
-    Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
-    Dx9DrawTexture,
-};
+use blam_sim::render::render_blend_dx9::Dx9Blend;
+use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
+use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+use crate::app::model_preview::dx9::passes::Dx9Cull;
+use crate::app::model_preview::dx9::passes::Dx9Depth;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;

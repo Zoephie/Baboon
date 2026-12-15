@@ -20,7 +20,9 @@ use blam_sim::tag_files::tag_fields::has_flag_labelled;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
+use blam_sim::render::render_view::PartFollow;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::EffectOnsets;
 #[allow(unused_imports)]
@@ -32,12 +34,11 @@ use blam_sim::effects::effects::part_frame;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::read_part_placement;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
-use crate::app::model_preview::{
-    data::{RenderModelPreviewMarker},
-    load::TagReader,
-};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+#[allow(unused_imports)]
+use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 

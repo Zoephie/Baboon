@@ -489,7 +489,7 @@ fn parameter_texture(
 /// `bitmap sharpen mode` when it names a bitmap of its own and sets flag
 /// 0x20, else 10 (bias −0.5); the submit (haloreach.dll 0x1802637F4) moves
 /// a self-illum bitmap's (usage 5) by the window height
-/// ([`LodBias::at`](crate::app::model_preview::common::image::LodBias::at)).
+/// ([`LodBias::at`](blam_sim::bitmaps::bitmap_images::LodBias::at)).
 pub(in crate::app::model_preview) fn reach_lod_bias(reader: &TagReader, method: &RenderMethod, name: &str, bitmap: &str) -> blam_sim::bitmaps::bitmap_images::LodBias {
     let own = method.parameters.iter().find(|parameter| parameter.parameter_name == name && !parameter.bitmap_path.is_empty());
     reach_lod_bias_with(reader, own.map(|parameter| (parameter.bitmap_flags, parameter.bitmap_sharpen_mode)), bitmap)

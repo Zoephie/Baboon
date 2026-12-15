@@ -40,7 +40,7 @@ use std::sync::atomic::AtomicU32;
 use super::object_shield::{EffectShieldSource, ReachShieldMaterial, shield_mesh};
 use super::objects::ReachObjectMeshes;
 use blam_sim::math::function_definitions::NamedFunction;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
@@ -78,7 +78,7 @@ pub struct EffectShieldPart {
 pub(in crate::app::model_preview) fn effect_shield_parts(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<EffectShieldPart> {
     use blam_sim::effects::effects::part_frame;
     use blam_sim::effects::effects::read_part_placement;
-    use crate::app::model_preview::functions::object_value;
+    use blam_sim::objects::object_functions::object_value;
     use super::attached_lights::{effect_markers, world_frame};
     let markers = effect_markers(objects, index, tag, reader);
     let mut out = Vec::new();
@@ -296,7 +296,7 @@ impl CamoEffect {
                 // age), as every kit camo reads it; 438 the render time.
                 "event_time" => age,
                 "render_time" => time,
-                other => crate::app::model_preview::functions::object_value(values, other),
+                other => blam_sim::objects::object_functions::object_value(values, other),
             }
         };
         let scalar = |function: &Option<NamedFunction>, salt: u32| -> f32 {
@@ -343,7 +343,7 @@ impl LevelCamo {
 /// at rest (module doc). [`LevelCamo`] only: Reach's level frame draws no
 /// active camo pass yet (no kit level starts one at rest).
 pub(in crate::app::model_preview) fn level_camo(objects: &Halo3LevelObjects, source: &TagSource) -> LevelCamo {
-    use crate::app::model_preview::functions::object_value;
+    use blam_sim::objects::object_functions::object_value;
     let reader = TagReader::new(source);
     let parents: Vec<Option<u32>> = objects.objects.iter().map(|object| object.parent).collect();
     let mut out = LevelCamo::default();

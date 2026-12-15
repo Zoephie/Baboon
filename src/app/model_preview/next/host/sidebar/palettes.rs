@@ -41,7 +41,7 @@ use super::{CardCx, CardDef, CardId, GameSet, LogLevel, ToolbarMenu};
 use crate::app::editor::{FieldEditContext, OpenTagRequest, format_tag_reference_input, tag_reference_input_in_game, tag_reference_relative_path};
 use crate::app::help::{DefDocs, DefEntry};
 use crate::app::model_preview::next::editor::edit;
-use crate::app::model_preview::next::editor::subjects::ObjectType;
+use blam_sim::objects::object_placement::ObjectType;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
 use crate::app::ui_kit::style::text_dark;
 use crate::core::document::apply::DeferredOps;

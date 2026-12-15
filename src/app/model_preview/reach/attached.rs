@@ -1,12 +1,13 @@
 //! What hangs on a Reach object attached to another.
 
-use crate::app::model_preview::cloth::ClothGame;
+use blam_sim::objects::cloth::ClothGame;
 use crate::app::model_preview::gen3::attached::{
     cloth_alone, read_gen3_light_volumes, read_gen3_particles_and_strips, read_gen3_screen_effects,
     read_reach_antennas, read_reach_cheap_emitters,
 };
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_markers::MarkerFrame;
 
 /// What hangs on a Reach object brought into the preview, or on the one

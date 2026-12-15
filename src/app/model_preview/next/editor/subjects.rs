@@ -20,10 +20,12 @@
 
 use std::fmt::Write as _;
 
-pub use blam_sim::objects::object_placement::ObjectType;
+#[allow(unused_imports)]
+use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario::{Placement, PlacementSource};
 use blam_sim::scenario::scenario_constants::BspIndex;
-pub use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId};
+#[allow(unused_imports)]
+use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId};
 #[cfg(test)]
 use blam_sim::scenario::scenario_subjects::{row, subject_rows};
 #[cfg(test)]

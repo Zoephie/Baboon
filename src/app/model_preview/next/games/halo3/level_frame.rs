@@ -66,7 +66,10 @@ use super::lightmaps::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use super::sky::{self, SkyLight};
 use crate::app::model_preview::gen3::materials::parameter_animations;
-use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Animation, Gen3Blend, Gen3Definition};
+use blam_sim::render::parameter_animation_gen3::Gen3Animated;
+use blam_sim::render::parameter_animation_gen3::Gen3Animation;
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Definition;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -1350,7 +1353,7 @@ fn address(mode: BitmapAddressMode) -> wgpu::AddressMode {
     }
 }
 
-/// A filter mode as [`mcc_sampler_filter`](crate::app::model_preview::common::image::mcc_sampler_filter)
+/// A filter mode as [`mcc_sampler_filter`](blam_sim::bitmaps::bitmap_images::mcc_sampler_filter)
 /// leaves it (point, bilinear, trilinear, anisotropic 2, 3 or 4), as the
 /// materials' `baked_sampler` maps it.
 fn filter(mode: BitmapFilterMode) -> (Filter, u16) {
@@ -2702,7 +2705,7 @@ pub fn blend_key(blend: Gen3Blend) -> BlendKey {
 /// translated stages give them (`UserParameter_<name>`,
 /// `UserParameter_<name>_xform`, `UserParameterTexture_<name>`; the GL
 /// preview's `bind_pass_values` / `bind_pass_textures`).
-/// `game` decides how a stored filter mode samples ([`mcc_sampler_filter`](crate::app::model_preview::common::image::mcc_sampler_filter)).
+/// `game` decides how a stored filter mode samples ([`mcc_sampler_filter`](blam_sim::bitmaps::bitmap_images::mcc_sampler_filter)).
 fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod, game: Option<crate::core::game::GameId>) -> (HashMap<String, BlockValue>, MethodBitmaps, Vec<String>) {
     let mut values = HashMap::new();
     let mut bitmaps = HashMap::new();
@@ -3077,7 +3080,7 @@ mod tests {
     /// zero as the object view's does.
     #[test]
     fn a_methods_clocked_parameter_follows_the_draws_time() {
-        use crate::app::model_preview::gen3::shaders::Gen3Clock;
+        use blam_sim::render::parameter_animation_gen3::Gen3Clock;
         // Identity mapped through [0, 1]: the output is the input.
         let mut bytes = [0u8; 32];
         bytes[8..12].copy_from_slice(&1.0f32.to_le_bytes());
@@ -3116,7 +3119,7 @@ mod tests {
     /// level keeps the tag's image for it).
     #[test]
     fn a_methods_image_choice_follows_the_draws_time() {
-        use crate::app::model_preview::gen3::shaders::Gen3Clock;
+        use blam_sim::render::parameter_animation_gen3::Gen3Clock;
         let mut bytes = [0u8; 32];
         bytes[8..12].copy_from_slice(&4.0f32.to_le_bytes());
         let choice = |input: &str| Gen3Animation {

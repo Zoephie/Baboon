@@ -54,8 +54,8 @@ use blam_sim::scenario::scenario_constants::BspIndex;
 
 use super::level::H2DrawLight;
 use super::materials::TEXACCUM_TARGET;
-use crate::app::model_preview::data::RenderModelPreviewMarker;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
 use crate::app::model_preview::next::camera::View;
 use blam_sim::math::bounds::Aabb;
@@ -176,7 +176,7 @@ impl H2DynamicLight {
 /// object's input (`functions::object_input`).
 pub fn attachment_value(name: Option<&str>, values: Option<&FunctionValues>) -> f32 {
     let Some(name) = name.filter(|n| !n.is_empty()) else { return 1.0 };
-    values.and_then(|v| v.get(name)).copied().unwrap_or_else(|| crate::app::model_preview::functions::object_input(name))
+    values.and_then(|v| v.get(name)).copied().unwrap_or_else(|| blam_sim::objects::object_functions::object_input(name))
 }
 
 /// The marker an attachment light hangs on (`object_get_markers_by_string_id`

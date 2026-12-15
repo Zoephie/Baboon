@@ -9,9 +9,10 @@
 //! chooses them for something with no lightmap of its own.
 
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
-use crate::app::model_preview::functions::object_input;
-use crate::app::model_preview::materials::TextureImage;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
+use blam_sim::objects::object_functions::object_input;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use blam_sim::tag_files::tag_fields::has_flag;
 use crate::core::shader_translate::h2::{ConstantBinding, PixelShaderOptions, translate};
 use crate::core::shader_translate::{AlphaCompare, AlphaTest, SamplerBinding, SamplerKind};

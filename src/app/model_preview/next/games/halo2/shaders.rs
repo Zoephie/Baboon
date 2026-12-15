@@ -935,7 +935,7 @@ mod tests {
         let (mut linked, mut refused, mut failures) = (0usize, 0usize, Vec::new());
         let mut seen = std::collections::HashSet::new();
         // The layers the object frame draws (both lighting looks).
-        use crate::app::model_preview::dx9::passes::Dx9Layer;
+        use blam_sim::render::render_layers_dx9::Dx9Layer;
         let mut layers: Vec<_> = h2_object_layers(H2FrameOptions { default_lights: true, prt: false, self_shadow: false }).into_iter().map(|(layer, _)| layer).collect();
         // The object path's lightmap, and SW-H2b's: PRT, the self shadow, the
         // gel lights and the bloom layers.

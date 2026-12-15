@@ -199,7 +199,7 @@ pub(crate) const LOD_BIAS_SUFFIX: &str = "_lod_bias";
 /// Where a Reach material keeps a texture's LOD bias mode in its values:
 /// `<uniform>_lod_bias#mode` → `(mode, by height)`, which no block member is
 /// named, so only the bias writers read it (they take it at the view's
-/// height, [`LodBias::at`](crate::app::model_preview::common::image::LodBias::at)).
+/// height, [`LodBias::at`](blam_sim::bitmaps::bitmap_images::LodBias::at)).
 const LOD_BIAS_MODE: &str = "#mode";
 
 /// Keep `bias` for the texture `uniform` in `values` ([`LOD_BIAS_MODE`]).
@@ -281,12 +281,12 @@ impl Gen3BoundSphere {
     pub(in crate::app::model_preview) fn read(
         object: &blam_tags::TagFile,
         frame: &dyn Fn(
-            &crate::app::model_preview::data::RenderModelPreviewMarker,
+            &blam_sim::models::render_model_markers::RenderModelPreviewMarker,
         ) -> (blam_sim::objects::object_markers::MarkerFrame, usize),
     ) -> Option<Self> {
         let fields = crate::app::editor::object_struct(object)?;
         let offset = fields.read_point3d("bounding offset");
-        let origin = crate::app::model_preview::data::RenderModelPreviewMarker {
+        let origin = blam_sim::models::render_model_markers::RenderModelPreviewMarker {
             name: String::new(),
             node_index: 0,
             position: [offset.x, offset.y, offset.z],

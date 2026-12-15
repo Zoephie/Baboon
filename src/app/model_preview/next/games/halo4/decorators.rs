@@ -133,10 +133,24 @@ use crate::app::model_preview::next::games::reach::decorators::{decorator_layout
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::{
-    Aabb, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind,
-    PassRef, PickId, Scene, VertexKind,
-};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::FadeRange;
+use crate::app::model_preview::next::scene::Instance;
+use crate::app::model_preview::next::scene::InstanceLighting;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MaterialPasses;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshEntry;
+use crate::app::model_preview::next::scene::MeshId;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PassRef;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::Scene;
+use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
 use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, link, translate};

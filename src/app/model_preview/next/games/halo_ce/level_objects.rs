@@ -86,7 +86,9 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::TextureSlot;
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview};
 use crate::app::model_preview::dx9::sort::sort_points;
-use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Fragment, Dx9Layer};
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use crate::app::model_preview::dx9::passes::Dx9Fragment;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::ResolveCaches;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
@@ -386,7 +388,7 @@ impl<'a> CeObjectBuilder<'a> {
 
     /// `path`'s model's nodes as the object preview loads them (the order
     /// its vertices' node indices name).
-    pub fn nodes(&mut self, path: &str) -> Option<Vec<crate::app::model_preview::data::RenderModelPreviewNode>> {
+    pub fn nodes(&mut self, path: &str) -> Option<Vec<blam_sim::models::render_model_markers::RenderModelPreviewNode>> {
         Some(self.model(path)?.preview.nodes.clone())
     }
 

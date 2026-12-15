@@ -56,7 +56,7 @@ use crate::app::model_preview::next::camera::free::{FREE_CAMERA_FOV_Y, FREE_CAME
 use blam_sim::math::bounds::BoundingSphere;
 use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster, instance_sphere};
 use crate::app::model_preview::next::scene::instance::Picked as PickedKind;
-use crate::app::model_preview::next::effects::systems::STILL_TIME;
+use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene, VisibilityRegionView, VisibleSet, cull};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
@@ -2522,7 +2522,10 @@ mod tests {
 
     /// A unit box mesh (sphere radius √3).
     fn unit_mesh() -> crate::app::model_preview::next::scene::MeshEntry {
-        use crate::app::model_preview::next::scene::{Aabb, MeshDesc, MeshEntry, VertexLayout};
+        use blam_sim::math::bounds::Aabb;
+        use crate::app::model_preview::next::scene::MeshDesc;
+        use crate::app::model_preview::next::scene::MeshEntry;
+        use crate::app::model_preview::next::scene::VertexLayout;
         MeshEntry {
             desc: MeshDesc {
                 layout: VertexLayout::plain(),
@@ -2623,7 +2626,11 @@ mod tests {
     /// the object nowhere.
     #[test]
     fn halo2_locates_an_object_from_its_position_when_its_centre_is_outside() {
-        use crate::app::model_preview::next::scene::{Aabb, MeshDesc, MeshEntry, PickId, VertexLayout};
+        use blam_sim::math::bounds::Aabb;
+        use crate::app::model_preview::next::scene::MeshDesc;
+        use crate::app::model_preview::next::scene::MeshEntry;
+        use crate::app::model_preview::next::scene::PickId;
+        use crate::app::model_preview::next::scene::VertexLayout;
         // A box 2 under its origin: centre z −2, radius √3.
         let sunk = MeshEntry {
             desc: MeshDesc {

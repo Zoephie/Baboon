@@ -1,7 +1,8 @@
 //! preview application state.
 //! It owns state types only; drawing them and acting on them belong to the feature's other modules.
 
-use crate::app::model_preview::{data::ModelPreviewData, animation::PreviewAnimationPlayback};
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
 use std::collections::HashMap;
 
 /// The Model Setup sidebar's width, in points, before it is dragged.
@@ -136,10 +137,10 @@ pub(in crate::app) struct ModelPreviewState {
     /// What the panel has set and played of an opened Halo CE object.
     pub(in crate::app) ce: super::ce::panel::CePanelState,
     /// What the panel has set of a Halo 2 or later object's functions.
-    pub(in crate::app) function_inputs: super::functions::FunctionInputs,
+    pub(in crate::app) function_inputs: blam_sim::objects::object_functions::FunctionInputs,
     /// The last play of each object's shield effects (by `geometry_id`),
     /// which runs its shield (`functions::shield`).
-    pub(in crate::app) shield_plays: std::collections::HashMap<u64, super::functions::ShieldPlay>,
+    pub(in crate::app) shield_plays: std::collections::HashMap<u64, blam_sim::objects::object_functions::ShieldPlay>,
     /// A texture-resolve job is running for the loaded model.
     pub(in crate::app) textures_pending: bool,
     /// `.model` overlays only: draw the render model itself. Off leaves just
@@ -210,7 +211,7 @@ pub(in crate::app) struct ModelPreviewState {
 /// model loads again with new settings.
 pub(in crate::app) struct ReloadingPreview {
     pub(in crate::app) data: ModelPreviewData,
-    pub(in crate::app) animation: crate::app::model_preview::animation::PreviewAnimationPlayback,
+    pub(in crate::app) animation: blam_sim::animations::animation_playback::PreviewAnimationPlayback,
 }
 
 /// A reload's page before it, held until the new model's page is complete.
@@ -455,7 +456,7 @@ impl ModelPreviewState {
     pub(in crate::app) fn loaded_empty_for_test(entry_key: &str) -> Self {
         // One region, so the sidebar has its Permutations card.
         let preview = crate::app::model_preview::data::RenderModelPreview {
-            regions: vec![crate::app::model_preview::data::RenderModelPreviewRegion {
+            regions: vec![blam_sim::models::render_model_markers::RenderModelPreviewRegion {
                 name: "body".into(),
                 permutations: vec!["base".into()],
             }],
@@ -704,7 +705,8 @@ pub(in crate::app) enum ModelTagPanelTab {
     ModelPreview,
 }
 
-pub(in crate::app) use blam_sim::models::render_model_markers::ModelRegionSelection;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::ModelRegionSelection;
 
 #[cfg(test)]
 mod tests {

@@ -225,9 +225,9 @@ pub(in crate::app::model_preview) fn effect_hosts(
     flags: &[&blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag],
     source: &TagSource,
     definitions: &std::path::Path,
-    visit: &mut dyn FnMut(&TagReader, &blam_tags::TagFile, &[crate::app::model_preview::data::RenderModelPreviewMarker], &dyn Fn(&str) -> f32, Option<&[f32; 12]>),
+    visit: &mut dyn FnMut(&TagReader, &blam_tags::TagFile, &[blam_sim::models::render_model_markers::RenderModelPreviewMarker], &dyn Fn(&str) -> f32, Option<&[f32; 12]>),
 ) {
-    use crate::app::model_preview::functions::object_value;
+    use blam_sim::objects::object_functions::object_value;
     use crate::app::model_preview::next::games::reach::attached_lights::effect_markers;
     let reader = TagReader::new(source);
     for index in 0..objects.objects.len() {
@@ -265,7 +265,7 @@ pub(in crate::app::model_preview) fn effect_hosts(
 fn effect_cheap_parts(
     reader: &TagReader,
     tag: &blam_tags::TagFile,
-    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
+    markers: &[blam_sim::models::render_model_markers::RenderModelPreviewMarker],
     scale_of: &dyn Fn(&str) -> f32,
     found: &mut dyn FnMut(H4LitLight, [f32; 3]),
 ) {
@@ -288,7 +288,7 @@ fn effect_cheap_parts(
 pub(in crate::app::model_preview) fn effect_parts_lasting(
     reader: &TagReader,
     tag: &blam_tags::TagFile,
-    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
+    markers: &[blam_sim::models::render_model_markers::RenderModelPreviewMarker],
     scale_of: &dyn Fn(&str) -> f32,
     group: [u8; 4],
     found: &mut dyn FnMut(&blam_sim::effects::effects::EffectPart<'_>, f32, &blam_sim::objects::object_markers::MarkerFrame),
@@ -330,7 +330,8 @@ mod tests {
     /// same at every time.
     #[test]
     fn a_turning_gears_attached_light_follows_its_position() {
-        use crate::app::model_preview::functions::{DeviceRestValues, halo3_rest_inputs};
+        use blam_sim::objects::object_functions::DeviceRestValues;
+        use blam_sim::objects::object_functions::halo3_rest_inputs;
         use crate::app::model_preview::next::level::provider::SourceProvider;
         use blam_sim::tag_files::TagRef;
         use blam_tags::game::GameId;

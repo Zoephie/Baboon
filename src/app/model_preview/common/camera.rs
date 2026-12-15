@@ -469,9 +469,9 @@ pub(in crate::app::model_preview) fn sprite_pixels(
 }
 
 /// The frame sprites face from `camera`'s eye.
-pub(in crate::app::model_preview) fn camera_view_frame(camera: &ModelGpuCamera) -> super::view::ViewFrame {
+pub(in crate::app::model_preview) fn camera_view_frame(camera: &ModelGpuCamera) -> blam_sim::render::render_view::ViewFrame {
     let along = |vector| unrotate_view_vector(camera.yaw, camera.pitch, vector);
-    super::view::ViewFrame {
+    blam_sim::render::render_view::ViewFrame {
         eye: eye_position(camera),
         forward: along([0.0, 1.0, 0.0]),
         right: along([1.0, 0.0, 0.0]),

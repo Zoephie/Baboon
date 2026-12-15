@@ -2,10 +2,14 @@
 //! permutations a preview starts in, and which regions it draws.
 
 use crate::app::ModelVariantRegionChoice;
-use crate::app::model_preview::{
-    data::{ModelPreviewData, ModelPreviewLayer, ModelVariantPreview, RenderModelPreview, RenderModelPreviewRegion},
-    state::{ModelPreviewState, ModelRegionSelection}, load::PHYSICS_REGION,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::ModelPreviewLayer;
+use crate::app::model_preview::data::ModelVariantPreview;
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use crate::app::model_preview::load::PHYSICS_REGION;
 use std::collections::HashMap;
 
 /// The variant to select on load: the one an object names, else one literally
@@ -275,9 +279,10 @@ pub(super) fn normalized_new_variant_name(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::{
-        ModelVariantPreview, RenderModelPreview, RenderModelPreviewRegion, model_preview_data,
-    };
+    use crate::app::model_preview::data::ModelVariantPreview;
+    use crate::app::model_preview::data::RenderModelPreview;
+    use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+    use crate::app::model_preview::data::model_preview_data;
     use super::*;
     use std::collections::HashMap;
 

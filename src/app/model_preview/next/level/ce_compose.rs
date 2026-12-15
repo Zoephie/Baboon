@@ -591,7 +591,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             // lights their effects hold join the dynamic lights, and the
             // decals they made (`decal` parts) join the structure's.
             let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game).with_kit_root(source.kit_root.clone());
-            let sets = loader.ce_sets(level, crate::app::model_preview::next::effects::systems::STILL_TIME, Some(&assembly));
+            let sets = loader.ce_sets(level, blam_sim::game::game_time::STILL_TIME, Some(&assembly));
             let effect_light_slots;
             // The clusters the effects' decals land in (copies run on).
             let mut decal_cells = crate::app::model_preview::next::effects::scenery::ce_probe_decal_cells(&sets);

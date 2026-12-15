@@ -11,8 +11,11 @@ use crate::app::model_preview::common::model_glsl::model_vertex_prelude;
 
 mod kind;
 pub(in crate::app::model_preview) use kind::*;
+#[allow(unused_imports)]
+use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
 mod ce;
-pub(crate) use ce::CE_POINT_LIGHT_ROWS;
+#[allow(unused_imports)]
+use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 pub(in crate::app::model_preview) use ce::CE_BUMPED_FOG;
 mod h2;
 mod source;

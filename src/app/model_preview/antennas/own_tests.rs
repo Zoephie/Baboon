@@ -26,13 +26,17 @@ use blam_sim::math::real_math::length as vector_length;
 #[allow(unused_imports)]
 use blam_sim::math::real_math::rotate_about_axis_first;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use blam_sim::render::render_view::posed_on;
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+#[allow(unused_imports)]
+use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
@@ -151,7 +155,7 @@ fn reach_antenna(widths: [Option<f32>; 2]) -> Antenna {
         }),
         only_under: None,
         gen3_bitmap: None,
-        image: Arc::new(Image::Flat(crate::app::materials::TextureImage {
+        image: Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: std::sync::Arc::new(Vec::new().into()),
             width: 0,
             height: 0,

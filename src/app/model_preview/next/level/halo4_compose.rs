@@ -109,7 +109,8 @@ use super::scene_build::{InstanceOrigin, LevelScene};
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material};
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Material;
 use crate::app::model_preview::h4::lighting::read_h4_color_grading;
 use crate::app::model_preview::h4::materials::{resolve_h4_material, resolve_h4_water_material};
 use crate::app::model_preview::load::TagReader;
@@ -774,7 +775,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             &tag_source,
             &source.definitions_root,
             &level.scenario.path,
-            crate::app::model_preview::next::effects::systems::STILL_TIME,
+            blam_sim::game::game_time::STILL_TIME,
         );
         notes.push(format!("area screen effects: {}", screen_effects.as_ref().map_or(0, |screen| screen.len())));
         // H4-FX-2: the started effects' cheap particles (`cpem` parts).
@@ -787,7 +788,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             // `origins` one per instance (every later `name_layer` names a
             // range only from where `origins` stands).
             let (cheap_instance, cheap_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
-            effect_cheap = ReachLevelCheap::attach_hosts(&objects, hosts, &tag_source, &mut scene.scene, lighting.exposure.stops(), crate::app::model_preview::next::effects::systems::STILL_TIME, exposure).map(|cheap| {
+            effect_cheap = ReachLevelCheap::attach_hosts(&objects, hosts, &tag_source, &mut scene.scene, lighting.exposure.stops(), blam_sim::game::game_time::STILL_TIME, exposure).map(|cheap| {
                 notes.extend(cheap.notes.iter().cloned());
                 Arc::new(cheap)
             });
@@ -3540,7 +3541,8 @@ mod tests {
     fn level_camera_paths_pop_only_where_the_game_cuts() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::scene::instance::{fade_band, path_pops, straight_path};
-        use crate::app::model_preview::next::scene::{Aabb, DrawableTags};
+        use blam_sim::math::bounds::Aabb;
+        use crate::app::model_preview::next::scene::DrawableTags;
         use crate::core::game::GameId;
         const SIZE: [u32; 2] = [1920, 1080];
         const STEP: f32 = 0.25;
@@ -4434,7 +4436,7 @@ mod tests {
         use crate::app::model_preview::next::camera::View;
         use crate::app::model_preview::next::scene::VisibleSet;
         use crate::app::model_preview::next::stages::desc::TargetRef;
-        use crate::app::model_preview::gen3::shaders::Gen3Blend;
+        use blam_sim::render::render_blend::Gen3Blend;
         use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, StageView, TargetSet};
         /// Both decal stages in `RenderDecals`' state for `blend`, but depth
         /// Always and no stencil (a diagnostic).
@@ -6286,7 +6288,7 @@ mod tests {
     /// counted by the same `Texels` census).
     #[test]
     fn valhalla_keeps_no_capped_copies_of_its_maps() {
-        use crate::app::model_preview::materials::Texels;
+        use blam_sim::bitmaps::bitmap_texels::Texels;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::harness::device;
         let (resident_before, declared_before) = Texels::census();

@@ -3,7 +3,8 @@
 
 use crate::app::model_preview::common::camera::camera_light;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use super::passes::{Dx9Layer, object_light_direction};
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::render::render_lights_dx9::object_light_direction;
 
 impl ModelGpuFrame {
     /// The passes are the game's shaders, so they draw with Game Shaders on

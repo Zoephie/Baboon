@@ -92,7 +92,8 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use blam_sim::effects::halo1::particle_systems::CeParticleSystemField;
 use blam_sim::objects::object_attachments::attachment_refs;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::common::view::{PlacementTurn, ViewFrame};
+use blam_sim::render::render_view::PlacementTurn;
+use blam_sim::render::render_view::ViewFrame;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::effects::projectiles::ProjectilePartAt;
 use crate::app::model_preview::data::RenderModelPreview;
@@ -330,7 +331,7 @@ struct ProjectileFeatures {
 struct SceneryFunctions {
     /// None for a definition with no `functions` block: only an unset
     /// scale (`""`, `one`) reads on.
-    functions: Option<Arc<crate::app::model_preview::functions::ObjectFunctions>>,
+    functions: Option<Arc<blam_sim::objects::object_functions::ObjectFunctions>>,
     /// Each effect attachment's primary scale.
     scales: Vec<String>,
     /// The model's variant names, and the definition's default variant.
@@ -340,11 +341,11 @@ struct SceneryFunctions {
 
 impl SceneryFunctions {
     /// For `object` (its `model`'s variants, damage info), `game`'s rules.
-    fn read(game: crate::app::model_preview::functions::RestGame, object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
+    fn read(game: blam_sim::objects::object_functions::RestGame, object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
         use blam_sim::tag_files::tag_fields::elements;
         let effect = u32::from_be_bytes(*b"effe");
         Self {
-            functions: crate::app::model_preview::functions::read_gen3_object_functions(game, object, model).map(Arc::new),
+            functions: blam_sim::objects::object_functions::read_gen3_object_functions(game, object, model).map(Arc::new),
             scales: attachment_refs(object).filter(|(group, ..)| *group == effect).map(|(_, _, a)| a.read_string_id("primary scale").unwrap_or_default()).collect(),
             variants: model.map(|m| elements(m.root(), "variants").iter().map(|v| v.read_string_id("name").unwrap_or_default()).collect()).unwrap_or_default(),
             default_variant: crate::app::editor::object_default_variant(object).unwrap_or_default(),
@@ -357,7 +358,7 @@ impl SceneryFunctions {
         use blam_sim::tag_files::tag_fields::elements;
         let effect = u32::from_be_bytes(*b"effe");
         Self {
-            functions: crate::app::model_preview::functions::read_object_functions(object, model).map(Arc::new),
+            functions: blam_sim::objects::object_functions::read_object_functions(object, model).map(Arc::new),
             scales: attachment_refs(object).filter(|(group, ..)| *group == effect).map(|(_, _, a)| a.read_string_id("primary scale").unwrap_or_default()).collect(),
             variants: model.map(|m| elements(m.root(), "variants").iter().map(|v| v.read_string_id("name").unwrap_or_default()).collect()).unwrap_or_default(),
             default_variant: crate::app::editor::object_default_variant(object).unwrap_or_default(),
@@ -380,15 +381,16 @@ impl SceneryFunctions {
             return !self.scales.is_empty();
         }
         let variant = (!self.variants.is_empty()).then_some((0, self.variants.len()));
-        let inputs = crate::app::model_preview::functions::halo3_rest_inputs(0, variant, None);
-        self.scales.iter().any(|name| functions.at_rest(name, &inputs, super::systems::STILL_TIME, 0).1)
+        let inputs = blam_sim::objects::object_functions::halo3_rest_inputs(0, variant, None);
+        self.scales.iter().any(|name| functions.at_rest(name, &inputs, blam_sim::game::game_time::STILL_TIME, 0).1)
     }
 
     /// What one placement gives the functions (`halo3_rest_inputs`): `object`
     /// its `Level::objects` index, its variant (`model_find_variant_by_name`:
     /// an empty name the default, still empty the first) and device state.
-    fn inputs(&self, level: &Level, object: usize, placement: &Placement) -> crate::app::model_preview::functions::FunctionValues {
-        use crate::app::model_preview::functions::{DeviceRestValues, halo3_rest_inputs};
+    fn inputs(&self, level: &Level, object: usize, placement: &Placement) -> blam_sim::objects::object_functions::FunctionValues {
+        use blam_sim::objects::object_functions::DeviceRestValues;
+        use blam_sim::objects::object_functions::halo3_rest_inputs;
         let name = placement.variant.as_deref().filter(|v| !v.is_empty()).unwrap_or(self.default_variant.as_str());
         let variant = if name.is_empty() { (!self.variants.is_empty()).then_some(0) } else { self.variants.iter().position(|v| v == name) };
         let device_position = level.objects.get(object).and_then(|o| o.device_position);
@@ -398,7 +400,7 @@ impl SceneryFunctions {
     }
 
     /// Each scale's value and whether it is on, at `time`.
-    fn scale(&self, name: &str, inputs: &crate::app::model_preview::functions::FunctionValues, time: f32, object: usize) -> (f32, bool) {
+    fn scale(&self, name: &str, inputs: &blam_sim::objects::object_functions::FunctionValues, time: f32, object: usize) -> (f32, bool) {
         match &self.functions {
             Some(functions) => functions.at_rest(name, inputs, time, object as u32),
             None if name.is_empty() || name == "one" => (1.0, true),
@@ -410,7 +412,7 @@ impl SceneryFunctions {
     /// effect attachments starts: every name the functions make or read and
     /// every scale, a scale that is off read as 0 (its effect never
     /// started).
-    fn values_if_started(&self, level: &Level, object: usize, placement: &Placement, time: f32) -> Option<crate::app::model_preview::functions::FunctionValues> {
+    fn values_if_started(&self, level: &Level, object: usize, placement: &Placement, time: f32) -> Option<blam_sim::objects::object_functions::FunctionValues> {
         let inputs = self.inputs(level, object, placement);
         let states: Vec<(f32, bool)> = self.scales.iter().map(|name| self.scale(name, &inputs, time, object)).collect();
         if !states.iter().any(|(_, on)| *on) {
@@ -434,7 +436,7 @@ struct Placed<'l> {
     placement: &'l Placement,
     path: &'l str,
     loaded: Rc<LoadedScenery>,
-    values: Option<crate::app::model_preview::functions::FunctionValues>,
+    values: Option<blam_sim::objects::object_functions::FunctionValues>,
 }
 
 /// Loads object definitions once each, and places them (module doc).
@@ -464,7 +466,7 @@ pub struct EffectSceneryLoader<'a> {
     h2_wind: Option<Arc<H2LevelWind>>,
     /// The level's placed objects' collision (`object_collision`), for
     /// colliders that meet objects.
-    object_colliders: Option<Arc<dyn super::object_collision::ObjectColliders>>,
+    object_colliders: Option<Arc<dyn blam_sim::physics::collisions::ObjectColliders>>,
     /// Reach and Halo 4: the level view's collision heap
     /// ([`Self::with_collision_heap`]).
     heap: Option<Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>>,
@@ -521,7 +523,7 @@ impl<'a> EffectSceneryLoader<'a> {
 
     /// The same loader, its colliders meeting `objects` (the level's placed
     /// objects, `object_collision`).
-    pub(in crate::app::model_preview) fn with_object_collision(mut self, objects: Arc<dyn super::object_collision::ObjectColliders>) -> Self {
+    pub(in crate::app::model_preview) fn with_object_collision(mut self, objects: Arc<dyn blam_sim::physics::collisions::ObjectColliders>) -> Self {
         self.object_colliders = Some(objects);
         self
     }
@@ -570,7 +572,7 @@ impl<'a> EffectSceneryLoader<'a> {
         // object only when it starts something at rest: the gen3 games by
         // its functions' values ([`SceneryFunctions`]), placement by
         // placement; other games while a scale is unset.
-        let rest_game = crate::app::model_preview::functions::RestGame::of(self.game);
+        let rest_game = blam_sim::objects::object_functions::RestGame::of(self.game);
         // Halo 2 the same way (H2-FX-AUDIT): `sub_7D2530` (MCC
         // halo2_mcc_tool) runs an attached effect while
         // `object_get_function_value` (0xA75D90) answers its A scale active,
@@ -653,7 +655,7 @@ impl<'a> EffectSceneryLoader<'a> {
             // On the object's own markers with their nodes' binds, as its
             // other parts (`read_h3_object_features`).
             let nodes = &data.preview.nodes;
-            let own = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+            let own = |marker: &blam_sim::models::render_model_markers::RenderModelPreviewMarker| {
                 blam_sim::objects::object_markers::own_marker_frame_on(marker, nodes)
             };
             projectiles = blam_sim::effects::effects::projectiles::read_projectile_parts(&reader, &tag, 0, &data.preview.markers, own);
@@ -906,7 +908,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// `time`, each with its `Level::objects` index, its placement and the
     /// object's own function values.
     #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
-    pub fn effect_tracers(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::h4::tracers::H4TracerAt, [f32; 12], Option<Arc<crate::app::model_preview::functions::FunctionValues>>)> {
+    pub fn effect_tracers(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::h4::tracers::H4TracerAt, [f32; 12], Option<Arc<blam_sim::objects::object_functions::FunctionValues>>)> {
         let game = self.game;
         let mut out = Vec::new();
         for Placed { index, placement, loaded, values, .. } in self.placed(level, time, None) {
@@ -1186,7 +1188,7 @@ pub(in crate::app::model_preview) struct LevelSurface {
     h2_wind: Option<Arc<H2LevelWind>>,
     /// The level's placed objects (`object_collision`), for colliders that
     /// meet objects.
-    objects: Option<Arc<dyn super::object_collision::ObjectColliders>>,
+    objects: Option<Arc<dyn blam_sim::physics::collisions::ObjectColliders>>,
     /// Reach's and Halo 4's collision heap of the level view, and this
     /// set's key in it (REACH-FX-AUDIT, `particles::collision_heap`).
     budget: Option<(Arc<blam_sim::effects::particles::collision_heap::CollisionHeap>, u64)>,
@@ -1233,7 +1235,7 @@ impl LevelSurface {
 
     /// The same surface with the level's placed objects, which
     /// `first_hit_meeting` tests for the kinds a collider asks for.
-    pub(in crate::app::model_preview) fn with_object_collision(self, objects: Arc<dyn super::object_collision::ObjectColliders>) -> Self {
+    pub(in crate::app::model_preview) fn with_object_collision(self, objects: Arc<dyn blam_sim::physics::collisions::ObjectColliders>) -> Self {
         Self { objects: Some(objects), ..self }
     }
 
@@ -1279,7 +1281,7 @@ impl blam_sim::effects::particles::ParticleSurface for LevelSurface {
     /// step (`collision_test_vector` keeps the smallest fraction).
     fn first_hit_meeting(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool, objects: u32) -> Option<(blam_sim::effects::particles::SurfaceHit, bool)> {
         let level = if structure || media { self.first_hit_with(from, step, structure, media) } else { None };
-        let kinds = super::object_collision::ObjectKinds(objects);
+        let kinds = blam_sim::objects::object_placement::ObjectKinds(objects);
         let Some(placed) = self.objects.as_ref().filter(|_| !kinds.is_empty()) else { return level };
         let start = transform_point(&self.to_world, from);
         let along = transform_vector(&self.to_world, step);
@@ -1476,7 +1478,7 @@ pub(in crate::app::model_preview) fn ce_effect_lights(
 ) -> CeEffectLights {
     use blam_sim::scenario::scenario_level_assembly_halo1::halo1_light_definition_read;
     use blam_sim::effects::halo1::effects::CeParticleField;
-    use crate::app::model_preview::common::view::posed_on;
+    use blam_sim::render::render_view::posed_on;
     use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeDynamicLight, CeLiveLight};
     let mut definitions: HashMap<String, Option<blam_sim::scenario::scenario_level_assembly_halo1::Halo1LightDefinition>> = HashMap::new();
     let mut out = CeEffectLights::default();
@@ -2149,7 +2151,7 @@ impl CeSceneryLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::effects::systems::STILL_TIME;
+    use blam_sim::game::game_time::STILL_TIME;
     use blam_sim::math::bounds::translation;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
@@ -3048,7 +3050,7 @@ mod tests {
     /// `render_particles`) keeps its order.
     #[test]
     fn a_systems_farther_draw_comes_first_in_its_group() {
-        use crate::app::model_preview::materials::TextureImage;
+        use blam_sim::bitmaps::bitmap_texels::TextureImage;
         let image = Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }));
         let view = behind([0.0, 0.0, 0.0]).view([640, 360]);
         // `behind` looks along +x: x is the distance.
@@ -3188,7 +3190,7 @@ mod tests {
     /// part at all.
     #[test]
     fn halo3_riverworld_tower_pulses_fire_to_the_sky() {
-        use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
+        use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
         use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
@@ -3294,7 +3296,7 @@ mod tests {
     /// doubles and their alpha holds, so the colour is the exposed one.
     #[test]
     fn halo3_guardian_attachments_carry_their_light_volumes() {
-        use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
+        use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
         use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\guardian\\guardian") else { return };
@@ -3419,7 +3421,7 @@ mod tests {
     /// point at (0, 1.812, 0.846) off; carried as loaded, elsewhere again.
     #[test]
     fn parts_that_keep_the_worlds_axes_land_where_the_game_makes_them() {
-        use crate::app::model_preview::common::view::PartFollow;
+        use blam_sim::render::render_view::PartFollow;
         let axes = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
         let to_world = crate::app::model_preview::next::games::halo3::objects::frame(axes, [10.0, 20.0, 30.0], 2.0);
         let turn = PlacementTurn::of(&to_world);

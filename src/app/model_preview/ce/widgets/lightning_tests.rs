@@ -20,7 +20,9 @@ use blam_sim::tag_files::tag_fields::object_block;
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
@@ -52,7 +54,7 @@ use blam_tags::TagFile;
 #[allow(unused_imports)]
 use std::sync::Arc;
 
-use crate::app::model_preview::materials::TextureImage;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::widgets::lightning::*;
 

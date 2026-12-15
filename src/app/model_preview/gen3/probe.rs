@@ -19,7 +19,8 @@ pub(in crate::app::model_preview) const DEFAULT_PROBE: [[f32; 9]; 3] = [
     ],
 ];
 
-pub(in crate::app) use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
+#[allow(unused_imports)]
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
 
 /// `setup_default_lighting`'s light straight down, in white.
 pub(in crate::app::model_preview) const DOMINANT_DIRECTION: [f32; 4] = [0.0, 0.0, -1.0, 1.0];

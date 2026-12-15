@@ -1,8 +1,9 @@
 //! Reach's load rules.
 
-use crate::app::model_preview::load::SimRules;
+use blam_sim::game::game_rules::SimRules;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
-use crate::app::model_preview::gen3::shaders::{Gen3Clock, RenderMethodDialect};
+use blam_sim::render::parameter_animation_gen3::Gen3Clock;
+use crate::app::model_preview::gen3::shaders::RenderMethodDialect;
 use crate::app::model_preview::load::GameRules;
 use blam_sim::effects::particles::ParticleRules;
 

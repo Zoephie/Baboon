@@ -54,12 +54,12 @@ use super::structure::{
 use blam_sim::effects::halo1::markers::CeObjectMarkers;
 use blam_sim::effects::halo1::options::CeOption;
 use blam_sim::effects::halo1::options::PeriodicFunction;
-use crate::app::model_preview::ce::shaders::periodic_evaluate;
+use blam_sim::effects::halo1::periodic::periodic_evaluate;
 use blam_sim::math::color_math::RgbInterpolation;
 use blam_sim::math::color_math::rgb_colors_interpolate;
 use blam_sim::tag_files::tag_fields::has_flag;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
+use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_game_image;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;

@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use crate::app::model_preview::common::camera::PERSPECTIVE_NEAR_FRACTION;
 use blam_sim::effects::lens_flares::FlareSprite;
-use crate::app::model_preview::common::view::ViewFrame;
+use blam_sim::render::render_view::ViewFrame;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::{Gpu, with_error_scope};

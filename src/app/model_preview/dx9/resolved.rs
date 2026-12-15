@@ -3,7 +3,8 @@
 //! the object lightmap's fallback, and the preview's shadow passes.
 
 use crate::app::model_preview::{materials::MaterialTextures, data::RenderModelPreviewMaterial};
-use super::passes::{Dx9DrawPass, Dx9Layer};
+use super::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use super::stage::Dx9VertexStage;
 
 /// Every resolved material's DX9 layers, finished once the model's are all

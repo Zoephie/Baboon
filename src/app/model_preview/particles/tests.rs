@@ -10,7 +10,7 @@ use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::ViewFrame;
+use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::EffectOnsets;
 #[allow(unused_imports)]
@@ -22,13 +22,13 @@ use blam_sim::effects::effects::for_each_attached_effect;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::part_runs_by;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::effects::strips::Gen3StripAt;
 #[allow(unused_imports)]
 use blam_sim::effects::strips::read_carried_strips;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::Gen3Bitmap;
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 #[allow(unused_imports)]
@@ -38,9 +38,9 @@ use blam_sim::render::render_exposure::stops_alt_exposure;
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::stops_exposure;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 #[allow(unused_imports)]
-use crate::app::model_preview::materials::TextureImage;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
@@ -1963,7 +1963,7 @@ fn s3d_turf_steam_probe() {
 fn s3d_turf_vent_steam_is_drawn() {
     use blam_sim::math::real_math::cross;
     use blam_sim::math::real_math::dot;
-    use crate::app::model_preview::next::effects::systems::STILL_TIME;
+    use blam_sim::game::game_time::STILL_TIME;
     use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
     use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
     use crate::app::model_preview::next::level::provider::SourceProvider;
@@ -2320,7 +2320,7 @@ fn a_material_system_hands_over_every_live_particle() {
 /// where that origin goes.
 #[test]
 fn a_world_oriented_system_on_its_own_marker_moves_by_the_node_origin() {
-    use crate::app::model_preview::common::view::PartFollow;
+    use blam_sim::render::render_view::PartFollow;
     let bones: [[f32; 4]; 3] = [[0.0, -1.0, 0.0, 5.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
     let mut system = ParticleSystem::for_test(0, "", Vec::new());
     system.position = [1.0, 2.0, 0.0];
@@ -2738,7 +2738,7 @@ impl ParticleSurface for BudgetedScenery {
     }
 
     fn first_hit_meeting(&self, from: [f32; 3], step: [f32; 3], _structure: bool, _media: bool, objects: u32) -> Option<(SurfaceHit, bool)> {
-        use crate::app::model_preview::next::effects::object_collision::ObjectKinds;
+        use blam_sim::objects::object_placement::ObjectKinds;
         (objects & ObjectKinds::SCENERY.0 != 0).then(|| FloorAtZero.first_hit(from, step)).flatten().map(|hit| (hit, false))
     }
 
@@ -2754,7 +2754,7 @@ impl ParticleSurface for BudgetedScenery {
 #[test]
 fn a_budgeted_collider_meets_the_objects_its_flags_name() {
     use super::collision_heap::HeapCamera;
-    use crate::app::model_preview::next::effects::object_collision::ObjectKinds;
+    use blam_sim::objects::object_placement::ObjectKinds;
     let camera = HeapCamera { position: [0.0, 0.0, 0.05], forward: [1.0, 0.0, 0.0], vertical_fov: 1.2, fov_scale: 1.0 };
     let run = |objects: u32| {
         let surface = BudgetedScenery { heap: Default::default() };
@@ -2967,7 +2967,7 @@ fn halo2_lit_particles_take_the_effects_samples() {
 /// their own. Control: no object flag, no objects.
 #[test]
 fn a_halo3_collider_meets_the_object_types_its_flags_name() {
-    use crate::app::model_preview::next::effects::object_collision::ObjectKinds;
+    use blam_sim::objects::object_placement::ObjectKinds;
     use blam_sim::objects::object_placement::ObjectType;
     let kinds = |flags: &[&str]| ObjectKinds(blam_sim::effects::particles::movement::halo3_collider_objects(|name: &str| flags.contains(&name)));
     let scenery = kinds(&["collide with scenery"]);

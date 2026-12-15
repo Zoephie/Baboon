@@ -11,10 +11,11 @@ use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::perpendicular;
 use crate::app::model_preview::h2::H2MaterialLook;
 use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
-use crate::app::model_preview::data::{
-    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, RenderModelPreviewVertex,
-};
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewBatch;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
 use crate::app::model_preview::decorators::stream_vertex::DecoratorStreamVertex;
 use super::{ClassKind, Halo2Set, Permutation, Plate, Record, Sprite, WHOLE_IMAGE};

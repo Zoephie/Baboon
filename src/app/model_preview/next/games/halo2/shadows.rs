@@ -594,7 +594,7 @@ pub fn shadow_mesh_over(source: &MeshDesc, ranges: &[(u32, u32)], material: Mate
 }
 
 /// Whether the world box `bounds` (placed) meets the shadow's box.
-pub fn box_meets(light: &Halo2LightmapShadow, bounds: &crate::app::model_preview::next::scene::Aabb) -> bool {
+pub fn box_meets(light: &Halo2LightmapShadow, bounds: &blam_sim::math::bounds::Aabb) -> bool {
     if bounds.is_empty() {
         return false;
     }
@@ -844,9 +844,9 @@ mod tests {
     #[test]
     fn meshes_and_boxes() {
         let light = Halo2LightmapShadow::new([0.0; 3], 0.5, 0.5, [0.0, 0.0, -1.0]).unwrap();
-        let floor = crate::app::model_preview::next::scene::Aabb { min: [-2.0, -2.0, -0.6], max: [2.0, 2.0, -0.4] };
+        let floor = blam_sim::math::bounds::Aabb { min: [-2.0, -2.0, -0.6], max: [2.0, 2.0, -0.4] };
         assert!(box_meets(&light, &floor));
-        let far = crate::app::model_preview::next::scene::Aabb { min: [-2.0, -2.0, -9.0], max: [2.0, 2.0, -8.0] };
+        let far = blam_sim::math::bounds::Aabb { min: [-2.0, -2.0, -9.0], max: [2.0, 2.0, -8.0] };
         assert!(!box_meets(&light, &far), "the control: below the cutoff");
     }
 }

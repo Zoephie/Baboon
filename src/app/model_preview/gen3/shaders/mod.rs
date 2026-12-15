@@ -14,7 +14,7 @@ use blam_sim::tag_files::tag_fields::has_flag;
 use blam_sim::tag_files::tag_fields::has_flag_labelled;
 use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::core::hlsl::emit::{Stage, Translated};
 use crate::core::hlsl::parse::{TextureKind, Type, parse};
 use crate::core::hlsl::pre::Preprocessor;
@@ -28,13 +28,15 @@ mod dialect;
 pub(in crate::app::model_preview) use dialect::*;
 mod sources;
 pub(in crate::app::model_preview) use sources::*;
-pub(in crate::app::model_preview) use blam_sim::render::render_blend::*;
+#[allow(unused_imports)]
+use blam_sim::render::render_blend::*;
 mod pass;
 pub(in crate::app::model_preview) use pass::*;
 mod material;
 pub(in crate::app::model_preview) use material::*;
 #[cfg(test)]
 mod animation;
-pub(in crate::app::model_preview) use blam_sim::render::parameter_animation_gen3::*;
+#[allow(unused_imports)]
+use blam_sim::render::parameter_animation_gen3::*;
 mod prewarm;
 pub(in crate::app::model_preview) use prewarm::{PrewarmPass, prewarm_passes};

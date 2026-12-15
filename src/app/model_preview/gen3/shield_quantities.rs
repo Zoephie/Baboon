@@ -1,7 +1,6 @@
 //! What a gen3 shield impact reads of its object: whether it shows, its
 //! damage and overshield quantities, and its bounding sphere.
 
-use crate::app::model_preview::functions;
 use super::shaders::Gen3ObjectShield;
 
 /// The object function values behind the shield's two quantities.
@@ -16,7 +15,7 @@ pub(in crate::app::model_preview) const OVERSHIELD: &str = "object_overshield_am
 /// 22-29), each times 255 and truncated. Only a unit (`_object_mask_unit`:
 /// biped, vehicle, giant) keeps them; any other object's are 0.
 fn shield_bytes(
-    values: Option<&functions::FunctionValues>,
+    values: Option<&blam_sim::objects::object_functions::FunctionValues>,
     object: Option<&Gen3ObjectShield>,
 ) -> [u8; 2] {
     if object.is_some_and(|object| !object.unit) {
@@ -38,7 +37,7 @@ fn shield_bytes(
 /// whose own model has `has shield impact effect`, or any overshield. With no
 /// `object` rule (a game that does not gate per object), either byte.
 pub(in crate::app::model_preview) fn gen3_shield_showing(
-    values: Option<&functions::FunctionValues>,
+    values: Option<&blam_sim::objects::object_functions::FunctionValues>,
     object: Option<&Gen3ObjectShield>,
 ) -> bool {
     let [damage, overshield] = shield_bytes(values, object);
@@ -81,7 +80,7 @@ pub(in crate::app::model_preview) fn gen3_bound_sphere(
 ) -> Option<[f32; 4]> {
     let posed = |shield: &Gen3ObjectShield| {
         let bound = shield.bound?;
-        let center = crate::app::model_preview::common::view::posed_on(
+        let center = blam_sim::render::render_view::posed_on(
             bound.node,
             bound.center,
             [1.0, 0.0, 0.0],
@@ -116,7 +115,7 @@ pub(in crate::app::model_preview) fn gen3_bound_sphere(
 /// overshield byte times 5/255.
 pub(in crate::app::model_preview) fn gen3_shield_quantities(
     time: f32,
-    values: Option<&functions::FunctionValues>,
+    values: Option<&blam_sim::objects::object_functions::FunctionValues>,
     object: Option<&Gen3ObjectShield>,
 ) -> [f32; 4] {
     let [damage, overshield] = shield_bytes(values, object);

@@ -526,7 +526,11 @@ mod tests {
     /// than 0.25/1.5.
     #[test]
     fn the_path_detector_finds_a_cut_and_not_a_band() {
-        use super::super::{Aabb, MeshDesc, MeshEntry, MeshId, Scene};
+        use blam_sim::math::bounds::Aabb;
+        use super::super::MeshDesc;
+        use super::super::MeshEntry;
+        use super::super::MeshId;
+        use super::super::Scene;
         let mut scene = Scene::default();
         let bounds = Aabb { min: [-1.0; 3], max: [1.0; 3] };
         let desc = MeshDesc { layout: Default::default(), vertices: std::sync::Arc::from(Vec::new()), indices: std::sync::Arc::from(Vec::new()), parts: Vec::new(), streams: Vec::new(), bounds };

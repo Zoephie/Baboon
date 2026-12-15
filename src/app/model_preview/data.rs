@@ -2,12 +2,11 @@
 //! materials, markers and nodes, and the resolved variants beside it.
 
 use crate::app::GameId;
-use crate::app::model_preview::functions::ChangeColors;
+use blam_sim::objects::object_functions::ChangeColors;
 use crate::app::model_preview::materials::MaterialTextures;
-use crate::app::model_preview::animation::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::objects::antennas;
 use crate::app::model_preview::ce;
-use crate::app::model_preview::cloth;
 use crate::app::model_preview::gen3;
 use crate::app::model_preview::h2;
 use crate::app::model_preview::h3;
@@ -61,7 +60,7 @@ pub(crate) struct RenderModelPreview {
     /// The physics model's joint limits, which posing by hand keeps to.
     pub joint_limits: Vec<crate::app::model_preview::pose::JointLimit>,
     pub particles: Vec<Arc<particles::ParticleSystem>>,
-    pub cloth: Vec<cloth::ClothAt>,
+    pub cloth: Vec<blam_sim::objects::cloth::ClothAt>,
     pub instances: RenderModelInstances,
     /// Antennas, on the markers of the opened object.
     pub antennas: Vec<antennas::Antenna>,
@@ -86,7 +85,8 @@ pub(crate) struct RenderModelPreview {
     pub ce: ce::CeFeatures,
 }
 
-pub(crate) use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 
 /// A render model's instance placements: pieces the instance mesh draws one
 /// subpart at a time, which a variant chooses by group rather than by region.
@@ -257,7 +257,8 @@ pub(crate) enum ModelErrorShape {
     Face(Vec<ModelErrorPoint>),
 }
 
-pub(crate) use blam_sim::models::render_model_markers::{RenderModelPreviewMarker, RenderModelPreviewNode};
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::{RenderModelPreviewMarker, RenderModelPreviewNode};
 
 pub(super) static NEXT_MODEL_GEOMETRY_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -334,10 +335,10 @@ pub(in crate::app) struct ModelPreviewData {
     /// it and what it can hold.
     pub(in crate::app) ce: super::ce::object::CeObjectData,
     /// Halo 2 and later: the functions of an opened object.
-    pub(in crate::app) object_functions: Option<super::functions::ObjectFunctions>,
+    pub(in crate::app) object_functions: Option<blam_sim::objects::object_functions::ObjectFunctions>,
     /// Halo 3 and ODST: what the object's model says of its shield, which a
     /// play of its shield effects runs (`functions::shield`).
-    pub(in crate::app) shield: Option<super::functions::ShieldRules>,
+    pub(in crate::app) shield: Option<blam_sim::objects::object_functions::ShieldRules>,
     /// Halo 2 and later units: what they can hold.
     pub(in crate::app) weapons: Option<super::weapons::UnitWeapons>,
     /// Halo 2 and later units: what they hold.

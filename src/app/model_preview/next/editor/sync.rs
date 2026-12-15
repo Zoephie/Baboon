@@ -825,7 +825,8 @@ mod tests {
         use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
         use crate::app::model_preview::next::scene::cull;
-        use crate::app::model_preview::next::scene::{Aabb, DrawableTags};
+        use blam_sim::math::bounds::Aabb;
+        use crate::app::model_preview::next::scene::DrawableTags;
         use crate::core::document::TagDocument;
         use crate::core::document::apply::{DeferredOps, apply_deferred_ops, apply_field_edit_in_game};
         use crate::core::document::journal::StepState;

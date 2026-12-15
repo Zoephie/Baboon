@@ -9,7 +9,10 @@ use blam_sim::render::pass_animation_dx9::PassVisibility;
 use blam_sim::render::pass_animation_dx9::animated_vector;
 use blam_sim::render::render_globals_dx9::fill_components;
 use blam_sim::render::render_blend_dx9::Dx9Blend;
-use super::{DX9_TEXTURE_ROWS, Dx9VertexStage, Image, SamplerKind};
+use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
+use super::Dx9VertexStage;
+use super::Image;
+use super::SamplerKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Dx9Compare {

@@ -47,7 +47,7 @@
 use std::sync::{Arc, LazyLock};
 
 use blam_sim::render::render_exposure::probe_of_lighting;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::mat_vec;

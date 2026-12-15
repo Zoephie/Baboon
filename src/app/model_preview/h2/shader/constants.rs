@@ -1,10 +1,19 @@
 //! Preparing a pass for draw: its externs, masks, and the pixel and vertex constants it uploads.
 
-use crate::app::model_preview::dx9::passes::{
-    DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_DIRECT_VECTOR, DEFAULT_INDIRECT_COLOR,
-    DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource,
-    Dx9RowForm, PASS_GLSL_VERSION, fill_components, identity_rows,
-};
+use blam_sim::render::render_globals_dx9::DEFAULT_AMBIENT;
+use blam_sim::render::render_globals_dx9::DEFAULT_DIRECT_COLOR;
+use blam_sim::render::render_globals_dx9::DEFAULT_DIRECT_VECTOR;
+use blam_sim::render::render_globals_dx9::DEFAULT_INDIRECT_COLOR;
+use blam_sim::render::render_globals_dx9::DEFAULT_INDIRECT_VECTOR;
+use blam_sim::render::pass_animation_dx9::Dx9AnimatedRow;
+use blam_sim::render::pass_animation_dx9::Dx9Animation;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
+use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use blam_sim::render::pass_animation_dx9::Dx9RowForm;
+use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use blam_sim::render::render_globals_dx9::fill_components;
+use crate::app::model_preview::dx9::passes::identity_rows;
 use super::passes::{
     ACTIVE_CAMO_AMOUNT, ACTIVE_CAMO_BUMP, CAMERA_FEEDS, LIGHT_FALLOFF, LIGHT_GEL,
     TEXACCUM_TARGET, VECTOR_NORMALIZATION, change_color_channel, reads_frame_copy,

@@ -4,9 +4,10 @@
 //! emitters, antennas). What only one game reads, and the order each reads
 //! in, stays in that game's own `attached` reader.
 
-use crate::app::model_preview::cloth::ClothGame;
+use blam_sim::objects::cloth::ClothGame;
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_attachments::named;
 use blam_sim::objects::object_markers::MarkerFrame;
 use std::sync::Arc;

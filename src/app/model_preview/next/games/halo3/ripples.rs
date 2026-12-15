@@ -39,7 +39,7 @@ use blam_sim::math::random_math::Random;
 use blam_sim::effects::effects::ONE_TICK;
 use blam_sim::effects::ripples::Gen3RippleAt;
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
-use crate::app::model_preview::next::effects::systems::STILL_TIME;
+use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::stages::TargetRef;
 use crate::core::source::TagSource;
 
@@ -210,7 +210,7 @@ impl Halo3Ripples {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::common::view::PartFollow;
+    use blam_sim::render::render_view::PartFollow;
     use blam_sim::effects::effects::EffectTimes;
     use crate::app::model_preview::next::games::halo3::water::WaterVolume;
 

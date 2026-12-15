@@ -2,8 +2,8 @@
 //! profile's packed state: `light_volume_update.fx`'s outputs worked out
 //! over the shared layout a frame at a time.
 
-use crate::app::model_preview::common::view::ViewFrame;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::effects::light_volumes::{
     Gen3LightVolumeAt, Gen3VolumeInput, VolumeLayout, percentile,
 };

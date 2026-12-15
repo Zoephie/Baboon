@@ -198,7 +198,7 @@ pub(in crate::app::model_preview) fn at(definition: Gen3VolumeDefinition) -> Gen
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
-        follow: crate::app::model_preview::common::view::PartFollow::Turned,
+        follow: blam_sim::render::render_view::PartFollow::Turned,
         only_under: None,
         scale_by: String::new(),
         secondary_by: String::new(),
@@ -560,7 +560,7 @@ fn a_volume_draws_nothing_while_its_scale_reads_off() {
         ..at(definition(true, fixed(1.0)))
     };
     let drawn = |volume: &Gen3LightVolumeAt, value: f32| {
-        let values: crate::app::model_preview::functions::FunctionValues =
+        let values: blam_sim::objects::object_functions::FunctionValues =
             [("teleporter_active".to_owned(), value)].into_iter().collect();
         volume.quads(Some(&values), None, &view(10.0), 0.5, 0.0, 0.0).len()
     };
@@ -610,7 +610,7 @@ fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
     let markers: Vec<_> = ["fx_base", "fx_top"]
         .into_iter()
         .enumerate()
-        .map(|(at, name)| crate::app::model_preview::data::RenderModelPreviewMarker {
+        .map(|(at, name)| blam_sim::models::render_model_markers::RenderModelPreviewMarker {
             name: name.to_owned(),
             position: [0.0, 0.0, at as f32],
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -618,7 +618,7 @@ fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
             ..Default::default()
         })
         .collect();
-    let frame = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+    let frame = |marker: &blam_sim::models::render_model_markers::RenderModelPreviewMarker| {
         (
             MarkerFrame {
                 axes: marker.axes,
@@ -632,7 +632,7 @@ fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
     let reader = crate::app::model_preview::load::TagReader::new(&source);
     let volumes = read_h3_light_volumes(&reader, &teleporter, 0, &markers, frame);
     let laid_out = |value: f32| {
-        let values: crate::app::model_preview::functions::FunctionValues =
+        let values: blam_sim::objects::object_functions::FunctionValues =
             [("teleporter_active".to_owned(), value)].into_iter().collect();
         volumes
             .iter()

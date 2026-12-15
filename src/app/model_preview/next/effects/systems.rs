@@ -14,9 +14,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::app::model_preview::common::view::ViewFrame;
+use blam_sim::render::render_view::ViewFrame;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::next::camera::View;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::cross;
@@ -28,7 +28,7 @@ use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::transform_vector;
 use blam_sim::math::bounds::translation;
 use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConstants, compute_scattering};
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::effects::particles::FieldWorld;
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::effects::particles::ParticleDraw;
@@ -40,7 +40,8 @@ use blam_sim::effects::particles::SimFrame;
 use blam_sim::effects::particles::SpriteShader;
 use blam_sim::effects::particles::lod_amount;
 
-pub use blam_sim::game::game_time::STILL_TIME;
+#[allow(unused_imports)]
+use blam_sim::game::game_time::STILL_TIME;
 
 /// Where a still sees each set from, off its place, unless its systems'
 /// LOD bands want nearer ([`still_eye_for`]): a system's level of detail is
@@ -891,7 +892,7 @@ mod tests {
     /// Reach look keep theirs.
     #[test]
     fn halo3_particles_stand_at_the_views_exposure() {
-        use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
+        use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
         let look = |blend: Gen3Blend, exposed: bool, later: bool| ParticleLook {
             exposed,
             later_look: later,

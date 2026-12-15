@@ -57,7 +57,7 @@ pub(in crate::app::model_preview) fn posed_sort_point(
     bones: Option<&[[f32; 4]]>,
 ) -> [f32; 3] {
     match node {
-        Some(node) => crate::app::model_preview::common::view::posed_on(node, point, [0.0; 3], bones).0,
+        Some(node) => blam_sim::render::render_view::posed_on(node, point, [0.0; 3], bones).0,
         None => point,
     }
 }

@@ -8,7 +8,7 @@ use blam_sim::tag_files::tag_fields::object_block;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::marker_name;
 #[allow(unused_imports)]
@@ -641,17 +641,17 @@ fn sheet_from_tag(size: [i16; 2], markers: usize) -> ClothAt {
         }
     }
     let markers: Vec<_> = (0..markers)
-        .map(|at| crate::app::model_preview::data::RenderModelPreviewMarker {
+        .map(|at| blam_sim::models::render_model_markers::RenderModelPreviewMarker {
             name: "attach".to_owned(),
             position: [0.0, 0.0, at as f32],
             scale: 1.0,
             ..Default::default()
         })
         .collect();
-    let frame = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+    let frame = |marker: &blam_sim::models::render_model_markers::RenderModelPreviewMarker| {
         (MarkerFrame { position: marker.position, ..MarkerFrame::ORIGIN }, 0)
     };
-    let (cloth, ..) = super::read::read_cloth_tag(tag.root(), &markers, &frame, ClothGame::Halo3, [0.0; 3])
+    let (cloth, ..) = blam_sim::objects::cloth::read::read_cloth_tag(tag.root(), &markers, &frame, ClothGame::Halo3, [0.0; 3])
         .expect("the sheet reads");
     cloth
 }

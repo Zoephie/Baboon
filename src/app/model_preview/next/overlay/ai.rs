@@ -60,7 +60,9 @@ use super::{
 };
 use crate::app::model_preview::next::editor::catalog;
 use crate::app::model_preview::next::editor::selection::Selection;
-use crate::app::model_preview::next::editor::subjects::{SubjectBlockId, SubjectRef, SubjectSource};
+use blam_sim::scenario::scenario_subjects::SubjectBlockId;
+use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use crate::app::model_preview::next::editor::subjects::SubjectSource;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
@@ -877,7 +879,7 @@ pub fn draw_encounter_labels(input: &AiInput<'_>, out: &mut OverlayOut) -> usize
                 let subject = SubjectRef::element(
                     SubjectSource::Scenario,
                     SubjectBlockId::EncounterSquadStartingLocation,
-                    crate::app::model_preview::next::editor::subjects::ElementIndex::new(&[encounter, s as u32, l as u32]),
+                    blam_sim::scenario::scenario_subjects::ElementIndex::new(&[encounter, s as u32, l as u32]),
                 );
                 label(out, at, format!("{name} {actor}"), STARTING_POINT_COLOUR, LabelRole::Name, Some(subject));
                 drawn += 1;
@@ -1093,7 +1095,7 @@ mod tests {
     use blam_sim::scenario::scenario_ai_shapes::read_ai_shapes;
     use blam_sim::scenario::scenario_subjects::read_subjects;
     use blam_tags::TagFile;
-    use crate::app::model_preview::next::editor::subjects::ElementIndex;
+    use blam_sim::scenario::scenario_subjects::ElementIndex;
     use std::path::{Path, PathBuf};
 
     fn definitions_root() -> PathBuf {

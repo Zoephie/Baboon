@@ -43,7 +43,10 @@ use blam_tags::{TagFile, TagStruct};
 use super::template::{Dx9ParameterValue, Dx9Pass};
 use super::resolve::h2_stored_mips;
 use super::{H2Map, prepare_draw_pass_stored, resolve_h2_layer_passes};
-use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, PASS_GLSL_VERSION, animation_function};
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use blam_sim::render::pass_animation_dx9::animation_function;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::bitmaps::bitmap_images::Image;
@@ -209,7 +212,7 @@ impl IndexAnimation {
         {
             return None;
         }
-        let function = crate::app::model_preview::dx9::passes::animation_function(&property)?;
+        let function = blam_sim::render::pass_animation_dx9::animation_function(&property)?;
         Some(Self { function, period: property.read_real("time period").unwrap_or(0.0) })
     }
 

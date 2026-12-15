@@ -1,10 +1,14 @@
 //! Halo 3's and ODST's self shadow: drawn through the dx9 passes with its
 //! own map size, bias and light, and applied after the opaque pass.
 
-use crate::app::model_preview::dx9::passes::{
-    Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9DrawPass, Dx9Layer,
-    PASS_GLSL_VERSION, shadow_pass,
-};
+use blam_sim::render::render_blend_dx9::Dx9Blend;
+use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
+use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use crate::app::model_preview::dx9::passes::shadow_pass;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::probe::{dominant_light, frame_probe, gen3_shadow_alpha};

@@ -1,4 +1,4 @@
-use crate::app::model_preview::functions::object_input;
+use blam_sim::objects::object_functions::object_input;
 use super::*;
 use blam_tags::TagFunction;
 use std::sync::Arc;

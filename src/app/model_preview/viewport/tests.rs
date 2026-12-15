@@ -3,10 +3,13 @@
 //! panel draws it.
 
 use crate::app::model_preview::pose::GizmoMode;
-use crate::app::model_preview::{
-    data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewNode, model_preview_data},
-    state::ModelPreviewState, common::camera::PreviewCamera, animation::armature_node_positions,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+use crate::app::model_preview::data::model_preview_data;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::animation::armature_node_positions;
 use super::draw_model_viewport;
 use eframe::egui;
 use eframe::egui::Vec2;

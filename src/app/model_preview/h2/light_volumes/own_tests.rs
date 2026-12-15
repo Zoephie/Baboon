@@ -20,19 +20,23 @@ use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::function_of;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::for_each_attached_part;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::part_markers;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::tag_files::lazy::Tried;
 #[allow(unused_imports)]
-use crate::app::model_preview::materials::{decode_image, read_glow};
+use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use blam_sim::render::rasterizer_glow::read_glow;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+#[allow(unused_imports)]
+use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
 use blam_sim::effects::effect_parts_halo2::H2EffectPart;
 #[allow(unused_imports)]

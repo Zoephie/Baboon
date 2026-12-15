@@ -6,7 +6,8 @@ use blam_tags::{TagFile, TagStruct};
 
 use crate::app::model_preview::load::TagReader;
 use blam_sim::math::function_definitions::tag_function_at;
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 use crate::core::shader_translate::SamplerKind;
 
 /// `global_z_near` and `global_z_far`, which the outline's depth is measured by.

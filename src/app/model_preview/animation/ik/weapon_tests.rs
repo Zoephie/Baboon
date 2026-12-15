@@ -30,9 +30,9 @@ use blam_sim::math::real_math::scaled;
 #[allow(unused_imports)]
 use blam_sim::math::real_math::unit_by_reciprocal;
 #[allow(unused_imports)]
-use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 
 #[allow(unused_imports)]
 use blam_sim::animations::animation_ik::weapon::*;

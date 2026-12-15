@@ -4,7 +4,7 @@
 use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use super::load::{Gen3LightVolumeAt, MOST_PROFILES};
 use super::lod::lod_amount;
-use crate::app::model_preview::common::view::PlacementTurn;
+use blam_sim::render::render_view::PlacementTurn;
 use super::property::{Gen3VolumeInput, Gen3VolumeState};
 use super::{
     AntennaQuad, FunctionValues, Gen3Bitmap, Gen3Blend, Sampler, ViewFrame, attached, clamped_unit,

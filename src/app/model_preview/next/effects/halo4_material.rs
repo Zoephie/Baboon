@@ -71,7 +71,7 @@ use super::systems::{ParticleSet, view_frame_of};
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::render::render_quads::GlobalSortLayer;
-use crate::app::model_preview::common::view::ViewFrame;
+use blam_sim::render::render_view::ViewFrame;
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::effects::emitter_draw::H4EmitterDraw;
 use crate::app::model_preview::h4::effects::particles::{H4ParticleRender, custom_vert_registers};
@@ -1463,7 +1463,7 @@ mod tests {
     /// without running, the view keeps the very same draw.
     #[test]
     fn a_still_view_follows_the_level_clock() {
-        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use blam_sim::game::game_time::STILL_TIME;
         use crate::app::model_preview::next::games::halo4::effects::FlagEffectReader;
         use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
         use blam_sim::scenario::structure_meta_halo4::quaternion_to_euler;
@@ -1943,7 +1943,7 @@ mod gate {
     use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
     use crate::app::model_preview::common::view::camera_view_frame;
     use crate::app::model_preview::frame::ModelGpuFrame;
-    use crate::app::model_preview::functions::FunctionValues;
+    use blam_sim::objects::object_functions::FunctionValues;
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
     use crate::app::model_preview::h4::lighting::h4_frame_values;

@@ -192,9 +192,9 @@ pub(in crate::app::model_preview) fn volume_draw(frame: &ModelGpuFrame, index: u
 /// no Halo 4 material or draws nothing; the object view's and a level's.
 pub(in crate::app::model_preview) fn volume_strip_draw(
     at: &crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt,
-    values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    values: Option<&blam_sim::objects::object_functions::FunctionValues>,
     bones: Option<&[[f32; 4]]>,
-    view: &crate::app::model_preview::common::view::ViewFrame,
+    view: &blam_sim::render::render_view::ViewFrame,
     time: f32,
 ) -> Option<StripDraw> {
     at.h4_material()?;
@@ -241,7 +241,7 @@ pub(in crate::app::model_preview) fn tracer_draw(frame: &ModelGpuFrame, index: u
 /// trails or draws one profile or fewer; the object view's and a level's.
 pub(in crate::app::model_preview) fn tracer_strip_draw(
     at: &crate::app::model_preview::h4::tracers::H4TracerAt,
-    values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    values: Option<&blam_sim::objects::object_functions::FunctionValues>,
     bones: Option<&[[f32; 4]]>,
     eye: [f32; 3],
     time: f32,

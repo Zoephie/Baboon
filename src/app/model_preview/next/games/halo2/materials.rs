@@ -59,10 +59,17 @@ use super::shaders::{DEPTH_BIAS_MEMBER, H2_ATTRIBUTES, H2Stages, pass_stages};
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
-use crate::app::model_preview::dx9::passes::{
-    DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass, Dx9Light,
-    Dx9TextureSource, normalization_face,
-};
+use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
+use blam_sim::render::render_blend_dx9::Dx9Blend;
+use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
+use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+use blam_sim::render::pass_animation_dx9::Dx9Clock;
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+use crate::app::model_preview::dx9::passes::Dx9Cull;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_lights_dx9::Dx9Light;
+use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use crate::app::model_preview::dx9::passes::normalization_face;
 use crate::app::model_preview::dx9::shadow_light::{dx9_shadow_toward, shadow_matrix};
 #[cfg(test)]
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
@@ -870,7 +877,7 @@ struct PassValues<'a> {
     light: Option<&'a Dx9Light>,
     size: [u32; 2],
     eye: [f32; 3],
-    rows: [[f32; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS],
+    rows: [[f32; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS],
     tints: ([f32; 4], [f32; 4]),
     direct: [f32; 3],
     constants: HashMap<u32, [f32; 4]>,
@@ -1201,7 +1208,7 @@ mod tests {
     #[test]
     fn a_map_loads_its_stored_levels() {
         let flat = |rgba: Vec<u8>, side: usize| {
-            Image::Flat(crate::app::model_preview::materials::TextureImage { rgba: Arc::new(rgba.into()), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
+            Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage { rgba: Arc::new(rgba.into()), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
         };
         let top: Vec<u8> = (0..4 * 4).flat_map(|at| if at % 2 == 0 { [10, 20, 30, 255] } else { [11, 21, 31, 255] }).collect();
         let stored: Arc<[Image]> = Arc::from(vec![flat([200, 100, 50, 255].repeat(4), 2), flat(vec![7, 8, 9, 255], 1)]);
@@ -1300,7 +1307,7 @@ mod tests {
         let pass = Dx9DrawPass::new(Dx9VertexStage::Default, PIXEL.to_owned(), Dx9Depth::default());
         let unlit = H2PassMaterial::new(&pass, 0, EntryName("unlit"), None, false).unwrap();
         assert_eq!(unlit.light(), None);
-        let built = H2PassMaterial::new(&pass, 0, EntryName("lit"), Some(crate::app::model_preview::dx9::passes::SHADOWED_LIGHT), false).unwrap();
+        let built = H2PassMaterial::new(&pass, 0, EntryName("lit"), Some(blam_sim::render::render_lights_dx9::SHADOWED_LIGHT), false).unwrap();
         let moved = Dx9Light { position: [1.0, 2.0, 3.0], color: [0.5; 3], specular: [0.25; 3], radius: 4.0 };
         built.set_light(moved);
         assert_eq!(built.light(), Some(moved));
@@ -1338,7 +1345,7 @@ mod tests {
     fn object_pass_stages_take_their_address_states() {
         use crate::app::model_preview::dx9::passes::{Dx9Address, Dx9DrawTexture};
         use crate::core::shader_translate::SamplerKind;
-        let image = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+        let image = Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: Arc::new(vec![10, 20, 30, 255].into()),
             width: 1,
             height: 1,
@@ -1374,7 +1381,7 @@ mod tests {
         let test = stencil_equal().state();
         assert_eq!((test.front.compare, test.front.pass_op, test.write_mask), (wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep, 0));
         // A gel unit: the gel where given, the white placeholder without.
-        let gel = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+        let gel = Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: Arc::new(vec![10, 20, 30, 255].into()),
             width: 1,
             height: 1,
@@ -1388,7 +1395,7 @@ mod tests {
         let OwnedTexture::Raw { bytes, .. } = without.source.load().unwrap() else { panic!("raw") };
         assert_eq!(bytes, vec![255u8; 4]);
         let pass = Dx9DrawPass::new(Dx9VertexStage::LightGel, PIXEL.to_owned(), Dx9Depth::default());
-        let light = H2PassMaterial::with_gel(&pass, 0, EntryName("gel"), Some(crate::app::model_preview::dx9::passes::SHADOWED_LIGHT), false, h2_skinned_layout().id(), Some(&gel)).unwrap();
+        let light = H2PassMaterial::with_gel(&pass, 0, EntryName("gel"), Some(blam_sim::render::render_lights_dx9::SHADOWED_LIGHT), false, h2_skinned_layout().id(), Some(&gel)).unwrap();
         assert_eq!(light.gel_rows(), None);
         let rows = [[1.0, 0.0, 0.0, 0.5], [0.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.5, 0.0]];
         light.set_gel_rows(rows);

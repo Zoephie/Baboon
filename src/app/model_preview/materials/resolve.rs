@@ -2,11 +2,15 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagNameIndex, TagSource};
-use crate::app::{
-    model_preview::{materials::{MaterialTextures, ResolveCaches, TextureImage, Values}, data::RenderModelPreviewMaterial, load::TagReader},
-    editor::{cached_render_method_definition, cached_render_method_option},
-    browser::decode_thumbnail,
-};
+use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolveCaches;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
+use crate::app::model_preview::materials::Values;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use crate::app::model_preview::load::TagReader;
+use crate::app::editor::cached_render_method_definition;
+use crate::app::editor::cached_render_method_option;
+use crate::app::browser::decode_thumbnail;
 use super::binding::{cached_bitmap, slot_binding};
 use super::slots::{MAX_TEXTURE_EDGE, SLOT_PARAMETERS};
 use super::{Image, SamplerKind, prepare_gen3_material, reference_shader, shader_version_update};
@@ -324,7 +328,7 @@ pub(in crate::app::model_preview) fn lazy_thumbnail(
     path: &str,
     tag: &blam_tags::TagFile,
     index: usize,
-) -> Option<(Arc<super::Texels>, usize, usize)> {
+) -> Option<(Arc<blam_sim::bitmaps::bitmap_texels::Texels>, usize, usize)> {
     let bitmap = blam_tags::bitmap::Bitmap::new(tag).ok()?;
     let count = bitmap.len();
     if count == 0 {
@@ -347,7 +351,7 @@ pub(in crate::app::model_preview) fn lazy_thumbnail(
         (((w as f32 * scale).round() as usize).max(1), ((h as f32 * scale).round() as usize).max(1))
     };
     let (source, path) = (source.clone(), path.to_owned());
-    let texels = super::Texels::lazy(width, height, move || {
+    let texels = blam_sim::bitmaps::bitmap_texels::Texels::lazy(width, height, move || {
         crate::app::export::load_referenced_tag_from_source(&source, &path, "bitmap", *b"bitm")
             .ok()
             .and_then(|tag| decode_thumbnail(&tag, index, MAX_TEXTURE_EDGE).ok())
@@ -376,7 +380,7 @@ fn lazy_stored_levels(source: &TagSource, path: &str, tag: &blam_tags::TagFile, 
         .map(|level| {
             let (w, h) = (side(base_width, level), side(base_height, level));
             let (source, path) = (source.clone(), path.to_owned());
-            let texels = super::Texels::lazy(w, h, move || {
+            let texels = blam_sim::bitmaps::bitmap_texels::Texels::lazy(w, h, move || {
                 crate::app::export::load_referenced_tag_from_source(&source, &path, "bitmap", *b"bitm")
                     .ok()
                     .and_then(|tag| crate::app::editor::build_bitmap_preview(&tag, index, level as usize).ok())
@@ -476,9 +480,9 @@ fn lazy_from_tag(
     width: usize,
     height: usize,
     decode: impl Fn(&blam_tags::bitmap::BitmapImage<'_>, blam_tags::bitmap::P8Palette) -> Option<Vec<u8>> + Send + Sync + 'static,
-) -> Arc<super::Texels> {
+) -> Arc<blam_sim::bitmaps::bitmap_texels::Texels> {
     let (source, path) = (source.clone(), path.to_owned());
-    Arc::new(super::Texels::lazy(width, height, move || {
+    Arc::new(blam_sim::bitmaps::bitmap_texels::Texels::lazy(width, height, move || {
         crate::app::export::load_referenced_tag_from_source(&source, &path, "bitmap", *b"bitm")
             .ok()
             .and_then(|tag| {
@@ -669,7 +673,7 @@ pub(in crate::app::model_preview) fn bitmap_stored_levels(
 /// it), or a cube's or volume's own `Arc`. The `Weak` keeps the allocation,
 /// so its address names no other image while the entry lives.
 enum LevelsHolder {
-    Flat(std::sync::Weak<super::Texels>),
+    Flat(std::sync::Weak<blam_sim::bitmaps::bitmap_texels::Texels>),
     Whole(std::sync::Weak<Image>),
 }
 
@@ -703,7 +707,7 @@ fn register_levels(key: usize, holder: LevelsHolder, levels: Arc<[Image]>) {
 }
 
 /// Register `levels` as what a flat decode whose texels are `rgba` stores.
-pub(in crate::app::model_preview) fn register_flat_levels(rgba: &Arc<super::Texels>, levels: Arc<[Image]>) {
+pub(in crate::app::model_preview) fn register_flat_levels(rgba: &Arc<blam_sim::bitmaps::bitmap_texels::Texels>, levels: Arc<[Image]>) {
     register_levels(Arc::as_ptr(rgba) as usize, LevelsHolder::Flat(Arc::downgrade(rgba)), levels);
 }
 

@@ -8,7 +8,8 @@ pub mod material;
 pub mod mesh;
 pub mod object;
 
-pub use blam_sim::math::bounds::Aabb;
+#[allow(unused_imports)]
+use blam_sim::math::bounds::Aabb;
 pub use constants::ConstantSets;
 pub use cull::{VisibilityRegionView, VisibleSet, cull};
 pub use instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};

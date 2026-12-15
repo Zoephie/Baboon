@@ -26,7 +26,13 @@
 use super::kit::{kit_root, kit_source_at, tags_under};
 use super::wgpu_sweeps::h4_reflect;
 use crate::app::model_preview::data::RenderModelPreviewMaterial;
-use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Definition, Gen3Material, Gen3Sources, VERTEX_RIGID, VERTEX_SKINNED, read_h3_definition};
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use crate::app::model_preview::gen3::shaders::Gen3Material;
+use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use crate::app::model_preview::gen3::shaders::VERTEX_RIGID;
+use crate::app::model_preview::gen3::shaders::VERTEX_SKINNED;
+use crate::app::model_preview::gen3::shaders::read_h3_definition;
 use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{resolve_caches, resolve_model_textures_with};

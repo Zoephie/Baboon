@@ -41,7 +41,10 @@ pub(in crate::app) mod weapons;
 pub(in crate::app) mod next;
 
 // Re-exported up to `crate::app` for the animation worker's messages.
-pub(in crate::app) use animation::{DecodedAnimationPose, PreviewAnimationEntry};
+#[allow(unused_imports)]
+use blam_sim::animations::animation_pose::DecodedAnimationPose;
+#[allow(unused_imports)]
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 // Re-exported for the Model Library (`model_browser`), whose worker rasterizes
 // the same geometry with the same flat palette into grid thumbnails.
 pub(in crate::app) use load::build_render_preview;
@@ -59,12 +62,20 @@ pub(in crate::app) use panel::{
 pub(in crate::app) use panel::SETUP_PANEL_PADDING;
 #[cfg(test)]
 pub(in crate::app) use panel::snapshot_chevron_id;
-pub(in crate::app) use data::{
-    ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewRegion, RenderModelPreviewVertex,
-};
+pub(in crate::app) use data::ModelPreviewData;
+pub(in crate::app) use data::ModelPreviewLayer;
+pub(in crate::app) use data::RenderModelPreview;
+pub(in crate::app) use data::RenderModelPreviewBatch;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+pub(in crate::app) use data::RenderModelPreviewVertex;
 pub(in crate::app) use materials::MaterialTextures;
-pub(in crate::app) use state::{
-    DEFAULT_MODEL_SETUP_WIDTH, MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState,
-    ModelPreviewBackground, ModelRegionSelection, ModelShading, ModelTagPanelTab,
-};
+pub(in crate::app) use state::DEFAULT_MODEL_SETUP_WIDTH;
+pub(in crate::app) use state::MAX_MODEL_SETUP_WIDTH;
+pub(in crate::app) use state::MIN_MODEL_SETUP_WIDTH;
+pub(in crate::app) use state::ModelPreviewState;
+pub(in crate::app) use state::ModelPreviewBackground;
+#[allow(unused_imports)]
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+pub(in crate::app) use state::ModelShading;
+pub(in crate::app) use state::ModelTagPanelTab;

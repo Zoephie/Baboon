@@ -94,7 +94,7 @@ use blam_sim::tag_files::{TagProvider, TagRef};
 
 use super::level::{ReachPartLighting, cluster_part_lighting, reach_level_bindings};
 use super::materials::{ReachCubemapTable, ReachLevelBindings, level_texture};
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{Mat4, mat_mul};

@@ -70,7 +70,7 @@ pub(in crate::app::model_preview) fn generated_mips(image: &Image) -> Option<Vec
             let (mut rgba, mut width, mut height) = (top.rgba.to_vec(), top.width, top.height);
             while width > 1 || height > 1 {
                 (rgba, width, height) = mip_below(&rgba, width, height);
-                levels.push(Image::Flat(crate::app::model_preview::materials::TextureImage {
+                levels.push(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
                     rgba: std::sync::Arc::new(rgba.clone().into()),
                     width,
                     height,
@@ -100,7 +100,7 @@ mod tests {
     use super::*;
 
     fn flat_of(rgba: Vec<u8>, side: usize) -> Image {
-        Image::Flat(crate::app::model_preview::materials::TextureImage {
+        Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: std::sync::Arc::new(rgba.into()),
             width: side,
             height: side,

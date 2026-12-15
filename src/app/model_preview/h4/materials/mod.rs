@@ -7,9 +7,11 @@
 //! shader compiles. What blends draws `single_pass_single_probe`.
 
 use blam_sim::tag_files::tag_fields::elements;
-use crate::app::model_preview::gen3::shaders::{
-    Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture,
-};
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Material;
+use crate::app::model_preview::gen3::shaders::Gen3MaterialDialect;
+use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use crate::app::model_preview::gen3::shaders::Gen3Texture;
 use blam_sim::bitmaps::bitmap_images::Sampler;
 use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::parse::TextureKind;

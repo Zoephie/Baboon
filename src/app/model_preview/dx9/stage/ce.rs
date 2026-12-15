@@ -3,7 +3,8 @@
 
 use super::Dx9VertexStage;
 
-pub(crate) use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
+#[allow(unused_imports)]
+use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 
 /// The transparent stages' vertex fog (3-ce §A.2.2–§A.2.3; the kit's
 /// `transparent_generic*.vsh` fog block): `F = (1 − Af)(1 − Pf)` from the

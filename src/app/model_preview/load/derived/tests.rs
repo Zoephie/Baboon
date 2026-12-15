@@ -1,7 +1,15 @@
-use crate::app::{
-    model_preview::{data::{MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial, RenderModelPreviewRegion}, state::ModelPreviewState, materials::{TextureSlot, resolve_model_textures}},
-    TagSource,
-};
+use crate::app::model_preview::data::MODEL_ERROR_FALLBACK_COLOR;
+use crate::app::model_preview::data::ModelErrorPoint;
+use crate::app::model_preview::data::ModelErrorPrimitive;
+use crate::app::model_preview::data::ModelErrorShape;
+use crate::app::model_preview::data::ModelPreviewLayer;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::materials::TextureSlot;
+use crate::app::model_preview::materials::resolve_model_textures;
+use crate::app::TagSource;
 use crate::app::model_preview::load::merge::merge_preview_append;
 use crate::app::model_preview::load::overlays::hlmt_collision_overlay;
 use crate::app::model_preview::load::scenario::{bsp_display_name, bsp_region_name, rebrand_preview_region};
@@ -771,9 +779,9 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
 /// used to keep no placement key and an empty region, so none drew.
 #[test]
 fn an_attached_objects_chosen_instances_draw_with_it() {
-    use crate::app::model_preview::{
-        state::ModelRegionSelection, data::{ModelVariantPreview, RenderModelPreviewBatch},
-    };
+    use blam_sim::models::render_model_markers::ModelRegionSelection;
+    use crate::app::model_preview::data::ModelVariantPreview;
+    use crate::app::model_preview::data::RenderModelPreviewBatch;
     use crate::app::model_preview::load::merge::{AttachedVariant, merge_attached};
     // Each batch draws its own triangle: batch `at` the indices from 3 * at.
     let batch = |at: u32, region: &str| RenderModelPreviewBatch {

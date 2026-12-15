@@ -63,7 +63,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use crate::app::model_preview::next::level::provider::SourceProvider;
-use crate::app::model_preview::next::scene::Aabb;
+use blam_sim::math::bounds::Aabb;
 
 /// The collision edges: `global_real_argb_green` (Halo 2 MCC `0xC76290`,
 /// Halo 3 `0x140E36A70`: argb 1, 0, 1, 0).

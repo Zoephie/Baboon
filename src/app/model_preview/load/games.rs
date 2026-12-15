@@ -1,20 +1,22 @@
 //! The one place the loader names a game: what each game reads of an
 //! object, a model and a Halo CE object of its own.
 
-use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
+use blam_sim::animations::animation_pose::DecodedAnimationPose;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::objects::object_markers::MarkerFrame;
 use crate::app::model_preview::common::stream_kind::VertexStreamKind;
 use crate::app::model_preview::common::streams::VertexStream;
-use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::{
     GameId, model_preview::data::{ModelPreviewData, RenderModelPreview}, TagEntry, TagSource,
     editor::is_object_family_group,
 };
 use blam_tags::TagFile;
-use crate::app::model_preview::{
-    materials::{MaterialTextures, ResolveCaches},
-    data::{RenderModelPreviewMarker, RenderModelPreviewMaterial},
-};
+use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolveCaches;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
 use super::jobs::PreviewLoadSettings;
 use super::object::ObjectLoad;
 use super::{GameRules, LoadCx, OwnViewSettings, TagReader, feature_into};
@@ -57,8 +59,10 @@ pub(super) fn object_functions(
     game: Option<GameId>,
     object: &TagFile,
     model: Option<&TagFile>,
-) -> Option<crate::app::model_preview::functions::ObjectFunctions> {
-    use crate::app::model_preview::functions::{RestGame, read_gen3_object_functions, read_object_functions};
+) -> Option<blam_sim::objects::object_functions::ObjectFunctions> {
+    use blam_sim::objects::object_functions::RestGame;
+    use blam_sim::objects::object_functions::read_gen3_object_functions;
+    use blam_sim::objects::object_functions::read_object_functions;
     match game {
         Some(GameId::Halo3 | GameId::Halo3Odst) => read_gen3_object_functions(RestGame::Halo3, object, model),
         _ => read_object_functions(object, model),
@@ -258,7 +262,7 @@ pub(in crate::app::model_preview) fn read_pose_solvers(
 /// `function_values`.
 pub(in crate::app::model_preview) fn own_state_moves(
     data: &ModelPreviewData,
-    function_values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    function_values: Option<&blam_sim::objects::object_functions::FunctionValues>,
 ) -> bool {
     crate::app::model_preview::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
         || data.preview.reach.shield.as_ref().is_some_and(|shield| {

@@ -10,7 +10,9 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::game::game_time::TICKS_PER_SECOND;
 #[allow(unused_imports)]
-use crate::app::model_preview::functions::{ChangeColors, ChangePermutation};
+use blam_sim::objects::object_functions::ChangeColors;
+#[allow(unused_imports)]
+use blam_sim::objects::object_functions::ChangePermutation;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::options::CeOption;
 #[allow(unused_imports)]
@@ -20,7 +22,7 @@ use blam_sim::effects::halo1::options::TransitionFunction;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::options::ce_options;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::periodic_evaluate;
+use blam_sim::effects::halo1::periodic::periodic_evaluate;
 #[allow(unused_imports)]
 use blam_sim::effects::halo1::transition::transition_evaluate;
 

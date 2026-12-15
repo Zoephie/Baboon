@@ -11,7 +11,7 @@ use blam_sim::tag_files::tag_fields::object_block;
 #[allow(unused_imports)]
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::marker_name;
 #[allow(unused_imports)]
@@ -37,11 +37,15 @@ use crate::app::model_preview::cloth::read::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::cloth::sim::*;
 
-use crate::app::model_preview::data::{
-    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMarker,
-    RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
-};
-use super::rules::{ClothGame, ClothSheetBasis};
+use crate::app::model_preview::data::ModelPreviewLayer;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewBatch;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::objects::cloth::rules::ClothGame;
+use blam_sim::objects::cloth::rules::ClothSheetBasis;
 use super::*;
 
 /// `cloth_render_opaque`'s mesh: both sides, to be written over each frame.
@@ -201,7 +205,7 @@ pub(crate) fn cloth_only_preview(preview: &RenderModelPreview) -> Option<RenderM
         return None;
     }
     // At rest, as a new sheet settles before it is seen.
-    let mut field = super::ClothField::default();
+    let mut field = blam_sim::objects::cloth::ClothField::default();
     for (first, moved) in field.advance(&out.cloth, None, 0.0, 0) {
         for (vertex, (place, normal, binormal)) in out.vertices[first..].iter_mut().zip(moved) {
             vertex.position = place;

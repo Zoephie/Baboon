@@ -7,11 +7,20 @@ use crate::app::ui_kit::button_icons::{
 };
 use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
-use crate::app::{
-    editor::{BlockConfirm, FieldEditContext},
-    model_preview::{data::{ModelPreviewData, ModelVariantPreview}, state::{ModelPreviewState, ModelRegionSelection}, selection::{ActiveVariant, default_permutation, detect_active_variant, is_model_physics_overlay_region, normalized_new_variant_name, reset_model_preview_selection, selected_variant_regions}},
-    ui_kit::wheel::combo_scroll_next_index,
-};
+use crate::app::editor::BlockConfirm;
+use crate::app::editor::FieldEditContext;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::ModelVariantPreview;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use crate::app::model_preview::selection::ActiveVariant;
+use crate::app::model_preview::selection::default_permutation;
+use crate::app::model_preview::selection::detect_active_variant;
+use crate::app::model_preview::selection::is_model_physics_overlay_region;
+use crate::app::model_preview::selection::normalized_new_variant_name;
+use crate::app::model_preview::selection::reset_model_preview_selection;
+use crate::app::model_preview::selection::selected_variant_regions;
+use crate::app::ui_kit::wheel::combo_scroll_next_index;
 use crate::app::editor::{PickerButton, PickerSearch, searchable_picker};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::wheel::dropdown_wheel_step;

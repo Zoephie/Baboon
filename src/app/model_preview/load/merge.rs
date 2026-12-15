@@ -252,9 +252,9 @@ pub(in crate::app::model_preview) fn merge_attached(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::{
-        RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
-    };
+    use crate::app::model_preview::data::RenderModelPreviewMaterial;
+    use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+    use crate::app::model_preview::data::RenderModelPreviewVertex;
     use super::*;
 
     #[test]

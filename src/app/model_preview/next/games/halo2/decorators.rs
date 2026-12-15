@@ -60,7 +60,9 @@ use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, link_translate
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::perpendicular;
 use crate::app::model_preview::decorators::{ClassKind, Halo2Set, Record, bake_halo_2, read_halo_2_set};
-use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9DrawPass, Dx9Layer};
+use blam_sim::render::pass_animation_dx9::Dx9Clock;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelUse;
 use crate::app::model_preview::load::TagReader;
@@ -69,7 +71,18 @@ use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{Aabb, DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshPart, PartKind, PassRef, SortPoint, VertexKind};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawContext;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MaterialPasses;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PassRef;
+use crate::app::model_preview::next::scene::SortPoint;
+use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
 
 /// A cell's edge, world units.
@@ -259,7 +272,7 @@ pub fn view_rows(view: &View, shift: [f32; 3]) -> [[f32; 4]; 3] {
 /// from `own`, c204–c206 the transform's rows); for a quad or decal the
 /// view-projection and eye shifted by the instance's translation (its
 /// stream is counted from there).
-pub fn decorator_bank(view: &View, transform: &[f32; 12], rigid: bool, rows: &[[f32; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS], own: Option<&[[f32; 4]; 2]>, fade: [f32; 4]) -> Vec<[f32; 4]> {
+pub fn decorator_bank(view: &View, transform: &[f32; 12], rigid: bool, rows: &[[f32; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS], own: Option<&[[f32; 4]; 2]>, fade: [f32; 4]) -> Vec<[f32; 4]> {
     let bones = bone_rows(transform);
     let (_, _, back) = view_axes(view);
     let mut bank = engine_bank(view, &bones, rows, back);
@@ -1037,7 +1050,7 @@ mod tests {
     fn the_bank_shifts_the_view_by_the_corner() {
         use crate::app::model_preview::next::camera::FreeCamera;
         let view = FreeCamera { yaw: 0.4, pitch: -0.1, ..FreeCamera::default() }.view([64, 64]);
-        let rows = [[0.0; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS];
+        let rows = [[0.0; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS];
         let corner = [100.0, -50.0, 8.0];
         let transform = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, corner[0], corner[1], corner[2]];
         let bank = decorator_bank(&view, &transform, false, &rows, None, fade_row(None));

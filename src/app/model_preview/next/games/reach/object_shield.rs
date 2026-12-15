@@ -55,7 +55,7 @@ use crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
 use crate::app::model_preview::data::RenderModelPreviewVertex;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_exposure::stops_alt_exposure;
 use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, shield_glows};

@@ -1,9 +1,11 @@
 //! Object tags: the model an object names, its features, its colours and functions, and the weapons a unit holds.
 
-use crate::app::{
-    model_preview::{data::{ModelPreviewData, RenderModelPreview}, functions::read_change_colors},
-    TagEntry, TagNameIndex, editor::object_default_variant,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::objects::object_functions::read_change_colors;
+use crate::app::TagEntry;
+use crate::app::TagNameIndex;
+use crate::app::editor::object_default_variant;
 use blam_tags::TagFile;
 use super::jobs::PreviewLoadSettings;
 use super::render_model::preview_model_tag;
@@ -100,9 +102,9 @@ impl ObjectLoad<'_> {
         // The shield, which a play of its shield effects runs
         // (`functions::shield`, confirmed per game in its MCC binaries).
         data.shield = match reader.source.game() {
-            Some(crate::core::game::GameId::Halo3 | crate::core::game::GameId::Halo3Odst) => crate::app::model_preview::functions::read_halo3_shield_rules(model),
-            Some(crate::core::game::GameId::HaloReach | crate::core::game::GameId::Halo4) => crate::app::model_preview::functions::read_reach_shield_rules(model),
-            Some(crate::core::game::GameId::Halo2) => crate::app::model_preview::functions::read_halo2_shield_rules(model),
+            Some(crate::core::game::GameId::Halo3 | crate::core::game::GameId::Halo3Odst) => blam_sim::objects::object_functions::read_halo3_shield_rules(model),
+            Some(crate::core::game::GameId::HaloReach | crate::core::game::GameId::Halo4) => blam_sim::objects::object_functions::read_reach_shield_rules(model),
+            Some(crate::core::game::GameId::Halo2) => blam_sim::objects::object_functions::read_halo2_shield_rules(model),
             _ => None,
         };
         // Under the names the Effects card lists them by.

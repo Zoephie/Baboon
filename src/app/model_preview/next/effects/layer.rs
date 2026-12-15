@@ -34,7 +34,7 @@ use super::material::{CornerFeed, MaterialFeed, ParticleMaterial, distorts, left
 use super::shader::{PARTICLE_ENTRY, pack_corners, particle_layout};
 use super::systems::{ParticleSet, SystemQuads, view_frame_of};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::common::view::ViewFrame;
+use blam_sim::render::render_view::ViewFrame;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::cross;
@@ -424,7 +424,7 @@ impl EffectsLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::gen3::shaders::Gen3Blend;
+    use blam_sim::render::render_blend::Gen3Blend;
     use crate::app::model_preview::next::camera::FreeCamera;
     use crate::app::model_preview::next::scene::VisibleSet;
     use crate::app::model_preview::next::scene::material::MaterialPasses;

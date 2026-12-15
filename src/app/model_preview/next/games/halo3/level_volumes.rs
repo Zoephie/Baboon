@@ -40,7 +40,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::strips::Gen3StripField;
 use blam_sim::effects::strips::StripKind;
@@ -53,8 +53,8 @@ use blam_sim::math::bounds::transform_vector;
 use blam_sim::effects::particles::ParticleDraw;
 use blam_sim::effects::particles::particle_exposure;
 use crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt;
-use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
+use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};

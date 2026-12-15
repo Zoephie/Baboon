@@ -9,12 +9,16 @@
 //! `material_shader` carries.
 
 use blam_sim::tag_files::tag_fields::elements;
-use crate::app::model_preview::dx9::passes::Dx9Layer;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
-use crate::app::model_preview::gen3::shaders::{
-    Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3MaterialExtension, Gen3Pass, Gen3Sources,
-    Gen3Texture, reflection_of,
-};
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Material;
+use crate::app::model_preview::gen3::shaders::Gen3MaterialDialect;
+use crate::app::model_preview::gen3::shaders::Gen3MaterialExtension;
+use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use crate::app::model_preview::gen3::shaders::Gen3Texture;
+use crate::app::model_preview::gen3::shaders::reflection_of;
 use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, reflect_pass};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};

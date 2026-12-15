@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn riverworld_clouds_scroll_on_the_clock() {
         use crate::app::model_preview::gen3::materials::parameter_animations;
-        use crate::app::model_preview::gen3::shaders::Gen3Clock;
+        use blam_sim::render::parameter_animation_gen3::Gen3Clock;
         use blam_tags::render_method::RenderMethod;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3);
         let file = tags.join("levels/multi/riverworld/sky/sky.render_model");

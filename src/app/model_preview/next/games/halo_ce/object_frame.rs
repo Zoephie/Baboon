@@ -52,8 +52,9 @@ use blam_sim::effects::halo1::lights::CeLight;
 use super::stages::OBJECT_BONES;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::sort::sort_points;
-use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
-use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::shaders::ShaderCache;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
@@ -301,7 +302,7 @@ fn build_object_scene(frame: &ModelGpuFrame, features: Option<&CeSpriteSlots>) -
         parts.extend(opaque.iter().map(|&material| part(material, PartKind::Opaque, None)));
         if !transparent.is_empty() {
             let point = match batch.sort_position {
-                Some(sort) => crate::app::model_preview::common::view::posed_on(sort.node, sort.point, [0.0; 3], bones).0,
+                Some(sort) => blam_sim::render::render_view::posed_on(sort.node, sort.point, [0.0; 3], bones).0,
                 None => points.get(batch_index).map_or(frame.camera.center, |(point, _)| *point),
             };
             let sort = Some(SortPoint { position: point, farther: 0.0, plane: None });

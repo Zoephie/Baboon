@@ -47,8 +47,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::shaders::{H4Shaders, H4Vertex};
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material, Gen3Value, Gen3Values};
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_sim::render::render_blend::Gen3Blend;
+use crate::app::model_preview::gen3::shaders::Gen3Material;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::shaders::Gen3Values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant_in_view, object_parameters};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;

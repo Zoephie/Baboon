@@ -42,7 +42,10 @@ use crate::app::model_preview::data::{BatchOutline, ModelPreviewLayer, RenderMod
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::common::bytes::model_draw_range;
 use crate::app::model_preview::materials::mip_below;
-use crate::app::model_preview::materials::{DetailComposition, DetailFunction, SLOT_COUNT, TextureImage};
+use crate::app::model_preview::materials::DetailComposition;
+use crate::app::model_preview::materials::DetailFunction;
+use crate::app::model_preview::materials::SLOT_COUNT;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;
@@ -50,10 +53,28 @@ use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullK
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId, TextureKind};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
-use crate::app::model_preview::next::scene::{
-    Aabb, DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc,
-    MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, StorageData, VertexKind, VertexLayout, VisibleSet,
-};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::DrawContext;
+use crate::app::model_preview::next::scene::DrawableTags;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::FadeRange;
+use crate::app::model_preview::next::scene::Instance;
+use crate::app::model_preview::next::scene::InstanceLighting;
+use crate::app::model_preview::next::scene::MaterialEntry;
+use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::MaterialPasses;
+use crate::app::model_preview::next::scene::MeshDesc;
+use crate::app::model_preview::next::scene::MeshEntry;
+use crate::app::model_preview::next::scene::MeshId;
+use crate::app::model_preview::next::scene::MeshPart;
+use crate::app::model_preview::next::scene::PartKind;
+use crate::app::model_preview::next::scene::PassRef;
+use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::scene::Scene;
+use crate::app::model_preview::next::scene::StorageData;
+use crate::app::model_preview::next::scene::VertexKind;
+use crate::app::model_preview::next::scene::VertexLayout;
+use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::common::grid::{HIGHLIGHT_FILL_OPACITY, OVERLAY_FACE_OPACITY, background_is_dark, grid_line_color, grid_line_vertices};
 
 /// The model's visible batches.
@@ -405,7 +426,7 @@ const WHITE_TAG: &str = "<plain object white>";
 /// dead one's. The weak reference keeps the address from being reused while
 /// its entry stands; dead entries are pruned as the map grows.
 struct ImageKeys {
-    by_address: HashMap<usize, (Weak<crate::app::model_preview::materials::Texels>, u32)>,
+    by_address: HashMap<usize, (Weak<blam_sim::bitmaps::bitmap_texels::Texels>, u32)>,
     next: u32,
     pruned_at: usize,
 }
@@ -413,7 +434,7 @@ struct ImageKeys {
 static IMAGE_KEYS: LazyLock<Mutex<ImageKeys>> = LazyLock::new(|| Mutex::new(ImageKeys { by_address: HashMap::new(), next: 0, pruned_at: 0 }));
 
 /// `rgba`'s texture key ([`ImageKeys`]).
-fn image_key(rgba: &Arc<crate::app::model_preview::materials::Texels>) -> TextureKey {
+fn image_key(rgba: &Arc<blam_sim::bitmaps::bitmap_texels::Texels>) -> TextureKey {
     let mut keys = IMAGE_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
     let address = Arc::as_ptr(rgba) as usize;
     let known = keys.by_address.get(&address).and_then(|(weak, id)| weak.upgrade().filter(|live| Arc::ptr_eq(live, rgba)).map(|_| *id));
@@ -1388,13 +1409,13 @@ mod tests {
     /// is gone and its address may be reused.
     #[test]
     fn image_keys_follow_identity() {
-        let a = Arc::new(crate::app::model_preview::materials::Texels::from(vec![1u8; 4]));
+        let a = Arc::new(blam_sim::bitmaps::bitmap_texels::Texels::from(vec![1u8; 4]));
         assert_eq!(image_key(&a), image_key(&Arc::clone(&a)));
-        let b = Arc::new(crate::app::model_preview::materials::Texels::from(vec![1u8; 4]));
+        let b = Arc::new(blam_sim::bitmaps::bitmap_texels::Texels::from(vec![1u8; 4]));
         assert_ne!(image_key(&a), image_key(&b), "equal bytes, another image");
         let old = image_key(&a);
         drop(a);
-        let c = Arc::new(crate::app::model_preview::materials::Texels::from(vec![1u8; 4]));
+        let c = Arc::new(blam_sim::bitmaps::bitmap_texels::Texels::from(vec![1u8; 4]));
         assert_ne!(image_key(&c), old);
     }
 

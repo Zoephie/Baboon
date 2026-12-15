@@ -58,8 +58,13 @@ use blam_sim::tag_files::{TagProvider, TagRef};
 use blam_tags::math::RealPoint3d;
 use blam_tags::{RenderModel, TagStruct};
 
-use crate::app::model_preview::data::{ModelVariantPreview, RenderModelPreviewNode, RenderModelPreviewVertex};
-use crate::app::model_preview::functions::{DeviceRestValues, FunctionValues, ObjectFunctions, halo3_rest_inputs};
+use crate::app::model_preview::data::ModelVariantPreview;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use blam_sim::objects::object_functions::DeviceRestValues;
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_sim::objects::object_functions::ObjectFunctions;
+use blam_sim::objects::object_functions::halo3_rest_inputs;
 use crate::app::model_preview::load::{preview_node_world_transforms, preview_skeleton_nodes, read_model_variants};
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
@@ -601,8 +606,8 @@ impl Tables {
         let model_tag = model.as_ref().and_then(|model| self.read(p, model));
         // Each gen3 game's exporters at rest (`functions::RestGame`): Reach and
         // Halo 4 ask `object_get_function_value` in Halo 3's order.
-        if let Some(game) = crate::app::model_preview::functions::RestGame::of(p.game()) {
-            out.functions = crate::app::model_preview::functions::read_gen3_object_functions(game, &tag, model_tag.as_ref()).map(std::sync::Arc::new);
+        if let Some(game) = blam_sim::objects::object_functions::RestGame::of(p.game()) {
+            out.functions = blam_sim::objects::object_functions::read_gen3_object_functions(game, &tag, model_tag.as_ref()).map(std::sync::Arc::new);
         }
         drop(tag);
         if let Some(model_tag) = model_tag {
@@ -3163,7 +3168,7 @@ mod tests {
     /// not answer, and a placed object with no such name reads 0 (control).
     #[test]
     fn level_objects_read_their_functions_at_rest_and_children_ask_their_parent() {
-        use crate::app::model_preview::functions::halo3_test_functions;
+        use blam_sim::objects::object_functions::halo3_test_functions;
         let parent = Halo3ObjectDefinition {
             functions: Some(std::sync::Arc::new(halo3_test_functions(*b"vehi", 1, &[("", "lamp", 0.7), ("driver_seat_power", "engine_glow", 0.0)]))),
             ..Default::default()

@@ -1,6 +1,6 @@
 //! The shaders a Halo 2 `.model` draws again over its render model.
 
-use crate::app::model_preview::dx9::passes::Dx9Layer;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMaterial};
 use blam_tags::TagFile;
 

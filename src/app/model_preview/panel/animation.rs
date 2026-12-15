@@ -5,8 +5,8 @@ use crate::app::ui_kit::railed_slider;
 use crate::app::ui_kit::style::{BUTTON_HEIGHT, subtle_dark, text_dark};
 use blam_sim::game::game_time::TICKS_PER_SECOND;
 use crate::app::model_preview::state::ModelPreviewState;
-use crate::app::model_preview::animation::PreviewAnimationEntry;
-use crate::app::model_preview::animation::PreviewAnimationPlayback;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
 use crate::app::ui_kit::picker::{PickerButton, PickerSearch, searchable_picker};
 use super::layout::PreviewPanel;
 use super::section::{
@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) fn animation_frame_position(
     playback: &PreviewAnimationPlayback,
     pose_frames: usize,
 ) -> f32 {
-    crate::app::model_preview::animation::playback_frame_position(playback, pose_frames)
+    blam_sim::animations::animation_playback::playback_frame_position(playback, pose_frames)
 }
 
 pub(in crate::app::model_preview) fn animation_frame_label(
@@ -455,7 +455,7 @@ pub(in crate::app::model_preview) fn advance_playback_clock(
         if frames > 0 {
             let position = playback.time * TICKS_PER_SECOND;
             playback.time =
-                crate::app::model_preview::animation::looped_frame_position(playback, position, frames)
+                blam_sim::animations::animation_playback::looped_frame_position(playback, position, frames)
                     / TICKS_PER_SECOND;
         }
     } else if playback.time * TICKS_PER_SECOND >= last_frame {

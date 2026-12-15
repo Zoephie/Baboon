@@ -16,7 +16,8 @@ pub mod subjects;
 pub mod sync;
 
 use crate::app::model_preview::next::level::picking::AnalyticSubject;
-use crate::app::model_preview::next::scene::{Aabb, Scene};
+use blam_sim::math::bounds::Aabb;
+use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::stages::overlay::{HOVER_COLOUR, OverlayInput, OverlayLines, PLACEMENT_COLOUR, SELECTION_COLOUR};
 use placement_index::PlacementIndex;
 use selection::Selection;
@@ -78,7 +79,9 @@ pub fn selection_overlay(
 mod tests {
     use super::*;
     use crate::app::model_preview::next::level::picking::MarkerShape;
-    use subjects::{ElementIndex, SubjectBlockId, SubjectSource};
+    use subjects::SubjectSource;
+    use blam_sim::scenario::scenario_subjects::ElementIndex;
+    use blam_sim::scenario::scenario_subjects::SubjectBlockId;
 
     /// The selection's marker gets a box, the hover a grown one; with
     /// nothing selected or hovered there are no lines (the control).

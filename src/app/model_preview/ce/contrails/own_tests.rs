@@ -32,7 +32,9 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::game::game_clock::SimClock;
 #[allow(unused_imports)]
@@ -72,7 +74,8 @@ use blam_sim::effects::halo1::contrails::*;
 #[test]
 fn a_contrail_hangs_on_the_shown_permutations_markers() {
     use crate::app::model_preview::harness::kit::{kit_preview_with, kit_root};
-    use crate::app::model_preview::{state::ModelRegionSelection, load::PreviewLoadSettings};
+    use blam_sim::models::render_model_markers::ModelRegionSelection;
+    use crate::app::model_preview::load::PreviewLoadSettings;
     use crate::core::game::GameId;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;

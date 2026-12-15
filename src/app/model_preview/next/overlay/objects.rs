@@ -669,7 +669,7 @@ mod tests {
     use blam_sim::math::bounds::IDENTITY_TRANSFORM;
     use crate::app::model_preview::next::scene::{FadeRange, InstanceLighting, MeshId, PickId};
     use crate::app::model_preview::next::stages::{StageDesc, StageView};
-    use crate::app::model_preview::next::editor::subjects::ObjectType;
+    use blam_sim::objects::object_placement::ObjectType;
     use blam_sim::objects::object_placement::CreatedObject;
     use blam_sim::scenario::scenario::PlacementSource;
     use blam_tags::math::RealPoint3d;

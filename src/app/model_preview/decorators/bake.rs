@@ -4,10 +4,11 @@
 
 use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use crate::app::model_preview::data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID};
-use crate::app::model_preview::data::{
-    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, RenderModelPreviewVertex,
-};
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreviewBatch;
+use crate::app::model_preview::data::RenderModelPreviewMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
 use super::DecoratorSet;
 use super::halo_ce::{bake_halo_ce, scatter_halo_ce};
 use super::halo2::{bake_halo_2, scatter_halo_2};

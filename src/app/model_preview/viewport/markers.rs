@@ -1,7 +1,8 @@
 //! Marker axes, drawn where the animated pose puts them. The armature is
 //! drawn beside them in the viewport's own module.
 
-use crate::app::model_preview::{common::camera::PreviewCamera, data::RenderModelPreviewMarker};
+use crate::app::model_preview::common::camera::PreviewCamera;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use super::screen::{point_segment_distance, screen_edge_length};
 use eframe::egui;
 use eframe::egui::{Color32, Stroke, Vec2};
@@ -53,12 +54,12 @@ pub(in crate::app::model_preview) const DIMMED_MARKER_OPACITY: f32 = 0.3;
 /// (`render_model_get_markers_by_group_index`, as the effect loaders test).
 pub(in crate::app::model_preview) fn marker_shown(
     marker: &RenderModelPreviewMarker,
-    selections: &std::collections::HashMap<String, crate::app::model_preview::state::ModelRegionSelection>,
+    selections: &std::collections::HashMap<String, blam_sim::models::render_model_markers::ModelRegionSelection>,
 ) -> bool {
     marker
         .only_under
         .as_ref()
-        .is_none_or(|only| crate::app::model_preview::frame::marker_active(only, selections))
+        .is_none_or(|only| blam_sim::models::render_model_markers::marker_active(only, selections))
 }
 
 pub(in crate::app::model_preview) fn marker_axis_screen_deltas(
@@ -120,7 +121,7 @@ mod tests {
     /// at that permutation, and is dimmed otherwise.
     #[test]
     fn a_marker_shows_only_under_its_permutation() {
-        use crate::app::model_preview::state::ModelRegionSelection;
+        use blam_sim::models::render_model_markers::ModelRegionSelection;
         let marker = |only: Option<(&str, &str)>| RenderModelPreviewMarker {
             only_under: only.map(|(region, permutation)| (region.into(), permutation.into())),
             ..Default::default()
@@ -138,7 +139,7 @@ mod tests {
         assert!(!marker_shown(&damaged, &select(false, "damaged")), "the region off");
         assert!(!marker_shown(&marker(Some(("head", "base"))), &select(true, "base")), "no such region");
     }
-    use crate::app::model_preview::data::RenderModelPreviewMarker;
+    use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
     use super::*;
 
     #[test]

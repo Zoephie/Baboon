@@ -32,7 +32,9 @@ use blam_sim::math::real_math::nonzero_unit;
 #[allow(unused_imports)]
 use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use blam_sim::render::render_view::ViewFrame;
+#[allow(unused_imports)]
+use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
@@ -70,7 +72,7 @@ fn an_antenna_runs_straight_out_of_its_marker_facing_the_viewer() {
         ],
         fade: 1.0,
         images: vec![Arc::new(Image::Flat(
-            crate::app::model_preview::materials::TextureImage {
+            blam_sim::bitmaps::bitmap_texels::TextureImage {
                 rgba: std::sync::Arc::new(Vec::new().into()),
                 width: 0,
                 height: 0,

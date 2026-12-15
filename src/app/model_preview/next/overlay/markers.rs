@@ -32,7 +32,7 @@ use super::{
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::host::sidebar::{CardId, GameSet};
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
-use crate::app::model_preview::next::scene::Aabb;
+use blam_sim::math::bounds::Aabb;
 
 pub const PLAYER_STARTS: OverlayKey = OverlayKey("player_starts");
 pub const NETGAME_FLAGS: OverlayKey = OverlayKey("netgame_flags");

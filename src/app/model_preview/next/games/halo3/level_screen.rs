@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::camera_fx::{CameraFxValues, ScreenFx};
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::functions::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::screen_effect::Gen3ScreenEffectAt;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::effects::screen_effect::gen3_screen_settings;
@@ -116,7 +116,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::camera::free::FreeCamera;
     use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
-    use crate::app::model_preview::next::effects::systems::STILL_TIME;
+    use blam_sim::game::game_time::STILL_TIME;
     use crate::core::game::GameId;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;

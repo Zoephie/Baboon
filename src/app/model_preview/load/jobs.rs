@@ -1,12 +1,22 @@
 //! The preview and overlay workers: the requests the UI starts and the handlers for what they send back.
 
 use crate::app::Baboon;
-use crate::app::{
-    kits::KitStamp,
-    model_preview::{data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID, RenderModelPreview}, state::{ModelPreviewState, ModelTagPanelTab}, animation::PreviewAnimationPlayback, selection::{compute_variant_selection, default_variant_index, reset_model_preview_selection}},
-    TagEntry, TagSource, shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
-    read_entry,
-};
+use crate::app::kits::KitStamp;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::NEXT_MODEL_GEOMETRY_ID;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::state::ModelTagPanelTab;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
+use crate::app::model_preview::selection::compute_variant_selection;
+use crate::app::model_preview::selection::default_variant_index;
+use crate::app::model_preview::selection::reset_model_preview_selection;
+use crate::app::TagEntry;
+use crate::app::TagSource;
+use crate::app::shell::WorkerMessage;
+use crate::app::shell::spawn_worker;
+use crate::app::editor::is_object_family_group;
+use crate::app::read_entry;
 use blam_tags::TagFile;
 use eframe::egui;
 use super::load_model_preview;

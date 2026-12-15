@@ -1,8 +1,10 @@
 use blam_sim::tag_files::tag_fields::path_elements;
-use crate::app::model_preview::dx9::passes::{
-    Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9Layer, animated_vector,
-};
-use crate::app::model_preview::functions::read_change_colors;
+use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+use crate::app::model_preview::dx9::passes::Dx9Compare;
+use crate::app::model_preview::dx9::passes::Dx9Depth;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::render::pass_animation_dx9::animated_vector;
+use blam_sim::objects::object_functions::read_change_colors;
 use super::template::{
     ChannelMask, ComponentMask, Dx9ParameterValue, Dx9Pass, Dx9PassTexture, Dx9VertexConstant,
     ParameterKind, RegisterBank,

@@ -26,7 +26,7 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion};
 #[allow(unused_imports)]
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 
 #[allow(unused_imports)]
 use blam_sim::animations::ik_chains_reach::*;

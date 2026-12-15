@@ -10,7 +10,7 @@ use blam_tags::math::Matrix4;
 #[allow(unused_imports)]
 use blam_tags::{TagFile, TagStruct};
 #[allow(unused_imports)]
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 #[allow(unused_imports)]
 use blam_sim::animations::animation_ik::solve::IkHolder;
 #[allow(unused_imports)]

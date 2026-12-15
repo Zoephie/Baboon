@@ -53,7 +53,7 @@ use super::readouts::{StripValues, draw_status_strip as draw_readouts};
 use super::viewport::{LevelInput, add_level_callback, level_input, level_response, size_px, view_rect};
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
-use crate::app::model_preview::next::editor::subjects::ObjectType;
+use blam_sim::objects::object_placement::ObjectType;
 use crate::app::model_preview::next::editor::{band_candidates, selection_overlay};
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::level::picking::pick_subject_in;

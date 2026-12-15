@@ -972,7 +972,15 @@ mod tests {
     use blam_tags::render_model::GeometryPartType;
 
     use crate::app::model_preview::next::level::scene_build::{aim_at_bounds, test_triangle, vertex_bytes};
-    use crate::app::model_preview::next::scene::{Aabb, FadeRange, Instance, InstanceLighting, MeshDesc, MeshEntry, MeshId, VertexLayout, VisibleSet};
+    use blam_sim::math::bounds::Aabb;
+    use crate::app::model_preview::next::scene::FadeRange;
+    use crate::app::model_preview::next::scene::Instance;
+    use crate::app::model_preview::next::scene::InstanceLighting;
+    use crate::app::model_preview::next::scene::MeshDesc;
+    use crate::app::model_preview::next::scene::MeshEntry;
+    use crate::app::model_preview::next::scene::MeshId;
+    use crate::app::model_preview::next::scene::VertexLayout;
+    use crate::app::model_preview::next::scene::VisibleSet;
 
     fn placement(kind: ObjectType, block_index: u32, at: [f32; 3]) -> Placement {
         Placement {

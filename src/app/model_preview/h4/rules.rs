@@ -1,6 +1,6 @@
 //! Halo 4's load rules.
 
-use crate::app::model_preview::load::SimRules;
+use blam_sim::game::game_rules::SimRules;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::load::GameRules;
