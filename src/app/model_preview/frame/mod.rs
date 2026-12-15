@@ -5,7 +5,7 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::objects::object_functions::change_colors_for;
 use crate::app::model_preview::{
-    materials::ResolvedMaterial, common::camera::{ModelGpuCamera, PreviewCamera},
+    materials::ResolvedMaterial, common::camera::ModelGpuCamera, viewport::camera::PreviewCamera,
     data::{ModelPreviewData},
     state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce};
 use blam_sim::models::models::RenderModelLayer;

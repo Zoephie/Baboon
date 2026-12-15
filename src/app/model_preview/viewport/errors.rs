@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::{
     state::ModelPreviewState,
-    common::camera::PreviewCamera, frame::model_layer_visible};
+    viewport::camera::PreviewCamera, frame::model_layer_visible};
 use blam_sim::models::models::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape};
 use crate::app::model_preview::animation::skin_point;
 use super::screen::{

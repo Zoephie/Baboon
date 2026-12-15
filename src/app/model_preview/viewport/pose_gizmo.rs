@@ -6,7 +6,7 @@
 //! drag turns the joint about that axis. To scale it: a circle flat to the
 //! screen, which a drag outward grows and inward shrinks.
 
-use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
 use crate::app::model_preview::pose::{Axes, Lock};
 use super::screen::{point_segment_distance, polygon_area_twice};
 use eframe::egui::{self, Color32, Pos2, Shape, Stroke, Vec2};
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn a_plane_lock_past_the_horizon_picks_nothing_behind_the_eye() {
         let camera = |perspective: bool| PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
-            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
+            viewport: crate::app::model_preview::viewport::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,
@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn each_plane_square_lies_between_its_two_axes_tips_at_the_squares_shares() {
         let camera = PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
-            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
+            viewport: crate::app::model_preview::viewport::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,
@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn each_ring_has_one_near_half_and_turns_right_handed_about_its_axis() {
         let camera = PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
-            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
+            viewport: crate::app::model_preview::viewport::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,

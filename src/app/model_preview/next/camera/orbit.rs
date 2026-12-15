@@ -9,7 +9,7 @@ use eframe::egui;
 #[cfg(test)]
 use blam_sim::render::render_view::View;
 #[cfg(test)]
-use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
 #[cfg(test)]
 use blam_sim::math::bounds::Aabb;
 
@@ -52,7 +52,7 @@ impl OrbitCamera {
     pub fn view(&self, size: [u32; 2]) -> View {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0].max(1) as f32, size[1].max(1) as f32));
         let camera = PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
-            viewport: crate::app::model_preview::common::camera::viewport_of(rect),
+            viewport: crate::app::model_preview::viewport::camera::viewport_of(rect),
             center: self.center,
             radius: self.radius,
             depth_radius: self.depth_radius.max(self.radius),

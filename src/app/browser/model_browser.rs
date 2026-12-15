@@ -111,10 +111,10 @@ pub(in crate::app) fn rasterize_model_thumbnail(
     let mut wrote = false;
 
     for batch in &preview.batches {
-        let color = batch
+        let [r, g, b] = batch
             .flat_color
-            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
             .unwrap_or_else(|| material_color(batch.material_index));
+        let color = egui::Color32::from_rgb(r, g, b);
         let start = batch.index_start as usize;
         let end = start
             .saturating_add(batch.index_count as usize)

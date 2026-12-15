@@ -5,7 +5,7 @@
 
 use crate::app::ui_kit::style::foundation_input_edge;
 use crate::app::{
-    model_preview::{common::camera::{MAX_PREVIEW_SCALE, PreviewCamera, min_preview_scale, preview_center_radius, unrotate_view_vector}, data::ModelPreviewData, state::ModelPreviewState, animation::{armature_node_matrices, armature_node_positions, pose_beneath}, frame::{build_frame, preview_clock}, common::grid::preview_background},
+    model_preview::{common::camera::{MAX_PREVIEW_SCALE, min_preview_scale, preview_center_radius, unrotate_view_vector}, viewport::camera::PreviewCamera, data::ModelPreviewData, state::ModelPreviewState, animation::{armature_node_matrices, armature_node_positions, pose_beneath}, frame::{build_frame, preview_clock}, common::grid::preview_background},
     ui_kit::wheel::viewport_wheel_zoom,
 };
 use eframe::egui;
@@ -13,6 +13,7 @@ use eframe::egui::{Align2, Color32, FontId, Sense, Stroke, Ui, Vec2};
 use std::sync::Arc;
 
 mod bounds;
+pub(in crate::app::model_preview) mod camera;
 pub(in crate::app) use bounds::BoundingSphere;
 pub(in crate::app::model_preview) use bounds::*;
 mod errors;

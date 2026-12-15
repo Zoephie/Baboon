@@ -8,7 +8,7 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::model_preview::state::ModelPreviewState;
-use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
 use crate::app::model_preview::animation::armature_node_positions;
 use super::draw_model_viewport;
 use eframe::egui;

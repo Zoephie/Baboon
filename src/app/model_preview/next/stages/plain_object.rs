@@ -917,10 +917,7 @@ impl Builder<'_> {
         let (colour, wire, overlay) = match role {
             Role::Highlight => (unit(HIGHLIGHT_FILL_COLOUR), Tone::Fixed(unit(HIGHLIGHT_EDGE_COLOUR)), false),
             _ => {
-                let colour = batch.flat_color.unwrap_or_else(|| {
-                    let colour = material_color(batch.material_index);
-                    [colour.r(), colour.g(), colour.b()]
-                });
+                let colour = batch.flat_color.unwrap_or_else(|| material_color(batch.material_index));
                 (unit(colour), overlay_colour.map_or(Tone::Wire, |colour| Tone::Fixed(unit(colour))), overlay_colour.is_some())
             }
         };

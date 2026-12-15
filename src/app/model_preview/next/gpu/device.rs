@@ -1,4 +1,5 @@
-//! The device: windowless for tests, or egui's when hosted. Owned by B-1.
+//! The device: windowless for tests, or the host's (the app's, from egui)
+//! when hosted. Owned by B-1.
 //!
 //! Adapter selection asks wgpu for the high-performance adapter with no
 //! surface (`request_adapter` ranks discrete, integrated, other, virtual, CPU;
@@ -12,7 +13,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use eframe::egui_wgpu;
 
 #[cfg(test)]
 use super::errors::GpuError;
@@ -102,11 +102,12 @@ impl Gpu {
         Ok(Self::from_parts(device, queue, &adapter))
     }
 
-    /// egui's device, when the app runs on wgpu. egui made it from
-    /// [`Self::device_descriptor`] (B-4 passes it in `wgpu_options`), so the
-    /// features read back here are what was granted.
-    pub fn from_render_state(rs: &egui_wgpu::RenderState) -> Gpu {
-        Self::from_parts(rs.device.clone(), rs.queue.clone(), &rs.adapter)
+    /// The host's device, queue and adapter, when the host made them (the
+    /// app's, from egui's render state). Made from [`Self::device_descriptor`]
+    /// (B-4 passes it in `wgpu_options`), so the features read back here are
+    /// what was granted.
+    pub fn from_host(device: wgpu::Device, queue: wgpu::Queue, adapter: &wgpu::Adapter) -> Gpu {
+        Self::from_parts(device, queue, adapter)
     }
 
     /// [`Self::WANTED`] as far as `adapter` has it, with the adapter's limits.

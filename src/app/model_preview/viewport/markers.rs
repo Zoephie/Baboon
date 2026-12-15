@@ -1,7 +1,7 @@
 //! Marker axes, drawn where the animated pose puts them. The armature is
 //! drawn beside them in the viewport's own module.
 
-use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use super::screen::{point_segment_distance, screen_edge_length};
 use eframe::egui;

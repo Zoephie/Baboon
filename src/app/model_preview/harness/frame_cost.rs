@@ -27,7 +27,7 @@ use crate::app::model_preview::*;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::animation::armature_node_matrices;
 use crate::app::model_preview::animation::armature_node_positions;
-use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
 use crate::app::model_preview::load::PreviewLoadSettings;
 use crate::app::model_preview::selection::default_variant_index;
 use crate::app::model_preview::selection::reset_model_preview_selection;

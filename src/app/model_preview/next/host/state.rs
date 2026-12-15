@@ -83,7 +83,11 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
     let Some(render_state) = render_state else {
         return;
     };
-    let mut resources = install_on(ctx, Gpu::from_render_state(render_state), render_state.target_format);
+    let mut resources = install_on(
+        ctx,
+        Gpu::from_host(render_state.device.clone(), render_state.queue.clone(), &render_state.adapter),
+        render_state.target_format,
+    );
     // The app decodes textures off the UI thread (LOAD-PERF H); the
     // harnesses' `install_on` keeps decoding where a frame asks, so their
     // single frames draw whole.

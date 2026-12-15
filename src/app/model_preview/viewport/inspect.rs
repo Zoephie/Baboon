@@ -5,7 +5,7 @@
 use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::{
     data::{ModelPreviewData},
-    frame::ModelGpuFrame, common::camera::PreviewCamera};
+    frame::ModelGpuFrame, viewport::camera::PreviewCamera};
 use blam_sim::models::models::{BatchOutline, RenderModelLayer};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
 use crate::app::model_preview::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};
@@ -582,7 +582,7 @@ mod tests {
 
     fn camera(perspective: bool) -> PreviewCamera {
         PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
-            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0))),
+            viewport: crate::app::model_preview::viewport::camera::viewport_of(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,
