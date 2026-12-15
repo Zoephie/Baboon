@@ -13,7 +13,7 @@
 
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
-use super::camera_fx::odst_camera_fx_values;
+use blam_sim::render::camera_fx_settings_odst::odst_camera_fx_values;
 use super::stipple::{StippleSets, insert_stipple_stages};
 use super::visr::{VisrOverlay, insert_visr};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;

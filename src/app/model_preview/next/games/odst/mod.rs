@@ -15,7 +15,6 @@
 //! `source extern` by its stored option name); `shaders`' kit test proves
 //! it for every ODST option.
 
-pub mod camera_fx;
 pub mod frame;
 pub mod object_frame;
 pub mod shaders;
