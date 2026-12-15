@@ -53,7 +53,7 @@ use blam_sim::physics::collision_bsp::CollisionTestFlags;
 use blam_sim::render::render_objects_static_lighting::euler_basis;
 use blam_sim::scenario::scenario_constants::BspMask;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::TagStruct;
 use blam_tags::math::{RealEulerAngles3d, RealPoint3d, RealVector3d};
 
@@ -265,7 +265,7 @@ pub fn flock_creatures(
 /// [`flock_creatures`] for a loaded level: the creature tags read through
 /// `p` for their `flying` flag, the down test against the level's active
 /// collision. Read failures land in `warnings`.
-pub fn level_flock_creatures(level: &Level, flocks: &[FlockInstance], p: &mut dyn TagProvider, seed: u64, warnings: &mut Vec<String>) -> Vec<FlockCreature> {
+pub fn level_flock_creatures(level: &Level, flocks: &[FlockInstance], p: &BackendTags, seed: u64, warnings: &mut Vec<String>) -> Vec<FlockCreature> {
     let mut known: HashMap<TagRef, bool> = HashMap::new();
     let mut flying = |r: &TagRef| -> bool {
         *known.entry(r.clone()).or_insert_with(|| match p.read_tag(&r.group, &r.path) {
@@ -311,7 +311,7 @@ pub fn append_flock_creatures(
     creatures: &[FlockCreature],
     level: &Level,
     cubemaps: &[Option<ClusterCubemaps>],
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
 ) -> FlockPlacement {
     let mut out = FlockPlacement { first_object: objects.objects.len() as u32, ..FlockPlacement::default() };
     if creatures.is_empty() {

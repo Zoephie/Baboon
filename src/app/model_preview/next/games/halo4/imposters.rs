@@ -302,9 +302,9 @@ mod tests {
         };
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo4);
         let scenario = "levels\\multi\\ca_warhouse\\ca_warhouse";
-        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
-        let found = instance_imposters_load(&mut provider, &level);
+        let provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let found = instance_imposters_load(&provider, &level);
         let mut scene = Scene::default();
         let mut shaders = H4Shaders::new(&source);
         let (imposters, built) = h4_imposters_layer(&mut scene, &found, &source, &mut shaders);

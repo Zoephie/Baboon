@@ -64,7 +64,7 @@ use blam_sim::geometry::geometry_sampling::{Sh9Light, render_model_default_light
 use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 
 use blam_sim::objects::object_placement::ObjectType;
 
@@ -117,7 +117,7 @@ impl SkyLight {
 /// Every scenario sky's light, read through `provider` (the sky scenery,
 /// its model, its render model); a sky that will not read lights nothing
 /// and leaves a warning.
-pub fn sky_lights(level: &Level, provider: &mut dyn TagProvider, warnings: &mut Vec<String>) -> Vec<SkyLight> {
+pub fn sky_lights(level: &Level, provider: &BackendTags, warnings: &mut Vec<String>) -> Vec<SkyLight> {
     level
         .scenario
         .skies
@@ -174,7 +174,7 @@ pub fn append_sky_objects(
     objects: &mut Halo3LevelObjects,
     level: &Level,
     skies: &[SkyLight],
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
     warnings: &mut Vec<String>,
 ) -> Vec<SkyObject> {
     let mut out = Vec::new();
@@ -449,16 +449,16 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let mut warnings = Vec::new();
-        let lights = sky_lights(&level, &mut provider, &mut warnings);
-        let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let lights = sky_lights(&level, &provider, &mut warnings);
+        let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let mut scene = Scene::default();
         let mut fake = |_: &mut Scene, _: &super::super::objects::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask, _: Option<&[[f32; 4]]>| vec![(MeshId(0), IDENTITY_TRANSFORM)];
         let placed = halo3_place_object_meshes(&mut scene, &objects, &mut fake);
         let sky_before = scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::SKY)).count();
-        let made = append_sky_objects(&mut objects, &level, &lights, &mut provider, &mut warnings);
+        let made = append_sky_objects(&mut objects, &level, &lights, &provider, &mut warnings);
         let skies = place_sky_objects(&mut scene, &objects, &made, &[], &mut fake);
         let sky_instances: Vec<&Instance> = scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::SKY)).collect();
         println!(
@@ -508,10 +508,10 @@ mod tests {
         let Some(level) = kit_level("levels\\multi\\construct\\construct") else { return };
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo3, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo3, &definitions);
         let mut warnings = Vec::new();
-        let lights = sky_lights(&level, &mut provider, &mut warnings);
-        let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let lights = sky_lights(&level, &provider, &mut warnings);
+        let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let children = sky_children(&level, &objects);
         let path = |o: u32| {
             let object = &objects.objects[o as usize];
@@ -531,7 +531,7 @@ mod tests {
         let placed = halo3_place_object_meshes_except(&mut scene, &objects, &left_out, &mut fake);
         let picked = |i: &Instance| matches!(i.pick.decode(), Picked::Object(o) if o == waterfall);
         assert!(!scene.instances.iter().any(picked), "the placed objects leave the waterfall to the sky");
-        let made = append_sky_objects(&mut objects, &level, &lights, &mut provider, &mut warnings);
+        let made = append_sky_objects(&mut objects, &level, &lights, &provider, &mut warnings);
         let mut control = Scene::default();
         let alone = place_sky_objects(&mut control, &objects, &made, &[], &mut fake);
         let skies = place_sky_objects(&mut scene, &objects, &made, &children, &mut fake);
@@ -562,8 +562,8 @@ mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        Some(level_load(&mut provider, path, None, &CreationOptions::default()).expect("the level loads"))
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        Some(level_load(&provider, path, None, &CreationOptions::default()).expect("the level loads"))
     }
 
     /// F9-SKYVIS: riverworld's stored PVS is stale (23 clusters, checksum
@@ -658,7 +658,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo3, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo3, &definitions);
         let scenery = provider.read_tag("scenery", "levels\\multi\\riverworld\\sky\\riverworld").expect("riverworld's sky scenery");
         // Both blocks are the object struct's (`scenery → object`): the root has neither.
         let object = blam_sim::geometry::geometry_sampling::object_struct(scenery.root(), 0).expect("the sky scenery's object struct");

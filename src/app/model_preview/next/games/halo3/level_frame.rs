@@ -2858,10 +2858,10 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
             (overrides, layer(entry.settings))
         })
         .collect();
-    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     // `game_is_multiplayer() && atmosphere_palette.count <= 1` (Ares
     // `atmosphere.cpp:540`): the preview plays a scenario as its `type`.
-    let multiplayer = match blam_sim::tag_files::TagProvider::read_tag(&mut provider, "scenario", &level.scenario.path) {
+    let multiplayer = match provider.read_tag("scenario", &level.scenario.path) {
         Ok(tag) => tag.root().read_enum_name("type").is_some_and(|t| t.eq_ignore_ascii_case("multiplayer")),
         Err(error) => {
             warnings.push(format!("{}: the scenario's type: {error:?}", level.scenario.path));
@@ -2869,7 +2869,7 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
         }
     };
     state.single_cluster_atmosphere = multiplayer && assembly.atmosphere_palette.len() <= 1;
-    state.skies = sky::sky_lights(level, &mut provider, warnings);
+    state.skies = sky::sky_lights(level, &provider, warnings);
     if let Some(atmosphere) = &state.atmosphere {
         // A custom setting's sun is the camera BSP's sky's; the first BSP's
         // stands in (the custom sets are made once).

@@ -11,7 +11,7 @@ use blam_sim::physics::collisions::{BspCollision, LevelCollision};
 use blam_sim::scenario::scenario_constants::{BspIndex, BspMask};
 use blam_sim::scenario::scenario_pvs::CutsceneFlagInput;
 use blam_sim::scenario::scenario_pvs_generate::{PvsBuildContext, PvsGenerateInputs, portal_plane_indices, zone_set_pvs_generate, zone_set_pvs_write};
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_sim::visibility::visibility_collection::portal_graph_build_with;
 use blam_tags::game::GameId;
 use blam_tags::{TagFile, TagStruct};
@@ -55,7 +55,7 @@ pub struct GeneratedPvs {
 /// copy) and its BSPs read through `provider`, as ops on the document.
 /// Refused (nothing generated) for a game without a zone-set PVS, a zone
 /// set past the block, or one whose BSPs would not read.
-pub fn generate_pvs_ops(document: &TagFile, game: GameId, provider: &mut dyn TagProvider, zone_sets: &[usize]) -> Result<GeneratedPvs, String> {
+pub fn generate_pvs_ops(document: &TagFile, game: GameId, provider: &BackendTags, zone_sets: &[usize]) -> Result<GeneratedPvs, String> {
     if let Some(why) = why_not_offered(Some(game)) {
         return Err(why.to_owned());
     }
@@ -167,7 +167,7 @@ mod tests {
     }
 
     /// The validity of zone set `zs`'s stored PVS in `tag`, against its BSPs.
-    fn validity(tag: &TagFile, game: GameId, provider: &mut dyn TagProvider, zs: usize) -> PvsValidity {
+    fn validity(tag: &TagFile, game: GameId, provider: &BackendTags, zs: usize) -> PvsValidity {
         let index = pvs_index(tag.root(), zs).filter(|&i| i >= 0).expect("a pvs index") as usize;
         let stored = zone_set_pvs_read(tag.root(), game).get(index).cloned().expect("a stored PVS");
         let mut bsps = Vec::new();
@@ -195,29 +195,29 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let tag = provider.read_tag("scenario", "levels\\multi\\riverworld\\riverworld").expect("riverworld");
-        let before = validity(&tag, game, &mut provider, 0);
+        let before = validity(&tag, game, &provider, 0);
         println!("riverworld zone set 0 before: {before:?}");
         assert_ne!(before, PvsValidity::Valid, "the stored PVS is stale");
-        let generated = generate_pvs_ops(&tag, game, &mut provider, &[0]).expect("generated");
+        let generated = generate_pvs_ops(&tag, game, &provider, &[0]).expect("generated");
         for note in &generated.notes {
             println!("{note}");
         }
         assert!(generated.ops.pending.is_empty(), "the pvs index stays");
         let after = apply(tag.clone(), game, generated.ops);
-        assert_eq!(validity(&after, game, &mut provider, 0), PvsValidity::Valid);
+        assert_eq!(validity(&after, game, &provider, 0), PvsValidity::Valid);
 
         // A zone set with no PVS element gets a new one at the block's end.
         let len = tag.root().field("zone set pvs").and_then(|f| f.as_block()).map_or(0, |b| b.len());
         let cleared = apply(tag, game, DeferredOps { pending: field_edit_ops("zone sets[0]/pvs index", "-1").pending, ..DeferredOps::default() });
         assert_eq!(pvs_index(cleared.root(), 0), Some(-1));
-        let generated = generate_pvs_ops(&cleared, game, &mut provider, &[0]).expect("generated");
+        let generated = generate_pvs_ops(&cleared, game, &provider, &[0]).expect("generated");
         let after = apply(cleared, game, generated.ops);
         assert_eq!(pvs_index(after.root(), 0), Some(len as i16), "the zone set names the new element");
-        assert_eq!(validity(&after, game, &mut provider, 0), PvsValidity::Valid);
+        assert_eq!(validity(&after, game, &provider, 0), PvsValidity::Valid);
 
-        let refused = generate_pvs_ops(&after, GameId::Halo2, &mut provider, &[0]).err().expect("Halo 2 refused");
+        let refused = generate_pvs_ops(&after, GameId::Halo2, &provider, &[0]).err().expect("Halo 2 refused");
         assert!(refused.contains("structure import"), "{refused}");
     }
 }

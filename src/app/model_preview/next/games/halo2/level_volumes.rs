@@ -338,9 +338,9 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("ascension loads");
-        let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("ascension loads");
+        let assembly = halo2_level_assembly_with(&level, &provider, &Halo2AssemblyOptions::default());
         let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
@@ -371,12 +371,12 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
         // Sapien's `not automatically` option, so the script's phantoms are
         // among the level's objects (and the control can tell).
         let options = CreationOptions { not_automatically: true, ..CreationOptions::default() };
-        let level = level_load(&mut provider, scenario, None, &options).expect("06a loads");
-        let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+        let level = level_load(&provider, scenario, None, &options).expect("06a loads");
+        let assembly = halo2_level_assembly_with(&level, &provider, &Halo2AssemblyOptions::default());
         let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");

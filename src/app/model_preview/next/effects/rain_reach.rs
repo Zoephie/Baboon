@@ -466,22 +466,22 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let reader = TagReader::new(&source.tag_source());
         let mut warnings = Vec::new();
 
         // The control level: m10 at load does not rain.
-        let m10_weather = reach_weather_load_path(&mut provider, "levels\\solo\\m10\\m10", &mut warnings);
+        let m10_weather = reach_weather_load_path(&provider, "levels\\solo\\m10\\m10", &mut warnings);
         let mut empty = Scene::default();
         let none = ReachRainLayer::build(&reader, m10_weather.sample([0.0; 3]), m10_weather.noise.as_ref().map(|n| n.path.as_str()), Arc::from(Vec::new()), &View::default(), 0.0, &mut empty);
         println!("m10: notes {:?}", none.notes);
         assert!(none.instances().is_empty(), "m10 at load: no rain drawable");
 
-        let level = level_load(&mut provider, "levels\\solo\\m30\\m30", None, &CreationOptions::default()).expect("m30 loads");
-        let assembly = reach_level_assembly(&level, &mut provider);
+        let level = level_load(&provider, "levels\\solo\\m30\\m30", None, &CreationOptions::default()).expect("m30 loads");
+        let assembly = reach_level_assembly(&level, &provider);
         let mut scene = build_reach_level_scene(&level, &source, &assembly);
-        let weather = reach_weather_load(&mut provider, &level, &mut warnings);
-        let occluders: Arc<[RainOccluder]> = Arc::from(rain_occluders_load(&mut provider, &level, &mut warnings));
+        let weather = reach_weather_load(&provider, &level, &mut warnings);
+        let occluders: Arc<[RainOccluder]> = Arc::from(rain_occluders_load(&provider, &level, &mut warnings));
         println!("m30: {} rain blockers, warnings {warnings:?}", occluders.len());
         let start = starting_camera(&scene.scene);
         let start_view = start.view(SIZE);

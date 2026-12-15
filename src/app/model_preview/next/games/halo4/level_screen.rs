@@ -574,10 +574,10 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("z05_cliffside loads");
-        let assembly = halo4_level_assembly_with(&level, &mut provider, &Halo4AssemblyOptions { object_lighting: false, decorators: false, light_decorators: false });
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("z05_cliffside loads");
+        let assembly = halo4_level_assembly_with(&level, &provider, &Halo4AssemblyOptions { object_lighting: false, decorators: false, light_decorators: false });
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &provider);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo4);
         let flags = super::super::effects::spawned_flag_effects(&assembly.effects);
         let time = blam_sim::game::game_time::STILL_TIME;

@@ -42,7 +42,7 @@ use std::sync::Arc;
 
 use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 
 use super::level_frame::{ALBEDO_TARGET, NORMAL_TARGET, ReachSlot};
 use crate::app::model_preview::next::camera::View;
@@ -119,7 +119,7 @@ pub struct LightFlare {
 
 /// The level's flares: Halo 3's sources plus every `stli` light's, and per
 /// source the light it rides (`None` for an attachment).
-pub fn reach_flare_sources(level: &Level, objects: &Halo3LevelObjects, assembly: &ReachLevelAssembly, p: &mut dyn TagProvider) -> (Halo3Flares, Vec<Option<LightFlare>>) {
+pub fn reach_flare_sources(level: &Level, objects: &Halo3LevelObjects, assembly: &ReachLevelAssembly, p: &BackendTags) -> (Halo3Flares, Vec<Option<LightFlare>>) {
     let mut flares = halo3_flare_sources(level, objects, &Halo3Lights::default(), 0.0, p);
     // The attachments' tags, read again as Reach's.
     for tag in &mut flares.tags {

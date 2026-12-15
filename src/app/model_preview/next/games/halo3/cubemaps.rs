@@ -29,7 +29,7 @@ use blam_sim::cubemaps::cubemap::ClusterCubemaps;
 use blam_sim::scenario::scenario_constants::BspIndex;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structures::{InstanceInfo, StructureClusterInfo};
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::TagFile;
 use blam_tags::bitmap::Bitmap;
 use blam_tags::game::GameId;
@@ -81,7 +81,7 @@ impl Halo3Cubemaps {
 
     /// Read each bitmap's image count (a bitmap that will not read keeps
     /// `None`, and every index into it resolves to the default).
-    pub fn read_image_counts(&mut self, p: &mut dyn TagProvider) -> Vec<String> {
+    pub fn read_image_counts(&mut self, p: &BackendTags) -> Vec<String> {
         let mut warnings = Vec::new();
         for b in &mut self.bsps {
             let Some(r) = &b.bitmap else { continue };
@@ -277,7 +277,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let tag = provider.read_tag("bitmap", PATH).expect("the cubemap bitmap reads");
         let bitmap = Bitmap::new(&tag).expect("a bitmap");
         assert!(!bitmap.is_empty());
@@ -307,10 +307,10 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\guardian\\guardian", None, &CreationOptions::default()).expect("guardian loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\guardian\\guardian", None, &CreationOptions::default()).expect("guardian loads");
         let mut cubemaps = Halo3Cubemaps::new(&level);
-        let warnings = cubemaps.read_image_counts(&mut provider);
+        let warnings = cubemaps.read_image_counts(&provider);
         let counts: Vec<_> = cubemaps.bsps.iter().map(|b| b.images).collect();
         println!("guardian: cubemap images per BSP {counts:?}, scenario cubemaps {}, {warnings:?}", level.scenario.cubemaps.len());
         let first = cubemaps.bsps.iter().find(|b| b.images.is_some_and(|n| n > 0)).expect("a BSP with cubemaps");

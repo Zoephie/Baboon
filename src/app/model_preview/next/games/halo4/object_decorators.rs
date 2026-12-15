@@ -122,18 +122,18 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
         TagSource::LooseFolder { definitions_root, .. } => definitions_root.clone(),
         _ => crate::core::bundled::locate_definitions_root(),
     };
-    let mut provider = crate::core::source::store::source_tags(source.clone(), game, &definitions_root);
+    let provider = crate::core::source::store::source_tags(source.clone(), game, &definitions_root);
     let sampler = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };
     let mut texture = |path: &str| Some(BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
     // Each level's distance measured through the preview's lens, as the GL
     // preview's decorators measured it (`H4DecoratorWind::lens`).
     let lens = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();
-    let wind = Arc::new(H4DecoratorWind::read_gen3(&mut provider, "", WindRule::Reach, &mut texture).with_lens(lens));
+    let wind = Arc::new(H4DecoratorWind::read_gen3(&provider, "", WindRule::Reach, &mut texture).with_lens(lens));
     let clock = Arc::new(DecoratorClock::new(Some(Arc::clone(&wind)), set.layout.sway));
     let exposure = Arc::new(H4Exposure::preview());
     let mut shaders = H4Shaders::new(source);
     let mut scene = Scene::default();
-    let built = h4_decorators_layer(&mut scene, &bsps, &definitions, &mut provider, source, &mut shaders, &|_| Some(PREVIEW_BAKED_SUN), PREVIEW_THROTTLE, &wind, &exposure);
+    let built = h4_decorators_layer(&mut scene, &bsps, &definitions, &provider, source, &mut shaders, &|_| Some(PREVIEW_BAKED_SUN), PREVIEW_THROTTLE, &wind, &exposure);
     for entry in &mut scene.materials {
         let inner = Arc::clone(&entry.passes);
         entry.passes = Arc::new(ClockedDecorator { inner, clock: Arc::clone(&clock) });

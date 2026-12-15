@@ -33,7 +33,7 @@ use super::materials::{H4_DYNAMIC_CUBEMAP, H4LevelGlobals, H4Material, h4_skinne
 use crate::app::model_preview::next::games::halo3::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use super::object_frame::{H4VertexExtra, h4_skinned_vertices_with, h4_vertex_extra};
 use super::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial};
@@ -148,7 +148,7 @@ pub struct H4DynamicCubemaps {
 impl H4DynamicCubemaps {
     /// `level`'s BSP cubemaps with their image counts read; warnings for
     /// those that would not read.
-    pub fn load(level: &Level, source: &LevelSource, provider: &mut dyn TagProvider) -> (Self, Vec<String>) {
+    pub fn load(level: &Level, source: &LevelSource, provider: &BackendTags) -> (Self, Vec<String>) {
         let mut cubemaps = Halo3Cubemaps::new(level);
         let warnings = cubemaps.read_image_counts(provider);
         (Self { cubemaps, source: Some(source.clone()) }, warnings)
@@ -639,9 +639,9 @@ mod tests {
             eprintln!("BLAM_TEST_H2AEK unset, skipped");
             return;
         }
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
-        let level = level_load(&mut provider, "levels\\sway\\ca_relic\\ca_relic", None, &CreationOptions::default()).expect("ca_relic loads");
-        let sampler = Halo4ObjectLightingSampler::load(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
+        let level = level_load(&provider, "levels\\sway\\ca_relic\\ca_relic", None, &CreationOptions::default()).expect("ca_relic loads");
+        let sampler = Halo4ObjectLightingSampler::load(&level, &provider);
         for (created, object) in level.objects.iter().enumerate() {
             let Some(p) = level.scenario.placements.get(object.placement as usize) else { continue };
             let Some(definition) = &p.definition else { continue };
@@ -678,9 +678,9 @@ mod tests {
         use crate::app::model_preview::next::games::halo3::objects::{definition_change_colors, halo3_object_definition};
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2Amp) else { return };
-        let mut provider = crate::core::source::store::source_tags(source, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
+        let provider = crate::core::source::store::source_tags(source, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
         let reference = blam_sim::tag_files::TagRef { group: "scenery".into(), path: "objects\\multi\\spawning\\initial_spawn_point".into() };
-        let (definition, _) = halo3_object_definition(&mut provider, &reference, &mut Vec::new()).expect("the spawn point reads");
+        let (definition, _) = halo3_object_definition(&provider, &reference, &mut Vec::new()).expect("the spawn point reads");
         assert_eq!(definition.change_colors.len(), 1);
         let colors = definition_change_colors(Some(&definition), "", None);
         let blue = [0.095_307_47, 0.215_860_5, 0.527_115_1];

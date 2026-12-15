@@ -26,7 +26,7 @@
 
 use blam_sim::scenario::scenario_constants::BspIndex;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_sim::render::render_objects_static_lighting::euler_basis;
 use blam_tags::TagStruct;
 use blam_tags::math::RealVector3d;
@@ -360,7 +360,7 @@ pub struct MarkerLightPalette {
 /// every active sbsp tag once more (E-B's model does not carry the two
 /// blocks); a caller that cannot afford it passes none to
 /// [`halo3_level_lights`].
-pub fn structure_marker_light_palettes_load(level: &Level, p: &mut dyn TagProvider) -> (Vec<MarkerLightPalette>, Vec<String>) {
+pub fn structure_marker_light_palettes_load(level: &Level, p: &BackendTags) -> (Vec<MarkerLightPalette>, Vec<String>) {
     let mut out = Vec::new();
     let mut warnings = Vec::new();
     for bsp in &level.bsps {
@@ -425,7 +425,7 @@ struct TagTable {
 }
 
 impl TagTable {
-    fn get(&mut self, p: &mut dyn TagProvider, r: &TagRef, warnings: &mut Vec<String>) -> Option<u32> {
+    fn get(&mut self, p: &BackendTags, r: &TagRef, warnings: &mut Vec<String>) -> Option<u32> {
         if let Some(&known) = self.by_path.get(&r.path) {
             return known;
         }
@@ -446,7 +446,7 @@ impl TagTable {
 }
 
 /// The scenario's and the BSPs' lights, and the objects' attached ones.
-pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects: Option<&Halo3LevelObjects>, p: &mut dyn TagProvider) -> Halo3Lights {
+pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects: Option<&Halo3LevelObjects>, p: &BackendTags) -> Halo3Lights {
     let mut table = TagTable::default();
     let mut out = Halo3Lights::default();
 
@@ -601,7 +601,7 @@ fn effect_part_lights(
     objects: &Halo3LevelObjects,
     (object_index, attachment_index): (usize, usize),
     attachment: &super::objects::ObjectAttachment,
-    (table, p): (&mut TagTable, &mut dyn TagProvider),
+    (table, p): (&mut TagTable, &BackendTags),
     out: &mut Halo3Lights,
 ) {
     let (_, active) = objects.function_at_rest(object_index, &attachment.primary_scale, OBJECT_FUNCTION_TIME);
@@ -1361,12 +1361,12 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
         let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
-        let objects = halo3_level_objects(&level, &inputs, &mut provider);
-        let lights = halo3_level_lights(&level, &[], Some(&objects), &mut provider);
+        let objects = halo3_level_objects(&level, &inputs, &provider);
+        let lights = halo3_level_lights(&level, &[], Some(&objects), &provider);
         let towers: Vec<&Halo3Light> = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Effect { .. }) && lights.tags[l.tag as usize].path.ends_with("tower_pulse")).collect();
         println!("riverworld: {} tower pulse lights", towers.len());
         assert_eq!(towers.len(), 2, "both towers' effects make their light");
@@ -1403,12 +1403,12 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
         let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
         let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
-        let objects = halo3_level_objects(&level, &inputs, &mut provider);
-        let lights = halo3_level_lights(&level, &[], Some(&objects), &mut provider);
+        let objects = halo3_level_objects(&level, &inputs, &provider);
+        let lights = halo3_level_lights(&level, &[], Some(&objects), &provider);
         let effect_lights: Vec<&Halo3Light> = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Effect { .. })).collect();
         for light in &effect_lights {
             println!("effect light {} at {:?}, colour at the still {:?}", lights.tags[light.tag as usize].path, light.position, lights.color(light, 0.0));
@@ -1725,9 +1725,9 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\solo\\040_voi\\040_voi", None, &CreationOptions::default()).expect("040_voi loads");
-        let lights = halo3_level_lights(&level, &[], None, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\solo\\040_voi\\040_voi", None, &CreationOptions::default()).expect("040_voi loads");
+        let lights = halo3_level_lights(&level, &[], None, &provider);
         println!(
             "040_voi: {} light volumes, {} lights, {} tags, {} lightmap-only, {} warnings",
             level.scenario.light_volumes.len(),

@@ -95,7 +95,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::decorators::decorator_bake_reach::{DecoratorLod, ReachDecoratorBlock, ReachDecoratorSetDefinition, ReachDecorators};
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
 use super::level_frame::reach_stencil_mode;
@@ -619,7 +619,7 @@ impl ReachDecoratorsBuilt {
 
 /// The set `definition`'s draw: its model's subparts, its shader translated
 /// (header first; vertex y turned as every object pass), its texture.
-fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut ReachShaders, definition: &ReachDecoratorSetDefinition, sun: ([f32; 3], [f32; 3])) -> Result<SetDraw, String> {
+fn set_draw(p: &BackendTags, source: &TagSource, shaders: &mut ReachShaders, definition: &ReachDecoratorSetDefinition, sun: ([f32; 3], [f32; 3])) -> Result<SetDraw, String> {
     let model = definition.render_model.as_ref().ok_or("no render model")?;
     let tag = p.read_tag(&model.group, &model.path).map_err(|e| format!("{}: {e:?}", model.path))?;
     let base = extract_decorator_subparts(&tag).ok_or_else(|| format!("{}: no decorator geometry", model.path))?;
@@ -677,7 +677,7 @@ fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut ReachShad
 pub fn reach_decorators_layer(
     scene: &mut Scene,
     decorators: &ReachDecorators,
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
     source: &TagSource,
     shaders: &mut ReachShaders,
     sun: ([f32; 3], [f32; 3]),
@@ -1025,9 +1025,9 @@ mod tests {
             crate::core::test_kits::skip_missing_kit_file("HaloReach", &tags.join("levels/multi/forge_halo/forge_halo.scenario"));
             return;
         }
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
-        let read = |rule| H4DecoratorWind::read_gen3(&mut crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root()), scenario, rule, &mut |_| None);
-        let winds = H4DecoratorWind::read_gen3(&mut provider, scenario, WindRule::Reach, &mut |_| None);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let read = |rule| H4DecoratorWind::read_gen3(&crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root()), scenario, rule, &mut |_| None);
+        let winds = H4DecoratorWind::read_gen3(&provider, scenario, WindRule::Reach, &mut |_| None);
         let wind = std::sync::Arc::clone(&winds.by_bsp.iter().find(|(bsp, _)| *bsp == 0).expect("BSP 0 names forge_halo_wind").1);
         assert_eq!(wind.gust_size, 25.0);
         // The game's update, frame by frame at the preview's step.
@@ -1168,8 +1168,8 @@ mod tests {
             let started = std::time::Instant::now();
             let loaded = load_level(request).expect("forge_halo loads");
             println!("forge_halo loaded in {:.2?}", started.elapsed());
-            let mut provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
-            let decorators = reach_level_assembly(&loaded.level, &mut provider).decorators;
+            let provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+            let decorators = reach_level_assembly(&loaded.level, &provider).decorators;
             // The pine set's subparts as the layer meshes them.
             let model = decorators
                 .definitions
@@ -1179,7 +1179,7 @@ mod tests {
                 .find(|m| m.path.contains(PINES))
                 .expect("forge_halo places the pine set")
                 .clone();
-            let tag = blam_sim::tag_files::TagProvider::read_tag(&mut provider, &model.group, &model.path).expect("the pine model reads");
+            let tag = provider.read_tag(&model.group, &model.path).expect("the pine model reads");
             let geometry = extract_decorator_subparts(&tag).expect("the pine model's subparts");
             let subparts = (0..geometry.subpart_indices.len()).map(|k| subpart_vertices(&geometry, k).expect("a subpart")).collect();
             Some((loaded, decorators, subparts))
@@ -1332,8 +1332,8 @@ mod tests {
             let Some((loaded, _, _)) = forge_halo() else { return };
             let level = &loaded.level;
             let game = GameId::HaloReach;
-            let mut provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
-            let mappings = level_sampling_load(&mut provider, level, SamplingOptions { albedo: false });
+            let provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+            let mappings = level_sampling_load(&provider, level, SamplingOptions { albedo: false });
             let flags = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
             let (mut hits, mut contained, mut control_contained) = (0, 0, 0);
             for x in [-79.0f32, -79.5, -80.0, -80.5] {

@@ -33,7 +33,7 @@
 
 use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 
 #[cfg(test)]
 use super::level_frame::H4Slot;
@@ -75,7 +75,7 @@ pub fn flag_source(flag: &Halo4AttachedAtFlag, place: u32, tag: u32) -> FlareSou
 
 /// The level's flares: objects' and the sky's attachments (re-read as Halo
 /// 4's), then each `structure_meta` flag's.
-pub fn halo4_flare_sources(level: &Level, objects: &Halo3LevelObjects, flags: &[Halo4AttachedAtFlag], p: &mut dyn TagProvider) -> Halo3Flares {
+pub fn halo4_flare_sources(level: &Level, objects: &Halo3LevelObjects, flags: &[Halo4AttachedAtFlag], p: &BackendTags) -> Halo3Flares {
     let mut flares = halo3_flare_sources(level, objects, &Halo3Lights::default(), 0.0, p);
     for tag in &mut flares.tags {
         if let Ok(read) = p.read_tag("lens_flare", &tag.path) {
@@ -123,7 +123,7 @@ pub const FLAG_OWNER_OBJECT: u32 = u32::MAX;
 /// its flag facing the flag's forward (an effect at a point has no markers:
 /// every location is its origin `[inferred]`), scaled `1 − falloff(0)` when
 /// its event lasts.
-pub fn halo4_effect_flag_flares(flares: &mut Halo3Flares, effects: &[Halo4AttachedAtFlag], p: &mut dyn TagProvider) {
+pub fn halo4_effect_flag_flares(flares: &mut Halo3Flares, effects: &[Halo4AttachedAtFlag], p: &BackendTags) {
     use crate::app::model_preview::next::games::halo3::flares::{effect_flare_scale, read_effect_flare_parts};
     for (place, flag) in effects.iter().enumerate() {
         if flag.tag.group != "effect" {

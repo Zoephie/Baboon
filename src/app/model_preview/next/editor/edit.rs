@@ -2212,7 +2212,7 @@ mod tests {
         use blam_sim::scenario::scenario::Placement;
         use blam_sim::scenario::scenario_edit::{edit_tag_of, read_placement_transform};
         use blam_sim::scenario::scenario_zone_state::Level;
-        use blam_sim::tag_files::TagProvider;
+        use blam_sim::tag_files::BackendTags;
 
         use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
         use crate::app::model_preview::next::editor::sync::{LiveSync, SyncResponse};
@@ -2271,12 +2271,12 @@ mod tests {
                 }
             }
 
-            fn provider(&self, tags: &std::path::Path, game: GameId, definitions: &std::path::Path, scenario: &str) -> Box<dyn TagProvider> {
+            fn provider(&self, tags: &std::path::Path, game: GameId, definitions: &std::path::Path, scenario: &str) -> BackendTags {
                 let mut provider = crate::core::source::store::loose_tags(tags, game, definitions).with_document("scenario", scenario, self.scenario.tag().clone());
                 for (group, path, tag) in load_documents(&self.merged()) {
                     provider = provider.with_document(&group, &path, tag);
                 }
-                Box::new(provider)
+                provider
             }
         }
 

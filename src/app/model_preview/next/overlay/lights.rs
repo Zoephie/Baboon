@@ -62,7 +62,7 @@ use blam_sim::scenario::scenario_subjects::{
     ElementIndex, SubjectBlock, SubjectBlockId, SubjectElement, SubjectOrientation, SubjectTable, read_subjects_merged,
 };
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::game::GameId;
 use blam_tags::math::{RealPoint3d, RealVector3d};
 use blam_tags::{TagFile, TagStruct};
@@ -318,7 +318,7 @@ impl OwnerTags {
 
     /// The tag `source` names (`PlacementSource::Merged(i)` indexes
     /// `table.merges.sources`).
-    pub fn get(&mut self, p: &mut dyn TagProvider, table: &SubjectTable, source: PlacementSource) -> Option<&TagFile> {
+    pub fn get(&mut self, p: &BackendTags, table: &SubjectTable, source: PlacementSource) -> Option<&TagFile> {
         let scenario = &self.scenario;
         self.tags
             .entry(SubjectSource::from(source))
@@ -360,7 +360,7 @@ pub fn has_flag(s: &TagStruct<'_>, field: &str, name: &str) -> bool {
 }
 
 /// `f` over a depth-one element's struct in the tag that owns it.
-pub fn with_element<R>(owners: &mut OwnerTags, p: &mut dyn TagProvider, table: &SubjectTable, row: &SubjectBlock, e: &SubjectElement, f: impl FnOnce(TagStruct<'_>) -> R) -> Option<R> {
+pub fn with_element<R>(owners: &mut OwnerTags, p: &BackendTags, table: &SubjectTable, row: &SubjectBlock, e: &SubjectElement, f: impl FnOnce(TagStruct<'_>) -> R) -> Option<R> {
     let block = owner_block(table, row, e.source)?;
     let tag = owners.get(p, table, e.source)?;
     element_in(tag.root(), block, e.index.own()).map(f)
@@ -377,7 +377,7 @@ pub fn provider_for(request: &LevelRequest) -> blam_sim::tag_files::BackendTags 
 
 /// `f` over the level's merged subject table: the loader's when it read
 /// one, else one read now through `p`.
-pub fn with_subjects<R>(loaded: &LoadedLevel, p: &mut dyn TagProvider, f: impl FnOnce(&SubjectTable, &mut dyn TagProvider) -> R) -> Result<R, String> {
+pub fn with_subjects<R>(loaded: &LoadedLevel, p: &BackendTags, f: impl FnOnce(&SubjectTable, &BackendTags) -> R) -> Result<R, String> {
     if let Some(table) = loaded.subjects.as_deref() {
         return Ok(f(table, p));
     }
@@ -500,7 +500,7 @@ fn frustum_quad(light: &LightMarker, shape: &LightShape, distance: f32) -> [[f32
 /// names, else its inline block: the resource wins, as the engine merges),
 /// and the skies. Reads the light definitions and the owning tags through
 /// `p`; the projection rays go against `level`'s collision.
-pub fn read_lighting(level: &Level, table: &SubjectTable, p: &mut dyn TagProvider) -> LightingData {
+pub fn read_lighting(level: &Level, table: &SubjectTable, p: &BackendTags) -> LightingData {
     let game = table.game;
     let family = LevelFamily::of(game);
     let mut out = LightingData::default();
@@ -598,7 +598,7 @@ fn reference_points(cubemap: &TagStruct<'_>) -> Vec<[f32; 3]> {
 /// `scenario_structure_lighting_resource` the scenario names (`structure
 /// lighting`), else its inline `structure bsp lighting`; each element's
 /// `lighting points/position`.
-fn sh_lighting_points(level: &Level, p: &mut dyn TagProvider, warnings: &mut Vec<String>) -> Vec<[f32; 3]> {
+fn sh_lighting_points(level: &Level, p: &BackendTags, warnings: &mut Vec<String>) -> Vec<[f32; 3]> {
     let Ok(scenario) = p.read_tag("scenario", &level.scenario.path) else { return Vec::new() };
     let resource = resource_references(scenario.root(), GameId::Halo2).into_iter().find(|(r, _)| r.group == "scenario_structure_lighting_resource");
     let from_resource = resource.and_then(|(r, _)| match p.read_tag(&r.group, &r.path) {
@@ -617,8 +617,8 @@ fn lighting_points(root: &TagStruct<'_>, block: &str) -> Vec<[f32; 3]> {
 
 /// `loaded`'s lighting, read through a provider over `request`'s kit.
 pub fn read_lighting_for(request: &LevelRequest, loaded: &LoadedLevel) -> LightingData {
-    let mut provider = provider_for(request);
-    with_subjects(loaded, &mut provider, |table, p| read_lighting(&loaded.level, table, p))
+    let provider = provider_for(request);
+    with_subjects(loaded, &provider, |table, p| read_lighting(&loaded.level, table, p))
         .unwrap_or_else(|error| LightingData { warnings: vec![format!("the scenario's subjects did not read: {error}")], ..LightingData::default() })
 }
 
@@ -1173,7 +1173,7 @@ mod tests {
                 data.warnings
             );
             assert!(with_definition > 0, "{scenario}: the gate level has light volumes with definitions");
-            let mut provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
+            let provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
             let mut checked = 0;
             for l in data.lights.iter().filter(|l| !l.custom_geometry) {
                 let Some(path) = &l.definition else {

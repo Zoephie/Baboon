@@ -52,7 +52,7 @@ use std::sync::{Arc, OnceLock};
 use blam_sim::physics::collision_bsp::CollisionSurface;
 use blam_sim::physics::collisions::LeafLocator as _;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::game::GameId;
 use blam_tags::math::RealPoint3d;
 use eframe::egui;
@@ -137,7 +137,7 @@ fn active_structures(level: &Level) -> Vec<TagRef> {
 
 /// The union of `structures`' `world bounds`; `None` when none reads or
 /// the union holds no x extent (Halo 3's `world_bounds.x1 > x0`).
-pub fn world_bounds(structures: &[TagRef], provider: &mut dyn TagProvider) -> Option<Aabb> {
+pub fn world_bounds(structures: &[TagRef], provider: &BackendTags) -> Option<Aabb> {
     let mut union = Aabb::EMPTY;
     for r in structures {
         let Ok(tag) = provider.read_tag(&r.group, &r.path) else { continue };
@@ -152,8 +152,8 @@ pub fn world_bounds(structures: &[TagRef], provider: &mut dyn TagProvider) -> Op
 #[cfg(test)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub fn level_world_bounds(level: &Level, source: &LevelSource) -> Option<Aabb> {
-    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-    world_bounds(&active_structures(level), &mut provider)
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    world_bounds(&active_structures(level), &provider)
 }
 
 /// What the camera outside the BSP adds: `geometry` and the bounds box.
@@ -200,8 +200,8 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
         std::thread::Builder::new()
             .name("outside-bsp world bounds".to_owned())
             .spawn(move || {
-                let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-                let _ = filled.set(world_bounds(&structures, &mut provider));
+                let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+                let _ = filled.set(world_bounds(&structures, &provider));
                 ctx.request_repaint();
             })
             .ok();

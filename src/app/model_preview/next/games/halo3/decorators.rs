@@ -60,7 +60,7 @@
 use std::sync::Arc;
 
 use blam_sim::decorators::decorator_bake::{BspDecorators, DecoratorBakeInputs, DecoratorGroup, DecoratorGroups, DecoratorSetInput};
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
 use crate::app::model_preview::next::camera::View;
@@ -158,7 +158,7 @@ pub struct DecoratorModels {
 }
 
 /// Read each set's tag and render model.
-pub fn decorator_models_load(p: &mut dyn TagProvider, inputs: &DecoratorBakeInputs) -> DecoratorModels {
+pub fn decorator_models_load(p: &BackendTags, inputs: &DecoratorBakeInputs) -> DecoratorModels {
     let mut out = DecoratorModels::default();
     for set in &inputs.sets {
         let model = set_model(p, set, &mut out.warnings);
@@ -167,7 +167,7 @@ pub fn decorator_models_load(p: &mut dyn TagProvider, inputs: &DecoratorBakeInpu
     out
 }
 
-fn set_model(p: &mut dyn TagProvider, set: &DecoratorSetInput, warnings: &mut Vec<String>) -> Option<DecoratorSetModel> {
+fn set_model(p: &BackendTags, set: &DecoratorSetInput, warnings: &mut Vec<String>) -> Option<DecoratorSetModel> {
     let reference = set.set.as_ref()?;
     let tag = p.read_tag(&reference.group, &reference.path).map_err(|e| warnings.push(format!("{}: {e:?}", reference.path))).ok()?;
     let root = tag.root();

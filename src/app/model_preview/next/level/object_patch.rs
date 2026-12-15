@@ -216,8 +216,8 @@ impl ObjectBuilder for CeAdapter<'_> {
         let level = &self.loaded.level;
         let ce = self.loaded.scene.ce.as_ref().ok_or("not a Halo CE level")?;
         let assembly = &ce.view.assembly;
-        let lighting = self.lighting.get_or_insert_with(|| CeObjectLighting::new(level, &mut self.provider));
-        let light = lighting.sample(level, assembly, &mut self.provider, request.placement, request.object);
+        let lighting = self.lighting.get_or_insert_with(|| CeObjectLighting::new(level, &self.provider));
+        let light = lighting.sample(level, assembly, &self.provider, request.placement, request.object);
         // A fresh builder: the object built alone, as the level build builds it.
         let mut builder = CeObjectBuilder::in_kit(&self.tag_source, self.loaded.source.kit_root.clone());
         builder.fog = Some(std::sync::Arc::clone(&ce.view));
@@ -302,8 +302,8 @@ impl ObjectBuilder for H2Adapter<'_> {
         use super::halo2_compose::{H2ObjectBuilder, h2_build_level_object};
         let level = &self.loaded.level;
         let part = self.loaded.scene.halo2.as_ref().ok_or("not a Halo 2 level")?;
-        let lighting = self.lighting.get_or_insert_with(|| H2ObjectLighting::new(level, &mut self.provider));
-        let light = lighting.sample(level, &mut self.provider, request.placement, request.object);
+        let lighting = self.lighting.get_or_insert_with(|| H2ObjectLighting::new(level, &self.provider));
+        let light = lighting.sample(level, &self.provider, request.placement, request.object);
         // As the app composes Halo 2 levels: objects in their rest poses.
         let mut builder = H2ObjectBuilder::for_patch(&self.tag_source, &self.loaded.source, std::sync::Arc::clone(&part.instances), &self.loaded.scene, true);
         let mut scratch = LevelScene {
@@ -420,7 +420,7 @@ impl ObjectBuilder for H3Adapter<'_> {
         let cubemaps: Vec<_> = assembly.bsps.iter().map(|b| b.cubemaps.clone()).collect();
         let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps };
         let edited = ObjectsLevel { level, scenario: &scenario, objects: &created };
-        let mut single = halo3_single_object(edited, &inputs, request.placement_index, &rig.objects, &mut self.provider).map_err(|why| why.to_string())?;
+        let mut single = halo3_single_object(edited, &inputs, request.placement_index, &rig.objects, &self.provider).map_err(|why| why.to_string())?;
         // A sky's children are meshed with their sky (`sky::place_sky_objects`).
         let under_sky = sky_children(level, &rig.objects);
         if single.family.iter().any(|object| under_sky.iter().any(|&(child, _)| child == *object)) {
@@ -428,7 +428,7 @@ impl ObjectBuilder for H3Adapter<'_> {
         }
         let mut notes = Vec::new();
         halo3_dead_rest_poses(&self.tag_source, self.loaded.source.game, &scenario, &mut single.objects, &mut notes);
-        let animations = halo3_device_poses(&self.tag_source, &mut self.provider, &mut single.objects, &mut notes);
+        let animations = halo3_device_poses(&self.tag_source, &self.provider, &mut single.objects, &mut notes);
         let mut table = rig.objects.clone();
         single.splice_into(&mut table);
         let slots = single.instance_slots(&rig.objects);

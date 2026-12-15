@@ -895,9 +895,9 @@ mod tests {
             return None;
         }
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("the level loads");
-        let assembly = halo1_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("the level loads");
+        let assembly = halo1_level_assembly(&level, &provider);
         let scene = build_halo1_level_scene_with(&level, &source, assembly, options);
         Some((level, scene))
     }
@@ -2468,14 +2468,13 @@ mod tests {
     #[test]
     fn ce_objects_take_functions_lights_and_shadows() {
         use crate::app::model_preview::next::games::halo_ce::level_objects::input_names;
-        use blam_sim::tag_files::TagProvider as _;
         let (mut levels, mut switched_off) = (0, 0usize);
         for (scenario, name) in LEVELS {
             let Some((level, scene)) = compose(scenario) else { continue };
             levels += 1;
             let ce = scene.ce.as_ref().expect("a CE part");
             let source = LevelSource { tags_root: crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-            let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+            let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             let mut with_functions = 0;
             for (index, object) in level.objects.iter().enumerate() {
                 let Some(state) = ce.objects.values.get(index).and_then(|v| v.object_functions.clone()) else { continue };
@@ -2905,9 +2904,9 @@ mod tests {
         std::os::unix::fs::symlink(&tags, &moved).expect("the tags linked");
         let build = |kit_root: Option<std::path::PathBuf>| {
             let source = LevelSource { tags_root: moved.clone(), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root };
-            let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("the level loads");
-            let assembly = halo1_level_assembly(&level, &mut provider);
+            let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+            let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("the level loads");
+            let assembly = halo1_level_assembly(&level, &provider);
             build_halo1_level_scene_with(&level, &source, assembly, CeComposeOptions::default())
         };
         let named = build(Some(root));

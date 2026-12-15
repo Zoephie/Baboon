@@ -1911,8 +1911,8 @@ fn s3d_turf_steam_probe() {
         return;
     }
     let definitions = crate::core::bundled::locate_definitions_root();
-    let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-    let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
+    let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+    let level = level_load(&provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
     let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
     let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
     let set = loader.sets(&level, 2.0, None).into_iter().find(|set| set.name.contains("steam_slow_heavy_large")).expect("a steam set");
@@ -1975,8 +1975,8 @@ fn s3d_turf_vent_steam_is_drawn() {
         return;
     }
     let definitions = crate::core::bundled::locate_definitions_root();
-    let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-    let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
+    let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+    let level = level_load(&provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
     let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
     let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
     let mut sets = loader.sets(&level, STILL_TIME, None);

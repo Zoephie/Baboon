@@ -342,10 +342,10 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let mut warnings = Vec::new();
-        let (definition, model) = crate::app::model_preview::next::games::halo3::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("reads");
+        let (definition, model) = crate::app::model_preview::next::games::halo3::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("reads");
         let model = model.expect("a model");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo4);
         let reader = TagReader::new(&source);

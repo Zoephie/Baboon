@@ -200,13 +200,13 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         provider = provider.with_document("scenario", &scenario, document);
     }
     let mut timings = super::scene_build::Timings::start();
-    let mut level = level_load(&mut provider, &scenario, selection, creation)
+    let mut level = level_load(&provider, &scenario, selection, creation)
         .map_err(|error| describe_level_error(&error))?;
     timings.step("engine level_load");
     stopped()?;
     // The subject table as the engine merges the level (P1-E), for the
     // overlays and the P2 cards.
-    let subjects = match blam_sim::scenario::scenario_subjects::read_subjects_merged(&mut provider, &scenario) {
+    let subjects = match blam_sim::scenario::scenario_subjects::read_subjects_merged(&provider, &scenario) {
         Ok(table) => Some(Arc::new(table)),
         Err(error) => {
             level.warnings.push(format!("the scenario's markers did not read: {error:?}"));
@@ -214,7 +214,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         }
     };
     timings.step("subject table");
-    let ai_shapes = match blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&mut provider, &scenario) {
+    let ai_shapes = match blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&provider, &scenario) {
         Ok(shapes) => Some(Arc::new(shapes)),
         Err(error) => {
             level.warnings.push(format!("the scenario's AI layout did not read: {error:?}"));
@@ -230,14 +230,14 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
     let (assembly, mut scene, odst) = if level.scenario.game == GameId::Halo3Odst {
         // ODST (O-E): ODST's assembly over what the scenario places.
         let warnings = Vec::new();
-        let odst = odst_level_assembly_with(&level, &mut provider, &AssemblyOptions::default());
+        let odst = odst_level_assembly_with(&level, &provider, &AssemblyOptions::default());
         timings.step("odst level assembly (engine)");
         let scene = build_odst_level_scene(&level, &source, &odst);
         timings.step("scene build and dressing");
         let OdstLevelAssembly { assembly, vision_mode, visr_classes } = odst;
         (Some(assembly), scene, Some(OdstLoaded { vision_mode, visr_classes, warnings }))
     } else if level.scenario.game == GameId::HaloReach {
-        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&level, &mut provider);
+        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&level, &provider);
         timings.step("reach level assembly (engine)");
         let scene = super::reach_compose::build_reach_level_scene(&level, &source, &assembly);
         timings.step("scene build and dressing");
@@ -247,13 +247,13 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         timings.step("scene build and dressing");
         (None, scene, None)
     } else if level.scenario.game == GameId::Halo2 {
-        let assembly = blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly(&level, &mut provider);
+        let assembly = blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly(&level, &provider);
         timings.step("halo2 level assembly (engine)");
         let scene = super::halo2_compose::build_halo2_level_scene(&level, &source, &assembly);
         timings.step("scene build and dressing");
         (None, scene, None)
     } else if level.scenario.game == GameId::HaloCe {
-        let assembly = blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly(&level, &mut provider);
+        let assembly = blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly(&level, &provider);
         timings.step("halo1 level assembly (engine)");
         let scene = super::ce_compose::build_halo1_level_scene(&level, &source, assembly);
         timings.step("scene build and dressing");
@@ -264,7 +264,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         // scene's effects reuse the same placement from the assembly.
         let assembly = (level.scenario.game == GameId::Halo3).then(|| {
             let objects = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(&level, &source.tag_source(), source.game);
-            halo3_level_assembly_with_objects(&level, &mut provider, &AssemblyOptions::default(), Some(Arc::new(objects)))
+            halo3_level_assembly_with_objects(&level, &provider, &AssemblyOptions::default(), Some(Arc::new(objects)))
         });
         timings.step("halo3 level assembly (engine)");
         let scene = build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a)));
@@ -273,7 +273,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
     };
     stopped()?;
     let spawn = first_player_spawn(&mut provider, &scenario);
-    scene.walk = super::debug_frame::LevelWalk::with_doors(blam_sim::visibility::visibility_doors_level::level_doors(&level, &mut provider));
+    scene.walk = super::debug_frame::LevelWalk::with_doors(blam_sim::visibility::visibility_doors_level::level_doors(&level, &provider));
     timings.step("door state");
     let scene = Arc::new(scene);
     let mut steps = timings.done();
@@ -300,7 +300,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         scene,
         selection,
         elapsed: started.elapsed(),
-        reads: std::mem::take(&mut provider.reads),
+        reads: provider.take_reads(),
         odst,
         steps,
         spawn,
@@ -315,7 +315,6 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
 /// and the yaw it faces (`facing`, an euler pair from Halo 3 on, one angle
 /// in Halo CE and Halo 2), none when the block is empty or will not read.
 fn first_player_spawn(provider: &mut blam_sim::tag_files::BackendTags, scenario: &str) -> Option<([f32; 3], f32)> {
-    use blam_sim::tag_files::TagProvider as _;
     let tag = provider.read_tag("scenario", scenario).ok()?;
     let root = tag.root();
     let start = root.field("player starting locations")?.as_block()?.iter().next()?;

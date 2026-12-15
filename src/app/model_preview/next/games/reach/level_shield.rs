@@ -395,9 +395,9 @@ pub(in crate::app::model_preview) mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let options = CreationOptions::default();
-        let mut level = level_load(&mut provider, scenario, None, &options).expect("the level loads");
+        let mut level = level_load(&provider, scenario, None, &options).expect("the level loads");
         let template = level
             .objects
             .iter()
@@ -417,7 +417,7 @@ pub(in crate::app::model_preview) mod tests {
             level.scenario.placements.push(placement);
         }
         level.objects = objects_create_from_scenario(&level.scenario, level.active, &options, &level.collision);
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let added: Vec<usize> = (0..objects.objects.len())
             .filter(|&index| objects.definition_of(index).is_some_and(|definition| placed.iter().any(|(_, _, path)| definition.tag.path.eq_ignore_ascii_case(path))))
             .collect();

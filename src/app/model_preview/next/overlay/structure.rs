@@ -58,7 +58,7 @@ use blam_sim::scenario::scenario_pathfinding_view::{LevelPathfinding, read_level
 use blam_sim::scenario::scenario_zone_state::{Level, LoadedBsp};
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use blam_sim::structures::structure_cluster_palettes::{ClusterBounds, ClusterDataSource, cluster_palettes_build};
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::TagStruct;
 use blam_tags::game::GameId;
 use eframe::egui;
@@ -166,14 +166,14 @@ impl ClusterPaletteTable {
     /// Halo 2 sbsps (and Halo 2's scenario, for its atmospheric fog names);
     /// without one those games fall back to the engine model's per-cluster
     /// weather. Halo 3 on read only the level.
-    pub fn read(level: &Level, mut provider: Option<&mut dyn TagProvider>) -> ClusterPaletteTable {
+    pub fn read(level: &Level, provider: Option<&BackendTags>) -> ClusterPaletteTable {
         let game = level.scenario.game;
         let mut table = ClusterPaletteTable { game: Some(game), with_provider: provider.is_some(), ..Default::default() };
         match game {
             GameId::HaloCe | GameId::Halo2 => {
                 for b in &level.bsps {
                     let reference = level.scenario.bsps.get(usize::from(b.index)).and_then(|s| s.structure.as_ref());
-                    let read = match (provider.as_deref_mut(), reference) {
+                    let read = match (provider, reference) {
                         (Some(p), Some(r)) => match p.read_tag(&r.group, &r.path) {
                             Ok(tag) => Some(read_sbsp_palettes(game, tag.root())),
                             Err(error) => {
@@ -558,7 +558,7 @@ pub fn pathfinding_wanted(ctx: &egui::Context, tab_key: &str, level: u64) -> boo
 
 /// Read `loaded`'s pathfinding through `provider` (every BSP tag, or Halo
 /// 4's pfnd tag) and keep it for the tab.
-pub fn load_pathfinding(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: &mut dyn TagProvider) {
+pub fn load_pathfinding(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: &BackendTags) {
     let slot = match read_level_pathfinding(provider, &loaded.level.scenario.path) {
         Ok(level) => {
             let note = (!level.missing.is_empty()).then(|| level.missing.iter().map(|(path, why)| format!("{path}: {why}")).collect::<Vec<_>>().join("; "));
@@ -573,7 +573,7 @@ pub fn load_pathfinding(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel
 /// reads that need the kit's tags, each once per level: the Halo CE /
 /// Halo 2 palette table (their sbsps) and, while its overlay is on, the
 /// pathfinding. `provider` is made only when one of them is due.
-pub fn prime(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: impl FnOnce() -> Option<Box<dyn TagProvider>>) {
+pub fn prime(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: impl FnOnce() -> Option<BackendTags>) {
     let game = loaded.level.scenario.game;
     let palettes_due = matches!(game, GameId::HaloCe | GameId::Halo2)
         && with_tab_state::<PaletteTableCache, _>(ctx, tab_key, |c| c.level != Some(loaded.id) || c.table.as_ref().is_none_or(|t| !t.with_provider));
@@ -581,12 +581,12 @@ pub fn prime(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider:
     if !palettes_due && !path_due {
         return;
     }
-    let Some(mut provider) = provider() else { return };
+    let Some(provider) = provider() else { return };
     if palettes_due {
-        palette_table(ctx, tab_key, loaded, Some(provider.as_mut()));
+        palette_table(ctx, tab_key, loaded, Some(&provider));
     }
     if path_due {
-        load_pathfinding(ctx, tab_key, loaded, provider.as_mut());
+        load_pathfinding(ctx, tab_key, loaded, &provider);
     }
 }
 
@@ -961,7 +961,7 @@ struct PaletteTableCache {
 /// The palette table of `loaded`, read once per level (again when a
 /// provider comes for a table read without one). [`prime`] calls it with
 /// the kit's provider; cards and kinds call it with `None`.
-pub fn palette_table(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: Option<&mut dyn TagProvider>) -> Arc<ClusterPaletteTable> {
+pub fn palette_table(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: Option<&BackendTags>) -> Arc<ClusterPaletteTable> {
     let held = with_tab_state::<PaletteTableCache, _>(ctx, tab_key, |c| c.table.clone().filter(|_| c.level == Some(loaded.id)));
     if let Some(table) = held
         && (table.with_provider || provider.is_none())
@@ -1250,7 +1250,7 @@ mod tests {
             // Palettes: with the kit's provider (Halo CE / Halo 2 read their
             // sbsps), one row per cluster of each active BSP.
             let mut provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
-            let table = ClusterPaletteTable::read(level, Some(&mut provider as &mut dyn TagProvider));
+            let table = ClusterPaletteTable::read(level, Some(&mut provider as &BackendTags));
             assert!(table.notes.is_empty(), "{scenario}: {:?}", table.notes);
             for b in &level.bsps {
                 let rows = table.bsps.iter().find(|r| r.bsp == b.index).expect("a row set per active BSP");
@@ -1363,13 +1363,13 @@ mod tests {
 
             // Pathfinding (H2 to Reach): P2-F's reader, drawn.
             if matches!(game, GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach) {
-                let mut provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
-                let read = read_level_pathfinding(&mut provider, &level.scenario.path).expect("the pathfinding reads");
+                let provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
+                let read = read_level_pathfinding(&provider, &level.scenario.path).expect("the pathfinding reads");
                 let draw = PathfindingDraw::from_level(&read);
                 println!("{scenario}: pathfinding {} sectors ({} broken), {} ledge/threshold links, missing {:?}", draw.sectors.len(), draw.broken, draw.special_links.len(), read.missing);
                 // A level with AI has sectors; one without (guardian, P2-F's
                 // `a_level_without_ai_reads_no_pathfinding`) reads none.
-                let has_ai = !blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&mut provider, &level.scenario.path).expect("the AI shapes read").is_empty();
+                let has_ai = !blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&provider, &level.scenario.path).expect("the AI shapes read").is_empty();
                 assert_eq!(!draw.sectors.is_empty(), has_ai, "{scenario}: pathfinding sectors exactly when the level has AI");
                 assert_eq!(!pathfinding_out(&draw).lines.is_empty(), has_ai);
             }

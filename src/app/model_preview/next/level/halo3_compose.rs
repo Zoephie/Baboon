@@ -64,7 +64,6 @@ use blam_sim::geometry::geometry_sampling::Sh9Light;
 use blam_sim::scenario::scenario_level_assembly::Halo3LevelAssembly;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
-use blam_sim::tag_files::TagProvider;
 
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
@@ -585,7 +584,7 @@ pub fn compose_halo3_layers(
     // 1. Objects (B-7 placed, B-5 meshed and shaded).
     let lighting: Vec<Sh9Light> = assembly.object_lights.iter().map(|l| l.light).collect();
     let cubemaps: Vec<Option<ClusterCubemaps>> = assembly.bsps.iter().map(|b| b.cubemaps.clone()).collect();
-    let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps }, &mut provider);
+    let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps }, &provider);
     out.notes.extend(objects.warnings.iter().cloned());
     // A placed-dead biped with no stored pose freezes in its idle frame 0
     // (`objects::halo3_dead_rest_clip`).
@@ -597,8 +596,8 @@ pub fn compose_halo3_layers(
             let instances = flock_instances_read(&tag.root());
             drop(tag);
             let mut warnings = Vec::new();
-            let creatures = level_flock_creatures(level, &instances, &mut provider, FLOCK_SEED, &mut warnings);
-            let mut placed = append_flock_creatures(&mut objects, &creatures, level, &cubemaps, &mut provider);
+            let creatures = level_flock_creatures(level, &instances, &provider, FLOCK_SEED, &mut warnings);
+            let mut placed = append_flock_creatures(&mut objects, &creatures, level, &cubemaps, &provider);
             placed.warnings.extend(warnings);
             out.notes.extend(placed.warnings.iter().cloned());
             out.frame.flocks = Some(placed);
@@ -612,7 +611,7 @@ pub fn compose_halo3_layers(
     let mut shaders = Halo3Shaders::new(&tag_source);
     // Devices at their position (built into their meshes), and the gear
     // machines turning on the clock (the cyberdyne jump fans).
-    let device_animations = crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &mut provider, &mut objects, &mut out.notes);
+    let device_animations = crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &provider, &mut objects, &mut out.notes);
     {
         // Each object's change colours, sphere, device values and turning
         // pose reach its draws through its instance's pick id (B-5's shared
@@ -636,7 +635,7 @@ pub fn compose_halo3_layers(
     // the placed objects, meshed apart so their materials are their own and
     // their transparents take the sky's sort offset.
     let mut sky_warnings = Vec::new();
-    let skies = sky::append_sky_objects(&mut objects, level, &state.skies, &mut provider, &mut sky_warnings);
+    let skies = sky::append_sky_objects(&mut objects, level, &state.skies, &provider, &mut sky_warnings);
     out.notes.extend(sky_warnings);
     let first_material = scene.scene.materials.len();
     let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
@@ -663,9 +662,9 @@ pub fn compose_halo3_layers(
     let targets = layer_targets();
     let mut materials = Halo3LayerMaterials::new(&tag_source, &source.definitions_root, Arc::clone(state));
     let mut explicit = Halo3Shaders::new(&tag_source);
-    let water = water_inputs_load(&mut provider, level);
+    let water = water_inputs_load(&provider, level);
     // W5: the tessellated patch, under-water fog and the cull flip.
-    let mut water_setup = WaterSetup { volumes: water_volumes_load(&mut provider, level), state: Some(Arc::clone(state)), ..WaterSetup::default() };
+    let mut water_setup = WaterSetup { volumes: water_volumes_load(&provider, level), state: Some(Arc::clone(state)), ..WaterSetup::default() };
     // H3-RIPPLE: the started attachments' `rwrd` parts over the water feed
     // the ripple ring; its two surfaces follow W3's distortion target.
     // FX-AUDIT G.2: colliders that `collide with media` meet this water.
@@ -685,15 +684,15 @@ pub fn compose_halo3_layers(
         .with_objects(HALO3_EFFECT_OBJECTS)
         .with_water(Arc::new(water_setup.volumes.clone()))
         .with_object_collision(placed_objects);
-    let ripples = Halo3Ripples::load(&mut effect_loader, level, &mut provider, &water_setup.volumes, &mut out.notes);
+    let ripples = Halo3Ripples::load(&mut effect_loader, level, &provider, &water_setup.volumes, &mut out.notes);
     if let Some(ripples) = &ripples {
         let first = RigTargets::halo3().base + RigTargets::descs().len() as u32 + 1;
-        ripples.wire(&mut water_setup, &mut provider, &tag_source, TargetRef::Frame(first), TargetRef::Frame(first + 1));
+        ripples.wire(&mut water_setup, &provider, &tag_source, TargetRef::Frame(first), TargetRef::Frame(first + 1));
     }
     out.frame.ripples = ripples.map(Arc::new);
     add(scene, halo3_water_layer_with(level, &water, &mut materials, &targets, water_setup, Some(&mut explicit)), &mut out.notes);
     timings.step("water");
-    let systems = runtime_decal_inputs_load(&mut provider, level);
+    let systems = runtime_decal_inputs_load(&provider, level);
     add(scene, halo3_decals_layer(&assembly.decals, &systems, &mut materials, &targets), &mut out.notes);
     // Each decal system in every cluster its collision point's sphere
     // reaches, drawn when any is visible (`decals::place_decal_clusters`).
@@ -701,8 +700,8 @@ pub fn compose_halo3_layers(
         out.whole = place_decal_clusters(level, &assembly.decals, &systems, &mut scene.scene, span);
     }
     timings.step("decals");
-    let decorator_inputs = decorator_bake_inputs_load(&mut provider, level);
-    let models = decorator_models_load(&mut provider, &decorator_inputs);
+    let decorator_inputs = decorator_bake_inputs_load(&provider, level);
+    let models = decorator_models_load(&provider, &decorator_inputs);
     out.notes.extend(models.warnings.iter().cloned());
     // ODST-PURPLE: each cluster's decorators take the sun of the cluster's
     // zone-set visible sky as `(direction, colour)` (`decorator_sun`, as
@@ -726,7 +725,7 @@ pub fn compose_halo3_layers(
         use crate::app::model_preview::next::games::halo3::transparents::LayerMaterials as _;
         let bilinear = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };
         let mut texture = |path: &str| materials.bitmap(path, bilinear);
-        Arc::new(H4DecoratorWind::read_gen3(&mut provider, &level.scenario.path, WindRule::Halo3, &mut texture))
+        Arc::new(H4DecoratorWind::read_gen3(&provider, &level.scenario.path, WindRule::Halo3, &mut texture))
     };
     let layer = halo3_decorators_layer(
         &assembly.decorators,
@@ -818,14 +817,14 @@ pub fn compose_halo3_layers(
     timings.step("effects (scenery and weather particles)");
 
     // 3. B-7's lighting rig, over every caster above.
-    let (palettes, palette_warnings) = structure_marker_light_palettes_load(level, &mut provider);
+    let (palettes, palette_warnings) = structure_marker_light_palettes_load(level, &provider);
     out.notes.extend(palette_warnings);
-    let lights = halo3_level_lights(level, &palettes, Some(&objects), &mut provider);
+    let lights = halo3_level_lights(level, &palettes, Some(&objects), &provider);
     out.notes.extend(lights.warnings.iter().cloned());
-    let mut flares = halo3_flare_sources(level, &objects, &lights, 0.0, &mut provider);
+    let mut flares = halo3_flare_sources(level, &objects, &lights, 0.0, &provider);
     // PROJ: the flares of projectiles' own effects, which ride their flights.
     let projectile_flares = effect_loader.projectile_flares(level, blam_sim::game::game_time::STILL_TIME);
-    let moving_flares = crate::app::model_preview::next::games::halo3::flares::add_projectile_flares(&mut flares, &projectile_flares, &mut provider);
+    let moving_flares = crate::app::model_preview::next::games::halo3::flares::add_projectile_flares(&mut flares, &projectile_flares, &provider);
     out.notes.extend(flares.warnings.iter().cloned());
     let targets = RigTargets::halo3();
     let base_targets = targets.base;
@@ -1001,8 +1000,8 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let names = |objects: SceneryObjects| -> Vec<String> {
             let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(objects);
@@ -1428,7 +1427,6 @@ mod tests {
         use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxValues, ColorGrading, camera_fx_values};
         use crate::app::model_preview::next::level::halo3_compose::LayerCounts;
         use crate::app::model_preview::next::scene::DrawableTags;
-        use blam_sim::tag_files::TagProvider;
         use std::sync::Arc;
         use crate::app::model_preview::next::games::halo3::level_frame::halo3_frame;
         use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -1861,7 +1859,7 @@ mod tests {
             let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
             let flocks = halo3.frame.flocks.as_ref().expect("composing reads the flocks");
             let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+            let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
             let tag = provider.read_tag("scenario", &loaded.level.scenario.path).expect("the scenario reads");
             let instances = flock_instances_read(&tag.root());
             let expected: usize = instances

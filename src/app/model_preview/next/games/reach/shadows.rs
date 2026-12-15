@@ -86,7 +86,7 @@ use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_level_assembly_reach::{AnalyticalLight, ReachLevelAssembly};
 use blam_sim::scenario::scenario_lightmap_reach::VmfTerms;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 
 use super::level_frame::ReachSlot;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -334,7 +334,7 @@ impl ReachShadowSettings {
     /// The scenario's `performance throttles` (else `globals\defaults\
     /// default` `[inferred: the globals' default]`), its first element (one
     /// window), and its `global ssao`.
-    pub fn read(level: &Level, p: &mut dyn TagProvider, notes: &mut Vec<String>) -> Self {
+    pub fn read(level: &Level, p: &BackendTags, notes: &mut Vec<String>) -> Self {
         let mut out = Self::default();
         let (throttles, ssao) = match p.read_tag("scenario", &level.scenario.path) {
             Ok(tag) => {
@@ -454,11 +454,11 @@ pub fn model_shadow_fade_distance(disappear: f32, begin: f32, shadow: f32, runti
 /// The model's runtime bounding radius (`model_postprocess_bounding_sphere`,
 /// X `0x831F0530`, M `0x140284710`): blam-sim's port, which reads the render
 /// model's first compression bounds' sphere.
-fn runtime_bounding_radius(p: &mut dyn TagProvider, model: &str) -> f32 {
+fn runtime_bounding_radius(p: &BackendTags, model: &str) -> f32 {
     model_runtime_bounding_sphere(p, model).1
 }
 
-fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<ModelShadow> {
+fn model_shadow(p: &BackendTags, group: &str, path: &str) -> Option<ModelShadow> {
     let object = p.read_tag(group, path).ok()?;
     let holder = blam_sim::tag_files::tag_fields::object_block(&object, "model")?;
     let model = holder.read_tag_ref_path("model").filter(|s| !s.is_empty()).map(|s| strip_extension(s, "model"))?;
@@ -478,7 +478,7 @@ fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<Mode
 /// Per object of `objects` (by index), its part in the shadows: who casts,
 /// its model's fade distance and biases, and its root's shadow direction
 /// from R-E's raw sample (`assembly.object_lights` by `Level::objects`).
-pub fn reach_shadow_objects(objects: &Halo3LevelObjects, assembly: &ReachLevelAssembly, p: &mut dyn TagProvider, notes: &mut Vec<String>) -> Vec<ReachShadowObject> {
+pub fn reach_shadow_objects(objects: &Halo3LevelObjects, assembly: &ReachLevelAssembly, p: &BackendTags, notes: &mut Vec<String>) -> Vec<ReachShadowObject> {
     let mut models: HashMap<u32, Option<ModelShadow>> = HashMap::new();
     let mut out = Vec::with_capacity(objects.objects.len());
     for (index, o) in objects.objects.iter().enumerate() {
@@ -1976,12 +1976,12 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
         for (group, path, expected) in [("biped", "objects\\characters\\spartans\\spartans", 0.449_023), ("vehicle", "objects\\vehicles\\human\\warthog\\warthog", 1.183_607)] {
             let tag = provider.read_tag(group, path).expect("definition reads");
             let stored = blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0).and_then(|o| o.read_real("bounding radius"));
             drop(tag);
-            let radius = runtime_bounding_radius(&mut provider, path);
+            let radius = runtime_bounding_radius(&provider, path);
             println!("{path}: stored {stored:?}, runtime {radius}");
             assert_eq!(stored, Some(0.0), "{path}: the tag stores 0");
             assert!((radius - expected).abs() < 1e-5, "{path}: {radius} vs {expected}");

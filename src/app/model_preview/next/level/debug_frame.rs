@@ -1209,8 +1209,8 @@ mod level_shot {
         let InstanceLighting::PerVertex { bsp, offset } = placed.lighting else { return };
         let desc = &scene.meshes[placed.mesh.0 as usize].desc;
         let vertices = (desc.vertices.len() / desc.layout.stride.max(1) as usize) as u32;
-        let mut provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
-        let sampling = blam_sim::geometry::geometry_sampling_halo4::halo4_sampling_load(&mut provider, &loaded.level, &[]);
+        let provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+        let sampling = blam_sim::geometry::geometry_sampling_halo4::halo4_sampling_load(&provider, &loaded.level, &[]);
         let Some(ao) = sampling.bsp(bsp).and_then(|b| b.texels.per_vertex_ao.as_ref()) else {
             println!("terms: BSP {bsp} has no per-vertex AO texture");
             return;
@@ -1793,7 +1793,7 @@ mod level_shot {
                 ),
             };
             let mut provider = crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
-            let table = ClusterPaletteTable::read(&loaded.level, Some(&mut provider as &mut dyn blam_sim::tag_files::TagProvider));
+            let table = ClusterPaletteTable::read(&loaded.level, Some(&mut provider as &blam_sim::tag_files::BackendTags));
             for note in &table.notes {
                 println!("palette table: {note}");
             }
@@ -2019,7 +2019,6 @@ mod level_shot {
                 // The scenario as a document (P2-B: patrol points, cues,
                 // performances, set names and CE labels read it).
                 let document = {
-                    use blam_sim::tag_files::TagProvider as _;
                     crate::core::source::store::loose_tags(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root())
                         .read_tag("scenario", scenario)
                         .ok()

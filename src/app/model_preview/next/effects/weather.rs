@@ -1131,7 +1131,6 @@ mod tests {
         use crate::app::model_preview::next::stages::desc::TargetRef;
         use blam_tags::math::RealPoint3d;
         use blam_sim::scenario::scenario_level_assembly::halo3_level_assembly;
-        use blam_sim::tag_files::TagProvider as _;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/snowbound/snowbound.scenario");
         if !file.exists() {
@@ -1149,8 +1148,8 @@ mod tests {
             selection: None,
         };
         let loaded = load_level(request).expect("snowbound loads");
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let assembly = halo3_level_assembly(&loaded.level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let assembly = halo3_level_assembly(&loaded.level, &provider);
         let skya = assembly.atmosphere.as_ref().expect("snowbound has an atmosphere").tag.clone();
         let skya = provider.read_tag(&skya.group, &skya.path).expect("the sky reads");
         let effects = skya_weather_effects(&skya.root());

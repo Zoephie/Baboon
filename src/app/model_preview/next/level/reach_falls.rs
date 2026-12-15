@@ -390,8 +390,8 @@ mod tests {
         let Some(loaded) = forge_halo() else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
-        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&loaded.level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&loaded.level, &provider);
         let bsp = assembly.bsps.iter().find(|b| b.index == 0).expect("BSP 0");
         // `IGORDER_PINES=i,j,…` (sbsp instance indices) picks others.
         let picked: Vec<usize> = std::env::var("IGORDER_PINES").ok().map(|l| l.split(',').filter_map(|n| n.trim().parse().ok()).collect()).unwrap_or_else(|| vec![1342, 1339]);
@@ -603,8 +603,8 @@ mod tests {
         let Some(loaded) = forge_halo() else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
-        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&loaded.level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&loaded.level, &provider);
         let bsp = assembly.bsps.iter().find(|b| b.index == 0).expect("BSP 0");
         let (direction, _, _) = bsp.lighting.per_pixel.as_ref().expect("BSP 0 is lit per pixel");
         let source = crate::app::model_preview::harness::kit::kit_source_at(tags, GameId::HaloReach);

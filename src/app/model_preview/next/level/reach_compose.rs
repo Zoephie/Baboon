@@ -861,7 +861,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
 
     // The light table: the objects' (by object index), the sky's, then the
     // instances' probes as the structure walk finds them.
-    let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
+    let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &provider);
     notes.extend(objects.warnings.iter().map(|w| format!("objects: {w}")));
     // The flocks' settled boids (W4's `effects::flocks`, the same field
     // names in Reach) join the objects before they are meshed, lit by the
@@ -869,14 +869,13 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // falls back).
     let flocks = {
         use crate::app::model_preview::next::effects::flocks::{append_flock_creatures, flock_instances_read, level_flock_creatures};
-        use blam_sim::tag_files::TagProvider;
         match provider.read_tag("scenario", &level.scenario.path) {
             Ok(tag) => {
                 let instances = flock_instances_read(&tag.root());
                 drop(tag);
                 let mut warnings = Vec::new();
-                let creatures = level_flock_creatures(level, &instances, &mut provider, super::halo3_compose::FLOCK_SEED, &mut warnings);
-                let mut placed = append_flock_creatures(&mut objects, &creatures, level, &[], &mut provider);
+                let creatures = level_flock_creatures(level, &instances, &provider, super::halo3_compose::FLOCK_SEED, &mut warnings);
+                let mut placed = append_flock_creatures(&mut objects, &creatures, level, &[], &provider);
                 placed.warnings.extend(warnings);
                 notes.extend(placed.warnings.iter().map(|w| format!("flocks: {w}")));
                 notes.push(format!("flocks: {} flocks, {} boids placed, {} drawn", instances.len(), placed.objects, placed.drawn));
@@ -891,11 +890,11 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // Devices at their position (built into their meshes), and the gear
     // machines turning on the clock (`halo3::device_animation`).
     let device_animations: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations =
-        crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &mut provider, &mut objects, &mut notes).into();
+        crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &provider, &mut objects, &mut notes).into();
     // The scenario's chocolate mountain (each object's type's adjustment).
     let mountain = {
         let mut warnings = Vec::new();
-        let m = crate::app::model_preview::next::games::halo3::chocolate_mountain::chocolate_mountain_load(&mut provider, level, &mut warnings);
+        let m = crate::app::model_preview::next::games::halo3::chocolate_mountain::chocolate_mountain_load(&provider, level, &mut warnings);
         notes.extend(warnings.iter().map(|w| format!("chocolate mountain: {w}")));
         m
     };
@@ -918,7 +917,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // entry 0 is off).
     let weather_sun_scale = {
         let position = starting_camera(&out.scene).view([1280, 720]).position;
-        blam_sim::effects::rain_reach::reach_weather_load(&mut provider, level, &mut Vec::new()).sample(position).dim_point_light
+        blam_sim::effects::rain_reach::reach_weather_load(&provider, level, &mut Vec::new()).sample(position).dim_point_light
     };
     crate::app::model_preview::next::games::reach::objects::set_object_weather(&mut lights[..sky_index as usize], weather_sun_scale);
     // The light a structure draw lit by no record reads (cluster parts,
@@ -1186,7 +1185,6 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         }
         // The skies' cloud gels, for every draw a sky light lights.
         {
-            use blam_sim::tag_files::TagProvider;
             let mut warnings = Vec::new();
             match provider.read_tag("scenario", &level.scenario.path) {
                 Ok(tag) => {
@@ -1258,7 +1256,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // their stages made per view.
     let planar_fogs = {
         let mut warnings = Vec::new();
-        let fogs = reach_planar_fogs_load(&mut provider, level, &mut warnings);
+        let fogs = reach_planar_fogs_load(&provider, level, &mut warnings);
         notes.extend(warnings.into_iter().map(|w| format!("planar fog: {w}")));
         let count = fogs.len();
         let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
@@ -1289,7 +1287,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     let patchy = {
         use crate::app::model_preview::next::games::reach::patchy::{ReachPatchyFog, patchy_globals_load};
         let mut warnings = Vec::new();
-        let globals = patchy_globals_load(&mut provider, assembly.atmosphere.globals.as_ref(), &mut warnings);
+        let globals = patchy_globals_load(&provider, assembly.atmosphere.globals.as_ref(), &mut warnings);
         notes.extend(warnings.into_iter().map(|w| format!("patchy fog: {w}")));
         let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
         let built = globals
@@ -1323,7 +1321,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
             let sampler = crate::app::model_preview::next::gpu::SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..crate::app::model_preview::next::gpu::SamplerState::wrap() };
             let mut texture = |path: &str| Some(BitmapSource { source: tag_source.clone(), path: path.to_owned(), image: 0, kind: crate::core::shader_interface::TextureKind::D2 }.texture(sampler));
-            Arc::new(H4DecoratorWind::read_gen3(&mut provider, &level.scenario.path, WindRule::Reach, &mut texture))
+            Arc::new(H4DecoratorWind::read_gen3(&provider, &level.scenario.path, WindRule::Reach, &mut texture))
         };
         decorator_wind = Some(Arc::clone(&wind));
         // `T`: the level throttle's own `decorator fade dist scale` (one kit
@@ -1334,7 +1332,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             let tag = crate::app::model_preview::next::effects::systems::level_throttle_real(&reader, &level.scenario.path, "decorator fade dist scale");
             mcc_decorator_throttle(tag.unwrap_or(TAG_DECORATOR_THROTTLE), MCC_VIDEO_SETTING)
         };
-        let built = reach_decorators_layer(&mut out.scene, &assembly.decorators, &mut provider, &tag_source, &mut shaders, sun, stops, &wind, throttle);
+        let built = reach_decorators_layer(&mut out.scene, &assembly.decorators, &provider, &tag_source, &mut shaders, sun, stops, &wind, throttle);
         name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
         layers.push("reach decorators");
         stages.push((ReachSlot::SinglePass, decorator_stage()));
@@ -1356,7 +1354,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     let (imposters, instance_order) = {
         use blam_sim::structures::structure_instance_imposters_reach::instance_imposters_load;
         use crate::app::model_preview::next::games::reach::imposters::{apply_instance_fades, reach_imposters_layer};
-        let found = instance_imposters_load(&mut provider, level);
+        let found = instance_imposters_load(&provider, level);
         // MCC's instance LOD: the level throttle's `structure instance lod
         // modifier` after the video setting (`mcc_instance_lod_modifier`).
         let lod = {
@@ -1374,7 +1372,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             // Sapien `0x140A564E0`: the throttle's flag masks decorator-type groups.
             let disable_decorator_type = crate::app::model_preview::next::effects::systems::level_throttles_tag(&reader, &level.scenario.path)
                 .is_some_and(|tag| elements(tag.root(), "Performance Throttles").into_iter().next().is_some_and(|first| has_flag(first, "flags", "disable decorator type instances")));
-            ReachInstanceOrder::load(&mut provider, level, &out.origins, &found, lod, disable_decorator_type)
+            ReachInstanceOrder::load(&provider, level, &out.origins, &found, lod, disable_decorator_type)
         };
         let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
         let (mut imposters, built) = reach_imposters_layer(&mut out.scene, &found, &tag_source, &mut shaders, stops);
@@ -1411,7 +1409,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     let water_ripples = {
         let targets = reach_layer_targets();
         let mut materials = Halo3LayerMaterials::new(&tag_source, &source.definitions_root, Arc::clone(&layer_state));
-        let mut systems = runtime_decal_inputs_load(&mut provider, level);
+        let mut systems = runtime_decal_inputs_load(&provider, level);
         reach_decal_specular_writes(&mut systems);
         let decals = halo3_decals_layer(&assembly.decals, &systems, &mut materials, &targets);
         merge_layer(out, decals, "reach runtime decals", &mut layers, &mut stages, &mut layer_shaders, &mut notes);
@@ -1423,7 +1421,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             // REACH-FX-AUDIT: Reach's water is the structure designs'
             // (`reach::ripples`), with their own fog and murkiness (Halo 3's
             // reader finds none in a Reach scenario).
-            volumes: crate::app::model_preview::next::games::reach::ripples::reach_water_volumes_load(&mut provider, level),
+            volumes: crate::app::model_preview::next::games::reach::ripples::reach_water_volumes_load(&provider, level),
             state: Some(Arc::clone(&layer_state)),
             ..WaterSetup::default()
         };
@@ -1439,14 +1437,14 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                 None
             } else {
                 let mut loader = EffectSceneryLoader::new(&tag_source, source.game);
-                let ripples = reach_ripples_load(&mut loader, level, &mut provider, &volumes, &mut notes);
+                let ripples = reach_ripples_load(&mut loader, level, &provider, &volumes, &mut notes);
                 notes.extend(loader.notes.iter().map(|n| format!("ripples: {n}")));
                 ripples
             }
         };
         let (height, slope) = ripple_targets();
         if let Some(ripples) = &ripples {
-            ripples.wire(&mut water, &mut provider, &tag_source, height, slope);
+            ripples.wire(&mut water, &provider, &tag_source, height, slope);
             notes.push(format!("ripples: {} parts over the water", ripples.sources.len()));
         }
         let frame = Arc::new(WaterFrame::new(water));
@@ -1467,7 +1465,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                 None
             }
         };
-        let (layer, water_stats) = reach_water_layer_with(level, assembly, &mut provider, &mut materials, &targets, &water_setup, fog);
+        let (layer, water_stats) = reach_water_layer_with(level, assembly, &provider, &mut materials, &targets, &water_setup, fog);
         notes.push(format!("water: {water_stats:?}"));
         merge_layer(out, layer, "reach water", &mut layers, &mut stages, &mut layer_shaders, &mut notes);
         notes.extend(materials.failures.iter().map(|f| format!("layers: {f}")));
@@ -1487,8 +1485,8 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         use crate::app::model_preview::next::effects::rain_reach::ReachRainLayer;
         use crate::app::model_preview::next::stages::desc::TargetRef;
         let mut warnings = Vec::new();
-        let weather = reach_weather_load(&mut provider, level, &mut warnings);
-        let occluders: Arc<[blam_sim::effects::rain_reach::RainOccluder]> = Arc::from(rain_occluders_load(&mut provider, level, &mut warnings));
+        let weather = reach_weather_load(&provider, level, &mut warnings);
+        let occluders: Arc<[blam_sim::effects::rain_reach::RainOccluder]> = Arc::from(rain_occluders_load(&provider, level, &mut warnings));
         let reader = crate::app::model_preview::load::TagReader::new(&tag_source);
         let view = camera.view([1280, 720]);
         let params = weather.sample(view.position);
@@ -1644,14 +1642,14 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // 6. Lighting: flares (which read the objects), lights, then shadows
     // (which take them).
     let frame_count = frame_targets().len() as u32;
-    let (flare_sources, riding) = reach_flare_sources(level, &objects, assembly, &mut provider);
+    let (flare_sources, riding) = reach_flare_sources(level, &objects, assembly, &provider);
     notes.extend(flare_sources.warnings.iter().map(|w| format!("flares: {w}")));
     let (flare_base, flare_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
     let (flares, flare_layer) = ReachFlares::new(flare_sources, riding, &tag_source, frame_count, flare_base);
     merge_halo3_layer(out, flare_layer, flare_mesh, "reach lens flares", &mut layers);
     notes.push(format!("flares: {} sources, {} quads", flares.flares.sources.len(), flares.quads()));
     timings.step("reach lens flares");
-    let settings = ReachShadowSettings::read(level, &mut provider, &mut notes);
+    let settings = ReachShadowSettings::read(level, &provider, &mut notes);
     let (mut screen, counts) = reach_screen_lights(assembly);
     // The objects' attached lights that shine at rest
     // (`games::reach::attached_lights`), drawn as the `stli` ones are.
@@ -1683,7 +1681,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         rerender.cap
     ));
     timings.step("reach stli lights");
-    let shadow_objects = reach_shadow_objects(&objects, assembly, &mut provider, &mut notes);
+    let shadow_objects = reach_shadow_objects(&objects, assembly, &provider, &mut notes);
     let kept_objects = Arc::new(objects.clone());
     let shadow_targets = ShadowTargets { depth: TargetRef::Depth, normal: NORMAL_TARGET, mask: SHADOW_MASK_TARGET, map: shadow_map_target() };
     let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
@@ -1884,7 +1882,6 @@ fn add_skies(level: &Level, provider: &mut blam_sim::tag_files::BackendTags, sce
 /// `adjust_sky_object_position` reads from that model flag and stores the
 /// parallax × 255 beside it.
 pub(crate) fn sky_camera_parallax(provider: &mut blam_sim::tag_files::BackendTags, scenery: &str) -> Option<f32> {
-    use blam_sim::tag_files::TagProvider;
     let tag = provider.read_tag("scenery", scenery).ok()?;
     let model = tag.root().field("object").and_then(|f| f.as_struct())?.read_tag_ref_path("model")?;
     let model = provider.read_tag("model", &model).ok()?;
@@ -2294,9 +2291,9 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
-        let assembly = reach_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let assembly = reach_level_assembly(&level, &provider);
         let scene = build_reach_level_scene(&level, &source, &assembly);
         let part = scene.reach.as_ref().expect("a Reach part");
         let mut paths = [0usize; 4];
@@ -2519,9 +2516,9 @@ mod tests {
             return None;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
-        let assembly = reach_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let assembly = reach_level_assembly(&level, &provider);
         let scene = build_reach_level_scene(&level, &source, &assembly);
         for note in scene.reach.as_ref().map(|p| p.notes.as_slice()).unwrap_or_default().iter().filter(|n| n.starts_with("shadows") || n.starts_with("stli") || n.starts_with("flares")) {
             println!("  note: {note}");
@@ -3494,12 +3491,11 @@ mod tests {
     #[test]
     fn ivory_tower_flocks_are_placed_and_drawn() {
         use crate::app::model_preview::next::effects::flocks::flock_instances_read;
-        use blam_sim::tag_files::TagProvider;
         let Some((level, scene, gpu)) = load_reach("levels\\multi\\52_ivory_tower\\52_ivory_tower") else { return };
         let part = scene.reach.as_ref().expect("a Reach part");
         let flocks = part.flocks.as_ref().expect("composing reads the flocks");
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
         let tag = provider.read_tag("scenario", &level.scenario.path).expect("the scenario reads");
         let instances = flock_instances_read(&tag.root());
         let expected: usize = instances
@@ -3665,8 +3661,8 @@ mod tests {
                 crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
                 return None;
             }
-            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
-            Some(level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}")))
+            let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+            Some(level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}")))
         };
         let Some(corvette) = load("levels\\firefight\\ff45_corvette\\ff45_corvette") else { return };
         assert_eq!(corvette.scenario.skies.len(), 8);
@@ -3707,9 +3703,9 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
-        let assembly = reach_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let assembly = reach_level_assembly(&level, &provider);
         let (direction, colour) = assembly.skies.first().and_then(|s| s.sun).expect("forge_halo's sky has a sun");
         let weather = 0.5;
         let object = sky_light(&assembly);

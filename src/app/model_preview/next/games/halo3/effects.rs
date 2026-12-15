@@ -41,7 +41,7 @@ use blam_sim::scenario::scenario_constants::BspMask;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagRef;
 #[cfg(test)]
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::TagStruct;
 #[cfg(test)]
 use blam_tags::math::RealEulerAngles3d;
@@ -135,7 +135,7 @@ pub fn object_attachments(root: &TagStruct<'_>) -> Vec<(AttachmentKind, TagRef, 
 /// The attachments every created effect scenery object starts (each
 /// definition read once).
 #[cfg(test)]
-pub fn effect_scenery(level: &Level, p: &mut dyn TagProvider) -> EffectScenery {
+pub fn effect_scenery(level: &Level, p: &BackendTags) -> EffectScenery {
     let mut out = EffectScenery::default();
     let mut definitions: HashMap<String, Vec<(AttachmentKind, TagRef, String)>> = HashMap::new();
     for (index, object) in level.objects.iter().enumerate() {
@@ -470,8 +470,8 @@ mod tests {
         let scenario = "levels\\multi\\guardian\\guardian".to_owned();
         let request = LevelRequest { tags_root: tags.clone(), kit_root: None, game: GameId::Halo3, definitions_root: definitions.clone(), scenario: scenario.clone(), document: None, selection: None };
         let loaded = load_level(request).expect("guardian loads");
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let scenery = effect_scenery(&loaded.level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let scenery = effect_scenery(&loaded.level, &provider);
         let tag = provider.read_tag("scenario", &scenario).expect("the scenario reads");
         let flocks = flocks_read(&tag.root());
         let boids = flock_boids(&flocks, loaded.level.active, 1);

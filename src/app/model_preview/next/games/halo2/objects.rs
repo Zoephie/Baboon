@@ -57,7 +57,7 @@ use blam_sim::objects::object_placement::CreatedObject;
 use blam_sim::render::render_lens_flares_halo2::LensFlareSubmit;
 use blam_sim::scenario::scenario::Placement;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 
 use super::level::H2ObjectState;
 use blam_sim::math::real_math::unit_unless_under_micro;
@@ -163,7 +163,7 @@ pub struct H2ObjectLighting {
 impl H2ObjectLighting {
     /// What `halo2_level_assembly_with` reads for the object lights of
     /// `level`, read again through `p`.
-    pub fn new(level: &Level, p: &mut dyn TagProvider) -> Self {
+    pub fn new(level: &Level, p: &BackendTags) -> Self {
         let mut warnings = Vec::new();
         let mut sampling = Halo2Sampling::default();
         for b in &level.bsps {
@@ -188,7 +188,7 @@ impl H2ObjectLighting {
     /// global lighting. For the level's own
     /// (`level.scenario.placements[object.placement]`, `level.objects[i]`)
     /// it is the assembly's `object_lights[i]`.
-    pub fn sample(&mut self, level: &Level, p: &mut dyn TagProvider, placement: &Placement, object: &CreatedObject) -> Halo2ObjectLight {
+    pub fn sample(&mut self, level: &Level, p: &BackendTags, placement: &Placement, object: &CreatedObject) -> Halo2ObjectLight {
         if let Some(r) = placement.definition.as_ref() {
             let key = r.path.to_ascii_lowercase();
             if !self.definitions.contains_key(&key) {
@@ -203,7 +203,7 @@ impl H2ObjectLighting {
     /// [`Self::sample`] for the level's own object `index`; `None` past the
     /// level's objects or for an object whose placement is missing.
     #[cfg(test)]
-    pub fn sample_level_object(&mut self, level: &Level, p: &mut dyn TagProvider, index: usize) -> Option<Halo2ObjectLight> {
+    pub fn sample_level_object(&mut self, level: &Level, p: &BackendTags, index: usize) -> Option<Halo2ObjectLight> {
         let object = level.objects.get(index)?;
         let placement = level.scenario.placements.get(object.placement as usize)?;
         Some(self.sample(level, p, placement, object))
@@ -367,9 +367,9 @@ mod tests {
             let Some(gpu) = device::gpu_for(scenario) else { return };
             levels += 1;
             let definitions = crate::core::bundled::locate_definitions_root();
-            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
-            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
-            let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+            let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
+            let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
+            let assembly = halo2_level_assembly_with(&level, &provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");

@@ -20,7 +20,7 @@ use blam_sim::geometry::geometry_sampling::Sh9Light;
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::game::GameId;
 
 /// The `chmt` group by its tags' extension.
@@ -133,7 +133,7 @@ fn mountain_data(e: &blam_tags::TagStruct<'_>) -> MountainData {
 /// `0x1407FFC90`: the zone set's +36, the element's reference); Reach reads
 /// the scenario's (`scenario+1796`). `None` without one (Reach then takes
 /// [`MountainData::REACH_NONE`] for every type).
-pub fn chocolate_mountain_load(p: &mut dyn TagProvider, level: &Level, warnings: &mut Vec<String>) -> Option<ChocolateMountain> {
+pub fn chocolate_mountain_load(p: &BackendTags, level: &Level, warnings: &mut Vec<String>) -> Option<ChocolateMountain> {
     let scenario = match p.read_tag_shared("scenario", &level.scenario.path) {
         Ok(t) => t,
         Err(e) => {
@@ -360,8 +360,8 @@ mod level_tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         Some((level, provider))
     }
 
@@ -373,13 +373,13 @@ mod level_tests {
     #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn halo3_and_odst_objects_take_their_types_minimum() {
         for (game, scenario) in [(GameId::Halo3, "levels\\multi\\guardian\\guardian"), (GameId::Halo3Odst, "levels\\multi\\riverworld\\riverworld")] {
-            let Some((level, mut provider)) = kit_level(game, scenario) else { return };
+            let Some((level, provider)) = kit_level(game, scenario) else { return };
             let mut warnings = Vec::new();
-            let mountain = chocolate_mountain_load(&mut provider, &level, &mut warnings).unwrap_or_else(|| panic!("{scenario}: no chocolate mountain ({warnings:?})"));
+            let mountain = chocolate_mountain_load(&provider, &level, &mut warnings).unwrap_or_else(|| panic!("{scenario}: no chocolate mountain ({warnings:?})"));
             let mins: Vec<f32> = mountain.per_type.iter().map(|d| d.min_luminance).collect();
             println!("{scenario}: {} {mins:?}", mountain.path);
             assert!(!mountain.per_type.is_empty(), "{scenario}");
-            let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
+            let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &provider);
             let mut positive = 0;
             for o in &objects.objects {
                 let light = &objects.lights[o.light as usize];
@@ -400,9 +400,9 @@ mod level_tests {
             }
             println!("{scenario}: {positive} of {} objects under a positive minimum", objects.objects.len());
         }
-        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\dlc\\bunkerworld\\bunkerworld") else { return };
-        assert_eq!(chocolate_mountain_load(&mut provider, &level, &mut Vec::new()), None, "control: bunkerworld names none");
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
+        let Some((level, provider)) = kit_level(GameId::Halo3, "levels\\dlc\\bunkerworld\\bunkerworld") else { return };
+        assert_eq!(chocolate_mountain_load(&provider, &level, &mut Vec::new()), None, "control: bunkerworld names none");
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &provider);
         assert!(objects.lights.iter().all(|l| l.mountain_min_luminance == 0.0 && l.constants_at(1.0) == l.constants));
     }
 
@@ -412,8 +412,8 @@ mod level_tests {
     /// Control: condemned names none.
     #[test]
     fn reach_forge_halo_reads_its_per_type_mountain() {
-        let Some((level, mut provider)) = kit_level(GameId::HaloReach, "levels\\multi\\forge_halo\\forge_halo") else { return };
-        let mountain = chocolate_mountain_load(&mut provider, &level, &mut Vec::new()).expect("forge_halo's chocolate mountain");
+        let Some((level, provider)) = kit_level(GameId::HaloReach, "levels\\multi\\forge_halo\\forge_halo") else { return };
+        let mountain = chocolate_mountain_load(&provider, &level, &mut Vec::new()).expect("forge_halo's chocolate mountain");
         assert_eq!(mountain.path.to_ascii_lowercase(), "levels\\shared\\post_fx\\forge_halo");
         let near = MountainData { min_luminance: 0.4, max_contrast: 1.7, max_contrast_distant: 1.0, bounce_to_ambient: 2.0, bounce_scale: 1.0 };
         // The tag stores 0 for entry 6 (scenery) and −1 for the other far
@@ -424,8 +424,8 @@ mod level_tests {
         assert_eq!(mountain.for_type(GameId::HaloReach, ObjectType::Equipment), Some(near));
         assert_eq!(mountain.for_type(GameId::HaloReach, ObjectType::Scenery), Some(scenery));
         assert_eq!(mountain.for_type(GameId::HaloReach, ObjectType::EffectScenery), Some(far));
-        let Some((level, mut provider)) = kit_level(GameId::HaloReach, "levels\\dlc\\condemned\\condemned") else { return };
-        assert_eq!(chocolate_mountain_load(&mut provider, &level, &mut Vec::new()), None, "control: condemned names none");
+        let Some((level, provider)) = kit_level(GameId::HaloReach, "levels\\dlc\\condemned\\condemned") else { return };
+        assert_eq!(chocolate_mountain_load(&provider, &level, &mut Vec::new()), None, "control: condemned names none");
     }
 
     /// Reach forge_halo: objects lit by a ray onto the lightmapped ground
@@ -435,8 +435,8 @@ mod level_tests {
     #[test]
     fn reach_ray_lit_objects_carry_a_bounce() {
         use blam_sim::render::render_objects_static_lighting_reach::ReachLightingSource;
-        let Some((level, mut provider)) = kit_level(GameId::HaloReach, "levels\\multi\\forge_halo\\forge_halo") else { return };
-        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&level, &mut provider);
+        let Some((level, provider)) = kit_level(GameId::HaloReach, "levels\\multi\\forge_halo\\forge_halo") else { return };
+        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&level, &provider);
         let (mut rays, mut lit, mut other) = (0, 0, 0);
         for light in &assembly.object_lights {
             match (light.source, light.bounce) {

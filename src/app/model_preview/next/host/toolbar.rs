@@ -423,8 +423,8 @@ fn generate_pvs_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
     }
     let (Some(zone_sets), Some(game), Some(loaded)) = (chosen, cx.game, cx.loaded.clone()) else { return };
     let source = &loaded.source;
-    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-    match pvs::generate_pvs_ops(cx.tag, game, &mut provider, &zone_sets) {
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    match pvs::generate_pvs_ops(cx.tag, game, &provider, &zone_sets) {
         Ok(generated) => {
             for note in generated.notes {
                 cx.log(LogLevel::Info, note);

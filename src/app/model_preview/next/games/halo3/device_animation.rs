@@ -65,7 +65,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::animations::animation_pose::{PreviewNodeTransform, blend_transforms};
 use blam_sim::objects::object_placement::ObjectType;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 
@@ -321,7 +321,7 @@ impl crate::app::model_preview::next::scene::InstanceMotion for BakedGearMotion 
 /// drops its repeating animation's last frame ([`GEAR_DROPS_LAST_FRAME`], by
 /// option name: only H2A's flags name it), or none for a machine of another
 /// type.
-pub(crate) fn gear_rates(p: &mut dyn TagProvider, definition: &TagRef) -> Option<(f32, f32, bool)> {
+pub(crate) fn gear_rates(p: &BackendTags, definition: &TagRef) -> Option<(f32, f32, bool)> {
     let tag = p.read_tag(&definition.group, &definition.path).ok()?;
     let root = tag.root();
     if root.read_enum_option("type").as_deref() != Some("gear") {
@@ -466,7 +466,7 @@ fn lays_power(source: &crate::core::source::TagSource) -> bool {
 /// each powered gear machine whose velocity moves it is returned, by object
 /// index, to pose per draw. Each definition is read and decoded once; what
 /// cannot be decoded is noted and keeps the default pose.
-pub fn halo3_device_poses(source: &crate::core::source::TagSource, p: &mut dyn TagProvider, objects: &mut Halo3LevelObjects, notes: &mut Vec<String>) -> Vec<Option<Arc<DeviceAnimation>>> {
+pub fn halo3_device_poses(source: &crate::core::source::TagSource, p: &BackendTags, objects: &mut Halo3LevelObjects, notes: &mut Vec<String>) -> Vec<Option<Arc<DeviceAnimation>>> {
     let mut rates: HashMap<TagRef, Option<(f32, f32, bool)>> = HashMap::new();
     let mut clips: HashMap<TagRef, Option<PositionClip>> = HashMap::new();
     let mut out = vec![None; objects.objects.len()];
@@ -580,12 +580,12 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\cyberdyne\\cyberdyne", None, &CreationOptions::default()).expect("cyberdyne loads");
-        let mut objects = super::super::objects::halo3_level_objects(&level, &Default::default(), &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\cyberdyne\\cyberdyne", None, &CreationOptions::default()).expect("cyberdyne loads");
+        let mut objects = super::super::objects::halo3_level_objects(&level, &Default::default(), &provider);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let mut notes = Vec::new();
-        let animations = halo3_device_poses(&source, &mut provider, &mut objects, &mut notes);
+        let animations = halo3_device_poses(&source, &provider, &mut objects, &mut notes);
         let path = |i: usize| objects.definition_of(i).map_or(String::new(), |d| d.tag.path.clone());
         let fans: Vec<usize> = (0..objects.objects.len()).filter(|&i| path(i).ends_with("jump_fan")).collect();
         assert_eq!(fans.len(), 2, "two jump fans; notes {notes:?}");
@@ -614,10 +614,10 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let mut warnings = Vec::new();
-        let (_, model) = super::super::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("the door reads");
+        let (_, model) = super::super::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("the door reads");
         let model = model.expect("the door has a model");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let clip = position_clip(&source, &tag).expect("decodes").expect("the door has a `device:position`");
@@ -642,12 +642,12 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
-        let (powered, _, _) = gear_rates(&mut provider, &tag).expect("a gear");
+        let (powered, _, _) = gear_rates(&provider, &tag).expect("a gear");
         assert!((powered - 1.0 / seconds).abs() < 1e-6, "{powered}");
         let mut warnings = Vec::new();
-        let (_, model) = super::super::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("the machine reads");
+        let (_, model) = super::super::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("the machine reads");
         let model = model.expect("a model");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         let clip = position_clip(&source, &tag).expect("decodes").expect("a `device:position`");
@@ -724,16 +724,16 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
         let tag = |path: &str| TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
-        let (powered, depowered, drops) = gear_rates(&mut provider, &tag(wheel)).expect("a gear");
+        let (powered, depowered, drops) = gear_rates(&provider, &tag(wheel)).expect("a gear");
         assert!((powered - 1.0 / 30.0).abs() < 1e-6 && depowered == 0.0 && !drops, "{powered} {depowered} {drops}");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo2);
         let clip = position_clip(&source, &tag(wheel)).expect("decodes").expect("a `device:position`");
         assert_eq!((clip.0.len(), clip.1.len()), (1, 5), "one node, five frames");
         assert_ne!(clip.1[0][0].rotation, clip.1[2][0].rotation, "the wheel turns over the clip");
         let gate = "scenarios\\objects\\multi\\zanzibar\\house_gate\\house_gate";
-        assert!(gear_rates(&mut provider, &tag(gate)).is_none(), "control: the gate is no gear");
+        assert!(gear_rates(&provider, &tag(gate)).is_none(), "control: the gate is no gear");
     }
 
     /// Halo 2 Anniversary (Sapien `0x1412F16C0`, gear branch `0x1412CC40A`):
@@ -801,13 +801,13 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         assert!(lays_power(&source), "Halo 3 lays the power channel");
-        let mut rows = |path: &str, power: bool| {
+        let rows = |path: &str, power: bool| {
             let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
             let mut warnings = Vec::new();
-            let (_, model) = super::super::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("reads");
+            let (_, model) = super::super::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("reads");
             let model = model.expect("a model");
             let clip = device_clip(&source, &tag, power).expect("decodes").expect("a device clip");
             DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, 0.0, 0.0).rows_at(0.0)
@@ -909,14 +909,14 @@ mod tests {
         let Some((mut objects, source)) = kit_objects_with(GameId::Halo4, "levels\\firefight\\ff82_scurve\\ff82_scurve", None, &options) else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let panels: Vec<usize> = (0..objects.objects.len())
             .filter(|&i| objects.definition_of(i).is_some_and(|d| d.tag.path.to_ascii_lowercase().ends_with("dm_scurve_controlpanel")))
             .collect();
         assert!(!panels.is_empty(), "ff82_scurve places its control panels");
         let stored: Vec<bool> = panels.iter().map(|&i| objects.objects[i].pose.is_some()).collect();
         let mut notes = Vec::new();
-        let animations = halo3_device_poses(&source, &mut provider, &mut objects, &mut notes);
+        let animations = halo3_device_poses(&source, &provider, &mut objects, &mut notes);
         println!("notes: {notes:?}; stored poses before: {stored:?}");
         // The table `halo4_compose` hands the object materials: an initially
         // off panel's draws read `power` 0, where the old `functions: None`

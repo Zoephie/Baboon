@@ -522,11 +522,10 @@ impl OdstPart {
 /// translated from its method; the dither is `rasterizer_globals`' default
 /// bitmap 9. Returns how many were wrapped.
 fn odst_wrap(materials: &mut [MaterialEntry], built: &[Option<BuiltMethod>], source: &LevelSource, state: &Arc<Halo3LevelState>, notes: &mut Vec<String>) -> usize {
-    use blam_sim::tag_files::TagProvider as _;
     use crate::app::model_preview::next::games::odst::shaders::OdstShaders;
     use crate::app::model_preview::next::games::odst::stipple::{OdstEntries, dither_bitmap_path, dither_texture, stipple_passes};
     let tag_source = source.tag_source();
-    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let dither = match provider.read_tag("rasterizer_globals", "globals\\rasterizer_globals") {
         Ok(tag) => dither_bitmap_path(tag.root()).map(|path| dither_texture(&tag_source, &path)),
         Err(error) => {
@@ -555,14 +554,13 @@ fn odst_wrap(materials: &mut [MaterialEntry], built: &[Option<BuiltMethod>], sou
 
 /// VISR and its camera fx overlay from O-E's vision mode.
 fn odst_visr(source: &LevelSource, odst: &OdstLevelAssembly, notes: &mut Vec<String>) -> (Option<VisrOverlay>, Option<CameraFxLayer>) {
-    use blam_sim::tag_files::TagProvider as _;
     use crate::app::model_preview::next::games::odst::visr::VisionMode;
     let Some(mode) = &odst.vision_mode else {
         notes.push("odst: no vision mode; VISR cannot show".to_owned());
         return (None, None);
     };
     let overlay = mode.camera_fx_overlay.as_ref().map(|c| CameraFxLayer::from_tag(&c.settings));
-    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let visr = match provider.read_tag(&mode.tag.group, &mode.tag.path) {
         Ok(tag) => Some(VisrOverlay::still(VisionMode::from_root(tag.root()))),
         Err(error) => {
@@ -627,8 +625,8 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     let mut state = halo3_level_state(level, assembly, source, &mut warnings);
     state.cubemaps = Halo3Cubemaps::new(level);
     {
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        warnings.extend(state.cubemaps.read_image_counts(&mut provider));
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        warnings.extend(state.cubemaps.read_image_counts(&provider));
     }
     state.source = Some(source.clone());
     let state = Arc::new(state);

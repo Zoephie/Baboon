@@ -51,7 +51,7 @@ use blam_sim::scenario::scenario_constants::{BspIndex, LevelFamily};
 use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
 use blam_sim::scenario::scenario_zone_sets::{ZoneSetMode, scenario_postprocess_zone_sets};
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 
 use super::placement_index::PlacementIndex;
 use super::subjects::SubjectRef;
@@ -69,7 +69,7 @@ pub type DocumentStamp = (u64, u64);
 
 /// The scenario as `level_load` starts from it: `scenario_load` (resources
 /// or child scenarios merged) and the editor's zone-set postprocess.
-pub fn read_document_model(provider: &mut dyn TagProvider, scenario: &str) -> Result<ScenarioModel, String> {
+pub fn read_document_model(provider: &BackendTags, scenario: &str) -> Result<ScenarioModel, String> {
     let mut model = scenario_load(provider, scenario).map_err(|error| format!("{error:?}"))?;
     scenario_postprocess_zone_sets(&mut model, ZoneSetMode::Editor);
     Ok(model)
@@ -489,7 +489,7 @@ impl LiveSync {
         loaded: &LoadedLevel,
         stamp: DocumentStamp,
         creation: &CreationOptions,
-        provider: impl FnOnce() -> Option<Box<dyn TagProvider>>,
+        provider: impl FnOnce() -> Option<BackendTags>,
         builder: Option<&mut (dyn ObjectBuilder + '_)>,
     ) -> SyncResponse {
         if self.reloading.as_ref().is_some_and(|r| r.from_level == loaded.id) {
@@ -510,11 +510,11 @@ impl LiveSync {
             since = std::time::Instant::now();
         };
         self.reflected = Some((loaded.id, stamp));
-        let Some(mut provider) = provider() else {
+        let Some(provider) = provider() else {
             return SyncResponse::Failed("no tag provider for the scenario's kit".to_owned());
         };
         let level = &loaded.level;
-        let document = match read_document_model(provider.as_mut(), &level.scenario.path) {
+        let document = match read_document_model(&provider, &level.scenario.path) {
             Ok(document) => document,
             Err(why) => {
                 self.notes.push(format!("the scenario did not read: {why}"));
@@ -522,7 +522,7 @@ impl LiveSync {
             }
         };
         step(&mut self.timings, "document read");
-        let overlays = self.refresh_subjects(loaded, provider.as_mut(), &mut step);
+        let overlays = self.refresh_subjects(loaded, &provider, &mut step);
         let plan = plan_sync(level, &document, creation);
         self.timings.extend(plan.timings.iter().copied());
         step(&mut self.timings, "plan_sync (all)");
@@ -567,7 +567,7 @@ impl LiveSync {
     fn refresh_subjects(
         &mut self,
         loaded: &LoadedLevel,
-        provider: &mut dyn TagProvider,
+        provider: &BackendTags,
         step: &mut impl FnMut(&mut Vec<(&'static str, std::time::Duration)>, &'static str),
     ) -> bool {
         let read = read_subjects_merged(provider, &loaded.level.scenario.path);
@@ -843,8 +843,8 @@ mod tests {
         }
 
         impl Kit {
-            fn provider(&self, document: &TagFile) -> Box<dyn TagProvider> {
-                Box::new(crate::core::source::store::loose_tags(&self.tags, self.game, &self.definitions).with_document(&self.target.0, &self.target.1, document.clone()))
+            fn provider(&self, document: &TagFile) -> BackendTags {
+                crate::core::source::store::loose_tags(&self.tags, self.game, &self.definitions).with_document(&self.target.0, &self.target.1, document.clone())
             }
         }
 
@@ -874,7 +874,7 @@ mod tests {
             }
             let mut kit = Kit { tags, definitions: crate::core::bundled::locate_definitions_root(), game, target: ("scenario".to_owned(), scenario.to_owned()) };
             let original = {
-                let mut provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
+                let provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
                 provider.read_tag("scenario", scenario).unwrap_or_else(|e| panic!("{scenario} reads: {e:?}"))
             };
             let request = LevelRequest {
@@ -953,7 +953,7 @@ mod tests {
             let original = match tag {
                 EditTag::Scenario => original,
                 EditTag::Merged { group, path } => {
-                    let mut provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
+                    let provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
                     let resource = provider.read_tag(&group, &path).unwrap_or_else(|e| panic!("{path} reads: {e:?}"));
                     println!("{scenario}: the placement lives in {path}.{group}");
                     kit.target = (group, path);
@@ -1037,8 +1037,8 @@ mod tests {
                 if apply_field_edit_in_game(&mut tag, &type_path, &k.to_string(), Some(game)).is_err() {
                     continue;
                 }
-                let mut provider = kit.provider(&tag);
-                let Ok(model) = read_document_model(provider.as_mut(), scenario) else { continue };
+                let provider = kit.provider(&tag);
+                let Ok(model) = read_document_model(&provider, scenario) else { continue };
                 let definition = model.placements.iter().find(|q| SubjectRef::of_placement(q) == subject).and_then(|q| q.definition.clone());
                 if definition.is_some() && definition != loaded_placement.definition {
                     retyped = Some(tag);

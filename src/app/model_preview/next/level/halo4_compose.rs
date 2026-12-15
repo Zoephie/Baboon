@@ -102,7 +102,7 @@ use blam_sim::scenario::scenario_level_assembly::{CameraFxInUse, CameraFxTag};
 use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4LevelAssembly, halo4_bloom_override_applies, halo4_level_assembly};
 use blam_sim::structures::structure_lighting_info_halo4::analytic_light_info;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::render_model::GeometryPartType;
 
 use super::scene_build::{InstanceOrigin, LevelScene};
@@ -404,9 +404,9 @@ pub fn draws_placed_decorators(game: crate::core::game::GameId) -> bool {
 /// `level`'s scene with Halo 4's frame (module doc). The lead's
 /// `LevelScene` carries it as `halo4`.
 pub fn build_halo4_level_scene(level: &Level, source: &LevelSource) -> LevelScene {
-    let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
     let started = Instant::now();
-    let assembly = halo4_level_assembly(level, &mut provider);
+    let assembly = halo4_level_assembly(level, &provider);
     let assembled = started.elapsed();
     let mut out = super::scene_build::build_level_scene(level);
     let mut part = dress_halo4(level, &mut out, source, Some(&assembly));
@@ -749,12 +749,12 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let mut kept_objects = Arc::default();
     if let Some(assembly) = assembly {
         let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
+        let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &provider);
         notes.extend(objects.warnings.iter().take(20).map(|w| format!("objects: {w}")));
         // Devices at their position (built into their meshes), and the gear
         // machines turning on the clock (`halo3::device_animation`).
         let device_animations: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations =
-            crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &mut provider, &mut objects, &mut notes).into();
+            crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &provider, &mut objects, &mut notes).into();
         let (attached, turning, attached_counts) = crate::app::model_preview::next::games::halo4::attached_lights::h4_attached_lights(&objects, &tag_source, &device_animations);
         turning_lights = turning;
         notes.push(format!("attached lights: {}", attached_counts.summary()));
@@ -841,7 +841,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         notes.extend(level_shields.notes.iter().map(|note| format!("shields: {note}")));
         name_layer(scene, layer, first_instance..scene.scene.instances.len() as u32, first_mesh);
         // F15 H2A-VEH: the BSP cubes the objects' dynamic-cubemap samplers bind.
-        let (dynamic_cubemaps, cube_warnings) = crate::app::model_preview::next::games::halo4::objects::H4DynamicCubemaps::load(level, source, &mut provider);
+        let (dynamic_cubemaps, cube_warnings) = crate::app::model_preview::next::games::halo4::objects::H4DynamicCubemaps::load(level, source, &provider);
         notes.extend(cube_warnings.into_iter().map(|w| format!("dynamic cubemaps: {w}")));
         let object_lighting: Arc<dyn H4LevelGlobals> = crate::app::model_preview::next::games::halo4::h2a_water::H2aLevelGlobals::wrap(
             source.game,
@@ -930,8 +930,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         step("halo4 object shadows", &mut timings);
 
         // 9. Lens flares: the flags' and the attachments'.
-        let mut sources = halo4_flare_sources(level, &objects, &assembly.lens_flares, &mut provider);
-        halo4_effect_flag_flares(&mut sources, &assembly.effects, &mut provider);
+        let mut sources = halo4_flare_sources(level, &objects, &assembly.lens_flares, &provider);
+        halo4_effect_flag_flares(&mut sources, &assembly.effects, &provider);
         notes.extend(sources.warnings.iter().take(20).map(|w| format!("flares: {w}")));
         stats.flare_sources = sources.sources.len();
         kept_objects = Arc::new(objects.clone());
@@ -1052,9 +1052,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // 13. Water (W1c, `games::halo4::water`): stage 14, after the lights,
     // before the screen fog and the transparents.
     let water = {
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut warnings = Vec::new();
-        let found = blam_sim::geometry::water_halo4::halo4_water_load(&mut provider, level, &mut warnings);
+        let found = blam_sim::geometry::water_halo4::halo4_water_load(&provider, level, &mut warnings);
         notes.extend(warnings.into_iter().take(20).map(|w| format!("water: {w}")));
         let path = |bsp: u8, material: u16| level.bsps.iter().find(|b| b.index == bsp).and_then(|b| b.structure.materials.get(usize::from(material))).map(|m| m.path.clone());
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
@@ -1109,8 +1109,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // The atmosphere's per-view extras (patchy fog, volume fog, shafts),
     // read once for the volume fog and step 16.
     let fog_level = assembly.map(|assembly| {
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let fog_level = Arc::new(blam_sim::sky_atm::patchy_fog_halo4::halo4_patchy_fog_load(&mut provider, &assembly.atmosphere));
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let fog_level = Arc::new(blam_sim::sky_atm::patchy_fog_halo4::halo4_patchy_fog_load(&provider, &assembly.atmosphere));
         notes.extend(fog_level.warnings.iter().take(10).map(|w| format!("patchy fog: {w}")));
         fog_level
     });
@@ -1216,9 +1216,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         && draws_placed_decorators(source.game)
         && assembly.decorators.bsps.iter().any(|b| b.placed > 0)
     {
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let tree = scenario_layers(level, &mut provider, &mut notes);
-        let inputs = blam_sim::decorators::decorator_bake_halo4::halo4_decorator_inputs_load(&mut provider, &tree);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let tree = scenario_layers(level, &provider, &mut notes);
+        let inputs = blam_sim::decorators::decorator_bake_halo4::halo4_decorator_inputs_load(&provider, &tree);
         drop(tree);
         let definitions: Vec<_> = inputs.sets.iter().map(|set| (set.set.clone(), set.definition.clone())).collect();
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
@@ -1226,7 +1226,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         let throttle = decorator_throttle(&reader, level);
         let wind = Arc::new(decorator_wind(&reader, &tag_source, level));
         stats.decorator_throttle_milli = (throttle * 1000.0) as i32;
-        let built = h4_decorators_layer(&mut scene.scene, &assembly.decorators.bsps, &definitions, &mut provider, &tag_source, &mut shaders, &sun_of, throttle, &wind, &lighting.exposure);
+        let built = h4_decorators_layer(&mut scene.scene, &assembly.decorators.bsps, &definitions, &provider, &tag_source, &mut shaders, &sun_of, throttle, &wind, &lighting.exposure);
         decorator_wind_held = Some(wind);
         name_layer(scene, 4, first_instance..scene.scene.instances.len() as u32, first_mesh);
         stats.decorator_blocks = built.blocks;
@@ -1246,8 +1246,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // load (`structure_runtime_decals_halo4`), drawn in the albedo stage or
     // after the lighting by their definition's flag.
     if assembly.is_some() {
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let (inputs, decals) = blam_sim::structures::structure_runtime_decals_halo4::halo4_decals_load(&mut provider, level);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let (inputs, decals) = blam_sim::structures::structure_runtime_decals_halo4::halo4_decals_load(&provider, level);
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
         let built = crate::app::model_preview::next::games::halo4::decals::h4_decals_layer(&mut scene.scene, &decals, &inputs, &tag_source, &mut shaders, &lighting.exposure);
         name_layer(scene, DECALS_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
@@ -1271,8 +1271,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         use crate::app::model_preview::next::games::halo4::imposters::h4_imposters_layer;
         use crate::app::model_preview::next::games::reach::imposters::apply_instance_fades;
         use blam_sim::structures::structure_instance_imposters_reach::instance_imposters_load;
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let found = instance_imposters_load(&mut provider, level);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let found = instance_imposters_load(&provider, level);
         // MCC's instance LOD: the level throttle's `IO fade modifier`
         // (`mcc_instance_lod_modifier`).
         let lod = {
@@ -2382,7 +2382,7 @@ fn decorator_wind(reader: &TagReader, source: &crate::core::source::TagSource, l
 /// The root scenario then each merged child, in merge order: the tree the
 /// assembly reads its decorators over (`scenario_level_assembly_halo4`'s
 /// own `scenario_layers`, which is private).
-fn scenario_layers(level: &Level, provider: &mut dyn TagProvider, notes: &mut Vec<String>) -> Vec<std::sync::Arc<blam_tags::TagFile>> {
+fn scenario_layers(level: &Level, provider: &BackendTags, notes: &mut Vec<String>) -> Vec<std::sync::Arc<blam_tags::TagFile>> {
     let mut paths = vec![level.scenario.path.clone()];
     paths.extend(level.scenario.merges.sources.iter().filter(|s| s.group == "scenario").map(|s| s.path.clone()));
     let mut out = Vec::new();
@@ -2593,8 +2593,8 @@ mod tests {
         assert!((0..3).all(|k| (lit[k] - want[k]).abs() < 1e-4) && lit[3] == 0.0, "{lit:?}");
         assert_ne!(lit, super::super::super::games::halo4::level_frame::HALO2AMP_LIT_CLEAR, "control: not the default");
         assert_eq!(clear("shadow mask"), Some([1.0; 4]));
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2Amp, &definitions_root);
-        let mut level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("ca_relic loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2Amp, &definitions_root);
+        let mut level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("ca_relic loads");
         for bsp in &mut level.bsps {
             bsp.lightmap = None;
         }
@@ -2905,8 +2905,8 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let mut level = level_load(&mut provider, "levels\\multi\\ca_blood_crash\\ca_blood_crash", None, &CreationOptions::default()).expect("ca_blood_crash loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let mut level = level_load(&provider, "levels\\multi\\ca_blood_crash\\ca_blood_crash", None, &CreationOptions::default()).expect("ca_blood_crash loads");
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let dress = |level: &Level| {
             let mut scene = super::super::scene_build::build_level_scene(level);
@@ -2952,9 +2952,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
-        let assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let assembly = halo4_level_assembly(&level, &provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
@@ -2968,7 +2968,7 @@ mod tests {
         assert!(scene.scene.instances.iter().any(|i| i.tags.intersects(DrawableTags::SKY) && matches!(i.lighting, InstanceLighting::Probe(_))));
         assert_eq!(scene.meshes.len(), scene.scene.meshes.len());
         assert_eq!(scene.origins.len(), scene.scene.instances.len());
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &provider);
         let lit = level_object_lights(&objects, &assembly.object_lights);
         let unlit = level_object_lights(&objects, &[]);
         let differing = lit.iter().filter(|l| **l != H4PassLight::DEFAULT).count();
@@ -2993,9 +2993,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
-        let mut assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let mut assembly = halo4_level_assembly(&level, &provider);
         let placed: usize = assembly.decorators.bsps.iter().map(|b| b.placed).sum();
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
@@ -3907,9 +3907,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
-        let assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let assembly = halo4_level_assembly(&level, &provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
@@ -3958,9 +3958,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\z05_cliffside\\z05_cliffside", None, &CreationOptions::default()).expect("z05_cliffside loads");
-        let mut assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\z05_cliffside\\z05_cliffside", None, &CreationOptions::default()).expect("z05_cliffside loads");
+        let mut assembly = halo4_level_assembly(&level, &provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
@@ -3995,9 +3995,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
-        let assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let assembly = halo4_level_assembly(&level, &provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
@@ -4185,9 +4185,9 @@ mod tests {
         let definitions_root = crate::core::bundled::locate_definitions_root();
         let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo4, definitions_root: definitions_root.clone(), kit_root: None };
         let dress = |scenario: &str| {
-            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("loads");
-            let assembly = halo4_level_assembly(&level, &mut provider);
+            let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+            let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("loads");
+            let assembly = halo4_level_assembly(&level, &provider);
             let mut scene = super::super::scene_build::build_level_scene(&level);
             dress_halo4(&level, &mut scene, &source, Some(&assembly))
         };
@@ -5436,9 +5436,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
-        let assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let assembly = halo4_level_assembly(&level, &provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
@@ -5655,9 +5655,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_warhouse\\ca_warhouse", None, &CreationOptions::default()).expect("ca_warhouse loads");
-        let assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\ca_warhouse\\ca_warhouse", None, &CreationOptions::default()).expect("ca_warhouse loads");
+        let assembly = halo4_level_assembly(&level, &provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
@@ -5746,9 +5746,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\dlc\\ca_rattler\\ca_rattler", None, &CreationOptions::default()).expect("ca_rattler loads");
-        let mut assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\dlc\\ca_rattler\\ca_rattler", None, &CreationOptions::default()).expect("ca_rattler loads");
+        let mut assembly = halo4_level_assembly(&level, &provider);
         let lights: Vec<_> = assembly.bsps.iter().flat_map(|b| b.lights.iter()).collect();
         let forward_count = lights.iter().filter(|l| draws_forward(l)).count();
         let drawn_count = lights.iter().filter(|l| H4ForwardSpot::of(l).is_some()).count();
@@ -6665,9 +6665,9 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
-        let assembly = halo4_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let assembly = halo4_level_assembly(&level, &provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root, kit_root: None };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));

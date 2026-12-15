@@ -631,13 +631,13 @@ pub(in crate::app::model_preview) mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
-        let mut level = level_load(&mut provider, scenario, None, options).expect("the level loads");
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+        let mut level = level_load(&provider, scenario, None, options).expect("the level loads");
         if let Some(name) = zone_set {
             let index = level.scenario.zone_sets.iter().position(|z| z.name.eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("{scenario} has {name}"));
-            level = level_load(&mut provider, scenario, Some(BspSelection::ZoneSet(index as u16)), options).expect("the zone set loads");
+            level = level_load(&provider, scenario, Some(BspSelection::ZoneSet(index as u16)), options).expect("the zone set loads");
         }
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         Some((objects, source))
     }

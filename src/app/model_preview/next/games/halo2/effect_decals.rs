@@ -142,10 +142,10 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("elongation loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("elongation loads");
         let mut warnings = Vec::new();
-        let definitions = halo2_decal_definitions_load(&mut provider, &level, &mut warnings);
+        let definitions = halo2_decal_definitions_load(&provider, &level, &mut warnings);
         let bsp = level.bsps.first().expect("a BSP").index;
         let decals = structure_bsp_build_runtime_decals_halo2(&level, bsp);
         // What the scenario places and where it resolves, for a failure to

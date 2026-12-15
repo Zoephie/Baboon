@@ -1140,10 +1140,10 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
             return;
         }
-        let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
-        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
-        let assembly = halo4_level_assembly(&level, &mut provider);
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &crate::core::bundled::locate_definitions_root());
+        let level = level_load(&provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let assembly = halo4_level_assembly(&level, &provider);
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let casting: Vec<usize> = objects
             .objects
             .iter()

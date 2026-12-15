@@ -45,7 +45,7 @@ use blam_sim::render::render_objects_static_lighting::euler_basis;
 use blam_sim::scenario::scenario_resources::resource_references;
 use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectElement, SubjectOrientation, SubjectShape, SubjectTable};
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::TagStruct;
 use blam_tags::game::GameId;
 use eframe::egui;
@@ -318,7 +318,7 @@ struct DefinitionSound {
     distance: Option<(f32, f32)>,
 }
 
-fn definition_sound(p: &mut dyn TagProvider, path: &str, sounds: &mut HashMap<String, Option<(f32, f32)>>, warnings: &mut Vec<String>) -> DefinitionSound {
+fn definition_sound(p: &BackendTags, path: &str, sounds: &mut HashMap<String, Option<(f32, f32)>>, warnings: &mut Vec<String>) -> DefinitionSound {
     let mut out = DefinitionSound::default();
     let definition = match p.read_tag("sound_scenery", path) {
         Ok(tag) => tag,
@@ -412,7 +412,7 @@ fn box_axes(orientation: &SubjectOrientation) -> [[f32; 3]; 3] {
 /// definition's distances read through `p`) and acoustic volumes, and the
 /// acoustic transitions (the scenario's sound scenery resource when it
 /// names one, else the inline block).
-pub fn read_sound(level: &Level, table: &SubjectTable, p: &mut dyn TagProvider) -> SoundData {
+pub fn read_sound(level: &Level, table: &SubjectTable, p: &BackendTags) -> SoundData {
     let mut out = SoundData::default();
     let mut owners = OwnerTags::new(&level.scenario.path);
     let mut definitions: HashMap<String, DefinitionSound> = HashMap::new();
@@ -472,7 +472,7 @@ fn volume_of(kind: AcousticKind, e: &SubjectElement) -> Option<AcousticVolume> {
 
 /// Reach / Halo 4 `acoustic transitions`: `center`, `forward`, `up`, `half
 /// width`, `half height` (tool-computed fields).
-fn acoustic_transitions(level: &Level, game: GameId, p: &mut dyn TagProvider, warnings: &mut Vec<String>) -> Vec<AcousticTransition> {
+fn acoustic_transitions(level: &Level, game: GameId, p: &BackendTags, warnings: &mut Vec<String>) -> Vec<AcousticTransition> {
     if !SECTOR_GAMES.contains(game) {
         return Vec::new();
     }
@@ -510,8 +510,8 @@ fn acoustic_transitions(level: &Level, game: GameId, p: &mut dyn TagProvider, wa
 
 /// `loaded`'s sound markers, read through a provider over `request`'s kit.
 pub fn read_sound_for(request: &LevelRequest, loaded: &LoadedLevel) -> SoundData {
-    let mut provider = provider_for(request);
-    with_subjects(loaded, &mut provider, |table, p| read_sound(&loaded.level, table, p))
+    let provider = provider_for(request);
+    with_subjects(loaded, &provider, |table, p| read_sound(&loaded.level, table, p))
         .unwrap_or_else(|error| SoundData { warnings: vec![format!("the scenario's subjects did not read: {error}")], ..SoundData::default() })
 }
 

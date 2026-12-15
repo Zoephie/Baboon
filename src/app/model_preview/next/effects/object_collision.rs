@@ -349,8 +349,8 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("03a loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("03a loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo2);
         let collision = ObjectCollision::build(&level, &source, GameId::Halo2);
         println!("03a: {} object BSPs placed; notes {:?}", collision.len(), collision.notes.iter().take(5).collect::<Vec<_>>());

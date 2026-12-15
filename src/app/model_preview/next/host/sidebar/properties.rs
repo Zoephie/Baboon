@@ -487,8 +487,7 @@ struct VariantCache(HashMap<String, Arc<Result<Vec<String>, String>>>);
 /// The variant names of the object tag `object` (group, `\` path): its
 /// model's `variants`, read from the loose kit at `tags_root`.
 pub fn model_variants(tags_root: &std::path::Path, definitions_root: &std::path::Path, game: GameId, object: (u32, &str)) -> Result<Vec<String>, String> {
-    use blam_sim::tag_files::TagProvider as _;
-    let mut provider = crate::core::source::store::loose_tags(tags_root, game, definitions_root);
+    let provider = crate::core::source::store::loose_tags(tags_root, game, definitions_root);
     let group = blam_tags::paths::group_tag_to_extension(object.0).ok_or("the object's group has no name")?;
     let tag = provider.read_tag(group, object.1).map_err(|error| format!("{error:?}"))?;
     let (model_group, model_path) = blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0)

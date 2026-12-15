@@ -937,9 +937,9 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
-        let assembly = reach_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let assembly = reach_level_assembly(&level, &provider);
         let mut scene = build_reach_level_scene(&level, &source, &assembly);
         let part = scene.reach.as_ref().expect("a Reach part");
         let imposter_notes: Vec<&String> = part.notes.iter().filter(|n| n.contains("imposter")).collect();

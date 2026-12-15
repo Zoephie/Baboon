@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 
 use super::water::{
     InteractionEvent, MAXIMUM_RIPPLE_LIFE_TICKS, RippleDefinition, RippleRules, RippleState, WaterSetup, WaterVolumes, game_ticks, ripple_pattern,
@@ -129,12 +129,12 @@ impl Halo3Ripples {
     /// the still's moment) that stand over `volumes`, their definitions
     /// read through `p`. Parts over no water, or whose ripple does not
     /// read, are noted and left out.
-    pub fn load(loader: &mut EffectSceneryLoader, level: &Level, p: &mut dyn TagProvider, volumes: &WaterVolumes, notes: &mut Vec<String>) -> Option<Self> {
+    pub fn load(loader: &mut EffectSceneryLoader, level: &Level, p: &BackendTags, volumes: &WaterVolumes, notes: &mut Vec<String>) -> Option<Self> {
         Self::load_with(loader, level, p, volumes, notes, RippleRules::Halo3)
     }
 
     /// [`Self::load`] for `rules`'s game.
-    pub fn load_with(loader: &mut EffectSceneryLoader, level: &Level, p: &mut dyn TagProvider, volumes: &WaterVolumes, notes: &mut Vec<String>, rules: RippleRules) -> Option<Self> {
+    pub fn load_with(loader: &mut EffectSceneryLoader, level: &Level, p: &BackendTags, volumes: &WaterVolumes, notes: &mut Vec<String>, rules: RippleRules) -> Option<Self> {
         let mut definitions: HashMap<String, Option<RippleDefinition>> = HashMap::new();
         let mut sources = Vec::new();
         for (object, part, origin) in loader.ripple_parts(level, STILL_TIME) {
@@ -161,7 +161,7 @@ impl Halo3Ripples {
 
     /// Name the ring, its two surfaces and the pattern in `setup`, so the
     /// water layer draws the ripple passes and reads them.
-    pub fn wire(&self, setup: &mut WaterSetup, p: &mut dyn TagProvider, source: &TagSource, height: TargetRef, slope: TargetRef) {
+    pub fn wire(&self, setup: &mut WaterSetup, p: &BackendTags, source: &TagSource, height: TargetRef, slope: TargetRef) {
         setup.ripples = Some(Arc::clone(&self.state));
         setup.ripple_height = Some(height);
         setup.ripple_slope = Some(slope);

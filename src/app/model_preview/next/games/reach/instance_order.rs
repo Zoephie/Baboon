@@ -23,7 +23,7 @@ use blam_sim::structures::structure_instance_group_visibility_reach::{
     CollectorView, GROUP_DECORATOR_TYPE, InstanceGroupCollector, InstanceGroupTree, instance_draws_single_pass, instance_group_trees_load,
 };
 use blam_sim::structures::structure_instance_imposters_reach::LevelInstanceImposters;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_sim::visibility::visibility_collection::VisibilityRegion;
 
 use crate::app::model_preview::next::camera::View;
@@ -66,7 +66,7 @@ impl ReachInstanceOrder {
     /// The level's trees, each group's `maximum imposter distance` taken
     /// from the imposter build where it ran (the build recomputes it, as
     /// the imposters' own test reads it).
-    pub fn load(p: &mut dyn TagProvider, level: &Level, origins: &[InstanceOrigin], imposters: &LevelInstanceImposters, lod: f32, disable_decorator_type: bool) -> Self {
+    pub fn load(p: &BackendTags, level: &Level, origins: &[InstanceOrigin], imposters: &LevelInstanceImposters, lod: f32, disable_decorator_type: bool) -> Self {
         let mut trees = instance_group_trees_load(p, level);
         for (bsp, tree) in &mut trees {
             let Some(built) = imposters.bsp(*bsp) else { continue };

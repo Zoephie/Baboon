@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 
 use super::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::render::render_exposure::stops_exposure;
@@ -224,7 +224,7 @@ fn has_flag(flags: &[(u32, String)], name: &str) -> bool {
     flags.iter().any(|(_, n)| blam_tags::option_display_name(n) == name)
 }
 
-fn read_appearance(p: &mut dyn TagProvider, path: &str, warnings: &mut Vec<String>) -> Option<PlanarFogAppearance> {
+fn read_appearance(p: &BackendTags, path: &str, warnings: &mut Vec<String>) -> Option<PlanarFogAppearance> {
     let tag = match p.read_tag("planar_fog_parameters", path) {
         Ok(tag) => tag,
         Err(e) => {
@@ -253,7 +253,7 @@ fn read_appearance(p: &mut dyn TagProvider, path: &str, warnings: &mut Vec<Strin
 /// The structure designs `level`'s zone set loads: `(index, path)` for every
 /// bit of its `structure design zone flags` (a single-BSP load: every
 /// design the scenario names).
-fn active_designs(p: &mut dyn TagProvider, level: &Level, warnings: &mut Vec<String>) -> Vec<(u16, String)> {
+fn active_designs(p: &BackendTags, level: &Level, warnings: &mut Vec<String>) -> Vec<(u16, String)> {
     let tag = match p.read_tag("scenario", &level.scenario.path) {
         Ok(tag) => tag,
         Err(e) => {
@@ -300,7 +300,7 @@ fn block_flag_bits(field: &blam_tags::TagField<'_>) -> Option<u64> {
 /// The planar fogs `level` lists (module doc: the zone set's designs, each
 /// fog with a test point in a cluster of an active BSP), with their
 /// appearances.
-pub fn reach_planar_fogs_load(p: &mut dyn TagProvider, level: &Level, warnings: &mut Vec<String>) -> Vec<PlanarFog> {
+pub fn reach_planar_fogs_load(p: &BackendTags, level: &Level, warnings: &mut Vec<String>) -> Vec<PlanarFog> {
     let mut out = Vec::new();
     for (design, path) in active_designs(p, level, warnings) {
         let tag = match p.read_tag("structure_design", &path) {

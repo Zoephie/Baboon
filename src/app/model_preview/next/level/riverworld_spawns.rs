@@ -22,9 +22,9 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let options = CreationOptions::default();
-        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &options).expect("riverworld loads");
+        let level = level_load(&provider, "levels\\multi\\riverworld\\riverworld", None, &options).expect("riverworld loads");
         let marker = |block: u32| {
             level
                 .scenario

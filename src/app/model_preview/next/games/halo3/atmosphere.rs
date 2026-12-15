@@ -563,7 +563,6 @@ mod tests {
     #[test]
     fn riverworld_skydome_setting_scatters_blue_at_sky_distance() {
         use blam_sim::sky_atm::atmosphere::sky_atm_parameters_postprocess;
-        use blam_sim::tag_files::TagProvider;
         use blam_tags::game::GameId;
         use blam_tags_definitions::runtime::TagStructDecode;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -573,7 +572,7 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let tag = provider.read_tag("sky_atm_parameters", "levels\\multi\\riverworld\\sky\\riverworld").expect("riverworld's skya reads");
         let (mut skya, _) = SkyAtmParameters::decode_root(tag.root(), GameId::Halo3);
         sky_atm_parameters_postprocess(&mut skya);

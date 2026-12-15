@@ -39,7 +39,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::TagStruct;
 use blam_tags::tag_function::transition_function_evaluate;
 
@@ -200,7 +200,7 @@ struct FlareTable {
 }
 
 impl FlareTable {
-    fn get(&mut self, p: &mut dyn TagProvider, path: &str, warnings: &mut Vec<String>) -> Option<u32> {
+    fn get(&mut self, p: &BackendTags, path: &str, warnings: &mut Vec<String>) -> Option<u32> {
         if let Some(&known) = self.by_path.get(path) {
             return known;
         }
@@ -276,7 +276,7 @@ impl AttachmentScales {
 /// drew at scale 1 and each effect attachment started, which lit every
 /// parked vehicle (warthog `headlights` effect flares on `fx_headlight`,
 /// mongoose `headlights`, banshee `running_lights` and `pod_flare`).
-fn attachment_scales(p: &mut dyn TagProvider, tag: &TagRef) -> Vec<AttachmentScales> {
+fn attachment_scales(p: &BackendTags, tag: &TagRef) -> Vec<AttachmentScales> {
     let Ok(file) = p.read_tag(&tag.group, &tag.path) else { return Vec::new() };
     let Some(object) = blam_sim::geometry::geometry_sampling::object_struct(file.root(), 0) else { return Vec::new() };
     read_attachment_scales(&object)
@@ -395,7 +395,7 @@ pub fn read_effect_flare_parts(root: &TagStruct<'_>) -> Vec<EffectFlarePart> {
         .collect()
 }
 
-fn effect_flare_parts(p: &mut dyn TagProvider, effect: &TagRef, warnings: &mut Vec<String>) -> Vec<EffectFlarePart> {
+fn effect_flare_parts(p: &BackendTags, effect: &TagRef, warnings: &mut Vec<String>) -> Vec<EffectFlarePart> {
     match p.read_tag("effect", &effect.path) {
         Ok(file) => read_effect_flare_parts(&file.root()),
         Err(error) => {
@@ -433,7 +433,7 @@ pub fn effect_part_scale(part: &EffectFlarePart, effect: [f32; 2]) -> f32 {
 /// object attachment's scale functions read the object's functions at rest
 /// ([`Halo3LevelObjects::function_at_rest`] at `OBJECT_FUNCTION_TIME`;
 /// module doc).
-pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &Halo3Lights, time: f32, p: &mut dyn TagProvider) -> Halo3Flares {
+pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &Halo3Lights, time: f32, p: &BackendTags) -> Halo3Flares {
     // Only Halo 3 and ODST objects' functions are followed here; Reach's
     // and Halo 4's (which share this walk) keep the old rule: a named scale
     // is off, and an effect's flares take no scale.
@@ -450,7 +450,7 @@ fn flare_sources_with(
     objects: &Halo3LevelObjects,
     lights: &Halo3Lights,
     time: f32,
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
     scaled: bool,
     value: &dyn Fn(usize, &str) -> (f32, bool),
 ) -> Halo3Flares {
@@ -602,7 +602,7 @@ impl InstanceMotion for ProjectileFlareMotion {
 /// [`FlareOwner::Projectile`], placed where its projectiles are fired), and
 /// the motion that carries its quad: the source's index and its
 /// [`InstanceMotion`], for the compose to hang on the quad's instance.
-pub fn add_projectile_flares(flares: &mut Halo3Flares, parts: &[ProjectileFlare], p: &mut dyn TagProvider) -> Vec<(u32, Arc<dyn InstanceMotion>)> {
+pub fn add_projectile_flares(flares: &mut Halo3Flares, parts: &[ProjectileFlare], p: &BackendTags) -> Vec<(u32, Arc<dyn InstanceMotion>)> {
     let mut moving = Vec::new();
     for flare in parts {
         let tag = match flares.tags.iter().position(|tag| tag.path.eq_ignore_ascii_case(&flare.flare)) {
@@ -647,7 +647,7 @@ pub fn add_projectile_flares(flares: &mut Halo3Flares, parts: &[ProjectileFlare]
 /// riverworld's sun is its sky model's own geometry (`sundisk`, `sun_ring`,
 /// `sun_lines`, `sun_halves`), and of the kit's Halo 3 skies only
 /// `s3d_powerhouse`'s `sky_settlement` hangs a flare (`sun_flare`).
-fn sky_flare_sources(level: &Level, table: &mut FlareTable, out: &mut Halo3Flares, p: &mut dyn TagProvider) {
+fn sky_flare_sources(level: &Level, table: &mut FlareTable, out: &mut Halo3Flares, p: &BackendTags) {
     for (sky_index, sky) in level.scenario.skies.iter().enumerate() {
         let Some(r) = &sky.sky else { continue };
         let Some((definition, model)) = halo3_object_definition(p, r, &mut out.warnings) else { continue };
@@ -1553,8 +1553,8 @@ mod tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, path, None, &CreationOptions::default()).expect("the level loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, path, None, &CreationOptions::default()).expect("the level loads");
         Some((level, provider))
     }
 
@@ -1566,10 +1566,10 @@ mod tests {
     /// the same walk finds it, owned by sky 0, away from the origin.
     #[test]
     fn a_sky_makes_a_flare_only_when_it_hangs_one() {
-        let Some((river, mut river_provider)) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };
+        let Some((river, river_provider)) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };
         let mut table = FlareTable::default();
         let mut out = Halo3Flares::default();
-        sky_flare_sources(&river, &mut table, &mut out, &mut river_provider);
+        sky_flare_sources(&river, &mut table, &mut out, &river_provider);
         let sky_model = river_provider.read_tag("render_model", "levels\\multi\\riverworld\\sky\\sky").expect("riverworld's sky model");
         let methods: Vec<String> = elements(&sky_model.root(), "materials").iter().filter_map(|m| m.read_tag_ref_path("render method")).collect();
         println!("riverworld: {} sky flares ({:?}); sky model methods {methods:?}", out.sources.len(), out.warnings);
@@ -1578,10 +1578,10 @@ mod tests {
             assert!(methods.iter().any(|m| m.ends_with(part)), "the sun is the sky model's {part}");
         }
 
-        let Some((power, mut power_provider)) = kit_level("levels\\multi\\s3d_powerhouse\\s3d_powerhouse") else { return };
+        let Some((power, power_provider)) = kit_level("levels\\multi\\s3d_powerhouse\\s3d_powerhouse") else { return };
         let mut table = FlareTable::default();
         let mut out = Halo3Flares::default();
-        sky_flare_sources(&power, &mut table, &mut out, &mut power_provider);
+        sky_flare_sources(&power, &mut table, &mut out, &power_provider);
         println!(
             "s3d_powerhouse: {} sky flares {:?} at {:?} ({:?})",
             out.sources.len(),
@@ -1618,8 +1618,8 @@ mod tests {
         use super::super::objects::{Halo3ObjectInputs, halo3_level_objects};
         use blam_sim::geometry::geometry_sampling::object_struct;
         use blam_sim::objects::object_placement::ObjectType;
-        let Some((level, mut provider)) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let Some((level, provider)) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let path_of = |i: usize| objects.definition_of(i).map(|d| d.tag.path.to_ascii_lowercase()).unwrap_or_default();
 
         // The read: the warthog's names come from its `object` struct.
@@ -1639,7 +1639,7 @@ mod tests {
             if !listed.insert(path_of(v)) {
                 continue;
             }
-            let names = attachment_scales(&mut provider, &definition.tag);
+            let names = attachment_scales(&provider, &definition.tag);
             println!("{} (object {v}):", definition.tag.path);
             for (k, a) in definition.attachments.iter().enumerate() {
                 let n = names.get(k).cloned().unwrap_or_default();
@@ -1668,14 +1668,14 @@ mod tests {
                 .filter_map(|s| object_of(s.owner).filter(|o| vehicles.contains(o)).map(|o| (path_of(o), s.owner, flares.tags[s.tag as usize].path.clone())))
                 .collect()
         };
-        let at_rest = halo3_flare_sources(&level, &objects, &Halo3Lights::default(), 0.0, &mut provider);
+        let at_rest = halo3_flare_sources(&level, &objects, &Halo3Lights::default(), 0.0, &provider);
         let lit = on_vehicles(&at_rest);
         println!("riverworld: {} vehicles, {} flares at rest on them: {lit:?} ({:?})", vehicles.len(), lit.len(), at_rest.warnings);
         assert!(at_rest.warnings.iter().all(|w| !w.contains("attachment scales")), "every definition's names read: {:?}", at_rest.warnings);
         assert!(lit.is_empty(), "no parked vehicle makes a flare at rest: {lit:?}");
 
         // Control: the same attachments with every function on draw.
-        let forced = flare_sources_with(&level, &objects, &Halo3Lights::default(), 0.0, &mut provider, true, &|_: usize, _: &str| (1.0, true));
+        let forced = flare_sources_with(&level, &objects, &Halo3Lights::default(), 0.0, &provider, true, &|_: usize, _: &str| (1.0, true));
         let lit = on_vehicles(&forced);
         println!("with every function on: {} flares on vehicles: {lit:?}", lit.len());
         for vehicle in ["objects\\vehicles\\warthog\\warthog", "objects\\vehicles\\mongoose\\mongoose", "objects\\vehicles\\banshee\\banshee"] {

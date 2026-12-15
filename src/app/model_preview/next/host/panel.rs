@@ -327,7 +327,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
             for (group, path, document) in crate::app::model_preview::next::editor::edit::load_documents(&merged_docs) {
                 provider = provider.with_document(&group, &path, document);
             }
-            Some(Box::new(provider) as Box<dyn blam_sim::tag_files::TagProvider>)
+            Some(provider)
         };
         match inner.live.sync(&loaded, stamp, &creation, provider, builder.as_deref_mut()) {
             SyncResponse::Patched { .. } => {
@@ -357,7 +357,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
         crate::app::model_preview::next::overlay::structure::prime(ui.ctx(), tag.key, &loaded, || {
             let provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
-            Some(Box::new(provider) as Box<dyn blam_sim::tag_files::TagProvider>)
+            Some(provider)
         });
     }
     // The toolbar and the cards draw before the view, so what they change

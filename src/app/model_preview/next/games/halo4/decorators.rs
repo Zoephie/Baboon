@@ -114,7 +114,7 @@ use std::sync::Arc;
 
 use blam_sim::decorators::decorator_bake_halo4::{Halo4BspDecorators, Halo4DecoratorBlock};
 use blam_sim::decorators::decorator_bake_reach::{ReachDecoratorBlock, ReachDecoratorSetDefinition};
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
 use super::fog::{fog_layout, fog_quad};
@@ -745,8 +745,8 @@ impl H4DecoratorWind {
     /// each scenario `structure bsps[i].wind`, the globals' `default wind
     /// settings`, `rasterizer_globals` default bitmap 10; `texture` makes
     /// each gust bitmap.
-    pub fn read_gen3(p: &mut dyn TagProvider, scenario: &str, rule: WindRule, texture: &mut dyn FnMut(&str) -> Option<MaterialTexture>) -> Self {
-        let read = |p: &mut dyn TagProvider, path: &str| p.read_tag("wind", path).ok().map(|t| Arc::new(H4Wind::read(&t)));
+    pub fn read_gen3(p: &BackendTags, scenario: &str, rule: WindRule, texture: &mut dyn FnMut(&str) -> Option<MaterialTexture>) -> Self {
+        let read = |p: &BackendTags, path: &str| p.read_tag("wind", path).ok().map(|t| Arc::new(H4Wind::read(&t)));
         let mut out = H4DecoratorWind { rule, default_outside_bsps_only: true, ..H4DecoratorWind::default() };
         if let Ok(tag) = p.read_tag("scenario", scenario) {
             let paths: Vec<Option<String>> = blam_sim::tag_files::tag_fields::elements(tag.root(), "structure bsps")
@@ -818,8 +818,8 @@ pub(crate) fn wind_moves_decorators(game: crate::core::game::GameId, scenario: &
         crate::core::test_kits::skip_missing_kit_file(game.as_str(), &file);
         return None;
     }
-    let mut p = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
-    let wind = H4DecoratorWind::read_gen3(&mut p, scenario, rule, &mut |_| None);
+    let p = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
+    let wind = H4DecoratorWind::read_gen3(&p, scenario, rule, &mut |_| None);
     let (_, bsp_wind) = wind.by_bsp.iter().find(|(b, _)| *b == 0).unwrap_or_else(|| panic!("{scenario}: BSP 0 names a wind"));
     assert!(wind.default.is_some(), "the globals' default wind reads");
     let gust = |uv: [f32; 2]| [(uv[0] * std::f32::consts::TAU).sin() * 0.5 + 0.5, (uv[1] * std::f32::consts::TAU).cos() * 0.5 + 0.5];
@@ -1223,7 +1223,7 @@ pub struct H4DecoratorsBuilt {
 
 /// The decorator set's own constants (module doc), by offset +100, +116,
 /// +132, and its `early cull` (+148).
-fn set_constants(p: &mut dyn TagProvider, set: &blam_sim::tag_files::TagRef) -> (Vec<(String, [f32; 4])>, f32) {
+fn set_constants(p: &BackendTags, set: &blam_sim::tag_files::TagRef) -> (Vec<(String, [f32; 4])>, f32) {
     let Ok(tag) = p.read_tag(&set.group, &set.path) else { return (Vec::new(), 0.0) };
     let root = tag.root();
     let r = |name: &str| root.read_real(name).unwrap_or(0.0);
@@ -1236,7 +1236,7 @@ fn set_constants(p: &mut dyn TagProvider, set: &blam_sim::tag_files::TagRef) -> 
 }
 
 /// The set's draw: its model's subparts, its explicit shader, its texture.
-fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut H4Shaders, set: Option<&blam_sim::tag_files::TagRef>, definition: &ReachDecoratorSetDefinition) -> Result<SetDraw, String> {
+fn set_draw(p: &BackendTags, source: &TagSource, shaders: &mut H4Shaders, set: Option<&blam_sim::tag_files::TagRef>, definition: &ReachDecoratorSetDefinition) -> Result<SetDraw, String> {
     let model = definition.render_model.as_ref().ok_or("no render model")?;
     let tag = p.read_tag(&model.group, &model.path).map_err(|e| format!("{}: {e:?}", model.path))?;
     let base = extract_decorator_subparts(&tag).ok_or_else(|| format!("{}: no decorator geometry", model.path))?;
@@ -1281,7 +1281,7 @@ pub fn h4_decorators_layer(
     scene: &mut Scene,
     bsps: &[Halo4BspDecorators],
     definitions: &[(Option<blam_sim::tag_files::TagRef>, Option<ReachDecoratorSetDefinition>)],
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
     source: &TagSource,
     shaders: &mut H4Shaders,
     sun_of: &dyn Fn(u8) -> Option<([f32; 3], [f32; 3])>,

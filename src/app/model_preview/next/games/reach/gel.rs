@@ -140,13 +140,12 @@ mod tests {
     /// draws keep the white default (the control).
     #[test]
     fn m50_has_a_cloud_gel_and_forge_halo_none() {
-        use blam_sim::tag_files::TagProvider;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let definitions = crate::core::bundled::locate_definitions_root();
         let source = crate::core::source::TagSource::LooseFolder { root: tags.clone(), game: Some(GameId::HaloReach), definitions_root: definitions.clone() };
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
-        let mut load = |scenario: &str| -> Option<Arc<ReachGel>> {
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+        let load = |scenario: &str| -> Option<Arc<ReachGel>> {
             let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
             if !file.exists() {
                 crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);

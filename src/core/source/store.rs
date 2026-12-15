@@ -310,7 +310,6 @@ mod tests {
     /// recorded, and a missing tag does not read.
     #[test]
     fn a_loose_kit_scenario_reads_through_the_source() {
-        use blam_sim::tag_files::TagProvider as _;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let rel = "levels\\multi\\guardian\\guardian";
         let file = tags.join("levels/multi/guardian/guardian.scenario");
@@ -319,10 +318,10 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = loose_tags(&tags, GameId::Halo3, &definitions);
+        let provider = loose_tags(&tags, GameId::Halo3, &definitions);
         let tag = provider.read_tag("scenario", rel).expect("guardian reads");
         assert_eq!(tag.header.group_tag, u32::from_be_bytes(*b"scnr"));
-        assert_eq!(provider.reads, [format!("scenario:{rel}")]);
+        assert_eq!(provider.reads(), [format!("scenario:{rel}")]);
         let missing = provider.read_tag("scenario", "levels\\multi\\guardian\\no_such_level");
         assert!(matches!(missing, Err(blam_sim::tag_files::TagLoadError::NotFound(_))), "a missing tag must not read");
     }
@@ -333,7 +332,6 @@ mod tests {
     /// still reads from the kit.
     #[test]
     fn every_copy_given_is_read_instead_of_its_file() {
-        use blam_sim::tag_files::TagProvider as _;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let rel = "levels\\multi\\guardian\\guardian";
         let weapons = "levels\\multi\\guardian\\resources\\guardian";
@@ -345,7 +343,7 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let copy = |group: &str| TagFile::new(definitions.join(format!("halo3_mcc/{group}.json"))).unwrap();
         let group = |tag: &TagFile| tag.header.group_tag.to_be_bytes();
-        let mut provider = loose_tags(&tags, GameId::Halo3, &definitions)
+        let provider = loose_tags(&tags, GameId::Halo3, &definitions)
             .with_document("scenario", rel, copy("sound"))
             .with_document("scenario_scenery_resource", "Levels/Multi/Guardian/Resources/Guardian", copy("bitmap"))
             .with_document("scenario", rel, copy("shader"));

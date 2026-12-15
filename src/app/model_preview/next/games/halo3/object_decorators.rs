@@ -393,9 +393,9 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
             TagSource::LooseFolder { definitions_root, .. } => definitions_root.clone(),
             _ => crate::core::bundled::locate_definitions_root(),
         };
-        let mut provider = crate::core::source::store::source_tags(source.clone(), game, &definitions);
+        let provider = crate::core::source::store::source_tags(source.clone(), game, &definitions);
         let mut texture = |path: &str| materials.bitmap(path, bilinear);
-        Arc::new(H4DecoratorWind::read_gen3(&mut provider, "", WindRule::Halo3, &mut texture))
+        Arc::new(H4DecoratorWind::read_gen3(&provider, "", WindRule::Halo3, &mut texture))
     };
     materials.gust = wind.texture_at(None);
     let clock = Arc::new(DecoratorClock::new(Some(wind), set.layout.sway));

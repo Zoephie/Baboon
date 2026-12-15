@@ -143,8 +143,8 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("the level loads");
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("the level loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         let mut loader = EffectSceneryLoader::new(&source, game);
         let placements = loader.screen_effects(&level, STILL_TIME);

@@ -9,7 +9,6 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blam_sim::tag_files::TagProvider as _;
 use blam_tags::TagFile;
 use eframe::egui;
 

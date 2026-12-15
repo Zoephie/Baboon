@@ -62,7 +62,7 @@
 use std::sync::Arc;
 
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::TagStruct;
 
 use super::shaders::{ReachExplicit, ReachShaders};
@@ -129,7 +129,7 @@ fn read_reach_design(root: &TagStruct<'_>, design: u8, out: &mut Vec<WaterVolume
 /// The water volumes of `scenario`'s structure designs (every one it
 /// names, in block order; module doc), with no underwater settings (Reach
 /// keeps its fog on the instance, which this does not read).
-pub fn reach_water_volumes_read(p: &mut dyn TagProvider, scenario: &str) -> WaterVolumes {
+pub fn reach_water_volumes_read(p: &BackendTags, scenario: &str) -> WaterVolumes {
     // `setup_for_frame` (the 360's 0x8277E4B8): the frame's murkiness × log2 e.
     let mut out = WaterVolumes { murkiness_scale: Some(std::f32::consts::LOG2_E), ..WaterVolumes::default() };
     let designs: Vec<String> = match p.read_tag("scenario", scenario) {
@@ -154,13 +154,13 @@ pub fn reach_water_volumes_read(p: &mut dyn TagProvider, scenario: &str) -> Wate
 }
 
 /// [`reach_water_volumes_read`] for `level`'s scenario.
-pub fn reach_water_volumes_load(p: &mut dyn TagProvider, level: &Level) -> WaterVolumes {
+pub fn reach_water_volumes_load(p: &BackendTags, level: &Level) -> WaterVolumes {
     reach_water_volumes_read(p, &level.scenario.path)
 }
 
 /// The ripple parts of `level`'s started attachments (`loader`'s) over
 /// `volumes`, run by Reach's code; none without any.
-pub fn reach_ripples_load(loader: &mut EffectSceneryLoader, level: &Level, p: &mut dyn TagProvider, volumes: &WaterVolumes, notes: &mut Vec<String>) -> Option<Halo3Ripples> {
+pub fn reach_ripples_load(loader: &mut EffectSceneryLoader, level: &Level, p: &BackendTags, volumes: &WaterVolumes, notes: &mut Vec<String>) -> Option<Halo3Ripples> {
     Halo3Ripples::load_with(loader, level, p, volumes, notes, RippleRules::Reach)
 }
 
@@ -372,8 +372,8 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
             return;
         }
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
-        let drips = RippleDefinition::load(&mut provider, "fx\\water_ripples\\large_drips").expect("large_drips reads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let drips = RippleDefinition::load(&provider, "fx\\water_ripples\\large_drips").expect("large_drips reads");
         assert_eq!((drips.flags, drips.radius, drips.amplitude, drips.duration_min, drips.duration_max), (0xF, 0.15, 0.1, 2.5, 3.0));
         assert_eq!((drips.foam_out_radius, drips.foam_duration, drips.foam_fade_function), (0.3, 0.65, 3), "the foam after Reach's extra word");
         assert_eq!(drips.interaction_max_distance(), 40.0);
@@ -399,9 +399,9 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("30_settlement loads");
-        let volumes = reach_water_volumes_load(&mut provider, &level);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("30_settlement loads");
+        let volumes = reach_water_volumes_load(&provider, &level);
         let under = volumes.underwater([116.97, 226.97, 37.2]).expect("under the pool's top");
         assert!((under.murkiness - std::f32::consts::LOG2_E).abs() < 1e-5, "{under:?}");
         assert!((under.fog_color[0] - 0.2078).abs() < 1e-3 && (under.fog_color[1] - 0.2706).abs() < 1e-3, "{under:?}");
@@ -431,14 +431,14 @@ mod tests {
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let source = TagSource::LooseFolder { root: tags.clone(), game: Some(GameId::HaloReach), definitions_root: definitions.clone() };
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("30_settlement loads");
-        let volumes = reach_water_volumes_load(&mut provider, &level);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::HaloReach, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("30_settlement loads");
+        let volumes = reach_water_volumes_load(&provider, &level);
         assert_eq!(volumes.instances.len(), 219, "the design's water instances; warnings {:?}", volumes.warnings);
-        assert!(water_volumes_load(&mut provider, &level).instances.is_empty(), "control: Halo 3's reader finds no Reach water");
+        assert!(water_volumes_load(&provider, &level).instances.is_empty(), "control: Halo 3's reader finds no Reach water");
         let mut loader = EffectSceneryLoader::new(&source, GameId::HaloReach);
         let mut notes = Vec::new();
-        let ripples = reach_ripples_load(&mut loader, &level, &mut provider, &volumes, &mut notes).unwrap_or_else(|| panic!("the pipe's part over the water; notes {notes:?}"));
+        let ripples = reach_ripples_load(&mut loader, &level, &provider, &volumes, &mut notes).unwrap_or_else(|| panic!("the pipe's part over the water; notes {notes:?}"));
         assert_eq!(ripples.sources.len(), 1, "{notes:?}");
         let pipe = &ripples.sources[0];
         assert!((pipe.surface[0] - 116.97).abs() < 0.1 && (pipe.surface[1] - 226.97).abs() < 0.1, "{:?}", pipe.surface);
@@ -453,7 +453,7 @@ mod tests {
         // one drip, which lives 2.5 to 3 s: two to four at once.
         assert!((2..=4).contains(&live), "a drip a pass of 1 s for the 2.5–3 s a ripple lives: {live}");
         drop(state);
-        let far = reach_ripples_load(&mut loader, &level, &mut provider, &volumes, &mut notes).unwrap();
+        let far = reach_ripples_load(&mut loader, &level, &provider, &volumes, &mut notes).unwrap();
         far.advance_to(1.0, [pipe.surface[0] + 41.0, pipe.surface[1], pipe.surface[2]]);
         assert_eq!(far.state.lock().unwrap().particles.iter().filter(|p| p.life > 0.0).count(), 0, "control: 41 units off");
     }

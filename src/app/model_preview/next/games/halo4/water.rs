@@ -790,10 +790,10 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let mut placed = Vec::new();
         for scenario in ["levels\\multi\\z11_valhalla\\z11_valhalla", "levels\\multi\\ca_gore_valley\\ca_gore_valley", "levels\\multi\\ca_warhouse\\ca_warhouse"] {
-            let mut provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &definitions);
-            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+            let provider = crate::core::source::store::loose_tags(&tags, blam_tags::game::GameId::Halo4, &definitions);
+            let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
             let mut warnings = Vec::new();
-            let water = halo4_water_load(&mut provider, &level, &mut warnings);
+            let water = halo4_water_load(&provider, &level, &mut warnings);
             let path = |bsp: u8, material: u16| level.bsps.iter().find(|b| b.index == bsp).and_then(|b| b.structure.materials.get(usize::from(material))).map(|m| m.path.clone());
             let mut scene = Scene::default();
             let mut shaders = H4Shaders::new(&source);

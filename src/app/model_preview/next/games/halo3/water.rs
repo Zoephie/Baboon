@@ -94,7 +94,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_sim::geometry::geometry_definitions::{LevelMesh, MeshOwner};
 use blam_sim::scenario::scenario_constants::BspIndex;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::TagStruct;
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -191,7 +191,7 @@ impl WaterInputs {
 
 /// Read each active BSP's water data from its structure tag (only BSPs with
 /// water parts are read).
-pub fn water_inputs_load(p: &mut dyn TagProvider, level: &Level) -> WaterInputs {
+pub fn water_inputs_load(p: &BackendTags, level: &Level) -> WaterInputs {
     let mut out = WaterInputs::default();
     for bsp in level.bsps.iter().filter(|b| !b.structure.water.is_empty()) {
         let Some(path) = level.scenario.bsps.get(usize::from(bsp.index)).and_then(|b| b.structure.as_ref()) else {
@@ -904,7 +904,7 @@ fn read_underwater_settings(root: &TagStruct<'_>) -> Vec<UnderwaterSetting> {
 /// The water volumes of `scenario`'s BSPs (`bsps`, or every one): each
 /// `structure bsps[]/structure design`'s `physics` water groups and
 /// instances, and the `atmospheric` skya's `underwater settings`.
-pub fn water_volumes_read(p: &mut dyn TagProvider, scenario: &str, bsps: Option<&[BspIndex]>) -> WaterVolumes {
+pub fn water_volumes_read(p: &BackendTags, scenario: &str, bsps: Option<&[BspIndex]>) -> WaterVolumes {
     let mut out = WaterVolumes::default();
     let tag = match p.read_tag("scenario", scenario) {
         Ok(tag) => tag,
@@ -947,7 +947,7 @@ pub fn water_volumes_read(p: &mut dyn TagProvider, scenario: &str, bsps: Option<
 }
 
 /// [`water_volumes_read`] for `level`'s active BSPs.
-pub fn water_volumes_load(p: &mut dyn TagProvider, level: &Level) -> WaterVolumes {
+pub fn water_volumes_load(p: &BackendTags, level: &Level) -> WaterVolumes {
     let active: Vec<BspIndex> = level.bsps.iter().map(|b| b.index).collect();
     water_volumes_read(p, &level.scenario.path, Some(active.as_slice()))
 }
@@ -1654,7 +1654,7 @@ pub fn ripple_apply_textures(names: &[String], pattern: Option<&(TagSource, Stri
 
 /// The ripple pattern (`rasterizer_globals` `default bitmaps[11]`) and its
 /// array size (its first image's depth; 1 where unread).
-pub fn ripple_pattern(p: &mut dyn TagProvider) -> Option<(String, f32)> {
+pub fn ripple_pattern(p: &BackendTags) -> Option<(String, f32)> {
     let globals = p.read_tag("rasterizer_globals", "globals\\rasterizer_globals").ok()?;
     let root = globals.root();
     let element = root.field_path("default bitmaps").and_then(|f| f.as_block())?.element(DEFAULT_RIPPLE_PATTERN)?;
@@ -1963,7 +1963,7 @@ impl RippleDefinition {
     }
 
     /// The tag at `path`.
-    pub fn load(p: &mut dyn TagProvider, path: &str) -> Result<Self, String> {
+    pub fn load(p: &BackendTags, path: &str) -> Result<Self, String> {
         let tag = p.read_tag("render_water_ripple", path).map_err(|error| format!("{path}: {error:?}"))?;
         Ok(Self::read(&tag.root()))
     }
@@ -2480,8 +2480,8 @@ mod tests {
             selection: None,
         };
         let loaded = load_level(request).expect("riverworld loads");
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let inputs = water_inputs_load(&mut provider, &loaded.level);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let inputs = water_inputs_load(&provider, &loaded.level);
         let (mut parts, mut triangles, mut conflicts, mut shifted_conflicts) = (0usize, 0usize, 0usize, 0usize);
         let (mut patch_bytes, mut instance_bytes) = (0usize, 0usize);
         for bsp in &loaded.level.bsps {
@@ -2929,8 +2929,8 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let volumes = water_volumes_read(&mut provider, "levels\\solo\\010_jungle\\010_jungle", None);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let volumes = water_volumes_read(&provider, "levels\\solo\\010_jungle\\010_jungle", None);
         let named = volumes.instances.iter().filter(|v| v.group.is_some()).count();
         let (mut probed, mut inside, mut own, mut matched) = (0usize, 0usize, 0usize, 0usize);
         for (index, volume) in volumes.instances.iter().enumerate() {
@@ -2971,12 +2971,12 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let definition = RippleDefinition::load(&mut provider, "fx\\water\\default_small").unwrap();
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let definition = RippleDefinition::load(&provider, "fx\\water\\default_small").unwrap();
         println!("default_small ripple: {definition:?}");
         assert!(definition.radius > 0.0 && definition.amplitude > 0.0, "{definition:?}");
         assert!(definition.duration_max >= definition.duration_min && definition.duration_max > 0.0, "{definition:?}");
-        assert!(RippleDefinition::load(&mut provider, "fx\\water\\no_such_ripple").is_err());
+        assert!(RippleDefinition::load(&provider, "fx\\water\\no_such_ripple").is_err());
     }
 
     /// With the camera inside a water volume the underwater fog (the kit's
@@ -3251,8 +3251,8 @@ mod tests {
             selection: None,
         };
         let loaded = load_level(request).expect("riverworld loads");
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let inputs = water_inputs_load(&mut provider, &loaded.level);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let inputs = water_inputs_load(&provider, &loaded.level);
         let source = kit_source_at(&root, GameId::Halo3);
         let state = Arc::new(Halo3LevelState::default());
         // The level frame's own places: the layer materials bind a pass's

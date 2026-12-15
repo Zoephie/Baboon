@@ -90,7 +90,7 @@ use blam_sim::geometry::water_reach::{WATER_PATCH_INDEX_COUNT, WATER_VERTEX_FLOA
 use blam_sim::geometry::water_reach::barycentric_interpolate;
 use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 
 use super::level::{ReachPartLighting, cluster_part_lighting, reach_level_bindings};
 use super::materials::{ReachCubemapTable, ReachLevelBindings, level_texture};
@@ -682,7 +682,7 @@ pub struct ReachWaterStats {
 }
 
 /// The `waveshape` option (the method's first) of the render method `method`.
-fn waveshape_option(p: &mut dyn TagProvider, method: &TagRef) -> i64 {
+fn waveshape_option(p: &BackendTags, method: &TagRef) -> i64 {
     let Ok(tag) = p.read_tag(&method.group, &method.path) else { return 0 };
     let root = tag.root();
     let options = root.field_path("render_method/options").and_then(|f| f.as_block());
@@ -695,7 +695,7 @@ fn waveshape_option(p: &mut dyn TagProvider, method: &TagRef) -> i64 {
 pub fn reach_water_layer_with(
     level: &Level,
     assembly: &ReachLevelAssembly,
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
     materials: &mut dyn LayerMaterials,
     targets: &LayerTargets,
     setup: &ReachWaterSetup,
@@ -1129,9 +1129,9 @@ mod tests {
             return;
         }
         let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("forge_halo loads");
-        let assembly = reach_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("forge_halo loads");
+        let assembly = reach_level_assembly(&level, &provider);
         let scene = build_reach_level_scene(&level, &source, &assembly);
         let part = scene.reach.as_ref().expect("a Reach part");
         let globals = part.layer_state.as_ref().expect("the layer state").view();

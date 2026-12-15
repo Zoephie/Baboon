@@ -54,7 +54,7 @@ use blam_sim::render::render_objects_static_lighting::{euler_basis, ravi_constan
 use blam_sim::scenario::scenario::{Placement, ScenarioModel};
 use blam_sim::scenario::scenario_constants::{BspIndex, BspMask};
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::math::RealPoint3d;
 use blam_tags::{RenderModel, TagStruct};
 
@@ -506,7 +506,7 @@ impl Tables {
         Self { definitions: seed.definitions.clone(), by_definition, models: seed.models.clone(), by_render_model, warnings: Vec::new() }
     }
 
-    fn read(&mut self, p: &mut dyn TagProvider, r: &TagRef) -> Option<blam_tags::TagFile> {
+    fn read(&mut self, p: &BackendTags, r: &TagRef) -> Option<blam_tags::TagFile> {
         match p.read_tag(&r.group, &r.path) {
             Ok(tag) => Some(tag),
             Err(error) => {
@@ -517,7 +517,7 @@ impl Tables {
     }
 
     /// The definition at `r`, read on first use.
-    fn definition(&mut self, p: &mut dyn TagProvider, r: &TagRef) -> Option<u32> {
+    fn definition(&mut self, p: &BackendTags, r: &TagRef) -> Option<u32> {
         if let Some(&known) = self.by_definition.get(r) {
             return known;
         }
@@ -530,7 +530,7 @@ impl Tables {
         index
     }
 
-    fn read_definition(&mut self, p: &mut dyn TagProvider, r: &TagRef) -> Option<Halo3ObjectDefinition> {
+    fn read_definition(&mut self, p: &BackendTags, r: &TagRef) -> Option<Halo3ObjectDefinition> {
         let tag = self.read(p, r)?;
         let root = tag.root();
         let Some(object) = object_struct(root, 0) else {
@@ -658,7 +658,7 @@ impl Tables {
     }
 
     /// The render model at `r`, read on first use.
-    fn model(&mut self, p: &mut dyn TagProvider, r: &TagRef, lod: Option<String>) -> Option<u32> {
+    fn model(&mut self, p: &BackendTags, r: &TagRef, lod: Option<String>) -> Option<u32> {
         if let Some(&known) = self.by_render_model.get(&r.path) {
             return known;
         }
@@ -681,7 +681,7 @@ impl Tables {
 /// One object definition and its render model, read alone (a sky's scenery,
 /// for its attachments and markers); the definition's `model` index is
 /// cleared, as the model comes beside it. Read failures land in `warnings`.
-pub fn halo3_object_definition(p: &mut dyn TagProvider, r: &TagRef, warnings: &mut Vec<String>) -> Option<(Halo3ObjectDefinition, Option<Halo3ObjectModel>)> {
+pub fn halo3_object_definition(p: &BackendTags, r: &TagRef, warnings: &mut Vec<String>) -> Option<(Halo3ObjectDefinition, Option<Halo3ObjectModel>)> {
     let mut tables = Tables::default();
     let index = tables.definition(p, r);
     warnings.append(&mut tables.warnings);
@@ -1165,7 +1165,7 @@ pub fn mcc_object_fade(begin: f32, disappear: f32, m: f32) -> FadeRange {
 }
 
 /// Every object Sapien creates in `level`, as the renderer draws it.
-pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagProvider) -> Halo3LevelObjects {
+pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &BackendTags) -> Halo3LevelObjects {
     build_objects(ObjectsLevel::of(level), inputs, p, Tables::default(), None)
 }
 
@@ -1195,7 +1195,7 @@ impl<'a> ObjectsLevel<'a> {
 /// marks (by `Level::objects` index; `None`: every one). The single-object
 /// build ([`halo3_single_object`]) runs this same pass over its subset, so
 /// the two cannot drift.
-fn build_objects(edited: ObjectsLevel<'_>, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagProvider, mut tables: Tables, keep: Option<&[bool]>) -> Halo3LevelObjects {
+fn build_objects(edited: ObjectsLevel<'_>, inputs: &Halo3ObjectInputs<'_>, p: &BackendTags, mut tables: Tables, keep: Option<&[bool]>) -> Halo3LevelObjects {
     let (level, m) = (edited.level, edited.scenario);
     let mut objects: Vec<Halo3LevelObject> = Vec::new();
     // Placement name → object index, for parents.
@@ -1538,7 +1538,7 @@ fn keeps_stored_pose_with_graph(game: blam_tags::game::GameId, kind: ObjectType,
 }
 
 /// The animation graph of `definition`'s model, if it has one.
-fn definition_animation_graph(p: &mut dyn TagProvider, definition: &TagRef) -> Option<blam_tags::TagFile> {
+fn definition_animation_graph(p: &BackendTags, definition: &TagRef) -> Option<blam_tags::TagFile> {
     let tag = p.read_tag(&definition.group, &definition.path).ok()?;
     let model = object_struct(tag.root(), 0).and_then(|object| tag_ref(&object, "model"))?;
     let model = p.read_tag(&model.group, &model.path).ok()?;
@@ -1553,7 +1553,7 @@ fn definition_animation_graph(p: &mut dyn TagProvider, definition: &TagRef) -> O
 /// the same walk over the inheritance list, which the kit tags leave to the
 /// `parent animation graph` chain the object preview follows). `None`: no
 /// `idle` anywhere on the chain.
-pub fn idle_frame_count(p: &mut dyn TagProvider, graph: blam_tags::TagFile) -> Option<i64> {
+pub fn idle_frame_count(p: &BackendTags, graph: blam_tags::TagFile) -> Option<i64> {
     let mut seen: Vec<String> = Vec::new();
     let mut current = Some(graph);
     while let Some(tag) = current.take() {
@@ -1574,7 +1574,7 @@ pub fn idle_frame_count(p: &mut dyn TagProvider, graph: blam_tags::TagFile) -> O
 /// Each placement's stored pose, where the game keeps it
 /// ([`stored_pose_block`]), read from the tag the placement came from and
 /// matched by `object id/unique id`.
-fn stored_poses(m: &ScenarioModel, objects: &mut [Halo3LevelObject], definitions: &[Halo3ObjectDefinition], models: &[Halo3ObjectModel], p: &mut dyn TagProvider, warnings: &mut Vec<String>) {
+fn stored_poses(m: &ScenarioModel, objects: &mut [Halo3LevelObject], definitions: &[Halo3ObjectDefinition], models: &[Halo3ObjectModel], p: &BackendTags, warnings: &mut Vec<String>) {
     use blam_sim::scenario::scenario::PlacementSource;
     let game = p.game();
     // Per definition: whether it keeps its stored pose.
@@ -1896,7 +1896,7 @@ const MAX_VARIANT_CHILD_DEPTH: u8 = 4;
 /// variant makes its chaingun turret this way. No variant (the model lacks
 /// the name): no children. A predicted multiplayer client skips the
 /// children the host makes; Sapien and a host make them all.
-fn create_variant_children(objects: &mut Vec<Halo3LevelObject>, tables: &mut Tables, p: &mut dyn TagProvider) -> Vec<VariantChild> {
+fn create_variant_children(objects: &mut Vec<Halo3LevelObject>, tables: &mut Tables, p: &BackendTags) -> Vec<VariantChild> {
     let mut out = Vec::new();
     let mut depth = vec![0u8; objects.len()];
     let mut parent = 0;
@@ -1969,7 +1969,7 @@ fn sky_parent_frames(
     parents: &[Option<(u16, String, String)>],
     named: &HashMap<u16, u32>,
     tables: &mut Tables,
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
 ) -> HashMap<(u16, String), [f32; 12]> {
     // Keyed by sky name and marker: one sky parents several children at
     // different markers (Standoff's dishes at `dish_00`, `dish_01`,
@@ -2337,7 +2337,7 @@ pub fn halo3_object_family(objects: &Halo3LevelObjects, index: u32) -> Vec<u32> 
 /// first (the loaded table): the objects-layer rebuild. The same records;
 /// a tag `cache` holds keeps its index.
 #[cfg(test)]
-pub fn halo3_level_objects_cached(level: &Level, inputs: &Halo3ObjectInputs<'_>, cache: &Halo3LevelObjects, p: &mut dyn TagProvider) -> Halo3LevelObjects {
+pub fn halo3_level_objects_cached(level: &Level, inputs: &Halo3ObjectInputs<'_>, cache: &Halo3LevelObjects, p: &BackendTags) -> Halo3LevelObjects {
     build_objects(ObjectsLevel::of(level), inputs, p, Tables::seeded(cache), None)
 }
 
@@ -2358,7 +2358,7 @@ pub fn halo3_single_object(
     inputs: &Halo3ObjectInputs<'_>,
     placement: u32,
     seed: &Halo3LevelObjects,
-    p: &mut dyn TagProvider,
+    p: &BackendTags,
 ) -> Result<Halo3SingleObject, SingleObjectRefusal> {
     let m = edited.scenario;
     // The placed objects as the full pass meets them: position = object index.
@@ -2532,7 +2532,7 @@ pub struct Halo3ObjectLightingContext {
 impl Halo3ObjectLightingContext {
     /// The sampler (the assembly's default options) and the inputs of `level`.
     #[cfg(test)]
-    pub fn load(level: &Level, p: &mut dyn TagProvider) -> Self {
+    pub fn load(level: &Level, p: &BackendTags) -> Self {
         use blam_sim::geometry::geometry_sampling::{SamplingOptions, level_sampling_load};
         let sampling = level_sampling_load(p, level, SamplingOptions::default());
         let inputs = blam_sim::render::render_objects_static_lighting::object_lighting_inputs_load(p, level);
@@ -2896,9 +2896,9 @@ mod tests {
         // 010_jungle's palms stand in BSPs its first zone set (`set_null`)
         // leaves out: zone set 24, `all`.
         let load = |scenario: &str, selection: Option<blam_sim::scenario::scenario_zone_sets::BspSelection>| {
-            let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-            let level = level_load(&mut provider, scenario, selection, &CreationOptions::default()).expect("the level loads");
-            let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+            let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+            let level = level_load(&provider, scenario, selection, &CreationOptions::default()).expect("the level loads");
+            let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
             (level, objects)
         };
         let (level, objects) = load("levels\\solo\\010_jungle\\010_jungle", Some(blam_sim::scenario::scenario_zone_sets::BspSelection::ZoneSet(24)));
@@ -2983,11 +2983,11 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\guardian\\guardian", None, &CreationOptions::default()).expect("guardian loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\guardian\\guardian", None, &CreationOptions::default()).expect("guardian loads");
         let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
         let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
-        let objects = halo3_level_objects(&level, &inputs, &mut provider);
+        let objects = halo3_level_objects(&level, &inputs, &provider);
         let sound = level.objects.iter().filter(|o| level.scenario.placements[o.placement as usize].kind == ObjectType::SoundScenery).count();
         let devices = objects.objects.iter().filter(|o| o.device.is_some()).count();
         let clustered = objects.objects.iter().filter(|o| o.cluster.is_some()).count();
@@ -3033,17 +3033,9 @@ mod tests {
         assert!(from_probes > 0, "the lighting must come from the inputs, not the default");
     }
 
-    /// A provider holding no tags (definitions come from the tables).
-    struct NoTags;
-
-    impl TagProvider for NoTags {
-        fn game(&self) -> blam_tags::game::GameId {
-            blam_tags::game::GameId::Halo3
-        }
-
-        fn read_tag(&mut self, _group: &str, path: &str) -> Result<blam_tags::TagFile, blam_sim::tag_files::TagLoadError> {
-            Err(blam_sim::tag_files::TagLoadError::NotFound(path.into()))
-        }
+    /// A store holding no tags (definitions come from the tables).
+    fn no_tags() -> BackendTags {
+        BackendTags::documents_only(blam_tags::game::GameId::Halo3)
     }
 
     /// A placed vehicle of definition (and model) `definition`.
@@ -3120,7 +3112,7 @@ mod tests {
         // A quarter turn of yaw, at (10, 0, 0): x goes to +y.
         let yawed = frame([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], [10.0, 0.0, 0.0], 1.0);
         let mut objects = vec![placed_object(0, "", yawed), placed_object(0, "based", yawed), placed_object(0, "no_turret", yawed), placed_object(0, "missing", yawed)];
-        let children = create_variant_children(&mut objects, &mut tables, &mut NoTags);
+        let children = create_variant_children(&mut objects, &mut tables, &no_tags());
         assert_eq!(children.len(), 2, "the default and `based` variants make a turret each; `no_turret` and a missing variant none");
         assert_eq!(objects.len(), 6);
         assert_eq!(children[0], VariantChild { object: 4, parent: 0, variant_object: 0 });
@@ -3137,7 +3129,7 @@ mod tests {
         assert!(close(translation_of(&objects[5].transform), [10.0, -1.0, 1.25]), "{:?}", translation_of(&objects[5].transform));
 
         let mut objects = vec![placed_object(2, "", IDENTITY_TRANSFORM)];
-        let children = create_variant_children(&mut objects, &mut tables, &mut NoTags);
+        let children = create_variant_children(&mut objects, &mut tables, &no_tags());
         assert_eq!(children.len(), usize::from(MAX_VARIANT_CHILD_DEPTH), "a self-naming variant stops at the cap");
         assert!(close(translation_of(&objects[4].transform), [0.0, 0.0, 4.0]), "each a marker above the last");
     }
@@ -3194,9 +3186,9 @@ mod tests {
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
-        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let path_of = |i: usize| objects.definition_of(i).map(|d| d.tag.path.to_ascii_lowercase()).unwrap_or_default();
         let hogs: Vec<usize> = (0..objects.objects.len()).filter(|&i| path_of(i) == "objects\\vehicles\\warthog\\warthog").collect();
         println!(
@@ -3245,7 +3237,7 @@ mod tests {
         let effect = cannon.attachments.iter().find(|a| a.kind.group == "effect").expect("the man cannon attaches its effect");
         assert_eq!(objects.function_at_rest(cannons[0], &effect.primary_scale, OBJECT_FUNCTION_TIME), (1.0, true), "control: the man cannon's effect is on");
 
-        let lights = halo3_level_lights(&level, &[], Some(&objects), &mut provider);
+        let lights = halo3_level_lights(&level, &[], Some(&objects), &provider);
         let scaled = lights
             .lights
             .iter()
@@ -3282,8 +3274,8 @@ mod single_object_tests {
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
-        let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         Some((level, provider))
     }
 
@@ -3295,8 +3287,8 @@ mod single_object_tests {
     /// one frame per sky would have stacked them.
     #[test]
     fn standoffs_dishes_stand_at_their_own_sky_markers() {
-        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\dlc\\bunkerworld\\bunkerworld") else { return };
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let Some((level, provider)) = kit_level(GameId::Halo3, "levels\\dlc\\bunkerworld\\bunkerworld") else { return };
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let dishes: Vec<&Halo3LevelObject> = objects
             .objects
             .iter()
@@ -3354,9 +3346,9 @@ mod single_object_tests {
     /// built alone, agree with the full build; another placement's build
     /// leaves this one inert and draws elsewhere (must disagree).
     fn single_builds_agree(game: GameId, scenario: &str) {
-        let Some((level, mut provider)) = kit_level(game, scenario) else { return };
+        let Some((level, provider)) = kit_level(game, scenario) else { return };
         let inputs = Halo3ObjectInputs::default();
-        let full = halo3_level_objects(&level, &inputs, &mut provider);
+        let full = halo3_level_objects(&level, &inputs, &provider);
         let placed: Vec<usize> = (0..full.objects.len()).filter(|&i| full.objects[i].created != u32::MAX).collect();
         let mut chosen: Vec<usize> = placed.iter().copied().filter(|&i| halo3_object_family(&full, i as u32).len() > 1).take(32).collect();
         chosen.extend(placed.iter().copied().step_by((placed.len() / 64).max(1)).take(64));
@@ -3364,7 +3356,7 @@ mod single_object_tests {
         chosen.dedup();
         let (mut families, mut members) = (0, 0);
         for &i in &chosen {
-            let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, full.objects[i].placement, &full, &mut provider).unwrap_or_else(|e| panic!("{scenario} object {i}: {e}"));
+            let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, full.objects[i].placement, &full, &provider).unwrap_or_else(|e| panic!("{scenario} object {i}: {e}"));
             assert_eq!(single.object, Some(i as u32));
             assert_eq!(single.family, halo3_object_family(&full, i as u32), "object {i}: the family is what moves with it");
             members += check_family(&single, &full);
@@ -3381,7 +3373,7 @@ mod single_object_tests {
             .copied()
             .find(|&b| !halo3_object_family(&full, b as u32).contains(&(a as u32)) && full.objects[b].transform != full.objects[a].transform)
             .expect("two drawn objects apart");
-        let theirs = halo3_single_object(ObjectsLevel::of(&level), &inputs, full.objects[b].placement, &full, &mut provider).expect("builds");
+        let theirs = halo3_single_object(ObjectsLevel::of(&level), &inputs, full.objects[b].placement, &full, &provider).expect("builds");
         assert!(theirs.objects.objects[a].instance.is_none() && theirs.objects.objects[a].definition.is_none(), "another placement's build leaves this one inert");
         let k = theirs.objects.objects[b].instance.expect("b draws");
         assert_ne!(theirs.objects.instances[k as usize].transform, a_transform, "another placement's build draws elsewhere");
@@ -3424,14 +3416,14 @@ mod single_object_tests {
     /// disagree).
     #[test]
     fn a_moved_warthog_builds_alone_with_its_turret_and_splices() {
-        let Some((mut level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let Some((mut level, provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
         let inputs = Halo3ObjectInputs::default();
-        let seed = halo3_level_objects(&level, &inputs, &mut provider);
+        let seed = halo3_level_objects(&level, &inputs, &provider);
         let hog = warthog(&seed);
         let placement = seed.objects[hog].placement;
         level.scenario.placements[placement as usize].position.x += 2.0;
-        let edited = halo3_level_objects(&level, &inputs, &mut provider);
-        let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).expect("builds");
+        let edited = halo3_level_objects(&level, &inputs, &provider);
+        let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &provider).expect("builds");
         let turret = seed.variant_children.iter().find(|c| c.parent as usize == hog).expect("a turret").object;
         assert!(single.family.contains(&turret), "the turret is in the warthog's family");
         check_family(&single, &edited);
@@ -3439,7 +3431,7 @@ mod single_object_tests {
         assert!((moved - 2.0).abs() < 1e-3, "the turret moved with its warthog: {moved}");
         assert_ne!(record(&single.objects.objects[hog]), record(&seed.objects[hog]), "the build is not the loaded record");
 
-        let mut spliced = seed.clone();
+        let mut spliced = seed;
         single.splice_into(&mut spliced);
         assert_eq!(spliced.objects.len(), edited.objects.len());
         for (i, (ours, theirs)) in spliced.objects.iter().zip(&edited.objects).enumerate() {
@@ -3459,9 +3451,9 @@ mod single_object_tests {
     /// the parent's attachments.
     #[test]
     fn a_new_parent_link_brings_the_child_into_the_family() {
-        let Some((mut level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let Some((mut level, provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
         let inputs = Halo3ObjectInputs::default();
-        let original = halo3_level_objects(&level, &inputs, &mut provider);
+        let original = halo3_level_objects(&level, &inputs, &provider);
         // Two drawn roots without children and apart.
         let roots: Vec<usize> = (0..original.objects.len())
             .filter(|&i| {
@@ -3475,23 +3467,23 @@ mod single_object_tests {
         let (old_name, old_parent) = (level.scenario.placements[pa].name, level.scenario.placements[pb].parent.clone());
         level.scenario.placements[pa].name = Some(name);
         level.scenario.placements[pb].parent = Some(blam_sim::scenario::scenario::ParentRef { name, parent_marker: String::new(), connection_marker: String::new() });
-        let linked = halo3_level_objects(&level, &inputs, &mut provider);
+        let linked = halo3_level_objects(&level, &inputs, &provider);
         assert_eq!(linked.objects[b].parent, Some(a as u32), "the full build links them");
 
-        let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, pa as u32, &original, &mut provider).expect("builds");
+        let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, pa as u32, &original, &provider).expect("builds");
         assert_eq!(single.family, vec![a.min(b) as u32, a.max(b) as u32], "the new child joins the family");
         check_family(&single, &linked);
         assert_ne!(single.objects.objects[b].transform, original.objects[b].transform, "the child moved onto its parent");
-        let child = halo3_single_object(ObjectsLevel::of(&level), &inputs, pb as u32, &original, &mut provider).expect("builds");
+        let child = halo3_single_object(ObjectsLevel::of(&level), &inputs, pb as u32, &original, &provider).expect("builds");
         assert_eq!(child.family, vec![b as u32], "the parent is an ancestor, not family");
         check_family(&child, &linked);
 
         level.scenario.placements[pa].name = old_name;
         level.scenario.placements[pb].parent = old_parent;
-        let back = halo3_single_object(ObjectsLevel::of(&level), &inputs, pa as u32, &linked, &mut provider).expect("builds");
+        let back = halo3_single_object(ObjectsLevel::of(&level), &inputs, pa as u32, &linked, &provider).expect("builds");
         assert!(back.family.contains(&(b as u32)), "the former child rebuilds with its former parent");
         check_family(&back, &original);
-        let mut spliced = linked.clone();
+        let mut spliced = linked;
         back.splice_into(&mut spliced);
         for (i, (ours, theirs)) in spliced.objects.iter().zip(&original.objects).enumerate() {
             assert_eq!(format!("{ours:?}"), format!("{theirs:?}"), "object {i} after the splice");
@@ -3506,21 +3498,21 @@ mod single_object_tests {
     /// loaded table as its cache is the full build.
     #[test]
     fn index_moving_edits_are_refused_and_rebuild_through_the_cache() {
-        let Some((mut level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let Some((mut level, provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
         let inputs = Halo3ObjectInputs::default();
-        let seed = halo3_level_objects(&level, &inputs, &mut provider);
+        let seed = halo3_level_objects(&level, &inputs, &provider);
         let hog = warthog(&seed);
         let placement = seed.objects[hog].placement;
-        assert!(halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).is_ok(), "control: unedited, it builds");
+        assert!(halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &provider).is_ok(), "control: unedited, it builds");
 
         let seed_variant = level.scenario.placements[placement as usize].variant.clone();
         level.scenario.placements[placement as usize].variant = Some("no such variant".into());
         assert_eq!(
-            halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).err(),
+            halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &provider).err(),
             Some(SingleObjectRefusal::VariantChildrenChanged { object: hog as u32 })
         );
-        let fresh = halo3_level_objects(&level, &inputs, &mut provider);
-        let cached = halo3_level_objects_cached(&level, &inputs, &seed, &mut provider);
+        let fresh = halo3_level_objects(&level, &inputs, &provider);
+        let cached = halo3_level_objects_cached(&level, &inputs, &seed, &provider);
         assert_eq!(cached.objects.len(), fresh.objects.len());
         assert!(cached.objects.len() < seed.objects.len(), "the turret is gone");
         // By tag, not by table index: the cache keeps the turret's definition
@@ -3542,10 +3534,10 @@ mod single_object_tests {
             .expect("riverworld creates objects");
         let removed = level.objects.remove(at);
         let other = seed.objects.iter().find(|o| o.created != u32::MAX && o.created as usize != at).expect("another object").placement;
-        assert_eq!(halo3_single_object(ObjectsLevel::of(&level), &inputs, other, &seed, &mut provider).err(), Some(SingleObjectRefusal::CreatedSetChanged));
+        assert_eq!(halo3_single_object(ObjectsLevel::of(&level), &inputs, other, &seed, &provider).err(), Some(SingleObjectRefusal::CreatedSetChanged));
         level.objects.insert(at, removed);
         level.scenario.placements[placement as usize].variant = seed_variant;
-        assert!(halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).is_ok(), "control: restored, it builds");
+        assert!(halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &provider).is_ok(), "control: restored, it builds");
     }
 
     /// zanzibar's territory marker on the grating platform (crate,
@@ -3560,9 +3552,9 @@ mod single_object_tests {
     fn a_light_ray_tests_an_instance_through_its_render_bsp() {
         use blam_sim::geometry::geometry_sampling::{SampleOutcome, SamplingOptions, level_sampling_load, sample};
         use blam_sim::render::render_objects_static_lighting::{object_light_rays, object_lighting_inputs_load};
-        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\zanzibar\\zanzibar") else { return };
-        let mut sampling = level_sampling_load(&mut provider, &level, SamplingOptions::default());
-        let inputs = object_lighting_inputs_load(&mut provider, &level);
+        let Some((level, provider)) = kit_level(GameId::Halo3, "levels\\multi\\zanzibar\\zanzibar") else { return };
+        let mut sampling = level_sampling_load(&provider, &level, SamplingOptions::default());
+        let inputs = object_lighting_inputs_load(&provider, &level);
         assert!(sampling.render_only_bsps, "zanzibar does not set `use eldo-like objects lighting sampling`");
         let object = level
             .objects
@@ -3609,9 +3601,9 @@ mod single_object_tests {
     fn an_eldo_level_lights_an_object_from_the_instance_under_it() {
         use blam_sim::geometry::geometry_sampling::{SampleOutcome, SamplingOptions, level_sampling_load, sample};
         use blam_sim::render::render_objects_static_lighting::{LightingSource, object_light_rays, object_lighting_inputs_load, object_lighting_sampled};
-        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\s3d_avalanche\\s3d_avalanche") else { return };
-        let mut sampling = level_sampling_load(&mut provider, &level, SamplingOptions::default());
-        let inputs = object_lighting_inputs_load(&mut provider, &level);
+        let Some((level, provider)) = kit_level(GameId::Halo3, "levels\\multi\\s3d_avalanche\\s3d_avalanche") else { return };
+        let mut sampling = level_sampling_load(&provider, &level, SamplingOptions::default());
+        let inputs = object_lighting_inputs_load(&provider, &level);
         assert!(sampling.eldo_instance_triangles, "avalanche sets `use eldo-like objects lighting sampling`");
         let object = level
             .objects
@@ -3659,9 +3651,9 @@ mod single_object_tests {
         use blam_sim::render::render_objects_static_lighting::{
             LightingSource, object_lighting_inputs_load, object_lighting_sampled, object_lighting_sampled_after, objects_lighting_sampled, stored_object_probe,
         };
-        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
-        let sampling = level_sampling_load(&mut provider, &level, SamplingOptions::default());
-        let mut inputs = object_lighting_inputs_load(&mut provider, &level);
+        let Some((level, provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let sampling = level_sampling_load(&provider, &level, SamplingOptions::default());
+        let mut inputs = object_lighting_inputs_load(&provider, &level);
         let near = |kind: &str, x: f32, y: f32| {
             level
                 .objects
@@ -3712,10 +3704,10 @@ mod single_object_tests {
     #[test]
     fn the_lighting_context_samples_as_the_assembly_does() {
         use blam_sim::scenario::scenario_level_assembly::{AssemblyOptions, halo3_level_assembly_with};
-        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let Some((level, provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
         let options = AssemblyOptions { decals: false, decorators: false, light_decorators: false, ..AssemblyOptions::default() };
-        let assembly = halo3_level_assembly_with(&level, &mut provider, &options);
-        let context = Halo3ObjectLightingContext::load(&level, &mut provider);
+        let assembly = halo3_level_assembly_with(&level, &provider, &options);
+        let context = Halo3ObjectLightingContext::load(&level, &provider);
         let count = level.objects.len().min(40);
         let mut lit = 0;
         for (created, expected) in assembly.object_lights.iter().enumerate().take(count) {
@@ -3900,10 +3892,10 @@ mod stored_pose_tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
         // The beach (`bsp_010`, BSP 0), where the user's corpse lies.
-        let level = level_load(&mut provider, "levels\\solo\\100_citadel\\100_citadel", Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("citadel loads");
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let level = level_load(&provider, "levels\\solo\\100_citadel\\100_citadel", Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("citadel loads");
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let m = &level.scenario;
         let (mut posed, mut alive, mut bare_dead, mut users) = (0, 0, 0, false);
         for object in &objects.objects {
@@ -3945,9 +3937,9 @@ mod stored_pose_tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let mut provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
-        let level = level_load(&mut provider, "levels\\solo\\040_voi\\040_voi", None, &CreationOptions::default()).expect("the ark loads");
-        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let level = level_load(&provider, "levels\\solo\\040_voi\\040_voi", None, &CreationOptions::default()).expect("the ark loads");
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let mut counts: HashMap<String, usize> = HashMap::new();
         for object in &objects.objects {
             let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
@@ -4153,10 +4145,10 @@ mod stored_pose_tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let mut p = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
-        let mut frames = |path: &str| {
+        let p = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let frames = |path: &str| {
             let graph = p.read_tag("model_animation_graph", path).unwrap_or_else(|e| panic!("{path}: {e:?}"));
-            idle_frame_count(&mut p, graph)
+            idle_frame_count(&p, graph)
         };
         assert_eq!(frames("objects\\cinematics\\texture_camera\\texture_camera"), Some(100));
         assert_eq!(frames("objects\\cinematics\\forerunner\\forerunner_ship\\forerunner_ship"), Some(1));

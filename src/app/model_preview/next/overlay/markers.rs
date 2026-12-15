@@ -534,8 +534,8 @@ mod tests {
                 eprintln!("skip {scenario}: {} missing", file.display());
                 continue;
             }
-            let mut provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
-            let table = read_subjects_merged(&mut provider, scenario).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
+            let table = read_subjects_merged(&provider, scenario).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
             let counts: Vec<String> = Marker::ALL.iter().map(|m| format!("{:?} {}", m, table.count(m.block()))).collect();
             println!("{scenario}: {}", counts.join(", "));
             tables.push((scenario.to_owned(), table));

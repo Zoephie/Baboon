@@ -61,7 +61,7 @@ use blam_sim::render::render_objects_static_lighting_halo1::{
     Halo1DefinitionFlags, Halo1LightingBsp, Halo1ObjectLight, halo1_definition_flags_load, halo1_definition_flags_read, halo1_object_light_at,
 };
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::tag_files::BackendTags;
 
 use super::dynamic_lights::{CeDynamicLight, CeLightLooks, ce_object_lights, ce_object_point_lights};
 use super::flares::{CeLightFlare, ce_object_light_flares};
@@ -904,7 +904,7 @@ pub(in crate::app::model_preview) struct CeObjectLighting {
 
 impl CeObjectLighting {
     /// The flags of every created object's definition in `level`.
-    pub fn new(level: &Level, provider: &mut dyn TagProvider) -> Self {
+    pub fn new(level: &Level, provider: &BackendTags) -> Self {
         let mut warnings = Vec::new();
         let flags = halo1_definition_flags_load(provider, level, &mut warnings);
         Self { flags, warnings }
@@ -915,7 +915,7 @@ impl CeObjectLighting {
     /// assembly's BSP samplers): its record from the first loaded BSP it
     /// belongs to. For the level's own (`level.scenario.placements[o.placement]`,
     /// `level.objects[i]`) it is the assembly's `object_lights[i]`.
-    pub fn sample(&mut self, level: &Level, assembly: &Halo1LevelAssembly, provider: &mut dyn TagProvider, placement: &Placement, object: &CreatedObject) -> Halo1ObjectLight {
+    pub fn sample(&mut self, level: &Level, assembly: &Halo1LevelAssembly, provider: &BackendTags, placement: &Placement, object: &CreatedObject) -> Halo1ObjectLight {
         if let Some(definition) = placement.definition.as_ref() {
             let key = definition.path.to_ascii_lowercase();
             if !self.flags.contains_key(&key) {
@@ -930,7 +930,7 @@ impl CeObjectLighting {
     /// [`Self::sample`] for the level's own object `index`; `None` past the
     /// level's objects or for an object whose placement is missing.
     #[cfg(test)]
-    pub fn sample_level_object(&mut self, level: &Level, assembly: &Halo1LevelAssembly, provider: &mut dyn TagProvider, index: usize) -> Option<Halo1ObjectLight> {
+    pub fn sample_level_object(&mut self, level: &Level, assembly: &Halo1LevelAssembly, provider: &BackendTags, index: usize) -> Option<Halo1ObjectLight> {
         let object = level.objects.get(index)?;
         let placement = level.scenario.placements.get(object.placement as usize)?;
         Some(self.sample(level, assembly, provider, placement, object))
@@ -1194,9 +1194,9 @@ mod tests {
             return None;
         }
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
-        let assembly = halo1_level_assembly(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
+        let assembly = halo1_level_assembly(&level, &provider);
         let scene = crate::app::model_preview::next::level::ce_compose::build_halo1_level_scene(&level, &source, assembly);
         Some((level, source, scene))
     }
@@ -1221,8 +1221,8 @@ mod tests {
         }
         let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
-        let assembly = halo1_level_assembly(&level, &mut provider);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
+        let assembly = halo1_level_assembly(&level, &provider);
         let tag_source = source.tag_source();
         let mut builder = CeObjectBuilder::new(&tag_source);
         let mut caches = CeObjectCaches::default();
@@ -1485,11 +1485,11 @@ mod tests {
         let Some((level, source, built)) = a10() else { return };
         let ce = built.ce.as_ref().expect("a CE part");
         let assembly = Arc::clone(&ce.view.assembly);
-        let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let mut lighting = CeObjectLighting::new(&level, &mut provider);
+        let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+        let mut lighting = CeObjectLighting::new(&level, &provider);
         assert_eq!(assembly.object_lights.len(), level.objects.len());
         for index in 0..level.objects.len() {
-            let sample = lighting.sample_level_object(&level, &assembly, &mut provider, index).expect("an object");
+            let sample = lighting.sample_level_object(&level, &assembly, &provider, index).expect("an object");
             assert_eq!(sample, assembly.object_lights[index], "object {index}: its sample");
         }
         let differ = (1..level.objects.len()).any(|j| assembly.object_lights[j].lighting != assembly.object_lights[0].lighting);
@@ -1512,7 +1512,7 @@ mod tests {
         let before = build(placement, object, index, &assembly.object_lights[index]).expect("drawn");
         let mut moved = placement.clone();
         moved.position.x += 2.0;
-        let moved_light = lighting.sample(&level, &assembly, &mut provider, &moved, object);
+        let moved_light = lighting.sample(&level, &assembly, &provider, &moved, object);
         assert_ne!(moved_light.sphere, assembly.object_lights[index].sphere, "the moved object's sphere moved");
         let after = build(&moved, object, index, &moved_light).expect("drawn");
         assert!((after.transform[9] - before.transform[9] - 2.0).abs() < 1e-4, "moved 2 along x: {} → {}", before.transform[9], after.transform[9]);
