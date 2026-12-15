@@ -161,7 +161,7 @@ fn unit_span(view: &View) -> f32 {
 /// matrix, so it holds for the object view too (whose depth sits in eye y,
 /// where `P₁₁` is 0 for a centred shot).
 pub(in crate::app::model_preview) fn unit_spans(view: &View) -> [f32; 2] {
-    let frame = super::systems::view_frame_of(view);
+    let frame = blam_sim::render::render_view::view_frame_of(view);
     let ahead: [f32; 3] = std::array::from_fn(|k| frame.eye[k] + frame.forward[k]);
     let low = view.clip(ahead);
     if low[3].abs() <= f32::EPSILON {
@@ -285,7 +285,7 @@ pub(in crate::app::model_preview) fn particle_block_with_fog(
     // The effect's lightprobe (its object's sample in a Reach level).
     let light = probe_of_lighting(lighting);
     let row = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
-    let frame = super::systems::view_frame_of(view);
+    let frame = blam_sim::render::render_view::view_frame_of(view);
     let [inverse_width, inverse_height, pixels_per_unit] = screen_constants(view);
     let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
     let vectors: [[f32; 4]; 16] = [
@@ -833,7 +833,7 @@ mod tests {
         // The distortion's four vectors sit after the probe light's rows:
         // the camera's right with `screen_constants.z`, up with `1 / width`,
         // forward with `1 / height`, then the flag (off: not a distortion).
-        let frame = super::super::systems::view_frame_of(&view);
+        let frame = blam_sim::render::render_view::view_frame_of(&view);
         let [inverse_width, inverse_height, pixels] = screen_constants(&view);
         let at = 12 * 16;
         assert_eq!([float_at(at), float_at(at + 4), float_at(at + 8), float_at(at + 12)], [frame.right[0], frame.right[1], frame.right[2], pixels]);
@@ -1020,7 +1020,7 @@ mod tests {
             perspective: 0.08,
         };
         let view = View::of_orbit(&camera, SIZE);
-        let frame = super::super::systems::view_frame_of(&view);
+        let frame = blam_sim::render::render_view::view_frame_of(&view);
         let [inverse_width, inverse_height, pixels] = screen_constants(&view);
         let size = [SIZE[0] as f32, SIZE[1] as f32];
         let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

@@ -14,7 +14,8 @@ mod effects;
 pub mod exposure;
 pub mod flares;
 pub mod level_frame;
-pub mod level_screen;
+#[cfg(test)]
+mod level_screen;
 pub mod level_volumes;
 #[cfg(test)]
 mod lightmaps;

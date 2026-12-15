@@ -1141,7 +1141,7 @@ mod tests {
     }
 
     fn view_frame_of_view(view: &blam_sim::render::render_view::View) -> ViewFrame {
-        crate::app::model_preview::next::effects::systems::view_frame_of(view)
+        blam_sim::render::render_view::view_frame_of(view)
     }
 
     /// Sprites of one key make one group at the mean of their corners (a

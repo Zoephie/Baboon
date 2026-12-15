@@ -32,7 +32,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::material::{CornerFeed, MaterialFeed, ParticleMaterial, distorts, left_out};
 use super::shader::{PARTICLE_ENTRY, pack_corners, particle_layout};
-use super::systems::{ParticleSet, SystemQuads, view_frame_of};
+use super::systems::{ParticleSet, SystemQuads};
+use blam_sim::render::render_view::view_frame_of;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::math::bounds::Aabb;

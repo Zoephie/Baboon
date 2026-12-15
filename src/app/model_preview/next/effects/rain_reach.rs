@@ -47,7 +47,7 @@ use blam_sim::effects::rain_reach::{
 use super::layer::{add_part, placeholder_mesh};
 use super::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use super::shader::pack_corners;
-use super::systems::view_frame_of;
+use blam_sim::render::render_view::view_frame_of;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_view::ViewFrame;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;

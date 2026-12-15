@@ -67,7 +67,7 @@ use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::effects::screen_effect::read_h4_screen_settings;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::effects::systems::view_frame_of;
+use blam_sim::render::render_view::view_frame_of;
 use blam_sim::render::camera_fx_settings::CameraFxValues;
 use crate::core::source::TagSource;
 

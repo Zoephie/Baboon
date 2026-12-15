@@ -76,7 +76,8 @@ use blam_tags::math::RealPoint3d;
 
 use super::layer::{add_part, corner_capacity, placeholder_mesh};
 use super::material::CornerFeed;
-use super::systems::{ParticleSet, SetFlight, affine_inverse, view_frame_of};
+use super::systems::{ParticleSet, SetFlight, affine_inverse};
+use blam_sim::render::render_view::view_frame_of;
 use blam_sim::render::render_blend_halo1::FramebufferBlend;
 use blam_sim::effects::effects_halo1::CeAdvanceTo;
 use blam_sim::effects::effects_halo1::CeEffectDef;
@@ -945,8 +946,8 @@ impl<'a> EffectSceneryLoader<'a> {
     /// any (Halo 3, ODST: `next::games::halo3::level_screen`, H3-SCREENFX),
     /// at `time`, each placement's in the world with its function values
     /// (owner 0).
-    pub fn screen_effects(&mut self, level: &Level, time: f32) -> Vec<crate::app::model_preview::next::games::halo3::level_screen::LevelScreenPlacement> {
-        use crate::app::model_preview::next::games::halo3::level_screen::LevelScreenPlacement;
+    pub fn screen_effects(&mut self, level: &Level, time: f32) -> Vec<blam_sim::effects::screen_effect::LevelScreenPlacement> {
+        use blam_sim::effects::screen_effect::LevelScreenPlacement;
         let game = self.game;
         let mut out = Vec::new();
         for Placed { placement, loaded, values, .. } in self.placed(level, time, None) {
@@ -3338,7 +3339,7 @@ mod tests {
     /// and the systems as loaded face down.
     #[test]
     fn halo3_avalanche_man_cannon_effects_run_out_of_their_cannons() {
-        use crate::app::model_preview::next::effects::systems::view_frame_of;
+        use blam_sim::render::render_view::view_frame_of;
         use crate::app::model_preview::next::games::halo3::level_volumes::{LevelPart, LevelVolume};
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\s3d_avalanche\\s3d_avalanche") else { return };
@@ -3564,7 +3565,7 @@ mod tests {
     /// far outside it gets. Control: two far views agree.
     #[test]
     fn reach_invasion_area_screen_effect_changes_the_view() {
-        use crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen;
+        use blam_sim::effects::screen_effect::Halo3LevelScreen;
         use crate::app::model_preview::next::games::reach::level_screen::ReachLevelScreen;
         use crate::app::model_preview::next::games::reach::object_frame::ReachCompositeSettings;
         let Some((level, source)) = kit_level(GameId::HaloReach, "levels\\multi\\dlc\\dlc_invasion\\dlc_invasion") else { return };
@@ -3579,7 +3580,7 @@ mod tests {
         }
         println!("dlc_invasion: {} area screen effects at {places:?}", places.len());
         assert!(!places.is_empty(), "the cave fog starts an area screen effect");
-        let screen = ReachLevelScreen::new(Halo3LevelScreen::read(placements, &source, &level.scenario.path).expect("screen effects"), STILL_TIME);
+        let screen = ReachLevelScreen::new(Halo3LevelScreen::read(placements, &crate::app::model_preview::load::TagReader::new(&source), &level.scenario.path).expect("screen effects"), STILL_TIME);
         let seen = |at: [f32; 3]| {
             let settings = screen.settings(&behind(at).view([640, 360]));
             (ReachCompositeSettings::from_screen(&settings), settings.stops())

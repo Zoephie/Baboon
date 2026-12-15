@@ -114,7 +114,7 @@ pub fn camera_facing_patch(view: &View, center: [f32; 3], radius: f32) -> Option
     // view's own matrix (`shader::unit_spans`) over the distance along the
     // view, which holds for the object view too (its `P₁₁` is 0 centred,
     // and its w is not the distance).
-    let frame = super::systems::view_frame_of(view);
+    let frame = blam_sim::render::render_view::view_frame_of(view);
     let distance: f32 = (0..3).map(|k| (center[k] - frame.eye[k]) * frame.forward[k]).sum();
     if distance <= f32::EPSILON {
         return None;
@@ -268,7 +268,7 @@ mod tests {
             perspective: 0.08,
         };
         let view = View::of_orbit(&camera, SIZE);
-        let frame = super::super::systems::view_frame_of(&view);
+        let frame = blam_sim::render::render_view::view_frame_of(&view);
         let center = camera.center;
         let radius = 0.05;
         let p = camera_facing_patch(&view, center, radius).expect("in view");

@@ -57,7 +57,7 @@ use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial, map_texture};
 use crate::app::model_preview::next::effects::scenery::local_frame;
 use crate::app::model_preview::next::effects::shader::{ReachParticleFog, depth_terms, pack_corners, particle_layout};
-use crate::app::model_preview::next::effects::systems::view_frame_of;
+use blam_sim::render::render_view::view_frame_of;
 use crate::app::model_preview::next::games::halo3::level_volumes::{LevelBeam, LevelPart, LevelVolume};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use blam_sim::math::bounds::Aabb;

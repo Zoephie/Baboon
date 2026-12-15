@@ -337,7 +337,7 @@ pub struct Halo3Effects {
     pub volumes: Option<crate::app::model_preview::next::games::halo3::level_volumes::Halo3LevelVolumes>,
     /// The started attachments' area screen effects (H3-SCREENFX: `sefc`
     /// parts), sampled each view into its camera fx.
-    pub screen: Option<crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen>,
+    pub screen: Option<blam_sim::effects::screen_effect::Halo3LevelScreen>,
 }
 
 impl Halo3Effects {
@@ -954,7 +954,7 @@ fn compose_effects(
         })
         .collect();
     // H3-SCREENFX: and their area screen effects.
-    let screen = crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen::read(loader.screen_effects(level, STILL_TIME), &tag_source, &level.scenario.path);
+    let screen = blam_sim::effects::screen_effect::Halo3LevelScreen::read(loader.screen_effects(level, STILL_TIME), &crate::app::model_preview::load::TagReader::new(&tag_source), &level.scenario.path);
     notes.extend(loader.notes.iter().skip(notes_read).cloned());
     if sets.is_empty() && parts.is_empty() && screen.is_none() {
         return None;

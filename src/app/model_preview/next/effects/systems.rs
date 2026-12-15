@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_sim::render::render_view::ViewFrame;
+use blam_sim::render::render_view::view_frame_of;
 use blam_sim::effects::effects::EffectOnsets;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_view::View;
@@ -99,18 +100,6 @@ pub fn default_probe_lighting() -> [[f32; 4]; 10] {
     use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
     let probe = Sh9Light { sh: Sh9Rgb(DEFAULT_LIGHTPROBE), ..Sh9Light::default() };
     blam_sim::render::render_objects_static_lighting::ravi_constants(&probe, 1.0)
-}
-
-/// The world-space frame of `view`, as `camera_view_frame` gives the GL
-/// preview's: the eye, the forward axis, right (the view's first row) and up
-/// (right × forward), each unit length. Both the level's free camera (rows
-/// right, up, back) and the object view's (right, forward, up) agree.
-pub fn view_frame_of(view: &View) -> ViewFrame {
-    let m = &view.view;
-    let right = normalize([m[0][0], m[1][0], m[2][0]]);
-    let forward = normalize(view.forward);
-    let up = normalize(cross(right, forward));
-    ViewFrame { eye: view.position, forward, right, up }
 }
 
 /// The inverse of an affine `m` (column major: the axes, then the

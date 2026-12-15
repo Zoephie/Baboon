@@ -56,7 +56,7 @@ use crate::app::model_preview::next::effects::halo4_material::{billboard_indices
 use crate::app::model_preview::next::effects::layer::add_part;
 use crate::app::model_preview::next::effects::scenery::local_frame;
 use crate::app::model_preview::next::effects::shader::particle_layout;
-use crate::app::model_preview::next::effects::systems::view_frame_of;
+use blam_sim::render::render_view::view_frame_of;
 use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};

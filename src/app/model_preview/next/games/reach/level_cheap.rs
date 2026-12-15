@@ -40,7 +40,7 @@ use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::effects::shader::particle_layout;
-use crate::app::model_preview::next::effects::systems::view_frame_of;
+use blam_sim::render::render_view::view_frame_of;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use blam_sim::math::bounds::Aabb;

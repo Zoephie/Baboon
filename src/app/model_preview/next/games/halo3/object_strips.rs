@@ -56,7 +56,7 @@ use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use crate::app::model_preview::next::effects::shader::pack_corners;
-use crate::app::model_preview::next::effects::systems::view_frame_of;
+use blam_sim::render::render_view::view_frame_of;
 use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::StorageData;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene};

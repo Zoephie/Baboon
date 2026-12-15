@@ -1627,9 +1627,9 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         // RH-FX: the started attachments' area screen effects and the
         // scenario's global one (`games::reach::level_screen`).
         let screen_effects = {
-            use crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen;
+            use blam_sim::effects::screen_effect::Halo3LevelScreen;
             use crate::app::model_preview::next::games::reach::level_screen::ReachLevelScreen;
-            Halo3LevelScreen::read(loader.screen_effects(level, STILL_TIME), &tag_source, &level.scenario.path).map(|screen| {
+            Halo3LevelScreen::read(loader.screen_effects(level, STILL_TIME), &crate::app::model_preview::load::TagReader::new(&tag_source), &level.scenario.path).map(|screen| {
                 let screen = ReachLevelScreen::new(screen, STILL_TIME);
                 notes.push(format!("effect scenery: {} area screen effects", screen.len()));
                 Arc::new(screen)

@@ -67,7 +67,8 @@ use blam_tags::material::MaterialAlphaBlendMode;
 
 use super::layer::{EffectsLayer, SetFeed, add_part};
 use super::shader::{PARTICLE_ENTRY, particle_layout};
-use super::systems::{ParticleSet, view_frame_of};
+use super::systems::ParticleSet;
+use blam_sim::render::render_view::view_frame_of;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::render::render_quads::GlobalSortLayer;
