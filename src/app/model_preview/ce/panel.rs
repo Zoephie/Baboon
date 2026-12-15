@@ -1,6 +1,6 @@
 //! The panel's controls for a Halo CE object's functions and effects.
 
-use crate::app::model_preview::load::{ObjectControls, SectionControls};
+use crate::app::model_preview::panel::games::{GamePanel, ObjectControls, SectionControls};
 use crate::app::model_preview::panel::{
     CardRows, carry_through_reload, draw_held_regions, name_cell, name_column_width, play_row,
     value_slider, weapon_dropdown, HandPick,
@@ -411,3 +411,8 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
     let held = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, held.as_deref());
 }
+
+/// Halo CE's additions to the panel: its own controls, and its objects'
+/// functions and effects that run at rest.
+pub(in crate::app::model_preview) const PANEL: GamePanel =
+    GamePanel { object_controls: CONTROLS, runs_on: Some(super::draw::runs_on) };

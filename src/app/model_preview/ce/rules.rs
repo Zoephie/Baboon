@@ -13,7 +13,5 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         ..LoadRules::DEFAULT
     },
     lit_options: false,
-    object_controls: super::panel::CONTROLS,
-    runs_on: Some(super::draw::runs_on),
     ..GameRules::DEFAULT
 };

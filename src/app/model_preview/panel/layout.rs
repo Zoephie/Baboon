@@ -450,7 +450,7 @@ pub(in crate::app::model_preview) struct PreviewPanel<'a> {
     pub(in crate::app::model_preview) source_game: Option<GameId>,
     pub(in crate::app::model_preview) supports_textures: bool,
     /// The view menu's own settings for the tag's model, if its game has any.
-    pub(in crate::app::model_preview) own_view: Option<crate::app::model_preview::load::OwnViewSettings>,
+    pub(in crate::app::model_preview) own_view: Option<crate::app::model_preview::panel::games::OwnViewSettings>,
     pub(in crate::app::model_preview) data: &'a ModelPreviewData,
     /// Drawn from the model as it was while another loads: the viewport
     /// waits. Said here, not asked of the state, whose data the page holds

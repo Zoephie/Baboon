@@ -18,7 +18,8 @@ use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::models::models::RenderModelMaterial;
 use super::jobs::PreviewLoadSettings;
 use super::object::ObjectLoad;
-use super::{GameRules, LoadCx, OwnViewSettings, TagReader, feature_into};
+use super::{GameRules, LoadCx, TagReader, feature_into};
+use crate::app::model_preview::panel::games::OwnViewSettings;
 use std::sync::Arc;
 
 /// The kit's game's load rules: its own folder's.

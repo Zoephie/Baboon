@@ -14,7 +14,7 @@ use crate::app::ui_kit::style::{
 use crate::app::ui_kit::tag_icons::{
     ARMATURE_ICON, TagIcon, tag_icon, tag_icon_accent, tag_icon_image, tag_icon_image_in,
 };
-use crate::app::model_preview::load::{OwnViewSettings};
+use crate::app::model_preview::panel::games::OwnViewSettings;
 use blam_sim::models::render_model_definitions_dx9::DetailLevels;
 use super::carry_through_reload;
 use crate::app::{

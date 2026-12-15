@@ -55,7 +55,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     let bones = frame.bones.clone();
     let skinning_rows = bones.as_deref().map(Vec::as_slice);
     // What runs on outside the frame, as a game keeps it.
-    let running = super::load::rules(data.model.game)
+    let running = super::panel::games::game_panel(data.model.game)
         .runs_on
         .is_some_and(|runs_on| runs_on(data, state, time));
     if frame.moves() || running {

@@ -28,7 +28,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     materials: bool,
     variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
 ) {
-    let own = crate::app::model_preview::load::rules(data.model.game).object_controls;
+    let own = crate::app::model_preview::panel::games::game_panel(data.model.game).object_controls;
     if !data.scenario_bsps.is_empty() {
         let changed = !state.scenario_bsp_selection.is_empty();
         if setup_section(ui, "Structure BSPs", changed, |ui, part| {
