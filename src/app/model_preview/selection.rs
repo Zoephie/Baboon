@@ -5,7 +5,7 @@ use crate::app::ModelVariantRegionChoice;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::RenderModelLayer;
 use blam_sim::models::models::ModelVariant;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
@@ -54,7 +54,7 @@ pub(super) fn compute_variant_selection(
 /// The selection a preview starts in with no variant chosen, as Halo CE's
 /// load resolves an object's markers with before the panel has any.
 pub(super) fn base_selection(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
 ) -> HashMap<String, ModelRegionSelection> {
     selection_of(preview, None)
 }
@@ -63,7 +63,7 @@ pub(super) fn base_selection(
 /// `preview`; an attached object's own, when it chooses its instances as it
 /// joins its parent ([`super::load::AttachedVariant`]).
 pub(super) fn selection_of(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     selected_variant: Option<&ModelVariant>,
 ) -> HashMap<String, ModelRegionSelection> {
     let mut selections = HashMap::new();
@@ -83,7 +83,7 @@ pub(super) fn selection_of(
 /// Whether `region` draws under `selected_variant`, and in which
 /// permutation.
 fn region_choice<'a>(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     selected_variant: Option<&'a ModelVariant>,
     region: &'a RenderModelPreviewRegion,
 ) -> (bool, &'a str) {
@@ -280,7 +280,7 @@ pub(super) fn normalized_new_variant_name(
 #[cfg(test)]
 mod tests {
     use blam_sim::models::models::ModelVariant;
-    use crate::app::model_preview::data::RenderModelPreview;
+    use blam_sim::models::models::LoadedRenderModel;
     use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
     use crate::app::model_preview::data::model_preview_data;
     use super::*;
@@ -297,7 +297,7 @@ mod tests {
         let mut data = model_preview_data(
             String::new(),
             String::new(),
-            RenderModelPreview::default(),
+            LoadedRenderModel::default(),
             vec![variant("first"), variant("default"), variant("chosen")],
         );
         assert_eq!(default_variant_index(&data), Some(1));
@@ -320,14 +320,14 @@ mod tests {
             name: name.to_owned(),
             permutations: permutations.iter().map(|name| (*name).to_owned()).collect(),
         };
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             regions: vec![
                 region("body", &["base", "damaged"]),
                 region("head", &["~bare", "helmet"]),
                 region("body", &["base", "burnt"]),
                 region("empty", &[]),
             ],
-            ..RenderModelPreview::default()
+            ..LoadedRenderModel::default()
         };
         let variant = |name: &str, regions: &[(&str, &str)], hidden: &[&str]| ModelVariant {
             name: name.to_owned(),

@@ -1,12 +1,12 @@
 //! What Halo CE's gbxmodels add to a render model as it is built.
 
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_tags::TagFile;
 
 /// A gbxmodel's `shaders` run parallel to its materials.
 pub(in crate::app::model_preview) fn read_shader_permutations(
     render_tag: &TagFile,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let Some(shaders) = render_tag
         .root()

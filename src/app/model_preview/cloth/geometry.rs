@@ -9,7 +9,7 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::object_block;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
+use blam_sim::models::render_models::{Overflow, VertexBase};
 #[allow(unused_imports)]
 use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
@@ -38,7 +38,7 @@ use crate::app::model_preview::cloth::read::*;
 use crate::app::model_preview::cloth::sim::*;
 
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::models::models::RenderModelMaterial;
@@ -76,7 +76,7 @@ pub(in crate::app::model_preview) fn read_cloth<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &crate::app::model_preview::load::LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     game: ClothGame,
     center: [f32; 3],
 ) {
@@ -164,11 +164,11 @@ pub(in crate::app::model_preview) fn read_cloth<
 /// Two vertices no index draws close the bounds about where a sheet can
 /// swing (its rest place, a sheet's size each way), which a level culls
 /// and a posed build measures by. `None` without cloth.
-pub(crate) fn cloth_only_preview(preview: &RenderModelPreview) -> Option<RenderModelPreview> {
+pub(crate) fn cloth_only_preview(preview: &LoadedRenderModel) -> Option<LoadedRenderModel> {
     if preview.cloth.is_empty() {
         return None;
     }
-    let mut out = RenderModelPreview {
+    let mut out = LoadedRenderModel {
         game: preview.game,
         generation: preview.generation,
         regions: vec![RenderModelPreviewRegion { name: CLOTH_ONLY_REGION.to_owned(), permutations: vec![CLOTH_ONLY_REGION.to_owned()] }],

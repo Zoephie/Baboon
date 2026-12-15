@@ -1,15 +1,16 @@
 //! The one place the loader names a game: what each game reads of an
 //! object, a model and a Halo CE object of its own.
 
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::animations::animation_pose::DecodedAnimationPose;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_sim::models::render_models::VertexStreamKind;
-use crate::app::model_preview::common::streams::VertexStream;
+use blam_sim::models::render_models::VertexStream;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::{
-    GameId, model_preview::data::{ModelPreviewData, RenderModelPreview}, TagEntry, TagSource,
+    GameId, model_preview::data::{ModelPreviewData}, TagEntry, TagSource,
     editor::is_object_family_group,
 };
 use blam_tags::TagFile;
@@ -129,7 +130,7 @@ pub(super) fn read_object_features(
 /// its IK sets and chains place (set on `preview`), then a copy of its
 /// markers and `object_get_bounding_sphere`'s middle, as the leaves take it.
 pub(in crate::app::model_preview) fn own_load_start(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> (Vec<RenderModelPreviewMarker>, [f32; 3]) {
     let own = |frame: &MarkerFrame| (frame.axes, frame.position);
     preview.gen3.ik_markers = blam_sim::animations::animation_ik::solve::ik_markers(
@@ -148,8 +149,8 @@ pub(in crate::app::model_preview) fn read_attached_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    attached: &RenderModelPreview,
-    preview: &mut RenderModelPreview,
+    attached: &LoadedRenderModel,
+    preview: &mut LoadedRenderModel,
 ) {
     let center = || crate::app::model_preview::common::camera::preview_center(attached);
     match cx.reader.source().game() {
@@ -174,7 +175,7 @@ pub(in crate::app::model_preview) fn read_extension_weapon_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 {
         crate::app::model_preview::h3::attached::read_h3_attached_features(cx, preview);
@@ -197,7 +198,7 @@ pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPr
 
 /// The shaders a `.model` lays over its render model: Halo 2's hologram and
 /// shield shaders, which no other game's `.model` names.
-pub(super) fn add_overlay_shaders(model_tag: &TagFile, preview: &mut RenderModelPreview) {
+pub(super) fn add_overlay_shaders(model_tag: &TagFile, preview: &mut LoadedRenderModel) {
     crate::app::model_preview::h2::overlays::add_overlay_shaders(model_tag, preview);
 }
 
@@ -365,7 +366,7 @@ pub(super) fn load_unreal_model(
 pub(super) fn finish_render_preview(
     generation: blam_tags::game::Game,
     render_tag: &TagFile,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     if generation == blam_tags::game::Game::Halo1 {
         crate::app::model_preview::ce::render_model::read_shader_permutations(render_tag, preview);
@@ -380,7 +381,7 @@ pub(super) fn read_render_prt(
     render_tag: &TagFile,
     render_model: &blam_tags::RenderModel,
     render_meshes: &[blam_tags::render_model::RenderMesh],
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     preview.h2.prt = blam_sim::geometry::geometry_definitions_halo2::read_model_prt(render_tag, render_model, render_meshes)
         .filter(|prt| prt.vertices.len() == preview.vertices.len());
@@ -418,7 +419,7 @@ pub(in crate::app::model_preview) fn vertex_streams() -> [&'static dyn VertexStr
 
 /// Whether `preview` carries the stream of `kind`.
 pub(in crate::app::model_preview) fn has_vertex_stream(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     kind: VertexStreamKind,
 ) -> bool {
     vertex_streams()
@@ -428,7 +429,7 @@ pub(in crate::app::model_preview) fn has_vertex_stream(
 
 /// Keep every stream parallel to `count` added vertices that have none.
 pub(in crate::app::model_preview) fn pad_vertex_streams(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     count: usize,
 ) {
     for stream in vertex_streams() {

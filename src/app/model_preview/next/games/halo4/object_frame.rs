@@ -472,7 +472,7 @@ pub(in crate::app::model_preview) fn h4_skinned_vertices(vertices: &[RenderModel
 /// (ca_gore_valley's sky mist, `srf_ca_color_warp_vertmask`) fades its edges
 /// by it. A test's control (`level_frame::vertex_alpha_control`) builds
 /// them all with w 1, as before.
-pub(in crate::app::model_preview) fn h4_vertex_alpha(preview: &crate::app::model_preview::data::RenderModelPreview, index: usize) -> f32 {
+pub(in crate::app::model_preview) fn h4_vertex_alpha(preview: &blam_sim::models::models::LoadedRenderModel, index: usize) -> f32 {
     if let Some(w) = super::level_frame::vertex_alpha_control::forced() {
         return w;
     }
@@ -498,7 +498,7 @@ impl H4VertexExtra {
 /// the skinned and rigid vertices' `texcoord1` (`TEXCOORD5`,
 /// `core_vertex_types.fxh`), which `albedo.fxh` passes on as `texcoord.zw`:
 /// detail, grime and water maps read it (`srf_pbr_rock_base.fx` `uv2`).
-pub(in crate::app::model_preview) fn h4_vertex_extra(preview: &crate::app::model_preview::data::RenderModelPreview, index: usize) -> H4VertexExtra {
+pub(in crate::app::model_preview) fn h4_vertex_extra(preview: &blam_sim::models::models::LoadedRenderModel, index: usize) -> H4VertexExtra {
     let texcoord1 = if second_uv_control::zero() { [0.0; 2] } else { preview.h4.texcoord1.get(index).copied().unwrap_or([0.0; 2]) };
     H4VertexExtra { alpha: h4_vertex_alpha(preview, index), texcoord1 }
 }
@@ -1353,7 +1353,7 @@ mod tests {
     /// there, as before.
     #[test]
     fn h4_vertices_carry_the_raw_second_uv() {
-        let mut preview = crate::app::model_preview::data::RenderModelPreview {
+        let mut preview = blam_sim::models::models::LoadedRenderModel {
             vertices: vec![
                 vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
                 vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),

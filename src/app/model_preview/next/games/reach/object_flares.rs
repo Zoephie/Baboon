@@ -46,7 +46,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::common::camera::{PERSPECTIVE_NEAR_FRACTION, sprite_pixels};
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::model_features::paths;
 use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::render::render_view::ViewFrame;
 use crate::app::model_preview::common::view::camera_view_frame;
@@ -590,7 +590,7 @@ mod tests {
 mod gate {
     use super::super::object_sprites::SpriteKinds;
     use super::super::object_sprites::gate::{Case, Ours, gate};
-    use crate::app::model_preview::common::features::paths::GEN3_FLARES;
+    use blam_sim::models::model_features::paths::GEN3_FLARES;
     use crate::app::model_preview::next::games::reach::object_features::ObjectFeatureSwitches;
 
     /// The warthog's brake lights (`brakelights` forced on, its lens flares),

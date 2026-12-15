@@ -145,7 +145,7 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
 /// A line per field of the preview, and for each game's group of fields a line
 /// per field in it, named `preview.group.field`, as though the group's fields
 /// were the preview's own (as they were before they were grouped).
-fn preview_lines(out: &mut String, preview: &crate::app::model_preview::data::RenderModelPreview) {
+fn preview_lines(out: &mut String, preview: &blam_sim::models::models::LoadedRenderModel) {
     const GROUPS: [&str; 6] = ["h2", "gen3", "h3", "reach", "h4", "ce"];
     field_lines_grouped(out, "preview", preview, &GROUPS);
 }

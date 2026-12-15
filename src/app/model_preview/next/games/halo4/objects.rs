@@ -36,7 +36,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
 use super::object_frame::{H4VertexExtra, h4_skinned_vertices_with, h4_vertex_extra};
 use super::shaders::{H4Shaders, H4Vertex};
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial};
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::render_methods::render_method_types::Gen3Value;
@@ -268,7 +268,7 @@ pub struct H4ObjectMeshes<'a> {
     source: &'a TagSource,
     shaders: &'a mut H4Shaders,
     names: Option<Rc<crate::core::format::TagNameIndex>>,
-    models: HashMap<String, Option<Arc<RenderModelPreview>>>,
+    models: HashMap<String, Option<Arc<LoadedRenderModel>>>,
     materials: HashMap<String, Option<Built>>,
     maps: NodeMaps,
     pub notes: Vec<String>,
@@ -356,7 +356,7 @@ impl<'a> H4ObjectMeshes<'a> {
         (built, self.materials.len() - built)
     }
 
-    fn model(&mut self, path: &str) -> Result<Arc<RenderModelPreview>, String> {
+    fn model(&mut self, path: &str) -> Result<Arc<LoadedRenderModel>, String> {
         if let Some(known) = self.models.get(path) {
             return known.clone().ok_or_else(|| "did not load (noted at its first build)".to_owned());
         }
@@ -365,7 +365,7 @@ impl<'a> H4ObjectMeshes<'a> {
         loaded
     }
 
-    fn load_model(&mut self, path: &str) -> Result<Arc<RenderModelPreview>, String> {
+    fn load_model(&mut self, path: &str) -> Result<Arc<LoadedRenderModel>, String> {
         // A placed object's cloth, as a model of its own (`effects::cloth`).
         if let Some((group, object)) = crate::app::model_preview::next::effects::cloth::cloth_object_of(path) {
             return crate::app::model_preview::next::effects::cloth::load_cloth_preview(self.source, crate::app::model_preview::next::games::halo4::engine_game(self.source.game()), group, object).map(Arc::new);
@@ -392,7 +392,7 @@ impl<'a> H4ObjectMeshes<'a> {
         Ok(data.preview)
     }
 
-    fn build_materials(&mut self, scene: &mut Scene, preview: &RenderModelPreview, wanted: &[usize]) {
+    fn build_materials(&mut self, scene: &mut Scene, preview: &LoadedRenderModel, wanted: &[usize]) {
         let mut fresh: Vec<usize> = Vec::new();
         for &index in wanted {
             let Some(material) = preview.materials.get(index) else { continue };

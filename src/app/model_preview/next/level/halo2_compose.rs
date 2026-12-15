@@ -1402,7 +1402,7 @@ pub(in crate::app::model_preview) struct H2ObjectBuilder<'a> {
     shader_layers: blam_sim::render::render_primitive_halo2::Halo2ShaderCache,
     /// Each built mesh with cloth (`effects::cloth`): its preview, and
     /// whether a placement has it yet (the next gets a copy of its own).
-    cloth_meshes: HashMap<MeshId, (Arc<crate::app::model_preview::data::RenderModelPreview>, bool)>,
+    cloth_meshes: HashMap<MeshId, (Arc<blam_sim::models::models::LoadedRenderModel>, bool)>,
 }
 
 impl<'a> H2ObjectBuilder<'a> {
@@ -1497,7 +1497,7 @@ pub(in crate::app::model_preview) struct H2ObjectBuild {
 
 /// A Halo 2 placement's cloth: its mesh, the preview holding its sheets,
 /// its rest pose's skinning rows.
-pub(in crate::app::model_preview) type H2PlacedCloth = (MeshId, Arc<crate::app::model_preview::data::RenderModelPreview>, Option<Arc<[[f32; 4]]>>);
+pub(in crate::app::model_preview) type H2PlacedCloth = (MeshId, Arc<blam_sim::models::models::LoadedRenderModel>, Option<Arc<[[f32; 4]]>>);
 
 /// `out`'s Halo 2 cloth: each of `placed` stepped on the level's clock in
 /// its mesh's level records (no PRT or bucket colours: a sheet has none).
@@ -3785,7 +3785,7 @@ fn level_variant_index(data: &crate::app::model_preview::data::ModelPreviewData,
 /// object's function at rest (`at_rest`, which answers the same), 0 for an
 /// object with none (the lookup's miss). The preview's loader keeps the
 /// shader as the material whose layer is `HologramBloom`.
-fn hologram_shader_on(preview: &crate::app::model_preview::data::RenderModelPreview, functions: Option<&blam_sim::objects::object_functions::ObjectFunctions>) -> Option<String> {
+fn hologram_shader_on(preview: &blam_sim::models::models::LoadedRenderModel, functions: Option<&blam_sim::objects::object_functions::ObjectFunctions>) -> Option<String> {
     let control = preview.h2.hologram_control.as_deref()?;
     let shader = preview.materials.iter().find(|material| material.shield_layer() == Some(Dx9Layer::HologramBloom))?;
     let value = match control {
@@ -3814,7 +3814,7 @@ struct BuiltModel {
     /// default pose stays.
     pose: Option<Result<String, String>>,
     /// The preview, where cloth hangs on it (`effects::cloth`).
-    cloth: Option<Arc<crate::app::model_preview::data::RenderModelPreview>>,
+    cloth: Option<Arc<blam_sim::models::models::LoadedRenderModel>>,
 }
 
 /// A placement's change colour overrides as `object_new` hands them to
@@ -4022,10 +4022,11 @@ mod tests {
     /// a sky still uses) takes `default` over the first.
     #[test]
     fn a_placed_object_draws_the_variant_the_game_makes() {
-        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use crate::app::model_preview::data::{model_preview_data};
+        use blam_sim::models::models::LoadedRenderModel;
         use blam_sim::models::models::ModelVariant;
         let variant = |name: &str| ModelVariant { name: name.to_owned(), regions: Default::default(), hidden_regions: Default::default(), muted_nodes: Vec::new() };
-        let mut data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), vec![variant("first"), variant("default"), variant("chosen")]);
+        let mut data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), vec![variant("first"), variant("default"), variant("chosen")]);
         assert_eq!(level_variant_index(&data, None, true), Some(0), "no name: the first variant, not `default`");
         assert_eq!(level_variant_index(&data, Some(""), true), Some(0));
         assert_eq!(level_variant_index(&data, None, false), Some(1), "the control: the preview's pick takes `default`");
@@ -4042,10 +4043,10 @@ mod tests {
     /// shader is never in a group, whatever its control says.
     #[test]
     fn a_hologram_is_up_by_its_control_function() {
-        use crate::app::model_preview::data::{RenderModelPreview};
+        use blam_sim::models::models::LoadedRenderModel;
         use blam_sim::models::models::RenderModelMaterial;
         let preview = |control: Option<&str>, shader: bool| {
-            let mut preview = RenderModelPreview::default();
+            let mut preview = LoadedRenderModel::default();
             preview.h2.hologram_control = control.map(str::to_owned);
             preview.materials.push(RenderModelMaterial { shader_path: "a\\plain".into(), ..Default::default() });
             if shader {

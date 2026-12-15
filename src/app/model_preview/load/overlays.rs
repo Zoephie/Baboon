@@ -1,6 +1,7 @@
 //! The collision and physics overlays a model or object names.
 
-use crate::app::{model_preview::data::RenderModelPreview, export::model_skeleton};
+use blam_sim::models::models::LoadedRenderModel;
+use crate::app::{export::model_skeleton};
 use blam_tags::{TagFile, paths::tag_ref_path};
 use super::{TagReader, build_collision_preview, build_physics_preview};
 use crate::app::export::geometry::ModelSkeleton;
@@ -34,7 +35,7 @@ pub(in crate::app::model_preview) fn hlmt_collision_overlay(
 
 /// An overlay built off a model: none when the model names nothing to draw,
 /// and why when it names something that would not build.
-pub(in crate::app::model_preview) type Overlay = Result<Option<RenderModelPreview>, String>;
+pub(in crate::app::model_preview) type Overlay = Result<Option<LoadedRenderModel>, String>;
 
 /// The `.model`'s physics layer, likewise. Reads both spellings the H2-era
 /// definitions used (`physics_model` and `physics model`); the legacy H2

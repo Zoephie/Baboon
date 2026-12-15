@@ -1,7 +1,8 @@
 //! Collision models as preview geometry: the JMS scene, posed by the bind pose, and its error points.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::{
-    model_preview::{common::model_glsl::MAX_PREVIEW_BONES, data::{RenderModelPreview}},
+    model_preview::{common::model_glsl::MAX_PREVIEW_BONES},
     export::collision_jms_for_game};
 use blam_sim::models::models::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::TagFile;
@@ -10,7 +11,7 @@ use super::{
     COLLISION_COLOR, Overflow, VertexBase, empty_preview, ensure_preview_region_permutation,
     face_normal, finish_preview, place, point, rotate, to_world,
 };
-use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
+use blam_sim::models::render_models::expand_preview_bounds_local;
 use blam_tags::JmsFile;
 use blam_tags::jms_split::MaterialLabel;
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ use std::collections::HashMap;
 /// which is right for BSP helper layers but made model collision static and
 /// immune to the variant controls.
 pub(super) fn append_collision_jms(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     jms: &JmsFile,
     skeleton: Option<&[blam_tags::JmsNode]>,
 ) {
@@ -191,7 +192,7 @@ pub(in crate::app::model_preview) fn collision_material_color(name: &str) -> [u8
 pub(in crate::app::model_preview) fn build_collision_preview(
     tag: &TagFile,
     skeleton: Option<&[blam_tags::JmsNode]>,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     let jms = collision_jms_for_game(tag, skeleton).map_err(|error| error.to_string())?;
     let mut preview = empty_preview();
     append_collision_jms(&mut preview, &jms, skeleton);

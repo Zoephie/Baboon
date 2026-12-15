@@ -37,7 +37,7 @@ use super::lights::{LIGHT, light_pixel_stage, light_vertex_stage};
 use super::materials::{ALBEDO_TARGET, NORMAL_TARGET, normal_axis, write_mat3};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::camera::eye_position;
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::model_features::paths;
 use blam_sim::math::real_math::Rows;
 use blam_sim::math::real_math::rows4_inverse;
 use blam_sim::math::real_math::rows_product;

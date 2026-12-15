@@ -1,92 +1,12 @@
 //! The preview data a load produces: the renderer-facing geometry, its
 //! materials, markers and nodes, and the resolved variants beside it.
 
-use crate::app::GameId;
 use blam_sim::objects::object_functions::ChangeColors;
 use crate::app::model_preview::materials::MaterialTextures;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
-use blam_sim::objects::antennas;
-use crate::app::model_preview::ce;
-use crate::app::model_preview::gen3;
-use crate::app::model_preview::h2;
-use crate::app::model_preview::h3;
-use crate::app::model_preview::h4;
-use blam_sim::effects::particles;
-use crate::app::model_preview::reach;
-use blam_sim::models::models::{
-    ModelErrorPrimitive, ModelVariant, RenderModelBatch, RenderModelInstances, RenderModelMaterial,
-    RenderModelVertex,
-};
+use blam_sim::models::models::{LoadedRenderModel, ModelVariant};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Renderer-facing preview geometry derived from a [`RenderModel`]. Lives in
-/// Baboon (not blam-tags) since it is purely a GUI concern.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RenderModelPreview {
-    /// Halo CE's and Halo 2's levels of detail, and the one drawn.
-    pub detail_levels: Option<blam_sim::models::render_model_definitions_dx9::DetailLevels>,
-    /// Halo 3's and ODST's LOD render model, which the Other menu's LOD Model
-    /// swaps in for the render model.
-    pub lod_model: Option<blam_sim::models::model_definitions::StandIn>,
-    /// Reach's and Halo 2 Anniversary's imposter, which the Imposter toggle
-    /// shows where the model is.
-    pub imposter: Option<blam_sim::models::model_definitions::StandIn>,
-    /// The game the opened tag is from: the tag's own generation for Halo CE
-    /// and Halo 2, else its kit's. None for geometry no game's tag gave.
-    pub game: Option<GameId>,
-    /// The opened tag's engine generation, which a preview of no game is
-    /// drawn by. None for geometry no tag gave.
-    pub generation: Option<blam_tags::game::Game>,
-    pub regions: Vec<RenderModelPreviewRegion>,
-    pub vertices: Vec<RenderModelVertex>,
-    pub indices: Vec<u32>,
-    pub batches: Vec<RenderModelBatch>,
-    /// One entry per `RenderModelBatch::material_index`, naming the
-    /// shader tag that batch draws with. Kept as the raw reference rather than
-    /// resolved textures: resolving reads other tags off disk, which belongs on
-    /// a worker rather than in the geometry walk.
-    pub materials: Vec<RenderModelMaterial>,
-    pub markers: Vec<RenderModelPreviewMarker>,
-    /// The render model's skeleton, for animation playback. Empty on derived
-    /// previews (collision, physics, BSPs, particles), which cannot animate.
-    pub nodes: Vec<RenderModelPreviewNode>,
-    /// Import-tool diagnostics carried by render, collision, and physics
-    /// tags. They stay separate from draw batches so the UI can paint them as
-    /// an always-legible overlay and attach hover text to each primitive.
-    pub errors: Vec<ModelErrorPrimitive>,
-    pub bounds_min: [f32; 3],
-    pub bounds_max: [f32; 3],
-    /// Where a held weapon pulls the unit's hands, in every game that holds
-    /// weapons.
-    pub weapon_ik: Vec<blam_sim::animations::animation_ik::weapon::WeaponIk>,
-    /// The physics model's joint limits, which posing by hand keeps to.
-    pub joint_limits: Vec<blam_sim::animations::animation_pose_solver::JointLimit>,
-    pub particles: Vec<Arc<particles::ParticleSystem>>,
-    pub cloth: Vec<blam_sim::objects::cloth::ClothAt>,
-    pub instances: RenderModelInstances,
-    /// Antennas, on the markers of the opened object.
-    pub antennas: Vec<antennas::Antenna>,
-    /// An opened decorator set, whose placements its batches bake.
-    pub decorators: Option<Arc<super::decorators::DecoratorSet>>,
-    /// A Halo 2 decorator set's or Halo CE detail object collection's
-    /// placements, a vertex each beside `vertices`, for their vertex
-    /// shaders; empty for anything else.
-    pub decorator_stream: Vec<blam_sim::models::render_models_dx9::DecoratorStreamVertex>,
-    /// Halo 2's own features.
-    pub h2: h2::H2Features,
-    /// What more than one gen3 game shares.
-    pub gen3: gen3::Gen3Features,
-    /// Halo 3's and ODST's own features.
-    pub h3: h3::H3Features,
-    /// Reach's own features.
-    pub reach: reach::ReachFeatures,
-    /// Halo 4's own features.
-    pub h4: h4::H4Features,
-    /// Halo CE's own features. Last, as its fields were: the load gate's
-    /// lines for a group read as if its fields were inline here.
-    pub ce: ce::CeFeatures,
-}
 
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
@@ -99,7 +19,7 @@ pub(super) static NEXT_MODEL_GEOMETRY_ID: AtomicU64 = AtomicU64::new(1);
 pub(super) fn model_preview_data(
     source_key: String,
     render_model_path: String,
-    preview: RenderModelPreview,
+    preview: LoadedRenderModel,
     variants: Vec<ModelVariant>,
 ) -> ModelPreviewData {
     let geometry_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
@@ -136,7 +56,7 @@ pub(in crate::app) struct ModelPreviewData {
     pub(in crate::app) render_model_path: String,
     /// Shared so the deferred Glow callback can retain the immutable source
     /// geometry without cloning dense vertex/index buffers every frame.
-    pub(in crate::app) preview: std::sync::Arc<RenderModelPreview>,
+    pub(in crate::app) preview: std::sync::Arc<LoadedRenderModel>,
     /// Monotonic identity of this load of the preview: what the GL slot,
     /// the running effects and the function inputs belong to. Unlike a
     /// pointer, it cannot be accidentally reused after a preview reload. Kept
@@ -152,7 +72,7 @@ pub(in crate::app) struct ModelPreviewData {
     /// `geometry_id` instead, every merge threw away a resolve in flight and
     /// re-uploaded textures already on the GPU.
     pub(in crate::app) textures_id: u64,
-    /// One entry per `RenderModelPreview::materials`, once the worker has
+    /// One entry per `LoadedRenderModel::materials`, once the worker has
     /// resolved them. `None` while that job is still running — the panel shows
     /// its spinner rather than drawing the model untextured, so a model never
     /// appears half-shaded and then changes under the cursor.
@@ -225,7 +145,7 @@ impl<T> Default for PreviewMemo<T> {
 /// The preview and textures the entries were found for, and the entries by
 /// object.
 struct PreviewMemoEntries<T> {
-    preview: std::sync::Weak<RenderModelPreview>,
+    preview: std::sync::Weak<LoadedRenderModel>,
     textures: Option<std::sync::Weak<Vec<MaterialTextures>>>,
     entries: Vec<(u8, T)>,
 }
@@ -321,7 +241,7 @@ mod tests {
         let mut data = model_preview_data(
             "a.model".to_owned(),
             "a".to_owned(),
-            RenderModelPreview::default(),
+            LoadedRenderModel::default(),
             Vec::new(),
         );
         assert!(data.textures_for(false).is_none(), "nothing resolved yet");

@@ -30,7 +30,8 @@ use super::egui::ViewportResources;
 use super::object_draws::build_object_draws;
 use super::object_view::{ObjectViewReport, PreviewSource, last_view, model_view_notes, report, set_preview_source};
 use super::state::install_on;
-use crate::app::model_preview::data::{ModelPreviewData, RenderModelPreview, model_preview_data};
+use crate::app::model_preview::data::{ModelPreviewData, model_preview_data};
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::frame::build_frame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
@@ -266,7 +267,7 @@ fn reads_the_kit(game: GameId) -> bool {
 /// The empty tag of the control: a preview of `game` with no part, its
 /// (empty) materials resolved for Game Shaders.
 fn empty_tag(game: GameId) -> ModelPreviewData {
-    let mut data = model_preview_data("file:empty.model".to_owned(), "empty".to_owned(), RenderModelPreview { game: Some(game), ..Default::default() }, Vec::new());
+    let mut data = model_preview_data("file:empty.model".to_owned(), "empty".to_owned(), LoadedRenderModel { game: Some(game), ..Default::default() }, Vec::new());
     data.set_textures(Vec::new(), true);
     data
 }

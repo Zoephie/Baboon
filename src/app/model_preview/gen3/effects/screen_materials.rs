@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::effects::screen_effect::Gen3ScreenDefinition;
 
@@ -11,7 +11,7 @@ use blam_sim::effects::screen_effect::Gen3ScreenDefinition;
 /// them the textures and passes of any other; each definition keeps the index
 /// of the one it draws with. The preview's materials only ever grow, so the
 /// index stays the one a frame would find by path (WP16a-36).
-pub(in crate::app::model_preview) fn add_screen_shader_materials(preview: &mut RenderModelPreview) {
+pub(in crate::app::model_preview) fn add_screen_shader_materials(preview: &mut LoadedRenderModel) {
     let group = u32::from_be_bytes(*b"rmss");
     let materials = &mut preview.materials;
     // Effects at several markers share their definitions; each shared list is

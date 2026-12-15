@@ -1,7 +1,7 @@
 //! A Reach object's own features, read when it opens.
 
 use blam_sim::objects::object_markers::own_marker_frame_on;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFile;
@@ -13,7 +13,7 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
     reader: &TagReader,
     model_tag: &TagFile,
     model: &TagFile,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     // Game Shaders' alone (`TagReader::game_shaders`).
     if reader.game_shaders() {

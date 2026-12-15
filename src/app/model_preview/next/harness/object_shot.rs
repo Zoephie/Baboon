@@ -480,7 +480,7 @@ mod tests {
     /// Every feature but the particles left out, so what a play changes is
     /// what its particles draw (no light, flare or screen effect).
     fn particles_only() -> Vec<String> {
-        use crate::app::model_preview::common::features::paths;
+        use blam_sim::models::model_features::paths;
         paths::ALL.iter().filter(|path| **path != paths::PARTICLES).map(|path| (*path).to_owned()).collect()
     }
 
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn halo4_armor_effects_draw_only_on_their_shown_permutation() {
         use blam_sim::objects::object_attachments::Attached;
-        use crate::app::model_preview::common::features::paths::PARTICLES;
+        use blam_sim::models::model_features::paths::PARTICLES;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
             eprintln!("halo4_armor_effects_draw_only_on_their_shown_permutation: kit skipped");

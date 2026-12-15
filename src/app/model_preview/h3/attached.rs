@@ -6,7 +6,7 @@ use crate::app::model_preview::gen3::attached::{
     cloth_alone, read_gen3_light_volumes, read_gen3_particles_and_strips, read_gen3_screen_effects,
 };
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_markers::MarkerFrame;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,

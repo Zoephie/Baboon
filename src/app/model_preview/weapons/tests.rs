@@ -1,4 +1,4 @@
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::export::load_referenced_tag_from_source;
 use super::*;
@@ -15,7 +15,7 @@ fn descendants_survive_a_parent_cycle_and_a_parent_past_the_end() {
         ..Default::default()
     };
     // 0 is the root; 1 and 2 are each other's parent; 3's is past the end.
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         nodes: vec![node(-1), node(2), node(1), node(9), node(0)],
         ..Default::default()
     };

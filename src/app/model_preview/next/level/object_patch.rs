@@ -279,7 +279,7 @@ struct H2Adapter<'l> {
     pending: Option<crate::app::model_preview::next::games::halo2::level::H2InstanceData>,
     /// The last build's cloth (its preview and rest pose), for
     /// [`ObjectBuilder::commit`] to step in its new mesh.
-    pending_cloth: Option<(std::sync::Arc<crate::app::model_preview::data::RenderModelPreview>, Option<std::sync::Arc<[[f32; 4]]>>)>,
+    pending_cloth: Option<(std::sync::Arc<blam_sim::models::models::LoadedRenderModel>, Option<std::sync::Arc<[[f32; 4]]>>)>,
 }
 
 impl<'l> H2Adapter<'l> {

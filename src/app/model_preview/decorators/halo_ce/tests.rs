@@ -58,7 +58,7 @@ fn every_halo_ce_collection_reads() {
                 .map_err(|error| error.to_string())?;
             let mut collection = blam_sim::structures::detail_object_definitions_halo1::read_halo_ce_collection(&tag, Some(&reader))?;
             collection.instances = blam_sim::structures::detail_object_tool_handler_halo1::scatter_halo_ce(&collection, Default::default());
-            let built = super::bake_halo_ce(&collection, Default::default());
+            let built = blam_sim::structures::structure_detail_objects_halo1::bake_halo_ce(&collection, Default::default());
             if !collection.instances.is_empty() && built.batches.is_empty() {
                 return Err("stood instances but built no batch".to_owned());
             }

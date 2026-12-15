@@ -3,7 +3,7 @@
 //! place, on its own layer, while the Other menu's LOD Model is ticked.
 
 use blam_sim::models::model_definitions::StandIn;
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{ModelErrorPoint, ModelErrorShape, RenderModelLayer};
 use blam_tags::TagFile;
 use super::render_model::build_render_preview;
@@ -16,7 +16,7 @@ use super::{TagReader, merge_preview_append};
 pub(super) fn append_lod_model(
     model_tag: &TagFile,
     reader: Option<&TagReader>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> Option<StandIn> {
     model_tag.root().field("lod_render_model")?;
     let path = model_tag
@@ -49,7 +49,7 @@ pub(super) fn append_lod_model(
     Some(found)
 }
 
-fn read_stand_in(reader: Option<&TagReader>, path: &str) -> Result<RenderModelPreview, String> {
+fn read_stand_in(reader: Option<&TagReader>, path: &str) -> Result<LoadedRenderModel, String> {
     let reader = reader.ok_or("The LOD model needs a loaded editing kit.")?;
     let tag = reader
         .load(path, "render_model", *b"mode")
@@ -65,8 +65,8 @@ fn read_stand_in(reader: Option<&TagReader>, path: &str) -> Result<RenderModelPr
 /// the model's nodes of the same names, so it moves with the model's
 /// animation; a node the model lacks binds to the root.
 pub(super) fn append_stand_in(
-    preview: &mut RenderModelPreview,
-    mut stand_in: RenderModelPreview,
+    preview: &mut LoadedRenderModel,
+    mut stand_in: LoadedRenderModel,
     layer: RenderModelLayer,
 ) {
     let node_of: Vec<f32> = stand_in
@@ -120,14 +120,14 @@ mod tests {
         use blam_sim::models::models::ModelErrorPoint;
         use blam_sim::models::models::ModelErrorPrimitive;
         use blam_sim::models::models::ModelErrorShape;
-        use crate::app::model_preview::data::RenderModelPreview;
+        use blam_sim::models::models::LoadedRenderModel;
         use blam_sim::models::render_model_markers::RenderModelPreviewNode;
         let node = |name: &str| RenderModelPreviewNode { name: name.to_owned(), ..Default::default() };
-        let mut preview = RenderModelPreview {
+        let mut preview = LoadedRenderModel {
             nodes: vec![node("root"), node("hand")],
             ..Default::default()
         };
-        let stand_in = RenderModelPreview {
+        let stand_in = LoadedRenderModel {
             nodes: vec![node("HAND")],
             errors: vec![ModelErrorPrimitive {
                 label: "open edge".into(),
@@ -156,7 +156,7 @@ mod tests {
     fn a_stand_ins_instances_draw_by_the_models_instance_mask() {
         use crate::app::model_preview::state::ModelPreviewState;
         use blam_sim::models::render_model_markers::ModelRegionSelection;
-        use crate::app::model_preview::data::RenderModelPreview;
+        use blam_sim::models::models::LoadedRenderModel;
         use blam_sim::models::models::RenderModelBatch;
         use blam_sim::models::models::RenderModelVertex;
         let batch = |region: &str| RenderModelBatch {
@@ -170,7 +170,7 @@ mod tests {
             outline: Default::default(),
             sort_position: None,
         };
-        let mut preview = RenderModelPreview {
+        let mut preview = LoadedRenderModel {
             vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 1, 2],
             batches: vec![batch("hull")],
@@ -185,7 +185,7 @@ mod tests {
             .insert("base".to_owned(), 0b11);
         // The stand-in: one region batch, then an instance batch of its
         // placement 1, and one of placement 0 the variant does not choose.
-        let mut stand_in = RenderModelPreview {
+        let mut stand_in = LoadedRenderModel {
             vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 1, 2],
             batches: vec![batch("hull"), batch(""), batch("")],

@@ -6,7 +6,7 @@
 
 use blam_sim::objects::cloth::ClothGame;
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_attachments::named;
 use blam_sim::objects::object_markers::MarkerFrame;
@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) fn cloth_alone<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     game: ClothGame,
     center: [f32; 3],
 ) -> bool {
@@ -42,7 +42,7 @@ pub(in crate::app::model_preview) fn read_gen3_particles_and_strips<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,
@@ -69,7 +69,7 @@ pub(in crate::app::model_preview) fn read_gen3_light_volumes<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx { reader, object, owner, markers, frame, .. } = *cx;
     let volumes =
@@ -83,7 +83,7 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx { reader, object, owner, markers, frame, .. } = *cx;
     let cheap = crate::app::model_preview::particles::cheap::read_reach_cheap_emitters(
@@ -98,7 +98,7 @@ pub(in crate::app::model_preview) fn read_reach_antennas<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx { reader, object, markers, frame, name, .. } = *cx;
     preview
@@ -114,7 +114,7 @@ pub(in crate::app::model_preview) fn read_gen3_screen_effects<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,

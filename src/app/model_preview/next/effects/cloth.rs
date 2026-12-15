@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_sim::objects::cloth::ClothAt;
 use blam_sim::objects::cloth::ClothField;
 use blam_sim::objects::cloth::MovedClothVertex;
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::meshes::MeshCache;
@@ -187,7 +187,7 @@ pub(in crate::app::model_preview) fn cloth_object_of(model_path: &str) -> Option
 /// preview loads it, the cloth its widgets and attachments hang
 /// (`cloth::read_cloth`), as a model of its own
 /// ([`crate::app::model_preview::cloth::cloth_only_preview`]).
-pub(in crate::app::model_preview) fn load_cloth_preview(source: &crate::core::source::TagSource, game: crate::core::game::GameId, group: &str, path: &str) -> Result<RenderModelPreview, String> {
+pub(in crate::app::model_preview) fn load_cloth_preview(source: &crate::core::source::TagSource, game: crate::core::game::GameId, group: &str, path: &str) -> Result<LoadedRenderModel, String> {
     use crate::core::format::TagNameIndexExt as _;
     let root = source.loose_root().ok_or("only a loose kit's objects are read")?;
     let definitions = source.definitions_root().ok_or("the source names no definitions")?;
@@ -221,7 +221,7 @@ pub(in crate::app::model_preview) fn spare_of(desc: &MeshDesc, index_offset: usi
 struct PlacedSheet {
     mesh: MeshId,
     vertices: Arc<[u8]>,
-    preview: Arc<RenderModelPreview>,
+    preview: Arc<LoadedRenderModel>,
     bones: Option<Arc<[[f32; 4]]>>,
     patch: ClothPatch,
     /// A sheet added by an edit's rebuild: the object it belongs to.
@@ -261,7 +261,7 @@ impl LevelCloth {
     /// or rest pose; `None`: the default pose), its records `stride` bytes
     /// made by `encode`.
     #[allow(clippy::too_many_arguments, reason = "a sheet's mesh, model, pose and records")]
-    pub(in crate::app::model_preview) fn add(&mut self, mesh: MeshId, vertices: Arc<[u8]>, preview: Arc<RenderModelPreview>, bones: Option<Arc<[[f32; 4]]>>, stride: u64, encode: ClothEncoder) {
+    pub(in crate::app::model_preview) fn add(&mut self, mesh: MeshId, vertices: Arc<[u8]>, preview: Arc<LoadedRenderModel>, bones: Option<Arc<[[f32; 4]]>>, stride: u64, encode: ClothEncoder) {
         if let Some(patch) = ClothPatch::of(&preview.cloth, None, stride, encode) {
             self.sheets.push(PlacedSheet { mesh, vertices, preview, bones, patch, object: None });
         }
@@ -270,7 +270,7 @@ impl LevelCloth {
     /// [`Self::add`] for object `object` rebuilt by an edit (its mesh in
     /// the patched scene), in place of the sheet its last rebuild added.
     #[allow(clippy::too_many_arguments, reason = "a sheet's object, mesh, model, pose and records")]
-    pub(in crate::app::model_preview) fn add_rebuilt(&self, object: u32, mesh: MeshId, vertices: Arc<[u8]>, preview: Arc<RenderModelPreview>, bones: Option<Arc<[[f32; 4]]>>, stride: u64, encode: ClothEncoder) {
+    pub(in crate::app::model_preview) fn add_rebuilt(&self, object: u32, mesh: MeshId, vertices: Arc<[u8]>, preview: Arc<LoadedRenderModel>, bones: Option<Arc<[[f32; 4]]>>, stride: u64, encode: ClothEncoder) {
         let Some(patch) = ClothPatch::of(&preview.cloth, None, stride, encode) else { return };
         let mut rebuilt = self.rebuilt.lock().unwrap_or_else(PoisonError::into_inner);
         rebuilt.retain(|sheet| sheet.object != Some(object));
@@ -321,10 +321,10 @@ impl LevelCloth {
         scene: &Scene,
         stride: u64,
         index_offset: usize,
-        encoder: impl Fn(usize, &Arc<RenderModelPreview>) -> ClothEncoder,
+        encoder: impl Fn(usize, &Arc<LoadedRenderModel>) -> ClothEncoder,
         notes: &mut Vec<String>,
     ) -> Self {
-        let mut previews: std::collections::HashMap<String, Option<Arc<RenderModelPreview>>> = std::collections::HashMap::new();
+        let mut previews: std::collections::HashMap<String, Option<Arc<LoadedRenderModel>>> = std::collections::HashMap::new();
         let mut out = Self::default();
         for cloth in placed {
             let preview = previews

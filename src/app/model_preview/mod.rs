@@ -65,7 +65,7 @@ pub(in crate::app) use panel::SETUP_PANEL_PADDING;
 pub(in crate::app) use panel::snapshot_chevron_id;
 pub(in crate::app) use data::ModelPreviewData;
 pub(in crate::app) use blam_sim::models::models::RenderModelLayer;
-pub(in crate::app) use data::RenderModelPreview;
+pub(in crate::app) use blam_sim::models::models::LoadedRenderModel;
 pub(in crate::app) use blam_sim::models::models::RenderModelBatch;
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;

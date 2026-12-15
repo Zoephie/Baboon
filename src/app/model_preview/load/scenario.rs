@@ -1,13 +1,13 @@
 //! Scenarios and structure BSPs: the BSP list, each BSP rebranded as one toggle, and their labels.
 
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::TagEntry;
 use crate::app::tag_path;
 use blam_tags::{TagFile, paths::tag_ref_path};
-use crate::app::model_preview::common::geometry::zero_unreached_bounds;
+use blam_sim::models::render_models::zero_unreached_bounds;
 use super::jobs::PreviewLoadSettings;
 use super::merge::merge_preview_append;
 use super::{TagReader, build_sbsp_preview, feature};
@@ -35,7 +35,7 @@ pub(in crate::app::model_preview) fn scenario_bsp_paths(scenario: &TagFile) -> V
 /// Rename every region and batch of a preview to one region — the shape the
 /// scenario composite wants, where each BSP is a single toggle.
 pub(in crate::app::model_preview) fn rebrand_preview_region(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     region_name: &str,
 ) {
     for batch in &mut preview.batches {
@@ -106,7 +106,7 @@ pub(super) fn load_scenario(
     if bsps.is_empty() {
         return Err("This scenario lists no structure BSPs.".to_owned());
     }
-    let mut preview = RenderModelPreview::default();
+    let mut preview = LoadedRenderModel::default();
     let mut notes = Vec::new();
     if !settings.scenario_selection.is_empty() {
         let Some(reader) = reader else {

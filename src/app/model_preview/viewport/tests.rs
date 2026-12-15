@@ -4,7 +4,7 @@
 
 use crate::app::model_preview::pose::GizmoMode;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::model_preview::state::ModelPreviewState;
@@ -59,7 +59,7 @@ fn skeleton(worlds: &[[f32; 3]], parents: &[i16], rotation: impl Fn(usize) -> [f
             }
         })
         .collect();
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         nodes,
         bounds_min: [-1.0; 3],
         bounds_max: [1.0; 3],

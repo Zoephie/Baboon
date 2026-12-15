@@ -1,6 +1,6 @@
 //! The panic guards around each feature reader: a reader that crashes leaves a note, and the preview loads without it.
 
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 
 /// Read one feature of a preview: a broken tag that panics its reader costs
 /// that feature, noted as `what`, never the geometry.
@@ -26,8 +26,8 @@ pub(in crate::app::model_preview) fn feature<T: Default>(
 pub(in crate::app::model_preview) fn feature_into<T: Default>(
     notes: &mut Vec<String>,
     what: &str,
-    preview: &mut RenderModelPreview,
-    read: impl FnOnce(&mut RenderModelPreview) -> T,
+    preview: &mut LoadedRenderModel,
+    read: impl FnOnce(&mut LoadedRenderModel) -> T,
 ) -> T {
     let (vertex_count, index_count) = (preview.vertices.len(), preview.indices.len());
     let vertices = std::mem::take(&mut preview.vertices);

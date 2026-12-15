@@ -42,7 +42,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::common::features::paths::GEN3_STRIPS;
+use blam_sim::models::model_features::paths::GEN3_STRIPS;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;

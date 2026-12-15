@@ -2,14 +2,14 @@
 //! preview once the load has read them: Reach's `light_apply` screen-space
 //! light passes, Halo 4's light passes and its lens flare pass. They are the
 //! renderer's (decision ii: compiled passes leave the load's outputs), so
-//! they sit beside the load's [`RenderModelPreview`], not in it.
+//! they sit beside the load's [`LoadedRenderModel`], not in it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
 
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::load::TagReader;
 
 /// The passes [`compile_object_passes`] compiled for one preview.
@@ -30,7 +30,7 @@ pub(crate) struct ObjectPasses {
 /// the whole load: Reach's when it has a light, Halo 4's for each light's
 /// technique, and Halo 4's flare pass when it has a flare. A pass that does
 /// not translate is noted on `reader` and left out.
-pub(in crate::app::model_preview) fn compile_object_passes(reader: &TagReader, preview: &RenderModelPreview) -> ObjectPasses {
+pub(in crate::app::model_preview) fn compile_object_passes(reader: &TagReader, preview: &LoadedRenderModel) -> ObjectPasses {
     let mut passes = ObjectPasses::default();
     crate::app::model_preview::h4::light_programs::read_h4_light_passes(reader, preview, &mut passes.h4_light_passes);
     if !preview.h4.flares.is_empty() {

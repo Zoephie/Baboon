@@ -1,10 +1,11 @@
 //! Physics models as preview geometry: each shape tessellated and placed by its parent bone.
 
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::length;
 use blam_sim::math::real_math::minus;
 use crate::app::{
-    model_preview::{data::{RenderModelPreview}, common::model_glsl::MAX_PREVIEW_BONES},
+    model_preview::{common::model_glsl::MAX_PREVIEW_BONES},
     export::physics_jms_for_game};
 use blam_sim::models::models::{BatchOutline, RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::TagFile;
@@ -13,7 +14,7 @@ use super::{
     Overflow, PHYSICS_COLOR, PHYSICS_REGION, VertexBase, empty_preview, ensure_preview_region,
     face_normal, finish_preview, place, point, rotate, to_world,
 };
-use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
+use blam_sim::models::render_models::expand_preview_bounds_local;
 use blam_tags::JmsFile;
 use blam_tags::math::RealQuaternion;
 
@@ -23,7 +24,7 @@ use blam_tags::math::RealQuaternion;
 pub(in crate::app::model_preview) fn build_physics_preview(
     tag: &TagFile,
     skeleton: Option<&[blam_tags::JmsNode]>,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     let jms = physics_jms_for_game(tag, skeleton).map_err(|error| error.to_string())?;
     // Each shape's faces, and its outline as the game's debug view draws
     // it: rings and arcs round a sphere or pill, a box's or hull's corners.
@@ -97,7 +98,7 @@ pub(super) fn append_physics_shape(
 /// The shapes' `faces` and the `lines` (point pairs) that outline them, as
 /// two batches sharing one material.
 fn push_physics_batch(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     faces: Vec<RenderModelVertex>,
     lines: Vec<RenderModelVertex>,
 ) {
@@ -115,7 +116,7 @@ fn push_physics_batch(
 /// One physics batch of `vertices`, each used once; false when there are
 /// none.
 fn push_physics_part(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     vertices: Vec<RenderModelVertex>,
     material_index: u16,
     outline: BatchOutline,

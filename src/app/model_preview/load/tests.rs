@@ -9,7 +9,7 @@ use super::*;
 use crate::app::editor::{
     is_model_group, is_previewable_geometry_group, is_previewable_geometry_group_for_game,
 };
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::app::model_preview::load::build_particle_model_preview;
@@ -81,7 +81,7 @@ fn read(path: &std::path::Path, game: &str) -> TagFile {
 /// Mean dot(face normal, averaged vertex normal) over the preview's
 /// triangles. A correct upload lands near +1; flipped winding lands near
 /// -1, and a mis-split strip near 0.
-fn face_normal_agreement(preview: &RenderModelPreview) -> Option<f32> {
+fn face_normal_agreement(preview: &LoadedRenderModel) -> Option<f32> {
     let mut total = 0.0f64;
     let mut n = 0usize;
     for tri in preview.indices.as_chunks::<3>().0.iter() {
@@ -802,7 +802,7 @@ fn overlays_landing_keep_the_variant_chosen() {
         state.region_selections = crate::app::model_preview::selection::compute_variant_selection(data, chosen);
     }
     // Its first permutation is not the one a variant gives it.
-    let collision = RenderModelPreview {
+    let collision = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "collision only".to_owned(),
             permutations: vec!["~broken".to_owned(), "whole".to_owned()],
@@ -839,7 +839,7 @@ fn a_crashing_feature_is_noted_and_its_half_merge_undone() {
     let lights: Vec<u32> = feature(&mut notes, "its lights", || panic!("bad light tag"));
     assert!(lights.is_empty());
     assert_eq!(notes, ["its lights: the reader crashed (bad light tag)"]);
-    let mut preview = RenderModelPreview::default();
+    let mut preview = LoadedRenderModel::default();
     feature_into(
         &mut notes,
         "a held weapon",
@@ -1144,7 +1144,7 @@ fn load(
     )
 }
 
-fn assert_one_triangle(preview: &RenderModelPreview) {
+fn assert_one_triangle(preview: &LoadedRenderModel) {
     assert_eq!(preview.regions.len(), 1);
     assert_eq!(preview.regions[0].name, "body");
     assert_eq!(preview.regions[0].permutations, ["base"]);

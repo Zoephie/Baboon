@@ -1,10 +1,11 @@
 //! The preview's camera: where the eye sits, how it projects, and the
 //! view-space helpers every game's drawing places things by.
 
+use blam_sim::models::models::LoadedRenderModel;
 use eframe::egui::{self, Vec2};
 
 use crate::app::model_preview::{
-    data::{ModelPreviewData, RenderModelPreview}, state::ModelPreviewState,
+    data::{ModelPreviewData}, state::ModelPreviewState,
 };
 
 #[derive(Clone, Copy)]
@@ -114,13 +115,13 @@ pub(in crate::app) const MAX_PREVIEW_SCALE: f32 = 500.0;
 
 /// The least zoom: the one that pulls the view back to [`WIDEST_PREVIEW_VIEW`]
 /// around the model, never past 1×.
-pub(in crate::app) fn min_preview_scale(preview: &RenderModelPreview) -> f32 {
+pub(in crate::app) fn min_preview_scale(preview: &LoadedRenderModel) -> f32 {
     let (_, radius) = preview_center_radius(preview);
     (radius * 1.1 / WIDEST_PREVIEW_VIEW).min(1.0)
 }
 
 /// The middle of a preview's bounds.
-pub(in crate::app::model_preview) fn preview_center(preview: &RenderModelPreview) -> [f32; 3] {
+pub(in crate::app::model_preview) fn preview_center(preview: &LoadedRenderModel) -> [f32; 3] {
     let (min, max) = (preview.bounds_min, preview.bounds_max);
     std::array::from_fn(|axis| (min[axis] + max[axis]) * 0.5)
 }
@@ -128,7 +129,7 @@ pub(in crate::app::model_preview) fn preview_center(preview: &RenderModelPreview
 /// A preview's bounds center and bounding-sphere radius — the fit every
 /// camera computation derives from.
 pub(in crate::app::model_preview) fn preview_center_radius(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
 ) -> ([f32; 3], f32) {
     let (min, max) = (preview.bounds_min, preview.bounds_max);
     let center = preview_center(preview);
@@ -481,7 +482,7 @@ pub(in crate::app::model_preview) fn camera_view_frame(camera: &ModelGpuCamera) 
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::RenderModelPreview;
+    use blam_sim::models::models::LoadedRenderModel;
     use super::*;
 
     #[test]
@@ -548,7 +549,7 @@ mod tests {
     #[test]
     fn a_models_size_does_not_change_how_far_the_view_pulls_back() {
         let widest = |half: f32| {
-            let preview = RenderModelPreview {
+            let preview = LoadedRenderModel {
                 bounds_min: [-half; 3],
                 bounds_max: [half; 3],
                 ..Default::default()

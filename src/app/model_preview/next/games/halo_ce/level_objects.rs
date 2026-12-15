@@ -84,7 +84,7 @@ use super::object_frame::object_vertices;
 use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, fallback_map};
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::TextureSlot;
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelLayer;
 use crate::app::model_preview::dx9::sort::sort_points;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
@@ -112,7 +112,7 @@ type BuiltMaterials = HashMap<usize, Vec<(MaterialId, PartKind)>>;
 
 /// A gbxmodel as the object preview loads it, and its records.
 struct LoadedModel {
-    preview: Arc<RenderModelPreview>,
+    preview: Arc<LoadedRenderModel>,
     vertices: Arc<[u8]>,
     indices: Arc<[u32]>,
 }
@@ -254,7 +254,7 @@ impl<'a> CeObjectBuilder<'a> {
     /// with the engine's lighting; blended passes as decals) and of the
     /// transparent layer. A sky's every pass draws in the sky stage, its
     /// depth test off.
-    fn build_materials(&mut self, scene: &mut Scene, preview: &RenderModelPreview, wanted: &[usize], sky: bool, modifier: Option<&RenderModelMaterial>) -> BuiltMaterials {
+    fn build_materials(&mut self, scene: &mut Scene, preview: &LoadedRenderModel, wanted: &[usize], sky: bool, modifier: Option<&RenderModelMaterial>) -> BuiltMaterials {
         let indices: Vec<usize> = wanted.iter().copied().filter(|&index| index < preview.materials.len()).collect();
         let mut subset: Vec<_> = indices.iter().map(|&index| preview.materials[index].clone()).collect();
         // The object's `modifier shader`, last: the resolve's finish hands its

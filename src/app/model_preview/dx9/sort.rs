@@ -1,7 +1,7 @@
 //! Where a dx9 model's batches sort from: each part's point at rest and the
 //! node that carries it, and that point posed.
 
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 
 /// Where a batch sorts from, in the rest pose, and the node that carries it:
 /// a rigid part (every vertex on one node, unblended) from its vertices'
@@ -10,7 +10,7 @@ use crate::app::model_preview::data::RenderModelPreview;
 /// point and keep their order among themselves (the sort is stable).
 /// [`draw_order`] poses each by the frame's bones.
 pub(in crate::app::model_preview) fn sort_points(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
 ) -> Vec<([f32; 3], Option<usize>)> {
     let center = preview.vertices.iter().fold([0.0f32; 3], |sum, vertex| {
         std::array::from_fn(|axis| sum[axis] + vertex.position[axis])

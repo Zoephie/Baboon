@@ -1,12 +1,13 @@
 //! The viewport with its stats footer.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
 use crate::app::ui_kit::style::{
     foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
 };
 use crate::app::model_preview::{
     materials::MaterialTextures,
-    data::{ModelPreviewData, RenderModelPreview},
+    data::{ModelPreviewData},
     state::ModelPreviewState, viewport::draw_model_viewport};
 use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial};
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
@@ -159,7 +160,7 @@ fn wgpu_notes(view: Option<Vec<String>>, failure: Option<&str>, context: String)
 /// The model's own vertices and triangles: its render geometry, without the
 /// collision, physics or stand-in geometry drawn with it. The footer counts
 /// once per load of the mesh (`mesh_id`), not every frame.
-fn render_counts(preview: &RenderModelPreview) -> (usize, usize) {
+fn render_counts(preview: &LoadedRenderModel) -> (usize, usize) {
     let mut used = vec![false; preview.vertices.len()];
     let mut triangles = 0;
     for batch in preview.batches.iter().filter(|batch| batch.layer == RenderModelLayer::Render) {
@@ -347,7 +348,7 @@ fn draw_pose_strip(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPrevie
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::{RenderModelPreview};
+    use blam_sim::models::models::LoadedRenderModel;
     use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelVertex};
 
     /// The footer's notes carry the adapter as their context, and a
@@ -378,7 +379,7 @@ mod tests {
             layer,
             ..Default::default()
         };
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             vertices: vec![RenderModelVertex::default(); 7],
             // A render triangle on 0-2, a collision one on 3-5, vertex 6 unused.
             indices: vec![0, 1, 2, 3, 4, 5],

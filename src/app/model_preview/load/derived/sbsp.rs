@@ -1,6 +1,6 @@
 //! Structure BSPs as preview geometry: the native decode or the JMS/ASS scene, its portals and collision.
 
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use crate::app::model_preview::load::errors::append_model_errors;
@@ -10,7 +10,7 @@ use super::{
     ensure_preview_region, face_normal, finish_preview, point, push_collision_surface_batches,
     push_derived_batch,
 };
-use crate::app::model_preview::common::geometry::{part_indices, push_vertices, valid_triangles};
+use blam_sim::models::render_models::{part_indices, push_vertices, valid_triangles};
 use crate::app::model_preview::load::part_draws;
 use blam_tags::geometry::{CompressionBounds, read_compression_bounds_at};
 use blam_tags::math::RealVector3d;
@@ -27,7 +27,7 @@ pub(in crate::app::model_preview) fn build_sbsp_preview(
     tag: &TagFile,
     render_only: bool,
     notes: &mut Vec<String>,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     let mut preview = match blam_tags::game::Game::of(tag) {
         blam_tags::game::Game::Halo1 => {
             let mut preview = build_sbsp_preview_halo1(tag)?;
@@ -73,7 +73,7 @@ pub(in crate::app::model_preview) fn build_sbsp_preview(
 /// frames, and the `materials` block's shader references. That is what lets
 /// the existing shader→texture pipeline shade a BSP exactly like a model —
 /// diffuse, normal maps, and alpha-test cutouts included.
-fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<RenderModelPreview, String> {
+fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<LoadedRenderModel, String> {
     let root = tag.root();
     let mut preview = empty_preview();
     preview.materials = sbsp_preview_materials(&root);
@@ -183,7 +183,7 @@ fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<RenderMod
 /// Each material's triangles as one `render` batch, in material order: a
 /// level is thousands of cluster parts, and one draw call per part would be
 /// the slow way to spend a frame.
-fn push_render_batches(preview: &mut RenderModelPreview, render_indices: Vec<Vec<u32>>) {
+fn push_render_batches(preview: &mut LoadedRenderModel, render_indices: Vec<Vec<u32>>) {
     for (material_index, indices) in render_indices.into_iter().enumerate() {
         if indices.is_empty() {
             continue;
@@ -215,7 +215,7 @@ fn push_render_batches(preview: &mut RenderModelPreview, render_indices: Vec<Vec
 /// UVs and authored tangent frame kept — what the CE shader passes draw
 /// with. The JMS reconstruction this replaced kept neither: one shaderless
 /// batch, which drew untextured and left the CE game frame nothing to build.
-fn build_sbsp_preview_halo1(tag: &TagFile) -> Result<RenderModelPreview, String> {
+fn build_sbsp_preview_halo1(tag: &TagFile) -> Result<LoadedRenderModel, String> {
     let (_, geometry, _) = blam_sim::structures::structures_halo1::structure_bsp_read_halo1(tag)
         .map_err(|error| error.to_string())?;
     let mut preview = empty_preview();
@@ -378,7 +378,7 @@ pub(super) fn bounds_axis_flip(bounds: &CompressionBounds) -> bool {
 /// the full tangent frame, and file its triangles into the per-material index
 /// lists. `flip` swaps winding for meshes whose compression bounds mirror.
 fn append_sbsp_mesh(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     materials: &[RenderModelMaterial],
     render_indices: &mut [Vec<u32>],
     mesh: &blam_tags::render_model::RenderMesh,
@@ -422,7 +422,7 @@ fn append_sbsp_mesh(
 
 /// Cluster portals as a fan-triangulated `portals` layer. Portal points are
 /// stored in world units, so no rescale.
-fn append_sbsp_portals(root: &TagStruct<'_>, preview: &mut RenderModelPreview) {
+fn append_sbsp_portals(root: &TagStruct<'_>, preview: &mut LoadedRenderModel) {
     let Some(portals) = root
         .field_path("cluster portals")
         .and_then(|field| field.as_block())
@@ -455,7 +455,7 @@ fn append_sbsp_portals(root: &TagStruct<'_>, preview: &mut RenderModelPreview) {
 /// (`JmsFile::from_scenario_structure_bsp_ce_collision`): by the basename of
 /// the `collision materials` entry's render method; a surface whose index
 /// names no entry takes no name.
-fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut RenderModelPreview) {
+fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut LoadedRenderModel) {
     let mut by_material: std::collections::BTreeMap<i128, super::CornerList> = Default::default();
     for name in ["collision bsp", "large collision bsp"] {
         let Some(block) = root

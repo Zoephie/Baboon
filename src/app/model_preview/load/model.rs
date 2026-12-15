@@ -1,7 +1,8 @@
 //! Model tags: the render model a `.model` names, its variants and instance groups, and its overlay shaders.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::{
-    model_preview::data::{ModelPreviewData, RenderModelPreview, model_preview_data}, TagEntry,
+    model_preview::data::{ModelPreviewData, model_preview_data}, TagEntry,
     TagEntryLocation, TagNameIndex, file_entry_key, read_entry,
 };
 use blam_tags::{TagFile, paths::{group_tag_to_extension, resolve_tag_path}};
@@ -49,7 +50,7 @@ pub(super) fn load_model(
     if let Some(reader) = reader.filter(|_| opened) {
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
-        let attach = |preview: &mut RenderModelPreview| {
+        let attach = |preview: &mut LoadedRenderModel| {
             crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model_tag, variants, preview, None,
             )

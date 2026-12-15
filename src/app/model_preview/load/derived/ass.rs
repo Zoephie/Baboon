@@ -1,12 +1,12 @@
 //! ASS scenes as preview geometry: one region per layer, instances placed.
 
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use super::{
     COLLISION_COLOR, COLLISION_REGION, Overflow, PORTAL_COLOR, VertexBase,
     WEATHER_COLOR, empty_preview, ensure_preview_region, place, point, rotate, to_world,
 };
-use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
+use blam_sim::models::render_models::expand_preview_bounds_local;
 use blam_tags::{AssFile, AssObjectPayload, AssTriangle};
 
 /// Which preview region an ASS object belongs to, read off its materials.
@@ -64,7 +64,7 @@ fn collision_surface(name: &str) -> &str {
 /// geometry: every placed mesh instance transformed into world units, batched
 /// per material, and grouped into `render` / `collision` / `portals` /
 /// `weather` regions so each layer gets its own toggle.
-pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPreview {
+pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> LoadedRenderModel {
     let mut preview = empty_preview();
     // One preview material per ASS material, so the flat palette still varies
     // across a BSP's shaders. Untextured on purpose: the ASS keeps shader

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use blam_sim::tag_files::tag_fields::field_name_matches;
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelLayer};
 use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
@@ -14,7 +14,7 @@ use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 /// tags and stripped shipping tags commonly retain the schema but no reports.
 pub(in crate::app::model_preview) fn append_model_errors(
     tag: &TagFile,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     layer: RenderModelLayer,
 ) {
     let root = tag.root();
@@ -80,7 +80,7 @@ fn append_point_block(
     label: &Arc<str>,
     non_critical: bool,
     layer: RenderModelLayer,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let Some(block) = error_field(report, field_name).and_then(|field| field.as_block()) else {
         return;
@@ -101,7 +101,7 @@ fn append_comment_block(
     fallback_label: &Arc<str>,
     non_critical: bool,
     layer: RenderModelLayer,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let Some(block) = error_field(report, "comments").and_then(|field| field.as_block()) else {
         return;
@@ -126,7 +126,7 @@ fn append_vector_block(
     label: &Arc<str>,
     non_critical: bool,
     layer: RenderModelLayer,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let Some(block) = error_field(report, "vectors").and_then(|field| field.as_block()) else {
         return;
@@ -159,7 +159,7 @@ fn append_point_array_block(
     label: &Arc<str>,
     non_critical: bool,
     layer: RenderModelLayer,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let Some(block) = error_field(report, field_name).and_then(|field| field.as_block()) else {
         return;
@@ -347,8 +347,7 @@ mod tests {
 
     use crate::core::format::TagNameIndexExt as _;
     use crate::app::{
-        GameId, model_preview::data::{RenderModelPreview},
-        TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key};
+        GameId, TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key};
     use blam_sim::models::models::{ModelErrorShape, RenderModelLayer};
     use blam_tags::TagFile;
     use crate::app::model_preview::load::jobs::PreviewLoadSettings;
@@ -399,7 +398,7 @@ mod tests {
                 vertices_field.as_block_mut().unwrap().add_element();
             }
         }
-        let mut preview = RenderModelPreview::default();
+        let mut preview = LoadedRenderModel::default();
         append_model_errors(&tag, &mut preview, RenderModelLayer::Render);
         let drawn: Vec<bool> = preview.errors.iter().map(|error| error.non_critical).collect();
         assert_eq!(drawn, [true, false], "the warning (non-critical) and the error");
@@ -479,7 +478,7 @@ mod tests {
             return;
         }
         let tag = TagFile::read(&path).expect("read shipped render model");
-        let mut preview = RenderModelPreview::default();
+        let mut preview = LoadedRenderModel::default();
         append_model_errors(&tag, &mut preview, RenderModelLayer::Render);
         assert!(!preview.errors.is_empty());
         assert!(
@@ -503,7 +502,7 @@ mod tests {
             return;
         }
         let tag = TagFile::read(&path).expect("read shipped collision model");
-        let mut preview = RenderModelPreview::default();
+        let mut preview = LoadedRenderModel::default();
         append_model_errors(&tag, &mut preview, RenderModelLayer::Collision);
         assert!(preview.errors.iter().any(|error| {
             error.label.eq_ignore_ascii_case("open edge")

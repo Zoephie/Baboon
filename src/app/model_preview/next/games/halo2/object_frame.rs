@@ -117,7 +117,7 @@ use super::object_screen::{ALPHA_CLEAR, ALPHA_FILL, H2AlphaFill, H2ObjectBloom, 
 use super::object_sprites::{H2SpriteSlots, add_h2_sprite_slots, h2_sprite_stage, has_object_sprites};
 use super::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::common::camera::eye_position;
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::model_features::paths;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::models::render_models::VertexStreamKind;

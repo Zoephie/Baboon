@@ -17,7 +17,7 @@ use crate::app::model_preview::load::build_render_preview;
 use crate::app::model_preview::load::merge_attached;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::load::loose_weapon_paths;
@@ -431,7 +431,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
     reader: &TagReader,
     object: &TagFile,
     path: &str,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> Option<CeAttachedObject> {
     let weapon = reader.load(path, "weapon", *b"weap").ok()?;
     let name = tag_path::name(path).to_owned();

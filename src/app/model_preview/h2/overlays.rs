@@ -1,7 +1,7 @@
 //! The shaders a Halo 2 `.model` draws again over its render model.
 
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelMaterial;
 use blam_tags::TagFile;
 
@@ -9,7 +9,7 @@ use blam_tags::TagFile;
 /// and its shield shaders, each drawn again over every section.
 pub(in crate::app::model_preview) fn add_overlay_shaders(
     model_tag: &TagFile,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     // `sub_6C18F0`: while the model's `hologram control function` is above
     // nothing, `render_hologram_group` draws it again with its hologram shader

@@ -5,7 +5,7 @@ use blam_tags::{TagFile, TagStruct};
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::object_block;
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
@@ -23,7 +23,7 @@ pub fn read_flag(
     path: &str,
     owner: u8,
     markers: &CeObjectMarkers,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> Option<CeFlagAt> {
     let tag = reader.load(path, "flag", *b"flag").ok()?;
     let root = tag.root();
@@ -273,7 +273,7 @@ pub(in crate::app::model_preview) fn read_ce_flags(
     object: &TagFile,
     owner: u8,
     markers: &CeObjectMarkers,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> Vec<CeFlagAt> {
     let Some(block) = object_block(object, "widgets") else {
         return Vec::new();

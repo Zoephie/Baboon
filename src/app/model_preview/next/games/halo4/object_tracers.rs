@@ -53,7 +53,7 @@ use blam_tags::material::MaterialAlphaBlendMode;
 use super::materials::{H4ObjectValues, normal_axis, write_mat3};
 use super::object_strips::{ROWS_PER_STRIP, element_words, strip_state_bytes};
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;

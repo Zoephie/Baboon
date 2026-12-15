@@ -118,7 +118,7 @@ fn a_halo_3_antenna_rests_along_its_marker_with_links_as_the_curve_spaces_them()
 
 #[test]
 fn a_spring_antenna_keeps_the_view_drawing_and_a_stiff_one_does_not() {
-    use crate::app::model_preview::common::features::Feature;
+    use blam_sim::models::model_features::Feature;
     let springy = reach_antenna([None, None]);
     assert!(springy.moves());
     let stiff = Antenna { spring: None, ..springy };

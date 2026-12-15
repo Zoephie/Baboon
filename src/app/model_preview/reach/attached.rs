@@ -6,7 +6,7 @@ use crate::app::model_preview::gen3::attached::{
     read_reach_antennas, read_reach_cheap_emitters,
 };
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_markers::MarkerFrame;
 
@@ -21,7 +21,7 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
 >(
     cx: &LoadCx<'_, F>,
     center: [f32; 3],
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx { reader, object, owner, markers, frame, .. } = *cx;
     if cloth_alone(cx, preview, ClothGame::Reach, center) {

@@ -812,7 +812,7 @@ pub struct Halo3ObjectMeshes<'a> {
 /// indices as every mesh of it shares them (one GPU upload: the mesh cache
 /// keys by these arrays).
 struct LoadedModel {
-    preview: Arc<crate::app::model_preview::data::RenderModelPreview>,
+    preview: Arc<blam_sim::models::models::LoadedRenderModel>,
     vertices: Arc<[u8]>,
     indices: Arc<[u32]>,
     /// The vertex colour stream ([`vertex_color_bytes`]) when a mesh is
@@ -823,7 +823,7 @@ struct LoadedModel {
 /// The preview's vertex colours as the stream's bytes: three little-endian
 /// floats a vertex, black past the colours' end; `None` when no batch is a
 /// vertex-coloured mesh's.
-fn vertex_color_bytes(preview: &crate::app::model_preview::data::RenderModelPreview) -> Option<Arc<[u8]>> {
+fn vertex_color_bytes(preview: &blam_sim::models::models::LoadedRenderModel) -> Option<Arc<[u8]>> {
     if preview.h3.vertex_color_batches.is_empty() {
         return None;
     }
@@ -977,7 +977,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
     /// The scene materials of `wanted` (preview material indices of `preview`)
     /// not built yet: each render method resolved and built once, whatever
     /// model or mask first asks for it.
-    fn build_materials(&mut self, scene: &mut Scene, preview: &crate::app::model_preview::data::RenderModelPreview, wanted: &[(usize, bool)]) {
+    fn build_materials(&mut self, scene: &mut Scene, preview: &blam_sim::models::models::LoadedRenderModel, wanted: &[(usize, bool)]) {
         let mut fresh: Vec<(usize, bool)> = Vec::new();
         for &(index, colored) in wanted {
             let Some(material) = preview.materials.get(index) else { continue };

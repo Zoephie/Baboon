@@ -24,7 +24,7 @@ use blam_tags::render_method::RenderMethod;
 use super::materials::{NodeMaps, ReachMaterial, reach_skinned_layout};
 use super::object_frame::{reach_skinned_vertices, split_by_node_maps};
 use super::shaders::ReachShaders;
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial, RenderModelVertex};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -140,7 +140,7 @@ pub(in crate::app::model_preview) fn reach_object_draw_light(light: &ReachObject
 
 /// A render model as the object preview loads it.
 struct LoadedModel {
-    preview: Arc<RenderModelPreview>,
+    preview: Arc<LoadedRenderModel>,
 }
 
 /// One built material: its scene id, whether its parts blend, the material.
@@ -258,7 +258,7 @@ impl<'a> ReachObjectMeshes<'a> {
         Ok(Rc::new(LoadedModel { preview: data.preview }))
     }
 
-    fn build_materials(&mut self, scene: &mut Scene, preview: &RenderModelPreview, wanted: &[usize]) {
+    fn build_materials(&mut self, scene: &mut Scene, preview: &LoadedRenderModel, wanted: &[usize]) {
         let mut fresh: Vec<usize> = Vec::new();
         for &index in wanted {
             let Some(material) = preview.materials.get(index) else { continue };

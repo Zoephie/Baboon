@@ -77,7 +77,7 @@ fn every_halo_2_set_reads() {
             let mut notes = Vec::new();
             let mut set = crate::app::model_preview::decorators::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
             set.records = crate::app::model_preview::decorators::scatter_halo_2(&set, Default::default());
-            super::bake_halo_2(&set, 1.0);
+            blam_sim::decorators::decorators_halo2::geometry::bake_halo_2(&set, 1.0);
             Ok::<_, String>(notes)
         })();
         match read {
@@ -109,7 +109,7 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
         .unwrap();
     let mut set = crate::app::model_preview::decorators::read_halo_2_set(&tag, Some(&reader), &mut Vec::new()).unwrap();
     set.records = crate::app::model_preview::decorators::scatter_halo_2(&set, Default::default());
-    let lit = super::bake_halo_2(&set, 1.0);
+    let lit = blam_sim::decorators::decorators_halo2::geometry::bake_halo_2(&set, 1.0);
     assert_eq!(
         lit.h2.decorator_fade.len(),
         lit.batches.len(),
@@ -121,8 +121,8 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
             .values()
             .all(|rate| [0.375, 0.1875, 0.125].contains(rate))
     );
-    let dim = super::bake_halo_2(&set, 0.5);
-    let brightness = |preview: &crate::app::model_preview::data::RenderModelPreview| {
+    let dim = blam_sim::decorators::decorators_halo2::geometry::bake_halo_2(&set, 0.5);
+    let brightness = |preview: &blam_sim::models::models::LoadedRenderModel| {
         preview
             .decorator_stream
             .iter()
@@ -136,7 +136,7 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
 /// dark one; one under 0 holds at black.
 #[test]
 fn a_vertex_colour_over_one_saturates_rather_than_wrapping() {
-    let [r, g, b, a] = super::geometry::vertex_color([1.5, -0.5, 0.5]);
+    let [r, g, b, a] = blam_sim::decorators::decorators_halo2::geometry::vertex_color([1.5, -0.5, 0.5]);
     assert_eq!(r, 1.0);
     assert_eq!(g, 0.0);
     assert!((b - 127.0 / 255.0).abs() < 1e-6, "{b}");

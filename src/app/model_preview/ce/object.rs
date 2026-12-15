@@ -3,7 +3,7 @@
 use crate::app::model_preview::load::{build_render_preview_at, feature, feature_into};
 use crate::app::editor::object_reference;
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::data::model_preview_data;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
@@ -59,7 +59,7 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
     model_tag: &TagFile,
     attached: Option<&super::weapons::CeAttachedObject>,
     picks: &HashMap<String, ModelRegionSelection>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     // Each object's markers as `object_get_marker_by_name` finds them under
     // the permutations shown: the opened one's, and the held weapon's in the
@@ -119,7 +119,7 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
 fn read_flags<'a>(
     reader: &TagReader,
     objects: impl Iterator<Item = (&'a TagFile, u8, &'a CeObjectMarkers)>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     preview.ce.flags.clear();
     for (object, owner, markers) in objects {
@@ -135,7 +135,7 @@ fn read_ce_features(
     reader: &TagReader,
     (object, owner, markers): (&TagFile, u8, &CeObjectMarkers),
     cache: &mut blam_sim::effects::effects_halo1::CeEffectCache,
-    ce: &mut super::CeFeatures,
+    ce: &mut blam_sim::objects::object_features_halo1::CeFeatures,
 ) {
     ce.antennas
         .extend(blam_sim::objects::antennas::antenna_halo1::read_ce_antennas(reader, object, markers));
@@ -233,7 +233,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
         (false, _) => super::weapons::first_weapon(model_tag),
     };
     let attached = held.and_then(|path| {
-        let attach = |preview: &mut RenderModelPreview| {
+        let attach = |preview: &mut LoadedRenderModel| {
             super::weapons::attach_ce_weapon(reader, model_tag, &path, preview)
         };
         let attached = feature_into(&mut notes, "the held weapon", &mut preview, attach);

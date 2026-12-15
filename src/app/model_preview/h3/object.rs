@@ -1,9 +1,10 @@
 //! A Halo 3 or ODST object's own features, read when it opens.
 
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::objects::object_markers::own_marker_frame_on;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
-use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
+use crate::app::model_preview::{load::TagReader};
+use blam_sim::models::render_models::expand_preview_bounds_local;
 use blam_tags::TagFile;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     reader: &TagReader,
     model_tag: &TagFile,
     model: &TagFile,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     // Its own markers carry their nodes' binds, which a `use parent position
     // but world orientation` effect part is laid out by: Halo 3's

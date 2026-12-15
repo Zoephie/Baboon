@@ -1936,10 +1936,11 @@ mod draw_panics {
     }
 
     fn test_frame() -> Arc<ModelGpuFrame> {
-        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use crate::app::model_preview::data::{model_preview_data};
+        use blam_sim::models::models::LoadedRenderModel;
         use crate::app::model_preview::frame::build_frame;
         use crate::app::model_preview::state::ModelPreviewState;
-        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview::default(), Vec::new());
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), LoadedRenderModel::default(), Vec::new());
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(32.0, 32.0));
         Arc::new(build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]))
     }

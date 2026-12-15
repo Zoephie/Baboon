@@ -6,7 +6,7 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::object_block;
 #[allow(unused_imports)]
-use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
+use blam_sim::models::render_models::{Overflow, VertexBase};
 #[allow(unused_imports)]
 use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]

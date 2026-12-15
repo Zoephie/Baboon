@@ -1,7 +1,8 @@
 //! The ground grid and the theme colours behind it.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::{
-    data::{RenderModelPreview}, common::camera::preview_center_radius};
+    common::camera::preview_center_radius};
 use blam_sim::models::models::RenderModelVertex;
 use eframe::egui;
 
@@ -12,7 +13,7 @@ use eframe::egui;
 /// minor lines first, then two vertices of the X axis, then two of the Y
 /// axis — so the axes can draw in their own colors.
 pub(in crate::app::model_preview) fn grid_line_vertices(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
 ) -> (Vec<RenderModelVertex>, usize) {
     let (bounds_center, radius) = preview_center_radius(preview);
     // One Halo world unit is ten feet; a biped is a third of one. Fine
@@ -88,13 +89,13 @@ pub(in crate::app::model_preview) const HIGHLIGHT_FILL_OPACITY: f32 = 0.45;
 
 /// Where particles land: the grid, or under the object if that hangs below
 /// it. It depends on the mesh alone, so it is found when the mesh uploads.
-pub(in crate::app::model_preview) fn particle_ground(preview: &crate::app::model_preview::data::RenderModelPreview) -> f32 {
+pub(in crate::app::model_preview) fn particle_ground(preview: &blam_sim::models::models::LoadedRenderModel) -> f32 {
     preview.vertices.iter().map(|vertex| vertex.position[2]).fold(0.0, f32::min)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::RenderModelPreview;
+    use blam_sim::models::models::LoadedRenderModel;
     use super::*;
     use eframe::egui;
 
@@ -102,7 +103,7 @@ mod tests {
     #[test]
     fn particles_land_on_the_grid_or_under_the_object() {
         let vertex = |z: f32| RenderModelVertex { position: [0.0, 0.0, z], ..Default::default() };
-        let mut preview = crate::app::model_preview::data::RenderModelPreview {
+        let mut preview = blam_sim::models::models::LoadedRenderModel {
             vertices: vec![vertex(1.0), vertex(3.0)],
             ..Default::default()
         };
@@ -128,7 +129,7 @@ mod tests {
     /// spacing, with the two axis lines appended last for their own colors.
     #[test]
     fn ground_grid_lies_flat_unskinned_and_ends_with_the_axes() {
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             bounds_min: [-0.3, -0.25, 0.0],
             bounds_max: [0.31, 0.25, 0.65],
             ..Default::default()

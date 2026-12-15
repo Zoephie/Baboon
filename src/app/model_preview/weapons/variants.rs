@@ -1,12 +1,13 @@
 //! A model variant's child objects, `model_variant_create_children`'s list,
 //! attached at their markers.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::tag_path;
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::holder_of;
 use crate::app::model_preview::load::build_render_preview;
 use crate::app::{
-    model_preview::{data::{RenderModelPreview}, load::TagReader},
+    model_preview::{load::TagReader},
     editor::object_default_variant};
 use blam_sim::models::models::ModelVariant;
 use super::attached::{AttachedObject, AttachedTags, fold_attached};
@@ -114,7 +115,7 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
     reader: &TagReader,
     model: &TagFile,
     variants: &mut [ModelVariant],
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     only: Option<Option<usize>>,
 ) -> Vec<AttachedObject> {
     let mut per_variant = variant_objects(model);

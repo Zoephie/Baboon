@@ -1501,14 +1501,15 @@ mod tests {
     /// read as one, its `[1][1]` measures a million times too far (GL-P1).
     #[test]
     fn an_object_preview_measures_through_its_lens() {
-        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use crate::app::model_preview::data::{model_preview_data};
+        use blam_sim::models::models::LoadedRenderModel;
         use crate::app::model_preview::frame::build_frame;
         use crate::app::model_preview::state::ModelPreviewState;
         let free = crate::app::model_preview::next::camera::FreeCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([1280, 720]);
         assert!((decorator_tan_half_fov(None, &free) - 39f32.to_radians().tan()).abs() < 1e-4, "control: a level's view");
         let lens = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();
         assert_eq!(decorator_tan_half_fov(Some(lens), &free), lens);
-        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview::default(), Vec::new());
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), LoadedRenderModel::default(), Vec::new());
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(64.0, 64.0));
         let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
         let object = View::from_model_camera(&frame.camera, [64, 64]);

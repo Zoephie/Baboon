@@ -92,7 +92,7 @@ use super::object_shield::{shield_stage, shows_reach_shield};
 use super::object_sprites::{ReachObjectSprites, SpriteKinds, has_object_sprites};
 use super::shadows::{DRAW_HEADER_WGSL, MAP_FORMAT, MAP_SIDE, RECORDS_WGSL, block, mat4_floats, wgsl_stage};
 use crate::app::model_preview::common::camera::{DEPTH_UNITS, eye_position, unrotate_view_vector};
-use crate::app::model_preview::common::features::paths::{PARTICLES, REACH_CHEAP_LIGHTS, REACH_LIGHTS};
+use blam_sim::models::model_features::paths::{PARTICLES, REACH_CHEAP_LIGHTS, REACH_LIGHTS};
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
@@ -1420,7 +1420,7 @@ mod tests {
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use super::*;
-    use crate::app::model_preview::common::features::paths::{GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS};
+    use blam_sim::models::model_features::paths::{GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;

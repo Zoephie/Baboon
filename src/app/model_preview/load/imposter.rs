@@ -2,12 +2,12 @@
 //! game swaps in far away, its look baked into each vertex. Drawn on its own
 //! tab, and where its `.model` is under the Imposter toggle.
 
-use crate::app::model_preview::common::geometry::{
+use blam_sim::models::render_models::{
     Overflow, empty_preview, part_indices, push_vertices, valid_triangles,
 };
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
@@ -49,7 +49,7 @@ pub(super) fn load_imposter_tag(
 pub(super) fn append_imposter(
     model_tag: &TagFile,
     reader: Option<&TagReader>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> Option<StandIn> {
     use crate::core::game::GameId;
     let game = reader.and_then(|reader| reader.source().game());
@@ -101,7 +101,7 @@ pub(super) fn append_imposter(
 /// region/permutation mismatch" and unloads the imposter, which then needs
 /// generating again.
 fn take_model_names(
-    imposter: &mut RenderModelPreview,
+    imposter: &mut LoadedRenderModel,
     model: &[RenderModelPreviewRegion],
 ) -> Result<(), String> {
     let same_layout = imposter.regions.len() == model.len()
@@ -140,7 +140,7 @@ fn take_model_names(
 /// is not posed: its vertices draw where the tag puts them.
 pub(in crate::app::model_preview) fn build_imposter_preview(
     tag: &TagFile,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     let root = tag.root();
     let meshes =
         extract_render_geometry_meshes_at(&root, GEOMETRY).map_err(|error| error.to_string())?;
@@ -148,7 +148,7 @@ pub(in crate::app::model_preview) fn build_imposter_preview(
     // One material of its own, which every batch names: merged into its
     // model, the batches then point at a slot of theirs, not at the next
     // object attached after them.
-    let mut preview = RenderModelPreview {
+    let mut preview = LoadedRenderModel {
         materials: vec![RenderModelMaterial::default()],
         ..empty_preview()
     };
@@ -257,7 +257,7 @@ fn baked_colors(tag: &TagFile, meshes: &[RenderMesh]) -> Vec<Vec<[f32; 3]>> {
 
 /// Add `mesh` to `preview`, its triangles batched by baked colour.
 fn append_mesh(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     mesh: &RenderMesh,
     colors: &[[f32; 3]],
     region_name: &str,
@@ -393,14 +393,14 @@ mod tests {
     #[test]
     fn an_imposter_out_of_step_with_its_model_is_left_out() {
         use super::take_model_names;
-        use crate::app::model_preview::data::RenderModelPreview;
+        use blam_sim::models::models::LoadedRenderModel;
         use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
         let region = |name: &str, permutations: &[&str]| RenderModelPreviewRegion {
             name: name.to_owned(),
             permutations: permutations.iter().map(|name| (*name).to_owned()).collect(),
         };
         let model = [region("hull", &["base", "damaged"])];
-        let mut imposter = RenderModelPreview {
+        let mut imposter = LoadedRenderModel {
             regions: vec![region("region_00", &["permutation_00"])],
             ..Default::default()
         };

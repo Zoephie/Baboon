@@ -935,7 +935,7 @@ mod tests {
     #[test]
     fn a_pass_runs_between_the_stages_it_names() {
         use crate::app::model_preview::data::model_preview_data;
-        use crate::app::model_preview::data::RenderModelPreview;
+        use blam_sim::models::models::LoadedRenderModel;
         use crate::app::model_preview::frame::build_frame;
         use crate::app::model_preview::next::cache::Budget;
         use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, RESULT_FORMAT};
@@ -944,7 +944,7 @@ mod tests {
         let size = [64u32, 64];
         let targets = SceneTargets::new(gpu, size);
         let mut caches = ResourceCaches::new(gpu, Budget::default());
-        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview::default(), Vec::new());
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), LoadedRenderModel::default(), Vec::new());
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
         let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
         let view = View { size, ..View::default() };
@@ -985,13 +985,14 @@ mod tests {
     /// biped's key finds nothing). Outside a loose kit nothing is said.
     #[test]
     fn the_panel_says_the_source_under_the_key_the_viewport_reads() {
-        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use crate::app::model_preview::data::{model_preview_data};
+        use blam_sim::models::models::LoadedRenderModel;
         use crate::app::model_preview::panel::say_preview_source;
         use crate::app::model_preview::state::{ModelPreviewState, ReloadingPreview};
         let (tags, defs) = (PathBuf::from("/kit/tags"), PathBuf::from("/defs"));
         let render_model = "file:/kit/tags/objects/chief/chief.render_model";
         let biped = "file:/kit/tags/objects/chief/chief.biped";
-        let data = |key: &str| model_preview_data(key.to_owned(), "objects\\chief\\chief".to_owned(), RenderModelPreview::default(), Vec::new());
+        let data = |key: &str| model_preview_data(key.to_owned(), "objects\\chief\\chief".to_owned(), LoadedRenderModel::default(), Vec::new());
 
         let ctx = egui::Context::default();
         let mut state = ModelPreviewState { data: Some(Ok(data(render_model))), ..Default::default() };

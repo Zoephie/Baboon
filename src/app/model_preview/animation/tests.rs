@@ -11,7 +11,7 @@ use crate::app::model_preview::ce::animation::{
 use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::ModelVariant;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::model_preview::state::ModelPreviewState;
@@ -156,7 +156,7 @@ fn bind_pose_frame(nodes: &[RenderModelPreviewNode]) -> Vec<PreviewNodeTransform
 }
 
 fn preview_with_nodes(nodes: Vec<RenderModelPreviewNode>) -> ModelPreviewData {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         nodes,
         ..Default::default()
     };

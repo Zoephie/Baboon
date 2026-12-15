@@ -1,10 +1,11 @@
 //! The function inputs and values a frame reads: the sliders, the attached objects' values and whether anything moves.
 
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::models::model_features::paths;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::{own_shield_gates, own_state_moves};
 use crate::app::model_preview::{
-    materials::MaterialTextures, data::{ModelPreviewData, RenderModelPreview}, gen3,
+    materials::MaterialTextures, data::{ModelPreviewData}, gen3,
 };
 
 /// Where the names the panel's sliders offer come from, after the Halo 2
@@ -252,7 +253,7 @@ pub(in crate::app::model_preview) fn object_moves(
 
 /// Whether anything draws, lights or simulates outside the materials' passes:
 /// any of the preview's features.
-pub(in crate::app::model_preview) fn has_effects(preview: &RenderModelPreview) -> bool {
+pub(in crate::app::model_preview) fn has_effects(preview: &LoadedRenderModel) -> bool {
     preview.any_feature(|list| !list.is_empty())
 }
 

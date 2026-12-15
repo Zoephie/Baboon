@@ -9,7 +9,7 @@ use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::load::{
     AttachedVariant, merge_attached, read_attached_features, read_extension_weapon_features,
 };
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::animations::animation_ik::weapon::attached_marker_frame;
@@ -33,11 +33,11 @@ pub(in crate::app::model_preview) struct AttachedTags<'a> {
 pub(in crate::app::model_preview) fn fold_attached(
     reader: &TagReader,
     tags: AttachedTags<'_>,
-    attached: RenderModelPreview,
+    attached: LoadedRenderModel,
     parent: MarkerFrame,
     child: MarkerFrame,
     owner: u8,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> Option<AttachedObject> {
     let AttachedTags {
         object,
@@ -95,7 +95,7 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx { reader, object, .. } = *cx;
     let Some(holder) = blam_sim::tag_files::tag_fields::object_block(object, "weapons") else {

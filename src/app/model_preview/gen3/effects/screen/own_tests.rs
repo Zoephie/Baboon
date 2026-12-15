@@ -46,7 +46,7 @@ use crate::app::export::load_referenced_tag_from_source;
 #[allow(unused_imports)]
 use blam_sim::effects::screen_effect::*;
 use crate::app::model_preview::gen3::effects::screen_materials::add_screen_shader_materials;
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
@@ -544,7 +544,7 @@ fn a_screen_shader_carries_the_material_it_draws_with() {
         remade: false,
         definitions: Arc::clone(&definitions),
     };
-    let mut preview = RenderModelPreview::default();
+    let mut preview = LoadedRenderModel::default();
     preview.materials.push(RenderModelMaterial {
         shader_path: "shaders\\body".to_owned(),
         ..Default::default()

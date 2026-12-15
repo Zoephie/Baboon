@@ -1,7 +1,8 @@
 //! Reach's `light_apply` explicit shaders, translated once per preview for
 //! its screen-space lights.
 
-use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
+use blam_sim::models::models::LoadedRenderModel;
+use crate::app::model_preview::{load::TagReader};
 use std::sync::Arc;
 
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
@@ -42,7 +43,7 @@ impl Gen3Sources {
 /// `light_apply` passes the object's lights draw with, compiled once.
 pub(in crate::app::model_preview) fn read_reach_light_passes(
     reader: &TagReader,
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
 ) -> Vec<Option<Arc<Gen3Pass>>> {
     let lit = !(preview.reach.lights.is_empty() && preview.reach.cheap_lights.is_empty());
     if !lit {

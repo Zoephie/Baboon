@@ -1,11 +1,12 @@
 //! What one paint of a preview draws: the frame snapshot the panel builds
 //! from its state, the visibility it derives and the function values.
 
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::objects::object_functions::change_colors_for;
 use crate::app::model_preview::{
-    materials::MaterialTextures, common::{self, camera::{ModelGpuCamera, PreviewCamera}},
-    data::{ModelPreviewData, RenderModelPreview},
+    materials::MaterialTextures, common::camera::{ModelGpuCamera, PreviewCamera},
+    data::{ModelPreviewData},
     state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce};
 use blam_sim::models::models::RenderModelLayer;
 use eframe::egui;
@@ -93,7 +94,7 @@ pub(in crate::app::model_preview) fn build_frame(
         function_values,
         attached_values: attached,
         attached_colors: attached_colors(data),
-        shown: common::features::FeatureShown::of(&data.preview, &state.region_selections),
+        shown: blam_sim::models::model_features::FeatureShown::of(&data.preview, &state.region_selections),
         change_colors: change_colors_for(
             &data.change_colors,
             state
@@ -136,7 +137,7 @@ fn highlighted_material_batches(data: &ModelPreviewData, state: &ModelPreviewSta
 }
 
 /// Moves `visible`'s collision and physics batches out, and returns them.
-fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) -> Vec<usize> {
+fn take_overlay_batches(visible: &mut Vec<usize>, preview: &LoadedRenderModel) -> Vec<usize> {
     let is_overlay = |index: &usize| {
         preview.batches.get(*index).is_some_and(|batch| {
             matches!(batch.layer, RenderModelLayer::Collision | RenderModelLayer::Physics)
@@ -149,7 +150,7 @@ fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) 
 
 #[derive(Clone)]
 pub(in crate::app::model_preview) struct ModelGpuFrame {
-    pub(in crate::app::model_preview) preview: Arc<RenderModelPreview>,
+    pub(in crate::app::model_preview) preview: Arc<LoadedRenderModel>,
     /// See `ModelPreviewData::passes`.
     pub(in crate::app::model_preview) passes: Arc<super::passes::ObjectPasses>,
     pub(in crate::app::model_preview) geometry_id: u64,
@@ -177,7 +178,7 @@ pub(in crate::app::model_preview) struct ModelGpuFrame {
     /// `None` until the worker has resolved them, or when shading is off.
     pub(in crate::app::model_preview) textures: Option<Arc<Vec<MaterialTextures>>>,
     /// Skinning matrices for this frame — three vec4 rows per bone, in
-    /// `RenderModelPreview::nodes` order. `None` draws the bind pose.
+    /// `LoadedRenderModel::nodes` order. `None` draws the bind pose.
     pub(in crate::app::model_preview) bones: Option<Arc<Vec<[f32; 4]>>>,
     /// The selected variant's change colors, for the game's passes.
     pub(in crate::app::model_preview) change_colors: [[f32; 3]; 4],
@@ -192,7 +193,7 @@ pub(in crate::app::model_preview) struct ModelGpuFrame {
     /// Each attached Halo 2 or Halo 3 object's own change colors, by owner.
     pub(in crate::app::model_preview) attached_colors: Vec<(u8, [[f32; 3]; 4])>,
     /// Which of each feature show under the chosen regions.
-    pub(in crate::app::model_preview) shown: common::features::FeatureShown,
+    pub(in crate::app::model_preview) shown: blam_sim::models::model_features::FeatureShown,
     /// Draw materials through the game's own passes.
     pub(in crate::app::model_preview) game_shaders: bool,
     pub(in crate::app::model_preview) default_lights: bool,

@@ -1,8 +1,8 @@
 //! Merging one preview into another: overlays into a model, BSPs into a scenario, and attached objects into their parent.
 
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{ModelVariant, RenderModelBatch};
-use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use blam_sim::models::render_models::{Overflow, VertexBase, expand_preview_bounds_local};
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_sim::objects::object_markers::attach_point;
 use blam_sim::objects::object_markers::attach_vector;
@@ -11,8 +11,8 @@ use blam_sim::objects::object_markers::attach_vector;
 /// material references. Regions with a name `dst` already lists are merged
 /// into the existing entry.
 pub(in crate::app::model_preview) fn merge_preview_append(
-    dst: &mut RenderModelPreview,
-    src: &RenderModelPreview,
+    dst: &mut LoadedRenderModel,
+    src: &LoadedRenderModel,
 ) {
     let Some(vertex_base) = VertexBase::of(
         dst.vertices.len(),
@@ -137,7 +137,7 @@ impl AttachedVariant {
     /// it: `model_compute_instance_bitfield_visible` (the variant's choice
     /// within the masks of the permutations it shows) over the object's
     /// own regions, each placement under the first region allowing it.
-    fn shown_placements(&self, other: &RenderModelPreview) -> Vec<Option<(String, String)>> {
+    fn shown_placements(&self, other: &LoadedRenderModel) -> Vec<Option<(String, String)>> {
         let selections = crate::app::model_preview::selection::selection_of(other, self.variant.as_ref());
         let mut shown = vec![None; other.instances.names.len().min(128)];
         for region in &other.regions {
@@ -171,8 +171,8 @@ impl AttachedVariant {
 /// region and permutation that allow it; the rest, and all of them with no
 /// `variant`, are left out.
 pub(in crate::app::model_preview) fn merge_attached(
-    preview: &mut RenderModelPreview,
-    mut other: RenderModelPreview,
+    preview: &mut LoadedRenderModel,
+    mut other: LoadedRenderModel,
     parent: MarkerFrame,
     child: MarkerFrame,
     owner: u8,
@@ -258,13 +258,13 @@ mod tests {
 
     #[test]
     fn a_merged_model_keeps_its_own_indices_materials_and_owner() {
-        let mut preview = RenderModelPreview {
+        let mut preview = LoadedRenderModel {
             vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 1, 2],
             materials: vec![RenderModelMaterial::default()],
             ..Default::default()
         };
-        let other = RenderModelPreview {
+        let other = LoadedRenderModel {
             vertices: vec![RenderModelVertex::default(); 3],
             indices: vec![0, 2, 1],
             materials: vec![RenderModelMaterial::default()],

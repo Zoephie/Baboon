@@ -63,7 +63,7 @@ pub(in crate::app::model_preview) fn h4_object_particle_set(frame: &ModelGpuFram
     }
     let mut set = ParticleSet::new("halo4 object".to_owned(), frame.preview.particles.clone(), IDENTITY_TRANSFORM);
     set.values = owner_values(frame);
-    set.set_shown(frame.shown.list(crate::app::model_preview::common::features::paths::PARTICLES));
+    set.set_shown(frame.shown.list(blam_sim::models::model_features::paths::PARTICLES));
     set.ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
     set.bones.clone_from(&frame.bones);
@@ -128,7 +128,7 @@ impl H4ObjectParticles {
                 // preview's `draw_system`): Spartan armor effects sit on the
                 // `armor_fx` region's markers, which a variant naming no
                 // permutation the render model has leaves off.
-                set.set_shown(frame.shown.list(crate::app::model_preview::common::features::paths::PARTICLES));
+                set.set_shown(frame.shown.list(blam_sim::models::model_features::paths::PARTICLES));
                 set.bones.clone_from(&frame.bones);
             });
             // Through the feed, which drops the quads it kept for the last

@@ -1,7 +1,7 @@
 //! Object tags: the model an object names, its features, its colours and functions, and the weapons a unit holds.
 
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::objects::object_functions::read_change_colors;
 use crate::app::TagEntry;
 use crate::app::TagNameIndex;
@@ -50,7 +50,7 @@ pub(super) fn load_object(
         });
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
-        let attach = |preview: &mut RenderModelPreview| {
+        let attach = |preview: &mut LoadedRenderModel| {
             crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model, variants, preview, only,
             )
@@ -144,7 +144,7 @@ impl ObjectLoad<'_> {
                 };
                 // `unit_apply_ik` leaves two weapons in their own hands.
                 let ik = (secondary.is_none() && legacy_weapon_ik).then_some(&weapons);
-                let attach = |preview: &mut RenderModelPreview| {
+                let attach = |preview: &mut LoadedRenderModel| {
                     crate::app::model_preview::weapons::attach_weapon(
                         reader, model_tag, path, left, owner, ik, preview,
                     )

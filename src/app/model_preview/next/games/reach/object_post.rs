@@ -529,7 +529,7 @@ mod tests {
 mod gate {
     use super::super::object_screen_shaders::ReachScreenShaders;
     use super::super::object_sprites::gate::{DRAWN_MATCH, FEATURE_PIXELS, LEFT_OUT, draw, drawn_match, matches};
-    use crate::app::model_preview::common::features::paths::GEN3_SCREEN_EFFECTS;
+    use blam_sim::models::model_features::paths::GEN3_SCREEN_EFFECTS;
     use crate::app::model_preview::frame::ModelGpuFrame;
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::kit::kit_source;

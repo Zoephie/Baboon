@@ -455,7 +455,7 @@ impl ModelPreviewState {
     /// that draws the panel around it.
     pub(in crate::app) fn loaded_empty_for_test(entry_key: &str) -> Self {
         // One region, so the sidebar has its Permutations card.
-        let preview = crate::app::model_preview::data::RenderModelPreview {
+        let preview = blam_sim::models::models::LoadedRenderModel {
             regions: vec![blam_sim::models::render_model_markers::RenderModelPreviewRegion {
                 name: "body".into(),
                 permutations: vec!["base".into()],

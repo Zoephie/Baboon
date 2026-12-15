@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::common::camera::{PERSPECTIVE_NEAR_FRACTION, sprite_pixels};
-use crate::app::model_preview::common::features::paths::GEN3_FLARES;
+use blam_sim::models::model_features::paths::GEN3_FLARES;
 use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::render::render_view::ViewFrame;
 use crate::app::model_preview::common::view::camera_view_frame;

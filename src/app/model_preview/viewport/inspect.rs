@@ -2,8 +2,9 @@
 //! to in a box in the viewport's bottom-left corner, as the bitmap preview
 //! names the pixel under it.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::{
-    data::{ModelPreviewData, RenderModelPreview},
+    data::{ModelPreviewData},
     frame::ModelGpuFrame, common::camera::PreviewCamera};
 use blam_sim::models::models::{BatchOutline, RenderModelLayer};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
@@ -38,7 +39,7 @@ pub(in crate::app::model_preview) struct InspectedFace {
 /// behind it, and so is a face the render mode draws as lines or points.
 #[cfg(test)]
 fn face_under(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     batches: &[usize],
     camera: &PreviewCamera,
     rows: Option<&[[f32; 4]]>,
@@ -66,7 +67,7 @@ struct PlacedMesh {
 }
 
 impl PlacedMesh {
-    fn new(preview: &RenderModelPreview, batches: Batches<'_>, camera: &PreviewCamera, rows: Option<&[[f32; 4]]>) -> Self {
+    fn new(preview: &LoadedRenderModel, batches: Batches<'_>, camera: &PreviewCamera, rows: Option<&[[f32; 4]]>) -> Self {
         let view = camera.view_transform();
         let positions: Vec<[f32; 3]> = preview
             .vertices
@@ -115,7 +116,7 @@ fn line_meets_box(origin: [f32; 3], direction: [f32; 3], near: f32, (low, high):
 /// The nearest face under the pointer, as its batch and vertex indices:
 /// what a pick caches, so the outline can be placed again as the pose moves.
 fn face_hit_under_placed(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     placed: &PlacedMesh,
     batches: Batches<'_>,
     camera: &PreviewCamera,
@@ -172,7 +173,7 @@ fn face_hit_under_placed(
 /// them; a corner behind the eye lands where `project` clamps it, so the
 /// outline is then approximate, the pick is not.
 fn projected_face(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     camera: &PreviewCamera,
     rows: Option<&[[f32; 4]]>,
     batch: usize,
@@ -275,7 +276,7 @@ fn batch_indices(batches: Batches<'_>) -> impl Iterator<Item = usize> + '_ {
 /// `two_sided` holds true for.
 #[derive(Clone, Copy)]
 pub(in crate::app::model_preview) struct FacePick<'a> {
-    pub(in crate::app::model_preview) preview: &'a RenderModelPreview,
+    pub(in crate::app::model_preview) preview: &'a LoadedRenderModel,
     pub(in crate::app::model_preview) batches: Batches<'a>,
     pub(in crate::app::model_preview) camera: &'a PreviewCamera,
     pub(in crate::app::model_preview) rows: Option<&'a [[f32; 4]]>,
@@ -413,7 +414,7 @@ pub(in crate::app::model_preview) fn draw_inspected(
 /// any surface.
 pub(in crate::app::model_preview) fn draw_face_outline(
     painter: &egui::Painter,
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     face: &InspectedFace,
 ) {
     let [r, g, b] = match preview.batches.get(face.batch).map(|batch| batch.layer) {
@@ -444,7 +445,7 @@ pub(in crate::app::model_preview) enum FaceMaterial<'a> {
 /// region (a physics model has neither of its own), and its shader or
 /// collision material. `None` for a batch not in the preview.
 pub(in crate::app::model_preview) fn face_details<'a>(
-    preview: &'a RenderModelPreview,
+    preview: &'a LoadedRenderModel,
     face: &InspectedFace,
 ) -> Option<(RenderModelLayer, String, Option<FaceMaterial<'a>>)> {
     let batch = preview.batches.get(face.batch)?;
@@ -530,7 +531,7 @@ mod tests {
 
     /// A pick of batches 0 and 1, both sides of every face.
     fn test_pick<'a>(
-        preview: &'a RenderModelPreview,
+        preview: &'a LoadedRenderModel,
         camera: &'a PreviewCamera,
         rows: Option<&'a [[f32; 4]]>,
         pointer: Pos2,
@@ -540,7 +541,7 @@ mod tests {
 
     /// Two squares facing the camera, one behind the other, each its own
     /// batch: the pointer over both finds the nearer.
-    fn two_squares() -> RenderModelPreview {
+    fn two_squares() -> LoadedRenderModel {
         // The preview's camera looks along +y; x runs right and z up.
         let square = |y: f32| {
             [
@@ -568,7 +569,7 @@ mod tests {
             shader_group: u32::from_be_bytes(*b"rmsh"),
             ..Default::default()
         };
-        RenderModelPreview {
+        LoadedRenderModel {
             vertices,
             indices,
             batches: vec![batch(0, "far", 0), batch(6, "near", 1)],
@@ -619,7 +620,7 @@ mod tests {
         let id = egui::Id::NULL.with("inspect");
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         let moved = [[1.0, 0.0, 0.0, 0.5], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-        let pick = |time: f64, preview: &RenderModelPreview, rows: &[[f32; 4]], pointer: Pos2| {
+        let pick = |time: f64, preview: &LoadedRenderModel, rows: &[[f32; 4]], pointer: Pos2| {
             let mut found = None;
             let input = egui::RawInput { time: Some(time), ..Default::default() };
             let mut output = context.run_ui(input, |ui| {
@@ -654,7 +655,7 @@ mod tests {
         let camera = camera(false);
         let context = egui::Context::default();
         let id = egui::Id::NULL.with("inspect");
-        let pick = |time: f64, preview: &RenderModelPreview, pointer: Pos2| {
+        let pick = |time: f64, preview: &LoadedRenderModel, pointer: Pos2| {
             let mut found = None;
             let input = egui::RawInput { time: Some(time), ..Default::default() };
             let mut output = context.run_ui(input, |ui| {
@@ -700,7 +701,7 @@ mod tests {
         let pointer = egui::pos2(100.0, 100.0);
         for perspective in [false, true] {
             let camera = camera(perspective);
-            let pick = |preview: &RenderModelPreview, cull| face_under(preview, &[1], &camera, None, pointer, cull, &[]);
+            let pick = |preview: &LoadedRenderModel, cull| face_under(preview, &[1], &camera, None, pointer, cull, &[]);
             assert!(pick(&facing, true).is_some(), "a face towards the camera was culled ({perspective})");
             assert!(pick(&away, true).is_none(), "a face turned away was picked with culling on ({perspective})");
             assert!(pick(&away, false).is_some(), "a face turned away was missed with culling off ({perspective})");
@@ -731,7 +732,7 @@ mod tests {
     fn a_face_reaching_behind_the_eye_is_picked_where_it_shows() {
         let camera = camera(true);
         let behind = -camera.eye_distance() * 4.0;
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             vertices: vec![vertex([-5.0, 2.0, -0.5]), vertex([5.0, 2.0, -0.5]), vertex([0.0, behind, -0.5])],
             indices: vec![0, 1, 2],
             batches: vec![RenderModelBatch { index_count: 3, ..Default::default() }],

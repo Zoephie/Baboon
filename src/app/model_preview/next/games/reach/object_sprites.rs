@@ -69,7 +69,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_tags::bitmap::SubresourceOrder;
 
 use blam_sim::objects::antennas::spring::AntennaSprings;
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::AntennaQuad;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
@@ -1137,7 +1137,7 @@ mod tests {
 #[cfg(all(test, target_os = "macos"))]
 pub(super) mod gate {
     use super::*;
-    use crate::app::model_preview::common::features::paths::{ANTENNAS as ANTENNA_PATH, GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS, PARTICLES};
+    use blam_sim::models::model_features::paths::{ANTENNAS as ANTENNA_PATH, GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS, PARTICLES};
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};

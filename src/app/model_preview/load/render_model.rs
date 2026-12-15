@@ -3,7 +3,7 @@
 use blam_sim::models::models::BatchSortPosition;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::models::models::RenderModelMaterial;
@@ -11,7 +11,6 @@ use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::data::model_preview_data;
-use crate::app::model_preview::common;
 use crate::app::TagEntry;
 use crate::app::TagSource;
 use crate::app::editor::is_object_family_group;
@@ -21,7 +20,7 @@ use crate::app::tag_path;
 use std::collections::HashMap;
 use blam_tags::{RenderModel, TagFile};
 use super::errors::append_model_errors;
-use crate::app::model_preview::common::geometry::{Overflow, empty_preview, push_vertices};
+use blam_sim::models::render_models::{Overflow, empty_preview, push_vertices};
 use crate::core::game::GameId;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use blam_tags::render_model::{Marker, Node, RenderMesh};
@@ -111,7 +110,7 @@ pub(super) fn preview_tag_stem(entry: &TagEntry) -> String {
 pub(in crate::app::model_preview) fn build_particle_model_preview(
     tag: &TagFile,
     stem: &str,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     let meshes = blam_tags::particle_model_meshes(tag, stem).map_err(|e| e.to_string())?;
 
     let mut preview = empty_preview();
@@ -184,7 +183,7 @@ pub(super) const PARTICLE_OBJECT_PERMUTATION: &str = "default";
 pub(in crate::app) fn build_render_preview(
     render_tag: &TagFile,
     game: Option<GameId>,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     build_render_preview_at(render_tag, game, None)
 }
 
@@ -194,7 +193,7 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
     render_tag: &TagFile,
     game: Option<GameId>,
     detail_level: Option<usize>,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     let mut render_model = RenderModel::from_tag(render_tag).map_err(|error| error.to_string())?;
     let render_meshes =
         RenderModel::derive_render_meshes(render_tag).map_err(|error| error.to_string())?;
@@ -440,9 +439,9 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
     render_meshes: &[RenderMesh],
     rule: PartRule,
     sort: &PartSort,
-) -> RenderModelPreview {
+) -> LoadedRenderModel {
     let node_world = preview_node_world_transforms(&model.nodes);
-    let mut preview = RenderModelPreview {
+    let mut preview = LoadedRenderModel {
         regions: model
             .regions
             .iter()
@@ -528,7 +527,7 @@ fn marker_permutation(
 /// instance mesh, carried from there into the model by its own transform and
 /// riding its node from then on. A mirrored one winds backward.
 fn append_instances_to_preview(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     model: &RenderModel,
     render_meshes: &[RenderMesh],
     rule: PartRule,
@@ -603,7 +602,7 @@ fn append_instances_to_preview(
         let mut remapped = HashMap::new();
         let mut vertices = Vec::new();
         let mut indices = Vec::with_capacity(source.len());
-        for index in common::geometry::valid_triangles(source, mesh.vertices.len()).flatten() {
+        for index in blam_sim::models::render_models::valid_triangles(source, mesh.vertices.len()).flatten() {
             let next = remapped.len() as u32;
             let at = *remapped.entry(index).or_insert(next);
             if at == next {
@@ -621,10 +620,10 @@ fn append_instances_to_preview(
             }
             indices.push(at);
         }
-        let Some(vertex_base) = common::geometry::push_vertices(
+        let Some(vertex_base) = blam_sim::models::render_models::push_vertices(
             preview,
             vertices.into_iter(),
-            common::geometry::Overflow::RefusesAppend,
+            blam_sim::models::render_models::Overflow::RefusesAppend,
         ) else {
             continue;
         };
@@ -650,7 +649,7 @@ fn append_instances_to_preview(
 }
 
 fn instances_batch(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     instance: usize,
     material_index: u16,
     index_start: u32,
@@ -678,7 +677,7 @@ fn instances_batch(
 /// retaining the source topology is both faithful and dramatically smaller for
 /// dense Campaign Evolved Nanite previews.
 fn append_render_mesh_to_preview(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     mesh: &RenderMesh,
     region_name: &str,
     permutation_name: &str,
@@ -702,7 +701,7 @@ fn append_render_mesh_to_preview(
     });
     let first_vertex = preview.vertices.len();
     let Some(vertex_base) =
-        common::geometry::push_vertices(preview, vertices, common::geometry::Overflow::DropsTriangle)
+        blam_sim::models::render_models::push_vertices(preview, vertices, blam_sim::models::render_models::Overflow::DropsTriangle)
     else {
         return;
     };
@@ -727,7 +726,7 @@ fn append_render_mesh_to_preview(
         if !rule.draws(part, &preview.materials) {
             continue;
         }
-        let source_indices = common::geometry::part_indices(
+        let source_indices = blam_sim::models::render_models::part_indices(
             &mesh.indices,
             part.index_start as usize,
             part.index_count as usize,
@@ -735,7 +734,7 @@ fn append_render_mesh_to_preview(
         let Ok(index_start) = u32::try_from(preview.indices.len()) else {
             continue;
         };
-        for triangle in common::geometry::valid_triangles(source_indices, mesh.vertices.len()) {
+        for triangle in blam_sim::models::render_models::valid_triangles(source_indices, mesh.vertices.len()) {
             if let [Some(a), Some(b), Some(c)] = triangle.map(|index| vertex_base.checked_offset(index)) {
                 preview.indices.extend_from_slice(&[a, b, c]);
             }

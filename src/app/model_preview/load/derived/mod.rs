@@ -1,16 +1,16 @@
 //! Preview geometry derived from non-render tags: collision models, physics
 //! models, structure BSPs, and scenario BSP composites. It owns the conversion
 //! of blam-tags' JMS/ASS scenes and physics primitives into
-//! [`RenderModelPreview`]s; render_model decoding, the GL renderer, and the
+//! [`LoadedRenderModel`]s; render_model decoding, the GL renderer, and the
 //! panel presentation belong elsewhere.
 
-use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
+use blam_sim::models::render_models::{Overflow, VertexBase};
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::length;
 use blam_sim::math::real_math::minus;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
@@ -19,7 +19,7 @@ use crate::app::model_preview::data::model_preview_data;
 use crate::app::TagEntry;
 use crate::app::export::owning_model_skeleton;
 use blam_tags::TagFile;
-use crate::app::model_preview::common::geometry::{
+use blam_sim::models::render_models::{
     empty_preview, expand_preview_bounds_local, zero_unreached_bounds,
 };
 use super::TagReader;
@@ -101,7 +101,7 @@ fn region_layer(region_name: &str) -> RenderModelLayer {
 /// `default` permutation, which is what makes the existing region list its
 /// on/off toggle.
 fn push_derived_batch(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     region_name: &str,
     color: Option<[u8; 3]>,
     triples: &[([f32; 3], [f32; 3])],
@@ -114,7 +114,7 @@ fn push_derived_batch(
 /// ([`append_collision_jms`]): the Inspect box names the material under the
 /// pointer. All in the one `collision` region, whose toggle shows them all.
 fn push_collision_surface_batches(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     by_surface: Vec<(String, CornerList)>,
 ) {
     for (surface, triples) in by_surface {
@@ -126,7 +126,7 @@ fn push_collision_surface_batches(
 /// [`push_derived_batch`] with its material named `surface` (a collision
 /// material; empty for none).
 fn push_derived_surface_batch(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     region_name: &str,
     color: Option<[u8; 3]>,
     surface: &str,
@@ -173,12 +173,12 @@ fn push_derived_surface_batch(
     ensure_preview_region(preview, region_name);
 }
 
-fn ensure_preview_region(preview: &mut RenderModelPreview, region_name: &str) {
+fn ensure_preview_region(preview: &mut LoadedRenderModel, region_name: &str) {
     ensure_preview_region_permutation(preview, region_name, "default");
 }
 
 fn ensure_preview_region_permutation(
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
     region_name: &str,
     permutation_name: &str,
 ) {
@@ -204,9 +204,9 @@ fn ensure_preview_region_permutation(
 }
 
 fn finish_preview(
-    mut preview: RenderModelPreview,
+    mut preview: LoadedRenderModel,
     what: &str,
-) -> Result<RenderModelPreview, String> {
+) -> Result<LoadedRenderModel, String> {
     if preview.vertices.is_empty() {
         return Err(format!("This {what} has no previewable geometry."));
     }
@@ -219,7 +219,7 @@ fn finish_preview(
 /// order each material is first met. A face whose material index names none
 /// takes no surface. Normals are the faces' own: the collision JMS writes a
 /// constant one.
-fn append_jms_collision_by_material(preview: &mut RenderModelPreview, jms: &JmsFile) {
+fn append_jms_collision_by_material(preview: &mut LoadedRenderModel, jms: &JmsFile) {
     let mut by_surface: Vec<(String, CornerList)> = Vec::new();
     for triangle in &jms.triangles {
         let corners = triangle.v.map(|index| jms.vertices.get(index as usize));

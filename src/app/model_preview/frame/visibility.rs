@@ -1,14 +1,14 @@
 //! Which batches, instances, markers and layers a frame draws.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::{
-    materials::MaterialTextures, data::{RenderModelPreview},
-    state::ModelPreviewState};
+    materials::MaterialTextures, state::ModelPreviewState};
 use blam_sim::models::models::RenderModelLayer;
 
 /// Leave out what only a shield draws, once the materials are known.
 pub(in crate::app::model_preview) fn without_shield_parts(
     visible: &mut Vec<usize>,
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     textures: Option<&[MaterialTextures]>,
 ) {
     let Some(textures) = textures else {
@@ -41,7 +41,7 @@ pub(in crate::app::model_preview) fn without_shield_parts(
 /// one is `__base` — the selected name matches no overlay batch, and the
 /// overlay draws its region's first permutation instead of vanishing.
 pub(in crate::app::model_preview) fn visible_batch_indices(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     state: &ModelPreviewState,
 ) -> Vec<usize> {
     let overlay_has_selected = |layer: RenderModelLayer, region: &str, permutation: &str| {
@@ -98,7 +98,7 @@ pub(in crate::app::model_preview) fn visible_batch_indices(
 
 /// `model_compute_instance_bitfield_visible`: what the selected permutations
 /// allow of what the variant's instance group chose.
-fn visible_instances(preview: &RenderModelPreview, state: &ModelPreviewState) -> u128 {
+fn visible_instances(preview: &LoadedRenderModel, state: &ModelPreviewState) -> u128 {
     let instances = &preview.instances;
     let chosen = state
         .selected_variant
@@ -153,7 +153,7 @@ pub(in crate::app::model_preview) fn model_layer_visible(
 mod tests {
     use crate::app::model_preview::materials::MaterialTextures;
     use blam_sim::models::models::RenderModelLayer;
-    use crate::app::model_preview::data::RenderModelPreview;
+    use blam_sim::models::models::LoadedRenderModel;
     use blam_sim::models::models::RenderModelBatch;
     use crate::app::model_preview::state::ModelPreviewState;
     use blam_sim::models::render_model_markers::ModelRegionSelection;
@@ -166,7 +166,7 @@ mod tests {
             material_index,
             ..Default::default()
         };
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             batches: vec![batch(0), batch(1), batch(0)],
             ..Default::default()
         };
@@ -189,7 +189,7 @@ mod tests {
     /// an unselected permutation's mask allows none.
     #[test]
     fn the_selected_permutations_masks_allow_the_variants_instances() {
-        let mut preview = RenderModelPreview::default();
+        let mut preview = LoadedRenderModel::default();
         preview.instances.variants = vec![0b1111];
         let masks = &mut preview.instances.masks;
         masks.entry("hull".to_owned()).or_default().insert("base".to_owned(), 0b0011);

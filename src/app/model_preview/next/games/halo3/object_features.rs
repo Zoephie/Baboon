@@ -85,7 +85,7 @@ use std::sync::Arc;
 use super::materials::{ACTIVE_CAMO, DECAL, DYNAMIC_LIGHTS, Halo3PassLight, LIT_BEHIND_CAMO, MAX_DYNAMIC_LIGHTS, SHIELD_IMPACT};
 use super::object_frame::{CompositeSettings, Halo3ObjectScene, composite_stage_bloomed, halo3_object_frame};
 use super::self_shadow::{SELF_SHADOW_MAP, self_shadow_apply_stage, self_shadow_generate_stage, self_shadow_map_target};
-use crate::app::model_preview::common::features::paths::H3_LIGHTS;
+use blam_sim::models::model_features::paths::H3_LIGHTS;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;

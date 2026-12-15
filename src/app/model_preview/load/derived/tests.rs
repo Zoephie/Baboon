@@ -3,7 +3,7 @@ use blam_sim::models::models::ModelErrorPoint;
 use blam_sim::models::models::ModelErrorPrimitive;
 use blam_sim::models::models::ModelErrorShape;
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::state::ModelPreviewState;
@@ -734,7 +734,7 @@ fn merging_an_overlay_offsets_every_reference() {
 }
 
 /// One triangle drawn with the second of two materials.
-fn two_material_triangle() -> RenderModelPreview {
+fn two_material_triangle() -> LoadedRenderModel {
     let mut src = empty_preview();
     src.materials = vec![RenderModelMaterial::default(); 2];
     src.vertices = vec![blam_sim::models::models::RenderModelVertex::default(); 3];

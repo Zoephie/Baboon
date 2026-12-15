@@ -13,7 +13,7 @@
 //! (`editor::material_editor`); this is what it reads from the preview, and
 //! what the viewport draws for its hover.
 
-use crate::app::model_preview::data::{RenderModelPreview};
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelLayer, RenderModelBatch};
 
 /// One shader the preview draws with: its group and tag path, the path
@@ -247,7 +247,7 @@ pub(in crate::app) fn editor_materials_of(data: &crate::app::model_preview::data
 
 /// The shaders `preview` draws with, in the order it first names them.
 /// Materials with no shader (collision, physics) are left out.
-pub(in crate::app) fn editor_materials(preview: &RenderModelPreview) -> Vec<EditorMaterial> {
+pub(in crate::app) fn editor_materials(preview: &LoadedRenderModel) -> Vec<EditorMaterial> {
     let mut list: Vec<EditorMaterial> = Vec::new();
     let mut listed: std::collections::HashMap<MaterialKey, usize> = std::collections::HashMap::new();
     // Each preview material's place in `list`, so a part finds its shader by
@@ -289,7 +289,7 @@ pub(in crate::app) fn editor_materials(preview: &RenderModelPreview) -> Vec<Edit
 
 /// Where a material draws besides the opened model's own parts, from the
 /// `parts` it draws.
-fn places(preview: &RenderModelPreview, overlay: bool, parts: &[&RenderModelBatch]) -> Vec<String> {
+fn places(preview: &LoadedRenderModel, overlay: bool, parts: &[&RenderModelBatch]) -> Vec<String> {
     let mut places = Vec::new();
     let mut add = |place: String| {
         if !places.contains(&place) {
@@ -319,7 +319,7 @@ fn places(preview: &RenderModelPreview, overlay: bool, parts: &[&RenderModelBatc
 
 /// The batches hovering `material` lights: those it draws, or, for an
 /// overlay, every part of the objects it covers.
-pub(in crate::app) fn highlighted_batches(preview: &RenderModelPreview, material: &EditorMaterial) -> Vec<usize> {
+pub(in crate::app) fn highlighted_batches(preview: &LoadedRenderModel, material: &EditorMaterial) -> Vec<usize> {
     let owners: Vec<u8> = material
         .indices
         .iter()
@@ -370,8 +370,8 @@ mod tests {
 
     /// A unit holding a rifle, with an LOD model, a modifier-style overlay
     /// and a collision overlay's empty material.
-    fn preview() -> RenderModelPreview {
-        RenderModelPreview {
+    fn preview() -> LoadedRenderModel {
+        LoadedRenderModel {
             materials: vec![
                 material("objects\\unit\\shaders\\body", 0),
                 material("objects\\unit\\shaders\\visor", 0),

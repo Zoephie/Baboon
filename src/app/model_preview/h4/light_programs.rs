@@ -1,7 +1,8 @@
 //! Halo 4's light passes: explicit shader 187's or 204's `tiny_position`
 //! techniques, translated once per preview for its screen-space lights.
 
-use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
+use blam_sim::models::models::LoadedRenderModel;
+use crate::app::model_preview::{load::TagReader};
 use blam_sim::objects::object_lights_halo4::GOBO_SPECULAR;
 use blam_sim::objects::object_lights_halo4::H4LightKind;
 use blam_sim::objects::object_lights_halo4::POINT_PHYSICALLY_CORRECT;
@@ -17,7 +18,7 @@ use std::sync::Arc;
 /// spot brings both.
 pub(crate) fn read_h4_light_passes(
     reader: &TagReader,
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     light_passes: &mut std::collections::BTreeMap<(bool, usize), Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
 ) {
     let mut wanted: Vec<(bool, usize)> = Vec::new();

@@ -31,9 +31,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use crate::app::model_preview::common::features::paths::PARTICLES as PARTICLES_SHOWN;
+use blam_sim::models::model_features::paths::PARTICLES as PARTICLES_SHOWN;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::effects::strips::Gen3StripAt;
@@ -95,7 +95,7 @@ pub(in crate::app::model_preview) enum ObjectRoute {
 
 /// `Route::of`: by the preview's game, then (no game) by its tag's
 /// generation.
-pub(in crate::app::model_preview) fn route(preview: &RenderModelPreview) -> ObjectRoute {
+pub(in crate::app::model_preview) fn route(preview: &LoadedRenderModel) -> ObjectRoute {
     match preview.game {
         Some(GameId::Halo3 | GameId::Halo3Odst) => ObjectRoute::Halo3,
         Some(GameId::HaloReach) => ObjectRoute::Reach,
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn a_preview_routes_as_the_gl_preview_routes_it() {
         use blam_tags::game::Game;
-        let route_of = |game: Option<GameId>, generation: Option<Game>| route(&RenderModelPreview { game, generation, ..Default::default() });
+        let route_of = |game: Option<GameId>, generation: Option<Game>| route(&LoadedRenderModel { game, generation, ..Default::default() });
         assert_eq!(route_of(Some(GameId::Halo3), Some(Game::Halo3)), ObjectRoute::Halo3);
         assert_eq!(route_of(Some(GameId::Halo3Odst), Some(Game::Halo3)), ObjectRoute::Halo3);
         assert_eq!(route_of(Some(GameId::HaloReach), Some(Game::Halo3)), ObjectRoute::Reach);
@@ -917,7 +917,7 @@ mod tests {
     }
 
     fn frame_of(state: &ModelPreviewState, time: f32) -> ModelGpuFrame {
-        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview { game: Some(GameId::Halo3), ..Default::default() }, Vec::new());
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), LoadedRenderModel { game: Some(GameId::Halo3), ..Default::default() }, Vec::new());
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
         build_frame(&data, state, rect, time, [0.1, 0.2, 0.3], &[])
     }

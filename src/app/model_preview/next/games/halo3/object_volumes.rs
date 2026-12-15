@@ -48,7 +48,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::common::features::paths::GEN3_LIGHT_VOLUMES;
+use blam_sim::models::model_features::paths::GEN3_LIGHT_VOLUMES;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
@@ -332,7 +332,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
     use super::super::object_features::gate::{DRAWN_MATCH, TOLERANCE};
     use super::super::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame, halo3_frame_lights};
     use super::super::object_frame::{CompositeSettings, Halo3ObjectScene, halo3_object_scene_with};
-    use crate::app::model_preview::common::features::paths::H3_LIGHTS;
+    use blam_sim::models::model_features::paths::H3_LIGHTS;
     use crate::app::model_preview::frame::ModelGpuFrame;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};

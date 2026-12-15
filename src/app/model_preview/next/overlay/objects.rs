@@ -584,7 +584,7 @@ pub fn read_debug_models(roots: &KitRoots, definitions: &[(String, String)]) -> 
 /// A derived preview's edges: each triangle batch's edges once (one
 /// permutation per region: `default` where it has one, else the first), each
 /// line batch's pairs; faces another batch outlines are skipped.
-pub(crate) fn preview_edges(preview: &crate::app::model_preview::data::RenderModelPreview) -> Vec<[[f32; 3]; 2]> {
+pub(crate) fn preview_edges(preview: &blam_sim::models::models::LoadedRenderModel) -> Vec<[[f32; 3]; 2]> {
     use blam_sim::models::models::BatchOutline;
     let mut chosen: HashMap<&str, &str> = HashMap::new();
     for batch in &preview.batches {
@@ -906,9 +906,9 @@ mod tests {
     /// triangles share one; a second permutation of the region is left out.
     #[test]
     fn preview_edges_are_unique_and_one_permutation() {
-        use crate::app::model_preview::data::{RenderModelPreview};
+        use blam_sim::models::models::LoadedRenderModel;
         use blam_sim::models::models::{RenderModelBatch, RenderModelVertex};
-        let mut preview = RenderModelPreview::default();
+        let mut preview = LoadedRenderModel::default();
         for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]] {
             preview.vertices.push(RenderModelVertex { position: p, ..Default::default() });
         }

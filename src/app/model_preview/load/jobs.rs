@@ -4,7 +4,7 @@ use crate::app::Baboon;
 use crate::app::kits::KitStamp;
 use crate::app::model_preview::data::ModelPreviewData;
 use crate::app::model_preview::data::NEXT_MODEL_GEOMETRY_ID;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::app::model_preview::state::ModelTagPanelTab;
 use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
@@ -32,17 +32,17 @@ use std::sync::atomic::Ordering;
 /// A preview with its collision and physics overlays merged in, by the
 /// worker that built them, and the preview it merged them into.
 pub(in crate::app) struct MergedOverlays {
-    pub(in crate::app) base: Arc<RenderModelPreview>,
-    pub(in crate::app) merged: Arc<RenderModelPreview>,
+    pub(in crate::app) base: Arc<LoadedRenderModel>,
+    pub(in crate::app) merged: Arc<LoadedRenderModel>,
 }
 
 #[cfg(test)]
 impl MergedOverlays {
     /// What the worker sends for overlays built against `base`.
     pub(in crate::app::model_preview) fn for_test(
-        base: &Arc<RenderModelPreview>,
-        collision: Option<&RenderModelPreview>,
-        physics: Option<&RenderModelPreview>,
+        base: &Arc<LoadedRenderModel>,
+        collision: Option<&LoadedRenderModel>,
+        physics: Option<&LoadedRenderModel>,
     ) -> Self {
         Self { base: Arc::clone(base), merged: Arc::new(merge_overlays(base, collision, physics)) }
     }
@@ -51,10 +51,10 @@ impl MergedOverlays {
 /// `preview` with `collision` and `physics` appended, and the physics model's
 /// joint limits: what the worker merges.
 fn merge_overlays(
-    preview: &RenderModelPreview,
-    collision: Option<&RenderModelPreview>,
-    physics: Option<&RenderModelPreview>,
-) -> RenderModelPreview {
+    preview: &LoadedRenderModel,
+    collision: Option<&LoadedRenderModel>,
+    physics: Option<&LoadedRenderModel>,
+) -> LoadedRenderModel {
     let mut merged = preview.clone();
     if let Some(overlay) = collision {
         merge_preview_append(&mut merged, overlay);
@@ -1151,7 +1151,7 @@ mod tests {
         app.views[id].caches.model_previews.insert(key.clone(), state);
         app.views[id].caches.model_previews.get_mut(&key).unwrap().overlays_pending = Some(current);
         // One triangle: a batch with no indices is skipped by the merge.
-        let overlay = || RenderModelPreview {
+        let overlay = || LoadedRenderModel {
             vertices: vec![Default::default(); 3],
             indices: vec![0, 1, 2],
             batches: vec![RenderModelBatch {
@@ -1195,7 +1195,7 @@ mod tests {
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
         let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
         app.views[id].caches.model_previews.insert(key.clone(), state);
-        let overlay = RenderModelPreview {
+        let overlay = LoadedRenderModel {
             vertices: vec![Default::default(); 3],
             indices: vec![0, 1, 2],
             batches: vec![RenderModelBatch {
@@ -1232,7 +1232,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let stamp = app.model.kit_stamp();
         let key = "file:a.model".to_owned();
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             materials: vec![Default::default()],
             ..Default::default()
         };
@@ -1248,7 +1248,7 @@ mod tests {
         state.data = Some(Ok(data));
         state.textures_pending = true;
 
-        let overlay = RenderModelPreview {
+        let overlay = LoadedRenderModel {
             materials: vec![Default::default()],
             ..Default::default()
         };
@@ -1295,7 +1295,7 @@ mod tests {
         let mut data = crate::app::model_preview::data::model_preview_data(
             key.clone(),
             key.clone(),
-            RenderModelPreview::default(),
+            LoadedRenderModel::default(),
             Vec::new(),
         );
         data.weapons = Some(UnitWeapons::default());

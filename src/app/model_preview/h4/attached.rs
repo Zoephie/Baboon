@@ -5,7 +5,7 @@ use crate::app::model_preview::gen3::attached::{
     cloth_alone, read_gen3_light_volumes, read_reach_antennas, read_reach_cheap_emitters,
 };
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_markers::MarkerFrame;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
 >(
     cx: &LoadCx<'_, F>,
     center: [f32; 3],
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,

@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_tags::tag_function::transition_function_evaluate;
 
 use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position};
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::model_features::paths;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value};

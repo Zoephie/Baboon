@@ -73,7 +73,7 @@ use blam_tags::material::MaterialAlphaBlendMode;
 
 use super::materials::{H4ObjectValues, LIT, normal_axis, write_mat3};
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::features::paths;
+use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;

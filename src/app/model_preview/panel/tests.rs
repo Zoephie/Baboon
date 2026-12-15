@@ -12,7 +12,7 @@ use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::state::ModelShading;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelBatch;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::data::model_preview_data;
@@ -52,7 +52,7 @@ fn middle_drag_pans_model_without_starting_page_autoscroll() {
     let data = model_preview_data(
         "test".into(),
         "test".into(),
-        RenderModelPreview::default(),
+        LoadedRenderModel::default(),
         vec![],
     );
     let mut state = ModelPreviewState::default();
@@ -188,7 +188,7 @@ fn variant_row_keeps_save_and_delete_beside_the_picker() {
     let data = model_preview_data(
         String::new(),
         String::new(),
-        RenderModelPreview::default(),
+        LoadedRenderModel::default(),
         Vec::new(),
     );
     for width in [MIN_MODEL_SETUP_WIDTH, 360.0, 520.0] {
@@ -268,7 +268,7 @@ fn marker_filter_field_matches_button_height() {
 
 #[test]
 fn physics_overlay_is_not_a_model_setup_variant_region() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![
             RenderModelPreviewRegion {
                 name: "body".into(),
@@ -358,7 +358,7 @@ fn select(state: &mut ModelPreviewState, region: &str, permutation: &str) {
 #[test]
 fn overlay_permutations_follow_the_selection_or_fall_back() {
     use RenderModelLayer::{Collision, Render};
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         batches: vec![
             layer_batch("__unnamed", "monitor", Render),
             layer_batch("__unnamed", "lightning-100", Render),
@@ -462,7 +462,7 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
 /// without a collision layer.
 #[test]
 fn collision_toggle_is_available_only_with_collision_geometry() {
-    let render_only = RenderModelPreview {
+    let render_only = LoadedRenderModel {
         batches: vec![layer_batch("body", "base", RenderModelLayer::Render)],
         ..Default::default()
     };
@@ -487,7 +487,7 @@ fn collision_toggle_is_available_only_with_collision_geometry() {
 
 #[test]
 fn permutation_rows_fit_a_narrow_setup_card() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "helmet_with_a_name_longer_than_any_sidebar_column".into(),
             permutations: vec![
@@ -537,7 +537,7 @@ fn permutation_rows_fit_a_narrow_setup_card() {
 
 #[test]
 fn variant_rows_are_not_capped_shorter_than_the_setup_card() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: (0..20)
             .map(|index| RenderModelPreviewRegion {
                 name: format!("region_{index}"),
@@ -573,7 +573,7 @@ fn variant_rows_are_not_capped_shorter_than_the_setup_card() {
 /// stays within a narrow pane.
 #[test]
 fn animation_groups_and_scrubber_fit_narrow_cards() {
-    let mut data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    let mut data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), Vec::new());
     data.animations = Some(std::sync::Arc::new(test_clips(9)));
     with_fixture_panel(&data, |panel| {
         for width in [280.0, 360.0, 520.0, 800.0] {
@@ -671,7 +671,7 @@ fn panel_rects_split_the_page_and_clamp_the_sidebar() {
 /// scrolling.
 #[test]
 fn cards_fill_their_rects_at_the_header_breakpoints() {
-    let data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    let data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), Vec::new());
     with_fixture_panel(&data, cards_fill_their_rects);
 }
 
@@ -1077,7 +1077,7 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
     let data = model_preview_data(
         "test".to_owned(),
         "test".to_owned(),
-        RenderModelPreview::default(),
+        LoadedRenderModel::default(),
         Vec::new(),
     );
     let mut state = ModelPreviewState::default();
@@ -1392,13 +1392,13 @@ impl SetupBody {
 /// A Halo CE biped with a scenario BSP, two permutations of one region, a
 /// weapon it can hold and functions, but no effects.
 fn sectioned_object() -> ModelPreviewData {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         game: Some(GameId::HaloCe),
         regions: vec![RenderModelPreviewRegion {
             name: "body".into(),
             permutations: vec!["base".into(), "alt".into()],
         }],
-        ..RenderModelPreview::default()
+        ..LoadedRenderModel::default()
     };
     let mut data = model_preview_data(String::new(), String::new(), preview, Vec::new());
     data.scenario_bsps = vec![Some("levels\\a\\a.scenario_structure_bsp".into())];
@@ -1859,12 +1859,12 @@ fn the_preview_header_never_overlaps_itself() {
 /// selections; drawn live, the same rows do.
 #[test]
 fn a_still_page_adds_nothing_to_the_live_region_selections() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "old_region".into(),
             permutations: vec!["base".into()],
         }],
-        ..RenderModelPreview::default()
+        ..LoadedRenderModel::default()
     };
     let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
     let drawn = |enabled: bool| {
@@ -1889,12 +1889,12 @@ fn a_still_page_adds_nothing_to_the_live_region_selections() {
 /// base; drawn still it keeps the selected variant and every selection.
 #[test]
 fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "head".into(),
             permutations: vec!["base".into(), "helmet".into()],
         }],
-        ..RenderModelPreview::default()
+        ..LoadedRenderModel::default()
     };
     let variant = blam_sim::models::models::ModelVariant {
         name: "helmeted".to_owned(),

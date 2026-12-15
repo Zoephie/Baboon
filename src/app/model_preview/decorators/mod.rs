@@ -21,20 +21,22 @@ mod halo_ce;
 mod instances;
 mod lighting;
 mod material;
-mod stream;
 
-pub(in crate::app::model_preview) use bake::{PERMUTATION, bake_placements, relayout, type_name};
+pub(in crate::app::model_preview) use bake::relayout;
+pub(in crate::app::model_preview) use blam_sim::decorators::decorator_set_model::{PERMUTATION, bake_placements, type_name};
 pub(in crate::app::model_preview) use lighting::{baked_light, placement_light};
 // The wgpu object view packs a set's placements as the GL preview does
 // (`next::games::halo3::object_decorators`).
 pub(in crate::app::model_preview) use instances::{INSTANCE_BYTES, InstanceLayout, pack};
-pub(in crate::app::model_preview) use halo_ce::{DetailFacing, bake_halo_ce, detail_object_pass};
-pub(in crate::app::model_preview) use halo2::{bake_halo_2, halo_2_type_name};
-pub(in crate::app::model_preview) use halo2::{PREVIEW_MODEL_LIGHT, placement_color};
+pub(in crate::app::model_preview) use halo_ce::{DetailFacing, detail_object_pass};
+pub(in crate::app::model_preview) use blam_sim::structures::structure_detail_objects_halo1::bake_halo_ce;
+pub(in crate::app::model_preview) use blam_sim::decorators::decorators_halo2::geometry::{
+    PREVIEW_MODEL_LIGHT, bake_halo_2, halo_2_type_name, placement_color,
+};
 pub(in crate::app::model_preview) use material::{
     resolve_decorator_material, resolve_detail_object_material,
 };
-pub(in crate::app::model_preview) use stream::DecoratorStream;
+pub(in crate::app::model_preview) use blam_sim::models::render_models_dx9::DecoratorStream;
 
 // The set, its reading and its layout are the engine's.
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_lod_reach::{DetailLevels, blocks};

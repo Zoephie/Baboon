@@ -2,7 +2,7 @@
 
 use blam_sim::objects::cloth::ClothGame;
 use crate::app::model_preview::load::LoadCx;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::objects::object_attachments::named;
@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) fn read_h2_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,
@@ -59,7 +59,7 @@ pub(in crate::app::model_preview) fn read_h2_features<
 /// `cx`'s object's flares, point lights and gel lights, under its name.
 fn extend_h2_flares<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,
@@ -82,7 +82,7 @@ fn extend_h2_flares<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
 /// `cx`'s object's light volumes and contrails, under its name.
 fn extend_h2_volumes_and_contrails<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,
@@ -106,7 +106,7 @@ pub(in crate::app::model_preview) fn read_h2_extension_weapon_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
     cx: &LoadCx<'_, F>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let LoadCx {
         reader,
@@ -133,7 +133,7 @@ pub(in crate::app::model_preview) fn read_h2_extension_weapon_features<
 pub(in crate::app::model_preview) fn read_h2_object_features(
     reader: &TagReader,
     model_tag: &TagFile,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) {
     let markers = std::mem::take(&mut preview.markers);
     let frame = blam_sim::objects::object_markers::own_marker_frame;

@@ -1,7 +1,8 @@
 //! Attaching a held weapon to its marker.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::tag_path;
-use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
+use crate::app::model_preview::{load::TagReader};
 use super::graph::string_id_in;
 use blam_sim::animations::animation_ik::solve::descendants;
 use super::unit::UnitWeapons;
@@ -20,7 +21,7 @@ pub(in crate::app::model_preview) fn attach_weapon(
     left_hand: bool,
     owner: u8,
     ik: Option<&UnitWeapons>,
-    preview: &mut RenderModelPreview,
+    preview: &mut LoadedRenderModel,
 ) -> Option<AttachedObject> {
     let weapon = reader.load(path, "weapon", *b"weap").ok()?;
     let model = holder_of(weapon.root(), "model")?.read_tag_ref_path("model")?;

@@ -1,9 +1,10 @@
 //! Chimp's standalone mesh viewer, which draws an Unreal mesh with no tag.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::ui_kit::checkbox::ThemedCheckbox;
 use crate::app::ui_kit::style::subtle_dark;
 use crate::app::model_preview::{
-    data::{ModelPreviewData, RenderModelPreview, model_preview_data},
+    data::{ModelPreviewData, model_preview_data},
     state::{ModelPreviewState, ModelRenderMode}, viewport::draw_model_viewport,
     common::camera::min_preview_scale,
 };
@@ -14,7 +15,7 @@ use eframe::egui::{RichText, Ui, Vec2};
 /// a Chimp StaticMesh/SkeletalMesh document.
 pub(in crate::app) fn standalone_mesh_preview(
     source_key: String,
-    preview: RenderModelPreview,
+    preview: LoadedRenderModel,
 ) -> ModelPreviewData {
     model_preview_data(source_key.clone(), source_key, preview, Vec::new())
 }

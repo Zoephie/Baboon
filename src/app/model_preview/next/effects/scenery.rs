@@ -96,7 +96,7 @@ use blam_sim::render::render_view::PlacementTurn;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::effects::projectiles::ProjectilePartAt;
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::next::camera::{FreeCamera, View};
 use crate::app::model_preview::next::games::halo3::objects::placement_transform;
 use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, MeshOrigin};
@@ -289,7 +289,7 @@ struct LoadedScenery {
     /// Halo 4: its started attachments' point-to-point tracers (`trac`
     /// parts, RH-FX); a trailing one on a still object draws nothing.
     tracers: Vec<crate::app::model_preview::h4::tracers::H4TracerAt>,
-    ce: Option<Arc<RenderModelPreview>>,
+    ce: Option<Arc<LoadedRenderModel>>,
     ground: f32,
     /// The gen3 games: what decides, per placement, which of its effect
     /// attachments start ([`SceneryFunctions`]).
@@ -1679,7 +1679,7 @@ pub struct CeScenerySet {
     pub object: Option<u32>,
     /// The object's space to the world.
     pub transform: [f32; 12],
-    preview: Arc<RenderModelPreview>,
+    preview: Arc<LoadedRenderModel>,
     /// Every effect its effects can run, by `def_key`.
     defs: HashMap<usize, Arc<CeEffectDef>>,
     pub(in crate::app::model_preview) effects: CeParticleField,
@@ -1700,7 +1700,7 @@ pub struct CeScenerySet {
 }
 
 impl CeScenerySet {
-    fn new(name: String, preview: Arc<RenderModelPreview>, transform: [f32; 12], ground: f32, load: u64) -> Self {
+    fn new(name: String, preview: Arc<LoadedRenderModel>, transform: [f32; 12], ground: f32, load: u64) -> Self {
         let defs = reachable_defs(&preview.ce.effects).into_iter().map(|def| (def_key(&def), def)).collect();
         Self { name, object: None, transform, preview, defs, effects: CeParticleField::default(), systems: CeParticleSystemField::default(), contrails: Default::default(), light: None, surface: None, water: None, decal_maker: None, ground, load, time: 0.0 }
     }
