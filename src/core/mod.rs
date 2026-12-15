@@ -22,7 +22,6 @@ pub(crate) mod index_targets;
 pub(crate) mod keyword_catalog;
 pub(crate) mod keywords;
 pub(crate) mod kit_import;
-pub(crate) mod new_tag_defaults;
 pub(crate) mod process;
 pub(crate) mod recovery;
 pub(crate) mod script_paths;

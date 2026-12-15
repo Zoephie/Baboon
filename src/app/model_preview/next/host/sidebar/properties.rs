@@ -62,7 +62,7 @@ use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind, FunctionDataOp, PendingFieldEdit};
+use crate::core::document::ops::{BlockOp, BlockEdit, FunctionDataOp, PendingFieldEdit};
 
 /// The card, as the sidebar's registry lists it.
 pub const CARD: CardDef = CardDef {
@@ -324,7 +324,7 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
         pending: vec![PendingFieldEdit { path: format!("{element}/name"), input: len.to_string() }],
         block_ops: vec![BlockOp {
             path: "object names".to_owned(),
-            kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: "name".to_owned(), input: text.to_owned(), fill: None },
+            kind: BlockEdit::GrowAndSet { len: len + 1, index: len, field: "name".to_owned(), input: text.to_owned(), fill: None },
         }],
         ..DeferredOps::default()
     })
@@ -1048,7 +1048,7 @@ mod tests {
         assert_eq!(nested.pending[1].path, "squads[4]/cells[0]/count");
         // Block ops under the element are copied too.
         let mut ops = DeferredOps::default();
-        ops.block_ops.push(BlockOp { path: "squads[0]/cells[2]/inner".to_owned(), kind: BlockOpKind::Add });
+        ops.block_ops.push(BlockOp { path: "squads[0]/cells[2]/inner".to_owned(), kind: BlockEdit::Add });
         assert_eq!(fan_out(&ops, "squads[0]/cells[2]", &["squads[1]/cells[0]".to_owned()]).block_ops.len(), 2);
     }
 

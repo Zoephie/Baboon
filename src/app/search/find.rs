@@ -2774,7 +2774,7 @@ mod tests {
                 &mut tag,
                 &crate::core::document::ops::BlockOp {
                     path: "basic block".to_owned(),
-                    kind: crate::core::document::ops::BlockOpKind::Add,
+                    kind: crate::core::document::ops::BlockEdit::Add,
                 },
             )
             .unwrap();

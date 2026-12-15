@@ -15,7 +15,7 @@
 //!   exist in the kit when the kit is a folder, an entry already in the
 //!   palette is skipped with a warning, and nothing goes past the block's
 //!   maximum. The accepted ones become one batch: `GrowAndSet` per entry.
-//! - **Delete** removes the entry with `BlockOpKind::Delete`, whose
+//! - **Delete** removes the entry with `BlockEdit::Delete`, whose
 //!   reference remap turns every placement of that type to NONE and moves
 //!   the later types down; when placements use it the card asks first.
 //! - **Edit** opens the entry's tag in its own tab.
@@ -45,7 +45,7 @@ use blam_sim::objects::object_placement::ObjectType;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
 use crate::app::ui_kit::style::text_dark;
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind};
+use crate::core::document::ops::{BlockOp, BlockEdit};
 
 /// The card's key.
 pub const PALETTES: CardId = CardId("palettes");
@@ -237,7 +237,7 @@ pub fn palette_add_ops(
         let written = format_tag_reference_input(group, &path);
         out.ops.block_ops.push(BlockOp {
             path: palette.palette.block.to_owned(),
-            kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: palette.palette.reference.to_owned(), input: written.clone(), fill: None },
+            kind: BlockEdit::GrowAndSet { len: len + 1, index: len, field: palette.palette.reference.to_owned(), input: written.clone(), fill: None },
         });
         held.push(key);
         len += 1;
@@ -250,7 +250,7 @@ pub fn palette_add_ops(
 /// remap turns the placements of that type to NONE and moves later types
 /// down one.
 pub fn palette_delete_ops(palette: &PaletteKind, index: usize) -> DeferredOps {
-    DeferredOps { block_ops: vec![BlockOp { path: palette.palette.block.to_owned(), kind: BlockOpKind::Delete(index) }], ..DeferredOps::default() }
+    DeferredOps { block_ops: vec![BlockOp { path: palette.palette.block.to_owned(), kind: BlockEdit::Delete(index) }], ..DeferredOps::default() }
 }
 
 /// A group tag as its four letters.

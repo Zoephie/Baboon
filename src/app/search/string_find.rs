@@ -149,7 +149,7 @@ pub(in crate::app) fn collect_string_find_occurrences(
 /// exactly explain the resulting list. Failed/unknown edits use safe matching.
 fn edited_row_mapping(before: &[strings::StringEntry], after: &[strings::StringEntry], ops: &crate::core::document::apply::DeferredOps) -> Option<Vec<Option<usize>>> {
     use strings::StringListEdit;
-    use crate::core::document::ops::BlockOpKind;
+    use crate::core::document::ops::BlockEdit;
     let mut projected: Vec<_> = before.iter().cloned().enumerate().map(|(index, row)| (Some(index), row)).collect();
     for op in &ops.string_list_ops {
         match &op.edit {
@@ -171,7 +171,7 @@ fn edited_row_mapping(before: &[strings::StringEntry], after: &[strings::StringE
     for op in &ops.block_ops {
         if !matches!(op.path.as_str(), "string references" | "strings" | "messages") { continue; }
         match &op.kind {
-            BlockOpKind::Reorder { order } => {
+            BlockEdit::Reorder { order } => {
                 if order.len() != projected.len() || order.iter().collect::<std::collections::BTreeSet<_>>().len() != order.len() { return None; }
                 projected = order.iter().map(|&index| projected.get(index).cloned()).collect::<Option<_>>()?;
             }
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn captured_string_find_keeps_edited_rows_and_tracks_structural_edits() {
         use crate::core::document::apply::{DeferredOps, UndoStep};
-        use crate::core::document::ops::{StringListOp, BlockOp, BlockOpKind};
+        use crate::core::document::ops::{StringListOp, BlockOp, BlockEdit};
         let fixture = LooseKit::new("captured-string-find-edits", "halo3_mcc");
         fixture.write_mcc("ui/strings", "multilingual_unicode_string_list", |tag| *tag = fixture_tag());
         let mut app = Baboon::for_test();
@@ -586,7 +586,7 @@ mod tests {
         inserted.texts[0] = Some("Find new".to_owned());
         apply(&mut app, vec![StringListEdit::Insert { at: 0, entries: vec![inserted] }], Vec::new());
         assert!(app.search.find.occurrences.iter().all(|hit| hit.kind.string_row() == Some(1)), "insertion follows captured row, excludes new matches");
-        apply(&mut app, Vec::new(), vec![BlockOp { path: "string references".to_owned(), kind: BlockOpKind::Reorder { order: vec![1, 0, 2] } }]);
+        apply(&mut app, Vec::new(), vec![BlockOp { path: "string references".to_owned(), kind: BlockEdit::Reorder { order: vec![1, 0, 2] } }]);
         assert!(app.search.find.occurrences.iter().all(|hit| hit.kind.string_row() == Some(0)), "reorder follows captured row");
         apply(&mut app, vec![StringListEdit::SetId { index: 0, id: "renamed".to_owned() }], Vec::new());
         assert!(app.search.find.occurrences.iter().all(|hit| hit.kind.string_row() == Some(0)), "renaming preserves capture identity");
@@ -630,14 +630,14 @@ mod tests {
     #[test]
     fn classic_capture_mapping_distinguishes_identical_rows_and_never_guesses() {
         use crate::core::document::apply::DeferredOps;
-        use crate::core::document::ops::{StringListOp, BlockOp, BlockOpKind};
+        use crate::core::document::ops::{StringListOp, BlockOp, BlockEdit};
         let row = |text: &str| StringEntry { id: None, texts: vec![Some(text.to_owned())] };
         let before = vec![row("A"), row("A"), row("B")];
         let edits = vec![StringListEdit::SetText { index: 0, language: 0, text: "Changed".to_owned() },
             StringListEdit::Insert { at: 0, entries: vec![row("New")] }, StringListEdit::Remove { indices: vec![2] }];
         let ops = DeferredOps {
             string_list_ops: edits.into_iter().map(|edit| StringListOp { game: Some(GameId::HaloCe), edit }).collect(),
-            block_ops: vec![BlockOp { path: "string references".to_owned(), kind: BlockOpKind::Reorder { order: vec![2, 0, 1] } }], ..Default::default()
+            block_ops: vec![BlockOp { path: "string references".to_owned(), kind: BlockEdit::Reorder { order: vec![2, 0, 1] } }], ..Default::default()
         };
         assert_eq!(edited_row_mapping(&before, &[row("B"), row("New"), row("Changed")], &ops), Some(vec![Some(2), None, Some(0)]));
         assert_eq!(surviving_row_mapping(&before, &[row("A"), row("B")]), vec![None, None, Some(1)], "unknown changes never choose an arbitrary duplicate");

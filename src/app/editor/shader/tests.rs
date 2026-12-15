@@ -512,7 +512,7 @@ fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
     assert_eq!(grid.ops.block_ops[0].path, "render_method/options");
     assert!(matches!(
         &grid.ops.block_ops[0].kind,
-        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input, fill: None } if field == "short" && input == "1"
+        BlockEdit::GrowAndSet { len: 3, index: 2, field, input, fill: None } if field == "short" && input == "1"
     ));
     grid.apply();
     let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
@@ -542,7 +542,7 @@ fn a_reach_shader_grows_its_options_with_unset_slots() {
     assert_eq!(grid.ops.block_ops[0].path, "render_method/options");
     assert!(matches!(
         &grid.ops.block_ops[0].kind,
-        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input, fill: Some(fill) }
+        BlockEdit::GrowAndSet { len: 3, index: 2, field, input, fill: Some(fill) }
             if field == "short" && input == "0" && fill == "-1"
     ));
     grid.apply();
@@ -599,7 +599,7 @@ fn a_real_parameter_is_overridden_edited_and_reset() {
     grid.click("×", 0);
     assert_eq!(grid.ops.block_ops.len(), 1);
     assert_eq!(grid.ops.block_ops[0].path, "render_method/parameters");
-    assert!(matches!(grid.ops.block_ops[0].kind, BlockOpKind::Delete(0)));
+    assert!(matches!(grid.ops.block_ops[0].kind, BlockEdit::Delete(0)));
     grid.apply();
     assert!(grid.parameters().is_empty());
     assert_eq!(grid.count("Override Default"), 8);

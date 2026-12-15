@@ -21,7 +21,7 @@ enum BlockTableAction {
     Save,
     /// The About button: open the help on blocks and this table.
     Help,
-    Change(BlockOpKind),
+    Change(BlockEdit),
     /// From the selection's right-click menu.
     Selection(SelectionAction),
 }
@@ -134,7 +134,7 @@ fn draw_add_entry_row(
     inset: f32,
     can_grow: bool,
     drop_line: DropLine<'_>,
-    operation: &mut Option<BlockOpKind>,
+    operation: &mut Option<BlockEdit>,
     drop_move: &mut Option<(u64, usize)>,
     count: usize,
 ) {
@@ -150,7 +150,7 @@ fn draw_add_entry_row(
             .right_text("").min_size(Vec2::new(width, 24.0)))
             .on_disabled_hover_text("The block is at its maximum entry count");
         if add.clicked() {
-            *operation = Some(BlockOpKind::Add);
+            *operation = Some(BlockEdit::Add);
         }
     });
     let response = cells.response();
@@ -476,7 +476,7 @@ fn draw_block_table(
     if let Some((id, before)) = drop_move
         && let Some(from) = table.rows.iter().position(|row| row.id == id)
     {
-        operation = Some(BlockOpKind::Reorder {
+        operation = Some(BlockEdit::Reorder {
             order: block_table_move_order(table.rows.len(), from, before),
         });
     }
@@ -585,7 +585,7 @@ mod tests {
                 &mut tag,
                 &BlockOp {
                     path: "basic block".to_owned(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 },
             )
             .unwrap();
@@ -749,11 +749,11 @@ mod tests {
         frame(&mut table, vec![egui::Event::PointerMoved(target)]);
         let (action, _) = frame(&mut table, vec![pointer(target, false)]);
         match action {
-            BlockTableAction::Change(BlockOpKind::Reorder { order }) => {
+            BlockTableAction::Change(BlockEdit::Reorder { order }) => {
                 assert_eq!(order, vec![1, 2, 0]);
                 // Staged as the dialog stages it, so there is a change for
                 // Cancel to throw away.
-                table.stage(BlockOpKind::Reorder { order }, &TagNameIndex::default()).unwrap();
+                table.stage(BlockEdit::Reorder { order }, &TagNameIndex::default()).unwrap();
             }
             _ => panic!("dropping the handle must request a reordered block"),
         }
@@ -789,7 +789,7 @@ mod tests {
         ctx.set_global_style(foundation_style());
         let mut tag = TagFile::new(crate::app::test_definition_path("haloreach_mcc/test_tag.json")).unwrap();
         for _ in 0..3 {
-            apply_one_block_op(&mut tag, &BlockOp { path: "basic block".to_owned(), kind: BlockOpKind::Add }).unwrap();
+            apply_one_block_op(&mut tag, &BlockOp { path: "basic block".to_owned(), kind: BlockEdit::Add }).unwrap();
         }
         let baseline_bytes = tag.write_to_bytes().unwrap();
         let mut table = BlockTableState {

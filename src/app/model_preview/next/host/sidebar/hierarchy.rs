@@ -60,7 +60,7 @@ use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
 use crate::app::ui_kit::style::text_dark;
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind, PendingFieldEdit};
+use crate::core::document::ops::{BlockOp, BlockEdit, PendingFieldEdit};
 
 /// The card, as the sidebar's registry lists it.
 pub const CARD: CardDef = CardDef {
@@ -812,7 +812,7 @@ pub fn folder_add_ops(root: TagStruct<'_>, name: &str, parent: Option<usize>) ->
     // it there (`GrowAndSet` appends only up to `len`).
     let grow = |field: &str, input: String| BlockOp {
         path: FOLDERS_BLOCK.to_owned(),
-        kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: field.to_owned(), input, fill: None },
+        kind: BlockEdit::GrowAndSet { len: len + 1, index: len, field: field.to_owned(), input, fill: None },
     };
     Ok(DeferredOps { block_ops: vec![grow("name", name.to_owned()), grow("parent folder", parent_input)], ..DeferredOps::default() })
 }
@@ -967,7 +967,7 @@ pub fn folder_delete_ops(root: TagStruct<'_>, index: usize, mode: FolderDelete) 
             for child in folders.iter().filter(|child| child.parent == Some(index)) {
                 ops.pending.push(PendingFieldEdit { path: format!("{FOLDERS_BLOCK}[{}]/parent folder", child.index), input: parent.clone() });
             }
-            ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockOpKind::Delete(index) });
+            ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockEdit::Delete(index) });
         }
         FolderDelete::DeleteContents => {
             let tree = folder_and_below(&folders, index);
@@ -979,10 +979,10 @@ pub fn folder_delete_ops(root: TagStruct<'_>, index: usize, mode: FolderDelete) 
             // then each block from its highest index down.
             doomed.sort_by(|a, b| b.0.matches('[').count().cmp(&a.0.matches('[').count()).then_with(|| b.0.cmp(&a.0)).then_with(|| b.1.cmp(&a.1)));
             for (block_path, i) in doomed {
-                ops.block_ops.push(BlockOp { path: block_path, kind: BlockOpKind::Delete(i) });
+                ops.block_ops.push(BlockOp { path: block_path, kind: BlockEdit::Delete(i) });
             }
             for folder in tree.into_iter().rev() {
-                ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockOpKind::Delete(folder) });
+                ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockEdit::Delete(folder) });
             }
         }
     }

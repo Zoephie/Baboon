@@ -442,7 +442,7 @@ pub(in crate::app) struct BlockConfirm {
     pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
     pub(in crate::app) tag_key: String,
     pub(in crate::app) path: String,
-    pub(in crate::app) kind: BlockOpKind,
+    pub(in crate::app) kind: BlockEdit,
     pub(in crate::app) message: String,
     /// Label for the confirm button (e.g. "Delete", "Replace").
     pub(in crate::app) confirm_label: String,
@@ -455,7 +455,7 @@ impl BlockConfirm {
     pub(in crate::app) fn unstamped(
         tag_key: &str,
         path: &str,
-        kind: BlockOpKind,
+        kind: BlockEdit,
         message: String,
         confirm_label: &str,
     ) -> Self {

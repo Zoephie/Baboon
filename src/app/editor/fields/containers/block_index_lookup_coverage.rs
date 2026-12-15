@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::document::apply::{apply_field_edit, apply_one_block_op_with_targets};
-use crate::core::document::ops::{BlockOp, BlockOpKind};
+use crate::core::document::ops::{BlockOp, BlockEdit};
 use blam_tags::TagFile;
 
 const GAMES: [&str; 7] = [
@@ -16,7 +16,7 @@ const GAMES: [&str; 7] = [
 fn op(
     tag: &mut TagFile,
     path: &str,
-    kind: BlockOpKind,
+    kind: BlockEdit,
     targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
 ) {
     apply_one_block_op_with_targets(
@@ -49,7 +49,7 @@ fn ensure_holder(tag: &mut TagFile, path: &str, targets: &blam_tags::tag_files::
                 .len()
                 <= index
             {
-                op(tag, &block_path, BlockOpKind::Add, targets);
+                op(tag, &block_path, BlockEdit::Add, targets);
             }
         }
         if !prefix.is_empty() {
@@ -76,7 +76,7 @@ fn seed(
             .as_block()
             .unwrap()
             .len();
-        op(tag, path, BlockOpKind::Add, targets);
+        op(tag, path, BlockEdit::Add, targets);
         let label = if path.ends_with("Actors") { "Actor name" } else { "name" };
         apply_field_edit(tag, &format!("{path}[{index}]/{label}"), name).unwrap();
     }
@@ -149,25 +149,25 @@ fn verify(
             apply_field_edit(&mut tag, selector, "1").unwrap();
         }
         if let Some(alternate) = alternate {
-            op(&mut tag, alternate, BlockOpKind::Insert(0), &targets);
+            op(&mut tag, alternate, BlockEdit::Insert(0), &targets);
             assert_eq!(
                 value(&tag, &path),
                 1,
                 "{game} {path}: unrelated parent must not remap this index"
             );
         }
-        op(&mut tag, target_path, BlockOpKind::Insert(0), &targets);
+        op(&mut tag, target_path, BlockEdit::Insert(0), &targets);
         assert_eq!(value(&tag, &path), 2, "{game} {path}");
         op(
             &mut tag,
             target_path,
-            BlockOpKind::Reorder {
+            BlockEdit::Reorder {
                 order: vec![2, 0, 1],
             },
             &targets,
         );
         assert_eq!(value(&tag, &path), 0, "{game} {path}");
-        op(&mut tag, target_path, BlockOpKind::Delete(0), &targets);
+        op(&mut tag, target_path, BlockEdit::Delete(0), &targets);
         assert_eq!(value(&tag, &path), -1, "{game} {path}");
     }
 }
@@ -208,7 +208,7 @@ fn indirect_damage_section_uses_named_sections() {
         )
         .unwrap();
         let mut tag = TagFile::new(crate::app::test_definition_path(&format!("{game}/model.json"))).unwrap();
-        op(&mut tag, "new damage info", BlockOpKind::Add, &targets);
+        op(&mut tag, "new damage info", BlockEdit::Add, &targets);
         let tag = TagFile::read_from_bytes(&tag.write_to_bytes().unwrap()).unwrap();
         assert_eq!(
             tag.root().field_path("new damage info[0]/indirect damage section").unwrap().field_type(),
@@ -500,10 +500,10 @@ fn sync_action_actor_types_use_the_character_palette() {
         .unwrap();
         ensure_holder(&mut tag, path.rsplit_once('/').unwrap().0, &targets);
         for _ in 0..2 {
-            op(&mut tag, "character palette", BlockOpKind::Add, &targets);
+            op(&mut tag, "character palette", BlockEdit::Add, &targets);
         }
         apply_field_edit(&mut tag, path, "1").unwrap();
-        op(&mut tag, "character palette", BlockOpKind::Insert(0), &targets);
+        op(&mut tag, "character palette", BlockEdit::Insert(0), &targets);
         assert_eq!(value(&tag, path), 2, "{game}");
     }
 }

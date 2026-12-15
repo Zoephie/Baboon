@@ -64,7 +64,7 @@ pub(super) fn unused_render_method_parameters(
                 rows,
                 delete: BlockOp {
                     path: append_field_path(edit_prefix, "parameters"),
-                    kind: BlockOpKind::Delete(index),
+                    kind: BlockEdit::Delete(index),
                 },
             })
         })
@@ -643,7 +643,7 @@ pub(in crate::app) fn shader_bitmap_row(
                     disable: (!existing.is_empty()).then(|| ShaderContextAction::BlockOps(
                         existing.iter().rev().map(|(index, _)| BlockOp {
                             path: animated_block_path.clone(),
-                            kind: BlockOpKind::Delete(*index),
+                            kind: BlockEdit::Delete(*index),
                         }).collect(),
                     )),
                     confirm_disable,

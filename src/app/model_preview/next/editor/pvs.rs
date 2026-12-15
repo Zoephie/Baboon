@@ -18,7 +18,7 @@ use blam_tags::{TagFile, TagStruct};
 
 use crate::app::editor::field_edit_ops;
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind};
+use crate::core::document::ops::{BlockOp, BlockEdit};
 
 /// Why the menu item is off for `game`, if it is.
 pub fn why_not_offered(game: Option<GameId>) -> Option<&'static str> {
@@ -136,10 +136,10 @@ pub fn generate_pvs_ops(document: &TagFile, game: GameId, provider: &mut dyn Tag
     let new: Vec<_> = written.iter().filter(|&&i| i >= original_len).filter_map(|&i| block.element_snapshot(i)).collect();
     for &index in written.iter().filter(|&&i| i < original_len) {
         let element = block.element_snapshot(index).ok_or_else(|| format!("zone set pvs[{index}] did not copy"))?;
-        ops.block_ops.push(BlockOp { path: "zone set pvs".to_owned(), kind: BlockOpKind::ReplaceElement { at: index, elements: std::sync::Arc::from(vec![element]) } });
+        ops.block_ops.push(BlockOp { path: "zone set pvs".to_owned(), kind: BlockEdit::ReplaceElement { at: index, elements: std::sync::Arc::from(vec![element]) } });
     }
     if !new.is_empty() {
-        ops.block_ops.push(BlockOp { path: "zone set pvs".to_owned(), kind: BlockOpKind::Paste { at: original_len, elements: std::sync::Arc::from(new) } });
+        ops.block_ops.push(BlockOp { path: "zone set pvs".to_owned(), kind: BlockEdit::Paste { at: original_len, elements: std::sync::Arc::from(new) } });
     }
     for &zone_set in zone_sets {
         let (before, after) = (pvs_index(document.root(), zone_set), pvs_index(copied, zone_set));

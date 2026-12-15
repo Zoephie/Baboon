@@ -241,7 +241,7 @@ pub(super) fn h2_function_view_from_animation_property(
         // and an edit writes them back there.
         None => (
             function_path.to_owned(),
-            crate::core::document::apply::halo2_legacy_function_bytes(function_struct)?,
+            blam_tags::tag_function::editing_halo2::halo2_legacy_function_bytes(function_struct)?,
         ),
     };
     let animation_type = animation_property

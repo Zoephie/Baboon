@@ -864,7 +864,7 @@ mod tests {
             let mut tag = TagFile::new(test_definition_path(&format!("halo2_mcc/{kind}.json"))).unwrap();
             let path = functions_path(tag.root(), "").unwrap_or_else(|| panic!("{kind} inherits Object functions"));
             assert!(path.contains('#'), "test real positional field addresses");
-            apply_one_block_op(&mut tag, &BlockOp { path: path.clone(), kind: BlockOpKind::Add }).unwrap();
+            apply_one_block_op(&mut tag, &BlockOp { path: path.clone(), kind: BlockEdit::Add }).unwrap();
             let element_path = format!("{path}[0]");
             let element = tag.root().descend(&element_path).unwrap();
             let field = element.fields().find(|field| field.clean_name() == "default function" && field.as_struct().is_some()).unwrap();
@@ -882,7 +882,7 @@ mod tests {
             for kind in ["biped", "vehicle", "weapon"] {
                 let mut tag = TagFile::new(test_definition_path(&format!("{schema}/{kind}.json"))).unwrap();
                 let block_path = functions_path(tag.root(), "").unwrap();
-                apply_one_block_op(&mut tag, &BlockOp { path: block_path.clone(), kind: BlockOpKind::Add }).unwrap();
+                apply_one_block_op(&mut tag, &BlockOp { path: block_path.clone(), kind: BlockEdit::Add }).unwrap();
                 let element_path = format!("{block_path}[0]");
                 let element = tag.root().descend(&element_path).unwrap();
                 let field = element.fields().find(|field| field.clean_name() == "default function" && field.as_struct().is_some()).unwrap();
@@ -951,9 +951,9 @@ mod tests {
             test_definition_path("halo2_mcc/new_hud_definition.json"),
             blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
         ).unwrap();
-        apply_one_block_op(&mut tag, &BlockOp { path: block.to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_one_block_op(&mut tag, &BlockOp { path: block.to_owned(), kind: BlockEdit::Add }).unwrap();
         let path = format!("{block}[0]/effect");
-        apply_one_block_op(&mut tag, &BlockOp { path, kind: BlockOpKind::Add }).unwrap();
+        apply_one_block_op(&mut tag, &BlockOp { path, kind: BlockEdit::Add }).unwrap();
         (tag, format!("{block}[0]/effect[0]"))
     }
 

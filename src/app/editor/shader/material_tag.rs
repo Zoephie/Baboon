@@ -8,7 +8,7 @@
 //! by writing to it and cleared by deleting it. The rows and their edits
 //! are the render method's own: the parameter blocks differ only in name
 //! (`material parameters`, and `function parameters` for the functions,
-//! which `apply_one_shader_op` resolves by the parameter's schema).
+//! which `blam_tags::render_method::editing::apply_shader_op` resolves by the parameter's schema).
 //!
 //! What the material holds is what the game reads: neither tag ships a baked
 //! postprocess (6977 of 6977 Halo 4 kit materials have an empty one), and
@@ -199,7 +199,7 @@ fn build_material_grid(
                 rows,
                 delete: BlockOp {
                     path: block.to_owned(),
-                    kind: BlockOpKind::Delete(own.parsed.index),
+                    kind: BlockEdit::Delete(own.parsed.index),
                 },
             }
         })

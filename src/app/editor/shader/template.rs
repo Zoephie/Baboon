@@ -319,7 +319,7 @@ fn animated_backing_revert(row: &ShaderGridRow, whole: bool) -> Option<BlockOp> 
         // `parameters[i]/animated parameters`: its owner is element `i`.
         return shader_parameter_delete_op_from_field_path(&block_path);
     }
-    Some(BlockOp { path: block_path, kind: BlockOpKind::Delete(block_index) })
+    Some(BlockOp { path: block_path, kind: BlockEdit::Delete(block_index) })
 }
 
 /// The context a child's rows for one parameter are merged in.
@@ -551,7 +551,7 @@ pub(super) fn add_lock_toggles(
         let toggle = match (part, element) {
             (None, Some(index)) => ShaderContextAction::BlockOps(vec![BlockOp {
                 path: block.clone(),
-                kind: BlockOpKind::Delete(index),
+                kind: BlockEdit::Delete(index),
             }]),
             (None, None) => new_lock(0),
             (Some(part), Some(index)) => ShaderContextAction::FieldEdits(vec![PendingFieldEdit {
@@ -691,14 +691,14 @@ mod tests {
         };
         let mut part = backed("base_map_scale_x");
         lock_row(&mut part, false);
-        let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = part.template.and_then(|t| t.revert) else {
+        let Some(BlockOp { path, kind: BlockEdit::Delete(index) }) = part.template.and_then(|t| t.revert) else {
             panic!("the part kept no Clear");
         };
         assert_eq!((path.as_str(), index), ("parameters[3]/animated parameters", 1));
 
         let mut whole = backed("albedo_color");
         lock_row(&mut whole, true);
-        let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = whole.template.and_then(|t| t.revert) else {
+        let Some(BlockOp { path, kind: BlockEdit::Delete(index) }) = whole.template.and_then(|t| t.revert) else {
             panic!("the parameter's own row kept no Clear");
         };
         assert_eq!((path.as_str(), index), ("parameters", 3));

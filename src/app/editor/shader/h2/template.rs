@@ -63,7 +63,7 @@ pub(super) fn h2_unused_parameters(
                 rows,
                 delete: BlockOp {
                     path: fields.parameters.to_owned(),
-                    kind: BlockOpKind::Delete(index),
+                    kind: BlockEdit::Delete(index),
                 },
             })
         })
@@ -363,7 +363,7 @@ pub(super) fn h2_template_base_parameter_row(
         template: instance.map(|instance| RowTemplate {
             revert: Some(BlockOp {
                 path: fields.parameters.to_owned(),
-                kind: BlockOpKind::Delete(instance.index),
+                kind: BlockEdit::Delete(instance.index),
             }),
             ..RowTemplate::default()
         }),

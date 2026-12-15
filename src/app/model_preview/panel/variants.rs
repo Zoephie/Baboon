@@ -1,7 +1,7 @@
 //! The panel's variant controls: the picker, the selector and the header
 //! actions that write a new variant to the tag.
 
-use crate::core::document::ops::{BlockOpKind, ModelVariantOp};
+use crate::core::document::ops::{BlockEdit, ModelVariantOp};
 use crate::app::ui_kit::button_icons::{
     ButtonIcon, close_menu, icon_button, icon_text_button, icon_text_dropdown_button,
 };
@@ -378,7 +378,7 @@ pub(in crate::app::model_preview) fn draw_variant_header_actions(
             kit: None,
             tag_key: edit.tag_key.to_owned(),
             path: "variants".to_owned(),
-            kind: BlockOpKind::Delete(variant_index),
+            kind: BlockEdit::Delete(variant_index),
             message: format!(
                 "Delete element {variant_index} of {} from this block?",
                 data.variants.len()

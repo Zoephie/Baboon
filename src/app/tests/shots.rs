@@ -337,18 +337,18 @@ fn app_shots_of_the_compare_view() {
     };
     let mut ops = vec![BlockOp {
         path: "barrels".to_owned(),
-        kind: BlockOpKind::Duplicate(0),
+        kind: BlockEdit::Duplicate(0),
     }];
     if let Some(path) = path_of("attachments") {
         ops.push(BlockOp {
             path,
-            kind: BlockOpKind::Delete(0),
+            kind: BlockEdit::Delete(0),
         });
     }
     if let Some(path) = path_of("first person") {
         ops.push(BlockOp {
             path,
-            kind: BlockOpKind::Reorder { order: vec![1, 0] },
+            kind: BlockEdit::Reorder { order: vec![1, 0] },
         });
     }
     for op in ops {

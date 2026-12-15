@@ -7,7 +7,7 @@ use crate::app::documents::saving::register_saved_copy_in_loaded_source;
 use crate::app::mods::campaign_entry_project_parts;
 use crate::app::documents::saving::new_tag_output_path_from_dialog;
 use crate::app::documents::saving::load_new_tag_groups;
-use crate::core::new_tag_defaults::apply_new_tag_defaults;
+use blam_tags_definitions::new_procs::apply_new_procs;
 
 impl Baboon {
     pub(in crate::app) fn open_new_tag_dialog(&mut self) {
@@ -130,7 +130,7 @@ impl Baboon {
         };
         let tag = match created {
             Ok(mut tag) => {
-                apply_new_tag_defaults(&mut tag, dialog.game);
+                apply_new_procs(&mut tag, dialog.game);
                 if CONVERSION_PROFILES.contains(&dialog.game.as_str())
                     && let Err(error) = apply_editing_kit_mcc_header(&mut tag, dialog.game.as_str())
                 {

@@ -409,7 +409,7 @@ fn group_grabber_moves_or_copies_three_whole_groups_and_excludes_partial_rows() 
                 string_list_ops:dropped.edits.into_iter().map(|edit|StringListOp {game:Some(GameId::Halo3),edit}).collect(),
                 index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
                 block_ops:dropped.orders.into_iter().map(|order|crate::core::document::ops::BlockOp {
-                    path:"string references".into(),kind:crate::core::document::ops::BlockOpKind::Reorder {order},
+                    path:"string references".into(),kind:crate::core::document::ops::BlockEdit::Reorder {order},
                 }).collect(),..Default::default()
             },"Drag selected groups", None);
             let (snapshot,_)=doc.journal_undo().unwrap();
@@ -428,7 +428,7 @@ fn undo_and_redo_of_group_moves_clear_selection_without_resetting_view_options()
     crate::core::document::apply::apply_deferred_ops(&mut doc,crate::core::document::apply::DeferredOps {
         index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
         block_ops:vec![crate::core::document::ops::BlockOp {path:"string references".into(),
-            kind:crate::core::document::ops::BlockOpKind::Reorder {order}}],..Default::default()
+            kind:crate::core::document::ops::BlockEdit::Reorder {order}}],..Default::default()
     },"Move three groups", None);
     panel.tag=TagFile::read_from_bytes(&doc.tag().write_to_bytes().unwrap()).unwrap();
     panel.content_revision+=1;
@@ -1432,7 +1432,7 @@ fn dragging_an_interleaved_group_compacts_only_its_members_in_one_operation() {
             crate::core::document::apply::apply_deferred_ops(&mut doc,crate::core::document::apply::DeferredOps {
                 index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
                 block_ops: vec![crate::core::document::ops::BlockOp { path: "string references".to_owned(),
-                    kind: crate::core::document::ops::BlockOpKind::Reorder { order: dropped.orders[0].clone() } }],
+                    kind: crate::core::document::ops::BlockEdit::Reorder { order: dropped.orders[0].clone() } }],
                 ..Default::default()
             },"Move string group", None);
             let reordered = strings::read_string_list(doc.tag()).unwrap();

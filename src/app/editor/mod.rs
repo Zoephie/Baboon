@@ -34,6 +34,8 @@ pub(in crate::app) mod hud_messages;
 pub(in crate::app) mod actions;
 mod field_meta;
 pub(super) use crate::core::document::apply::*;
+pub(super) use blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTarget;
+pub(super) use blam_tags::tag_files::tag_group_editing::block_index_value;
 pub(super) use crate::core::document::value::*;
 pub(super) use field_meta::*;
 mod bitmap;

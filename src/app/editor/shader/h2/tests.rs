@@ -5,7 +5,7 @@ use crate::app::editor::{
     halo2_function_bytes_from_struct,
 };
 use crate::core::document::apply::{apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op};
-use crate::core::document::h2_test_support::{
+use blam_tags::tag_function::editing_halo2::test_support::{
     assert_h2_write_atomic_verifies, h2_classic_shader_tag, h2_shader_with_animation, seed_halo2_function_byte_block,
     seed_halo2_raw_function_byte_block,
 };
@@ -28,7 +28,7 @@ fn h2_template(category: &str, parameters: &[(&str, &[(&str, &str)])]) -> TagFil
     let mut template =
         TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
     let add = |template: &mut TagFile, path: &str| {
-        apply_one_block_op(template, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add })
+        apply_one_block_op(template, &BlockOp { path: path.to_owned(), kind: BlockEdit::Add })
             .unwrap();
     };
     add(&mut template, "categories");
@@ -315,7 +315,7 @@ fn h2_shader_gauge_color_uses_primary_charged_as_range_input() {
 fn an_unnamed_parameters_animation_row_is_labelled_with_its_own_index() {
     let mut tag = TagFile::new(test_definition_path("halo2_mcc/shader.json")).unwrap();
     for path in ["parameters", "parameters", "parameters", "parameters", "parameters[3]/animation properties"] {
-        apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind: BlockEdit::Add }).unwrap();
     }
     let parameter = tag.root().descend("parameters[3]").unwrap();
     let animation = tag.root().descend("parameters[3]/animation properties[0]").unwrap();
@@ -329,7 +329,7 @@ fn halo2_function_byte_block_replacement_roundtrips_bytes() {
         &mut tag,
         &BlockOp {
             path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -337,7 +337,7 @@ fn halo2_function_byte_block_replacement_roundtrips_bytes() {
         &mut tag,
         &BlockOp {
             path: "parameters[0]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -371,7 +371,7 @@ fn classic_halo2_shader_model_exposes_byte_block_function_row() {
         &mut tag,
         &BlockOp {
             path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -379,7 +379,7 @@ fn classic_halo2_shader_model_exposes_byte_block_function_row() {
         &mut tag,
         &BlockOp {
             path: "parameters[0]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -464,7 +464,7 @@ fn h2ek_shader_model_exposes_schema_backed_value_rows() {
         &mut tag,
         &BlockOp {
             path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -614,7 +614,7 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
         &mut shader,
         &BlockOp {
             path: "postprocess definition".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -640,7 +640,7 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
                 tag,
                 &BlockOp {
                     path,
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 },
             )
             .unwrap();
@@ -656,7 +656,7 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
             &mut template,
             &BlockOp {
                 path: parameters.clone(),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             },
         )
         .unwrap();
@@ -704,13 +704,13 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
 fn a_second_h2_parameter_of_a_template_name_is_listed_as_unused() {
     let mut shader = h2_classic_shader_tag();
     for index in 0..2 {
-        apply_one_block_op(&mut shader, &BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_one_block_op(&mut shader, &BlockOp { path: "parameters".to_owned(), kind: BlockEdit::Add }).unwrap();
         apply_field_edit(&mut shader, &format!("parameters[{index}]/name"), "keep_me").unwrap();
     }
     let template = h2_template("", &[("keep_me", &[])]);
     let unused = h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default());
     assert_eq!(unused.len(), 1);
-    assert!(matches!(unused[0].delete.kind, BlockOpKind::Delete(1)));
+    assert!(matches!(unused[0].delete.kind, BlockEdit::Delete(1)));
 }
 
 /// `runtime properties` is filled in by the tool: its rows show the
@@ -718,7 +718,7 @@ fn a_second_h2_parameter_of_a_template_name_is_listed_as_unused() {
 #[test]
 fn h2_runtime_property_rows_are_read_only() {
     let mut shader = h2_classic_shader_tag();
-    apply_one_block_op(&mut shader, &BlockOp { path: "runtime properties".to_owned(), kind: BlockOpKind::Add }).unwrap();
+    apply_one_block_op(&mut shader, &BlockOp { path: "runtime properties".to_owned(), kind: BlockEdit::Add }).unwrap();
     let rows = h2_standard_parameter_rows(shader.root(), None, &TagNameIndex::default());
     let runtime: Vec<&ShaderGridRow> = rows
         .iter()
@@ -742,7 +742,7 @@ fn h2_unused_parameter_preserves_its_value_until_explicitly_cleared() {
             &mut shader,
             &BlockOp {
                 path: "parameters".to_owned(),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             },
         )
         .unwrap();
@@ -799,7 +799,7 @@ fn h2ek_shader_missing_template_falls_back_but_empty_template_marks_parameters_u
         &mut shader,
         &BlockOp {
             path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -831,7 +831,7 @@ fn h2ek_shader_template_rows_drive_visible_parameters() {
         &mut shader,
         &BlockOp {
             path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1290,7 +1290,7 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1298,7 +1298,7 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition[0]/value properties".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1312,7 +1312,7 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition[0]/color properties".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1320,7 +1320,7 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition[0]/color properties".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1376,14 +1376,14 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
 #[test]
 fn clearing_a_value_with_both_an_instance_and_a_postprocess_slot_deletes_the_instance() {
     let mut shader = h2_classic_shader_tag();
-    apply_one_block_op(&mut shader, &BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
+    apply_one_block_op(&mut shader, &BlockOp { path: "parameters".to_owned(), kind: BlockEdit::Add }).unwrap();
     apply_field_edit(&mut shader, "parameters[0]/name", "glow").unwrap();
     apply_field_edit(&mut shader, "parameters[0]/type", "1").unwrap();
     apply_field_edit(&mut shader, "parameters[0]/const value", "2").unwrap();
-    apply_one_block_op(&mut shader, &BlockOp { path: "postprocess definition".to_owned(), kind: BlockOpKind::Add }).unwrap();
+    apply_one_block_op(&mut shader, &BlockOp { path: "postprocess definition".to_owned(), kind: BlockEdit::Add }).unwrap();
     apply_one_block_op(
         &mut shader,
-        &BlockOp { path: "postprocess definition[0]/value properties".to_owned(), kind: BlockOpKind::Add },
+        &BlockOp { path: "postprocess definition[0]/value properties".to_owned(), kind: BlockEdit::Add },
     )
     .unwrap();
     apply_field_edit(&mut shader, "postprocess definition[0]/value properties[0]/value", "7.5").unwrap();
@@ -1397,7 +1397,7 @@ fn clearing_a_value_with_both_an_instance_and_a_postprocess_slot_deletes_the_ins
     // are fixed lightmap slots in Halo 2's tool, so the row edits its own
     // parameter instance.
     assert!(!glow.edit.as_ref().unwrap().path.as_deref().is_some_and(|path| path.starts_with("postprocess definition")));
-    let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = super::super::editing::row_reset_op(glow) else {
+    let Some(BlockOp { path, kind: BlockEdit::Delete(index) }) = super::super::editing::row_reset_op(glow) else {
         panic!("an overridden row can be cleared");
     };
     assert_eq!((path.as_str(), index), ("parameters", 0), "Clear removes the parameter, not the slot");
@@ -1406,7 +1406,7 @@ fn clearing_a_value_with_both_an_instance_and_a_postprocess_slot_deletes_the_ins
 #[test]
 fn a_cleared_bitmap_or_template_keeps_its_reference_cell() {
     let mut tag = h2_classic_shader_tag();
-    apply_one_block_op(&mut tag, &BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
+    apply_one_block_op(&mut tag, &BlockOp { path: "parameters".to_owned(), kind: BlockEdit::Add }).unwrap();
     apply_field_edit(&mut tag, "parameters[0]/name", "base_map").unwrap();
     apply_field_edit(&mut tag, "parameters[0]/type", "0").unwrap();
     // What the grid's Clear commits: a reference with no group at all.
@@ -1504,7 +1504,7 @@ fn h2ek_shader_legacy_animation_bytes_initialize_template_rows() {
             &mut shader,
             &BlockOp {
                 path: "parameters".to_owned(),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             },
         )
         .unwrap();
@@ -1515,7 +1515,7 @@ fn h2ek_shader_legacy_animation_bytes_initialize_template_rows() {
             &mut shader,
             &BlockOp {
                 path: format!("{path}/animation properties"),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             },
         )
         .unwrap();
@@ -1600,7 +1600,7 @@ fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1608,7 +1608,7 @@ fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition[0]/overlays".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1616,7 +1616,7 @@ fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition[0]/overlay references".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1636,7 +1636,7 @@ fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition[0]/animated parameters".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();
@@ -1651,7 +1651,7 @@ fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
         &mut shader,
         &BlockOp {
             path: "postprocess definition[0]/animated parameter references".to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         },
     )
     .unwrap();

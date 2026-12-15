@@ -62,6 +62,9 @@ wgpu = { version = "30", default-features = false, features = ["dx12", "glsl", "
 # read it, without a GPU (docs/scenario-preview-build.md section 3). naga
 # 30.0.0's GLSL front end compiles only beside `wgsl-in` or `spv-in`.
 [dev-dependencies]
+# The engine's shared test fixtures (`test_kits`, the Halo 2 function and shader
+# fixtures in `tag_function::editing_halo2::test_support`).
+blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798", features = ["audio", "iostore", "halo5", "test-kits"] }
 # The moved preview code's test helpers (`cfg(feature = "test-support")`).
 blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798", features = ["test-support"] }
 naga = { version = "=30.0.0", features = ["glsl-in", "wgsl-in", "msl-out", "spv-out", "hlsl-out", "wgsl-out"] }

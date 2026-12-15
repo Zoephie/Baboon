@@ -1040,7 +1040,7 @@ mod tests {
             &mut b,
             vec![BlockOp {
                 path: "sound classes".to_owned(),
-                kind: BlockOpKind::Delete(0),
+                kind: BlockEdit::Delete(0),
             }],
             &mut dirty,
         );
@@ -1117,7 +1117,7 @@ mod tests {
             &mut edited,
             vec![BlockOp {
                 path: "regions".to_owned(),
-                kind: BlockOpKind::Delete(0),
+                kind: BlockEdit::Delete(0),
             }],
             &mut dirty,
         );
@@ -1125,7 +1125,7 @@ mod tests {
             &mut edited,
             vec![BlockOp {
                 path: "regions[0]/permutations".to_owned(),
-                kind: BlockOpKind::Delete(0),
+                kind: BlockEdit::Delete(0),
             }],
             &mut dirty,
         );
@@ -1245,7 +1245,7 @@ mod tests {
             &mut edited,
             vec![BlockOp {
                 path: "zone set pvs".to_owned(),
-                kind: BlockOpKind::Delete(3),
+                kind: BlockEdit::Delete(3),
             }],
             &mut dirty,
         );
@@ -1298,7 +1298,7 @@ mod tests {
             &mut edited,
             vec![BlockOp {
                 path: "zone set pvs".to_owned(),
-                kind: BlockOpKind::Delete(3),
+                kind: BlockEdit::Delete(3),
             }],
             &mut dirty,
         );
@@ -1351,11 +1351,11 @@ mod tests {
             vec![
                 BlockOp {
                     path: "zone set pvs".to_owned(),
-                    kind: BlockOpKind::Delete(3),
+                    kind: BlockEdit::Delete(3),
                 },
                 BlockOp {
                     path: "zone sets".to_owned(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 },
             ],
             &mut dirty,

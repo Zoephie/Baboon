@@ -65,7 +65,7 @@ use crate::app::editor::ElsewhereStep;
 use crate::app::editor::shader::OpenTags;
 use crate::core::document::LayoutStamp;
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind, PendingFieldEdit};
+use crate::core::document::ops::{BlockOp, BlockEdit, PendingFieldEdit};
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::dot;
 
@@ -744,7 +744,7 @@ fn build_create(env: &EditEnv<'_>, kind: ObjectType, palette_index: u16, positio
     let element = new_placement_element(env.tag, env.game, TagRole::Scenario, &new).map_err(|e| e.to_string())?;
     let mut ops = DeferredOps::default();
     ops.pending.extend(ids.salt_edits());
-    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(vec![element]) } });
+    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockEdit::Paste { at: len, elements: Arc::from(vec![element]) } });
     let created = SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index: len as u32 };
     Ok(EditBatch { label: "Create object", message: format!("Created {}", created.label()), ops, after: SelectionAfter::Select(vec![created]), skipped: Vec::new(), elsewhere: Vec::new() })
 }
@@ -757,7 +757,7 @@ fn build_delete(env: &EditEnv<'_>, label: &'static str, subjects: &[SubjectRef])
     for (path, mut list) in by_block(env.game, &here) {
         list.sort_by_key(|s| std::cmp::Reverse(s.index().unwrap_or(0)));
         for subject in list {
-            ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Delete(subject.index().unwrap_or(0) as usize) });
+            ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Delete(subject.index().unwrap_or(0) as usize) });
             order.push(subject);
         }
     }
@@ -837,7 +837,7 @@ fn copy_fixups(env: &EditEnv<'_>, block: SubjectBlockId, ids: &mut IdAlloc<'_>, 
 /// after the copy that made the element).
 fn set_after(ops: &mut DeferredOps, path: &str, len: usize, index: usize, fields: Vec<(String, String)>) {
     for (field, input) in fields {
-        ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockOpKind::GrowAndSet { len, index, field, input, fill: None } });
+        ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockEdit::GrowAndSet { len, index, field, input, fill: None } });
     }
 }
 
@@ -859,7 +859,7 @@ fn build_duplicate(env: &EditEnv<'_>, subjects: &[SubjectRef]) -> Result<EditBat
         let len = block_len(env.tag, &path).unwrap_or(0);
         let elements: Vec<TagBlockElement> = list.iter().filter_map(|s| snapshot(env.tag, &path, s.index().unwrap_or(0) as usize)).collect();
         let n = elements.len();
-        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Duplicates { at: len, elements: Arc::from(elements) } });
+        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Duplicates { at: len, elements: Arc::from(elements) } });
         for (k, subject) in list.iter().take(n).enumerate() {
             let Some(block) = subject.block_id() else { continue };
             set_after(&mut ops, &path, len + n, len + k, copy_fixups(env, block, &mut ids, false)?);
@@ -924,7 +924,7 @@ fn build_paste(env: &EditEnv<'_>, at: Option<RealPoint3d>) -> Result<EditBatch, 
         let len = block_len(env.tag, &path).unwrap_or(0);
         let n = list.len();
         let (elements, fixups): (Vec<TagBlockElement>, Vec<Vec<(String, String)>>) = list.into_iter().unzip();
-        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(elements) } });
+        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Paste { at: len, elements: Arc::from(elements) } });
         for (k, fields) in fixups.into_iter().enumerate() {
             set_after(&mut ops, &path, len + n, len + k, fields);
             created.push(at_index(&template, (len + k) as u32));
@@ -1024,7 +1024,7 @@ fn build_rename(env: &EditEnv<'_>, targets: &[SubjectRef], scheme: &RenameScheme
                 }
                 let at = names_len + added;
                 added += 1;
-                ops.block_ops.push(BlockOp { path: names.to_owned(), kind: BlockOpKind::GrowAndSet { len: at + 1, index: at, field: "name".to_owned(), input: new_name, fill: None } });
+                ops.block_ops.push(BlockOp { path: names.to_owned(), kind: BlockEdit::GrowAndSet { len: at + 1, index: at, field: "name".to_owned(), input: new_name, fill: None } });
                 let (Some(block), Some(own)) = (subject.block_id(), subject.index()) else { continue };
                 let (Some(path), Some(Some(NameField::ObjectName(field)))) =
                     (subject.element_index().and_then(|i| block_path(env.game, block, &i)), row(env.game, block).map(|r| r.name))
@@ -1076,7 +1076,7 @@ fn build_drop_at_markers(env: &EditEnv<'_>, kind: ObjectType, palette_index: u16
     let n = elements.len();
     let mut ops = DeferredOps::default();
     ops.pending.extend(ids.salt_edits());
-    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(elements) } });
+    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockEdit::Paste { at: len, elements: Arc::from(elements) } });
     let created: Vec<SubjectRef> = (0..n).map(|k| SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index: (len + k) as u32 }).collect();
     Ok(EditBatch { label: "Drop objects", message: format!("Dropped {n} objects at markers"), ops, after: SelectionAfter::Select(created), skipped: Vec::new(), elsewhere: Vec::new() })
 }
@@ -1207,7 +1207,7 @@ fn build_duplicate_between_bsps(env: &EditEnv<'_>, from: u8, to: u8) -> Result<E
         let len = block_len(env.tag, &path).unwrap_or(0);
         let elements: Vec<TagBlockElement> = list.iter().filter_map(|s| snapshot(env.tag, &path, s.index().unwrap_or(0) as usize)).collect();
         let n = elements.len();
-        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Duplicates { at: len, elements: Arc::from(elements) } });
+        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Duplicates { at: len, elements: Arc::from(elements) } });
         for (k, subject) in list.iter().take(n).enumerate() {
             let SubjectRef::Placement { kind, block_index, .. } = *subject else { continue };
             let paths = paths_of(env.tag, env.game, kind)?;
@@ -1953,7 +1953,7 @@ mod tests {
         let tag = six_scenery();
         let batch = build(&env(&tag, &[]), &EditAction::Delete(vec![scenery(2), scenery(5)])).unwrap();
         let deletes: Vec<usize> = batch.ops.block_ops.iter().map(|op| match op.kind {
-            BlockOpKind::Delete(i) => i,
+            BlockEdit::Delete(i) => i,
             _ => panic!("only deletes"),
         }).collect();
         assert_eq!(deletes, [5, 2], "highest first");
@@ -1963,8 +1963,8 @@ mod tests {
         // Control: lowest first takes the wrong one.
         let mut wrong = TagDocument::clean(tag);
         let mut ops = DeferredOps::default();
-        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockOpKind::Delete(2) });
-        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockOpKind::Delete(5) });
+        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockEdit::Delete(2) });
+        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockEdit::Delete(5) });
         apply(&mut wrong, EditBatch { label: "x", message: String::new(), ops, after: SelectionAfter::Keep, skipped: Vec::new(), elsewhere: Vec::new() });
         assert_ne!(xs(wrong.tag()), [0.0, 1.0, 3.0, 4.0]);
     }

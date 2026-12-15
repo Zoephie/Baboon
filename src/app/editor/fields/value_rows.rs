@@ -208,7 +208,7 @@ pub(in crate::app) fn draw_foundation_value_row(
     // The target block of a block-index or block-flags field, when it could be
     // found among the struct's siblings or ancestors; `None` for other fields
     // and unresolvable (custom) indices → numeric editor.
-    block_index: Option<&BlockIndexTarget>,
+    block_index: Option<&IndexTarget>,
     tag_reference_value_width: f32,
 ) {
     let FieldValue { field, type_name, value } = shown;
@@ -1322,7 +1322,7 @@ fn is_block_flags(value: &TagFieldData) -> bool {
 /// field's width have no bit, and are left off.
 pub(in crate::app) fn block_flags_names(
     edit: &FieldEditContext<'_>,
-    target: &BlockIndexTarget,
+    target: &IndexTarget,
     value: &TagFieldData,
 ) -> Vec<(u32, String)> {
     let labeler = BlockLabeler::new(edit, edit.names());
@@ -1334,7 +1334,7 @@ pub(in crate::app) fn block_flags_names(
 pub(in crate::app) fn block_flags_labels(
     root: Option<TagStruct<'_>>,
     labeler: &BlockLabeler<'_>,
-    target: &BlockIndexTarget,
+    target: &IndexTarget,
     value: &TagFieldData,
 ) -> Vec<(u32, String)> {
     let bits = match value {
@@ -1992,7 +1992,7 @@ mod tests {
                 tag,
                 vec![crate::core::document::ops::BlockOp {
                     path: path.to_owned(),
-                    kind: crate::core::document::ops::BlockOpKind::Add,
+                    kind: crate::core::document::ops::BlockEdit::Add,
                 }],
                 &mut Default::default(),
             );
@@ -2679,7 +2679,7 @@ mod tests {
                     blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
                 ).unwrap();
                 crate::core::document::apply::apply_one_block_op(&mut tag, &BlockOp {
-                    path: "bitmap widgets".into(), kind: BlockOpKind::Add,
+                    path: "bitmap widgets".into(), kind: BlockEdit::Add,
                 }).unwrap();
                 let path = "bitmap widgets[0]/fullscreen offset";
                 let ctx = egui::Context::default();
@@ -2747,7 +2747,7 @@ mod tests {
                         blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
                     ).unwrap();
                     crate::core::document::apply::apply_one_block_op(&mut tag, &BlockOp {
-                        path: block.to_owned(), kind: BlockOpKind::Add,
+                        path: block.to_owned(), kind: BlockEdit::Add,
                     }).unwrap();
                     let path = format!("{block}[0]/{name}");
                     tag.root_mut().field_path_mut(&path).unwrap().set(

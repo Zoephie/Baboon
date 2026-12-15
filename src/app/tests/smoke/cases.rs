@@ -702,7 +702,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     kit: Some(active_id(h)),
                     tag_key: fixture::entry_key(SCENARIO),
                     path: "skies".to_owned(),
-                    kind: BlockOpKind::DeleteAll,
+                    kind: BlockEdit::DeleteAll,
                     message: "Delete every smoke element?".to_owned(),
                     confirm_label: "Delete".to_owned(),
                 });

@@ -173,7 +173,7 @@ fn palette_addition_reaches_the_block_index_dropdown() {
             &mut tag,
             vec![BlockOp {
                 path: "vehicle palette".to_owned(),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             }],
             &mut dirty,
         );
@@ -319,7 +319,7 @@ fn adding_to_a_targeted_block_reaches_its_dropdown_at_every_depth() {
                 &mut tag,
                 vec![BlockOp {
                     path: target.clone(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 }],
                 &mut dirty,
             );
@@ -368,7 +368,7 @@ fn closed_block_index_dropdowns_do_not_label_every_target_element() {
                 tag,
                 vec![BlockOp {
                     path: target.clone(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 }],
                 &mut Dirty::default(),
             );
