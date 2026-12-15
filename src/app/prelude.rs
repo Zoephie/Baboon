@@ -18,7 +18,6 @@ pub(in crate::app) use std::sync::{
     mpsc::{self, Receiver, Sender},
 };
 
-pub(in crate::app) use blam_tags::bitmap::decode::decode_to_rgba8;
 pub(in crate::app) use blam_tags::paths::{
     contained_path, derive_tags_root, group_tag_to_extension, resolve_tag_path, tag_ref_path,
     UnsafePath,
