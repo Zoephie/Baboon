@@ -312,7 +312,7 @@ impl<'a> ReachObjectMeshes<'a> {
     /// memo (LOAD-PERF F): its entries on the skinned vertex, with its
     /// sampler states. Changes nothing it gets; outside a load's memo,
     /// nothing runs.
-    fn prewarm(&mut self, methods: &[Result<RenderMethod, String>], textures: &[crate::app::model_preview::materials::MaterialTextures]) {
+    fn prewarm(&mut self, methods: &[Result<RenderMethod, String>], textures: &[crate::app::model_preview::materials::ResolvedMaterial]) {
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
         if blam_shade::hlsl::program_memo::current().is_none() {
             return;

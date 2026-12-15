@@ -70,7 +70,7 @@ pub(in crate::app) use blam_sim::models::models::RenderModelBatch;
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 pub(in crate::app) use blam_sim::models::models::RenderModelVertex;
-pub(in crate::app) use materials::MaterialTextures;
+pub(in crate::app) use materials::ResolvedMaterial;
 pub(in crate::app) use state::DEFAULT_MODEL_SETUP_WIDTH;
 pub(in crate::app) use state::MAX_MODEL_SETUP_WIDTH;
 pub(in crate::app) use state::MIN_MODEL_SETUP_WIDTH;

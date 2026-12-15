@@ -1347,7 +1347,7 @@ mod tests {
         let mut build = |path: &str| -> H4Material {
             let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(*b"mat "), ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, &[wanted]).remove(0);
-            let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
+            let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.description.error));
             let tag = reader.load(path, "material", *b"mat ").expect("the material reads");
             let shader = blam_tags::material::Material::from_tag(&tag).shader;
             H4Material::with_entries(&mut shaders, &shader, gen3, &[(ALBEDO, "albedo")], &[H4Vertex::Skinned], DepthConvention::Direct, false)

@@ -6,7 +6,7 @@ use crate::app::ui_kit::style::{
     foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
 };
 use crate::app::model_preview::{
-    materials::MaterialTextures,
+    materials::ResolvedMaterial,
     data::{ModelPreviewData},
     state::ModelPreviewState, viewport::draw_model_viewport};
 use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial};
@@ -202,7 +202,7 @@ fn model_counts(ui: &Ui, vertices: usize, triangles: usize) -> egui::text::Layou
 /// nothing was left out.
 pub(in crate::app::model_preview) fn game_shaders_note(
     renderer: Option<(Vec<String>, String)>,
-    textures: &[MaterialTextures],
+    textures: &[ResolvedMaterial],
     materials: &[RenderModelMaterial],
 ) -> Option<(String, String)> {
     let untranslated: Vec<String> = textures
@@ -250,7 +250,7 @@ pub(in crate::app::model_preview) fn game_shaders_note(
 /// A line saying which materials resolved badly, and the reasons, for hover.
 /// `None` when every material resolved from its definition.
 pub(in crate::app::model_preview) fn texture_resolve_note(
-    textures: &[MaterialTextures],
+    textures: &[ResolvedMaterial],
     materials: &[RenderModelMaterial],
     batches: &[RenderModelBatch],
     game_shaders: bool,

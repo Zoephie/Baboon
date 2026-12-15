@@ -358,7 +358,7 @@ pub(in crate::app) enum WorkerMessage {
         textures_id: u64,
         /// Whether they were resolved for Game Shaders.
         game_shaders: bool,
-        textures: Vec<MaterialTextures>,
+        textures: Vec<ResolvedMaterial>,
     },
     /// The materials of one shader a Model Preview's Material Editor holds,
     /// resolved again from its document (`textures` for the whole model,
@@ -371,7 +371,7 @@ pub(in crate::app) enum WorkerMessage {
         /// The shader document's key, and what of it the resolve read.
         document: String,
         drawn: crate::app::model_preview::material_editor::DrawnFrom,
-        textures: Result<Vec<MaterialTextures>, String>,
+        textures: Result<Vec<ResolvedMaterial>, String>,
     },
     BitmapReimportFinished {
         /// The terminal run the reimport's tool ran as.

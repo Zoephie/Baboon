@@ -14,7 +14,7 @@ use crate::app::{
     editor::is_object_family_group,
 };
 use blam_tags::TagFile;
-use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::models::models::RenderModelMaterial;
@@ -446,7 +446,7 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
     group: [u8; 4],
     material: &RenderModelMaterial,
     caches: &mut ResolveCaches,
-) -> Option<MaterialTextures> {
+) -> Option<ResolvedMaterial> {
     if group == super::DECORATOR_SET_GROUP {
         return Some(crate::app::model_preview::decorators::resolve_decorator_material(reader, shader, caches));
     }

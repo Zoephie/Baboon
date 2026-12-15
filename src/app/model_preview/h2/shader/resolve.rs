@@ -9,7 +9,7 @@ use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::pass_animation_dx9::animation_function;
 use crate::app::model_preview::materials::{
-    DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SLOT_PARAMETERS,
+    DetailComposition, DetailFunction, ResolvedMaterial, ResolveCaches, SLOT_PARAMETERS,
     SlotBitmap, cached_bitmap, decode_image,
 };
 use blam_tags::{TagFile, TagStruct};
@@ -70,7 +70,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
     caches: &mut ResolveCaches,
     // A decorator's: which classification of its vertex shader draws it.
     decorator: Option<DecoratorSlot>,
-) -> MaterialTextures {
+) -> ResolvedMaterial {
     let root = shader.root();
     let template = root
         .read_tag_ref_path("template")
@@ -78,14 +78,14 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         .and_then(|path| cached_h2_template(reader, &path, &mut caches.h2.templates));
     let parameters = h2_shader_parameters(root);
 
-    let mut textures = MaterialTextures {
+    let mut textures = ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
         // Halo 2 combines on the stored values, as every pre-sRGB engine did.
         detail: DetailComposition {
             function: DetailFunction::BiasedMultiply,
             ..Default::default()
         },
         ..Default::default()
-    };
+    });
     for (slot, name) in SLOT_PARAMETERS {
         let authored = parameters.get(name);
         let defaults = template
@@ -108,7 +108,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
             repeat_y: true,
             scale,
         };
-        textures.set(slot, cached_bitmap(reader, &binding, caches));
+        textures.set(slot, cached_bitmap(reader, &binding, &mut caches.bitmaps));
     }
     // Inferred from the templates rather than read from their passes: the
     // `*alpha_test*` templates that declare no `alpha_test_map`
@@ -182,7 +182,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
 /// first failure kept on the material so the panel can say why a layer is
 /// missing (a console line is invisible in a Windows release build).
 fn keep_passes(
-    textures: &mut MaterialTextures,
+    textures: &mut ResolvedMaterial,
     layer: Dx9Layer,
     prepared: Result<Vec<Dx9DrawPass>, String>,
 ) -> Vec<Dx9DrawPass> {
@@ -493,7 +493,7 @@ mod keep_passes_tests {
     /// the first reason for the panel instead of losing it to the console.
     #[test]
     fn a_layer_that_fails_to_prepare_leaves_its_reason_on_the_material() {
-        let mut textures = MaterialTextures::default();
+        let mut textures = ResolvedMaterial::default();
         let kept = keep_passes(&mut textures, Dx9Layer::Transparent, Ok(Vec::new()));
         assert!(kept.is_empty());
         assert_eq!(textures.passes_dropped, None, "no passes is not a failure");

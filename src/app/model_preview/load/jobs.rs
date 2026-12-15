@@ -24,7 +24,7 @@ use crate::core::source::TagEntryLocation;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use super::merge::merge_preview_append;
-use crate::app::model_preview::materials::{MaterialTextures, resolve_model_textures};
+use crate::app::model_preview::materials::{ResolvedMaterial, resolve_model_textures};
 use super::overlays::{Overlay, OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -970,7 +970,7 @@ impl Baboon {
         key: &str,
         textures_id: u64,
         game_shaders: bool,
-        textures: Vec<MaterialTextures>,
+        textures: Vec<ResolvedMaterial>,
     ) {
         // The in-flight marker is cleared even for a stale result: one dropped
         // for a generation bump used to leave it set, and the preview then

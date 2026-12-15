@@ -5,7 +5,7 @@ use blam_sim::models::model_features::paths;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::{own_shield_gates, own_state_moves};
 use crate::app::model_preview::{
-    materials::MaterialTextures, data::{ModelPreviewData}, gen3,
+    materials::ResolvedMaterial, data::{ModelPreviewData}, gen3,
 };
 
 /// Where the names the panel's sliders offer come from, after the Halo 2
@@ -58,7 +58,7 @@ pub(in crate::app::model_preview) fn shader_input_names(
 fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let textures = data.textures.iter().flat_map(|textures| textures.iter());
-    let owned: Vec<&MaterialTextures> = data
+    let owned: Vec<&ResolvedMaterial> = data
         .preview
         .materials
         .iter()

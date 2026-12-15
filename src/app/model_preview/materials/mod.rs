@@ -7,14 +7,12 @@
 use blam_sim::bitmaps::bitmap_images::Image;
 #[cfg(test)]
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use blam_sim::render::render_layers_dx9::DX9_LAYER_COUNT;
-use super::dx9::passes::Dx9DrawPass;
-use super::gen3::shaders::{Gen3Material, Gen3Sources};
+use super::gen3::shaders::Gen3Sources;
 use blam_sim::render_methods::render_method_types::Gen3Shield;
 use blam_tags::bitmap::SamplerKind;
 
 use super::gen3::materials::{
-    gen3_xform, prepare_gen3_material, reference_shader, shader_version_update,
+    prepare_gen3_material, reference_shader, shader_version_update,
 };
 
 mod slots;

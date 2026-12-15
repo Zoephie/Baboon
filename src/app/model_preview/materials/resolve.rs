@@ -2,7 +2,7 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagNameIndex, TagSource};
-use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 #[cfg(test)]
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
@@ -25,7 +25,9 @@ use std::sync::Arc;
 
 // The bitmap decode is the engine's: a map decoded in its sampler's shape,
 // the levels it stores and its stored blocks, each read again only when used.
-pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::{decode_game_image, decode_image, lazy_thumbnail};
+pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::{decode_game_image, decode_image};
+#[allow(unused_imports)]
+pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::lazy_thumbnail;
 #[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::{array_layer_bytes, bitmap_stored_levels_lazy};
 #[allow(unused_imports)]
@@ -49,11 +51,11 @@ pub(crate) fn resolve_model_textures(
     kit_root: Option<std::path::PathBuf>,
     materials: &[RenderModelMaterial],
     game_shaders: bool,
-) -> Vec<MaterialTextures> {
+) -> Vec<ResolvedMaterial> {
     // The materials' own reads, once each for this resolve.
     let reader = &TagReader::with_game_shaders(source, game_shaders).with_kit_root(kit_root);
     let mut caches = resolve_caches(source);
-    let mut textures: Vec<MaterialTextures> = materials
+    let mut textures: Vec<ResolvedMaterial> = materials
         .iter()
         .map(|material| guarded_resolve(reader, material, &mut caches))
         .collect();
@@ -68,8 +70,8 @@ pub(in crate::app::model_preview) fn resolve_model_textures_with(
     reader: &TagReader,
     caches: &mut ResolveCaches,
     materials: &[RenderModelMaterial],
-) -> Vec<MaterialTextures> {
-    let mut textures: Vec<MaterialTextures> = materials.iter().map(|material| guarded_resolve(reader, material, caches)).collect();
+) -> Vec<ResolvedMaterial> {
+    let mut textures: Vec<ResolvedMaterial> = materials.iter().map(|material| guarded_resolve(reader, material, caches)).collect();
     finish_materials(materials, &mut textures);
     textures
 }
@@ -101,13 +103,13 @@ pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> Resol
 /// What a deep reader left out of this material (`TagReader::note`, such as
 /// a camo pass that could not be rewritten) joins its error, so the panel
 /// names the material it belongs to.
-fn guarded_resolve(reader: &TagReader, material: &RenderModelMaterial, caches: &mut ResolveCaches) -> MaterialTextures {
+fn guarded_resolve(reader: &TagReader, material: &RenderModelMaterial, caches: &mut ResolveCaches) -> ResolvedMaterial {
     let mut textures = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
         .unwrap_or_else(|panic| {
             // Any reader can crash here, not only on names this build does
             // not know (a bad register in a material shader did), so the
             // panic itself is what the note gives.
-            MaterialTextures::failed(format!(
+            ResolvedMaterial::failed(format!(
                 "reading this shader crashed: {}",
                 crate::app::shell::worker::panic_detail(panic.as_ref())
             ))
@@ -124,7 +126,7 @@ fn guarded_resolve(reader: &TagReader, material: &RenderModelMaterial, caches: &
 /// What follows every material's resolve: each keeps its own DX9 passes,
 /// then an object's overlay and damage passes are shared among its
 /// materials, with the preview's shadow passes.
-fn finish_materials(materials: &[RenderModelMaterial], textures: &mut [MaterialTextures]) {
+fn finish_materials(materials: &[RenderModelMaterial], textures: &mut [ResolvedMaterial]) {
     for texture in textures.iter_mut() {
         texture.own_dx9_layers = texture.dx9_layers.clone();
     }
@@ -141,7 +143,7 @@ fn finish_materials(materials: &[RenderModelMaterial], textures: &mut [MaterialT
 /// `shader`'s document, read in place of its file.
 #[derive(Clone, Copy)]
 pub(in crate::app::model_preview) struct MaterialEdit<'a> {
-    pub(in crate::app::model_preview) previous: &'a [MaterialTextures],
+    pub(in crate::app::model_preview) previous: &'a [ResolvedMaterial],
     pub(in crate::app::model_preview) indices: &'a [u16],
     pub(in crate::app::model_preview) shader: Option<&'a Arc<blam_tags::TagFile>>,
 }
@@ -162,7 +164,7 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
     edit: MaterialEdit<'_>,
     game_shaders: bool,
     caches: &mut ResolveCaches,
-) -> Vec<MaterialTextures> {
+) -> Vec<ResolvedMaterial> {
     let MaterialEdit {
         previous,
         indices,
@@ -206,12 +208,12 @@ fn resolve_one_material(
     reader: &TagReader,
     material: &RenderModelMaterial,
     caches: &mut ResolveCaches,
-) -> MaterialTextures {
+) -> ResolvedMaterial {
     if material.shader_path.is_empty() {
-        return MaterialTextures::failed("no shader assigned");
+        return ResolvedMaterial::failed("no shader assigned");
     }
     let Some(extension) = material_extension(material, caches) else {
-        return MaterialTextures::failed(format!(
+        return ResolvedMaterial::failed(format!(
             "unknown shader group {:?}",
             material.shader_group.to_be_bytes()
         ));
@@ -220,7 +222,7 @@ fn resolve_one_material(
     let shader = match reader.load(&material.shader_path, &extension, group) {
         Ok(tag) => tag,
         Err(error) => {
-            return MaterialTextures::failed(error.to_string());
+            return ResolvedMaterial::failed(error.to_string());
         }
     };
     if let Some(textures) =
@@ -232,7 +234,7 @@ fn resolve_one_material(
         // Halo CE and Halo 2 shaders are not render methods at all; they carry
         // their bitmaps as fixed schema fields instead. Naming that is more use
         // than "failed to parse".
-        return MaterialTextures::failed("not a render-method shader (Halo 3 and Reach only)");
+        return ResolvedMaterial::failed("not a render-method shader (Halo 3 and Reach only)");
     };
 
     // The render-method definition is the *better* route — it lets the walker
@@ -281,17 +283,17 @@ fn resolve_one_material(
             .descend("render_method")
             .map_or(blam_sim::render::render_quads::GlobalSortLayer::Normal, blam_sim::effects::particles::gen3_sort_layer),
     };
-    let mut textures = MaterialTextures {
+    let mut textures = ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
         used_shader_parameters_only: resolved.is_none(),
         shield_only,
         never_shield,
         ..Default::default()
-    };
+    });
     for (slot, parameter) in SLOT_PARAMETERS {
         let Some(binding) = slot_binding(&values, parameter) else {
             continue;
         };
-        textures.set(slot, cached_bitmap(reader, &binding, caches));
+        textures.set(slot, cached_bitmap(reader, &binding, &mut caches.bitmaps));
     }
     // Foliage is the one family whose base alpha IS coverage: leaves are
     // authored as cutouts in the base map and the shader often names no

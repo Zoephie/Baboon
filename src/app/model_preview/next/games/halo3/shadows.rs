@@ -2482,7 +2482,7 @@ mod tests {
             use super::super::materials::Halo3Material;
             let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&self.reader, &mut self.caches, &[wanted]).remove(0);
-            let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
+            let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.description.error));
             let tag = self.reader.load(path, extension, group).unwrap_or_else(|e| panic!("{path}: {e}"));
             let method = blam_tags::render_method::RenderMethod::from_tag(&tag).unwrap_or_else(|e| panic!("{path}: {e:?}"));
             Arc::new(Halo3Material::new_with(&mut self.shaders, &method, gen3, DepthConvention::Direct, false, extras).unwrap_or_else(|e| panic!("{path}: {e}")))

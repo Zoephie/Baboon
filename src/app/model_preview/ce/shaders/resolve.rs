@@ -7,7 +7,7 @@ use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::dx9::passes::Dx9TextureSource;
 use crate::app::model_preview::materials::{
-    DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SlotBitmap, TextureSlot,
+    DetailComposition, DetailFunction, ResolvedMaterial, ResolveCaches, SlotBitmap, TextureSlot,
     cached_bitmap, decode_game_image,
 };
 use blam_sim::bitmaps::bitmap_images::Image;
@@ -62,7 +62,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
     group: [u8; 4],
     permutation: usize,
     caches: &mut ResolveCaches,
-) -> MaterialTextures {
+) -> ResolvedMaterial {
     let root = shader.root();
     let flags = super::ShaderFlags::of(root);
     let has = |flag: &str| flags.has(flag);
@@ -78,7 +78,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
             repeat_y: true,
             scale,
         };
-        cached_bitmap(reader, &binding, caches)
+        cached_bitmap(reader, &binding, &mut caches.bitmaps)
     };
     let detail_function = |field: &str| match CeDetailFunction::read(root, field).unwrap_or_default() {
         CeDetailFunction::Multiply => DetailFunction::Multiply,
@@ -86,7 +86,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
         CeDetailFunction::DoubleBiasedMultiply => DetailFunction::BiasedMultiply,
     };
 
-    let mut textures = MaterialTextures::default();
+    let mut textures = ResolvedMaterial::default();
     match &group {
         b"soso" => {
             let SosoScales {
@@ -195,7 +195,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
         return textures;
     }
     if !matches!(&group, b"soso" | b"senv") {
-        let mut failed = MaterialTextures::failed(match &source_error {
+        let mut failed = ResolvedMaterial::failed(match &source_error {
             Some(error) => format!("a Halo CE transparent shader not translated: {error}"),
             None => "a Halo CE transparent shader the preview does not draw yet".to_owned(),
         });

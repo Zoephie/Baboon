@@ -558,7 +558,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 match resolved.gen3 {
                     Some(gen3) if !shader.is_empty() => Some(((gen3, shader), false)),
                     _ => {
-                        notes.push(format!("{}: {}", reference.path, resolved.error.unwrap_or_else(|| "not drawn".to_owned())));
+                        notes.push(format!("{}: {}", reference.path, resolved.description.error.unwrap_or_else(|| "not drawn".to_owned())));
                         None
                     }
                 }

@@ -5,7 +5,7 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::objects::object_functions::change_colors_for;
 use crate::app::model_preview::{
-    materials::MaterialTextures, common::camera::{ModelGpuCamera, PreviewCamera},
+    materials::ResolvedMaterial, common::camera::{ModelGpuCamera, PreviewCamera},
     data::{ModelPreviewData},
     state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce};
 use blam_sim::models::models::RenderModelLayer;
@@ -176,7 +176,7 @@ pub(in crate::app::model_preview) struct ModelGpuFrame {
     /// Draw the world-unit ground grid on the z = 0 plane.
     pub(in crate::app::model_preview) show_grid: bool,
     /// `None` until the worker has resolved them, or when shading is off.
-    pub(in crate::app::model_preview) textures: Option<Arc<Vec<MaterialTextures>>>,
+    pub(in crate::app::model_preview) textures: Option<Arc<Vec<ResolvedMaterial>>>,
     /// Skinning matrices for this frame — three vec4 rows per bone, in
     /// `LoadedRenderModel::nodes` order. `None` draws the bind pose.
     pub(in crate::app::model_preview) bones: Option<Arc<Vec<[f32; 4]>>>,
@@ -222,7 +222,7 @@ impl ModelGpuFrame {
     /// Whether the picture culls the back faces of batch `batch`: not with
     /// Render Backfaces on, not for collision and physics (drawn both sides
     /// over the model), and not where the material's own passes draw both
-    /// sides ([`MaterialTextures::draws_both_sides`]). Inspect picks by this,
+    /// sides ([`ResolvedMaterial::draws_both_sides`]). Inspect picks by this,
     /// so the back of a two-sided face names that face.
     pub(in crate::app::model_preview) fn batch_culls_back(&self, batch: usize) -> bool {
         if self.show_backfaces {
@@ -394,9 +394,9 @@ mod tests {
         let depth = Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true };
         let mut both = Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth);
         both.cull = Dx9Cull::None;
-        let mut leaf = MaterialTextures::default();
+        let mut leaf = ResolvedMaterial::default();
         leaf.dx9_layers[0].push(both);
-        let mut bark = MaterialTextures::default();
+        let mut bark = ResolvedMaterial::default();
         bark.dx9_layers[0].push(Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth));
         frame.textures = Some(Arc::new(vec![leaf, bark]));
         frame.show_backfaces = false;
@@ -422,7 +422,7 @@ mod tests {
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
         let first = shader_input_names(data, 0);
         assert!(Arc::ptr_eq(&first, &shader_input_names(data, 0)), "found again for the same preview");
-        assert!(data.set_textures(vec![MaterialTextures::default()], false));
+        assert!(data.set_textures(vec![ResolvedMaterial::default()], false));
         assert!(!Arc::ptr_eq(&first, &shader_input_names(data, 0)), "kept over new textures");
         let textured = shader_input_names(data, 0);
         data.preview = Arc::new((*data.preview).clone());

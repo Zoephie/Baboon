@@ -22,7 +22,7 @@ use blam_shade::shader_compiler::shader_compiler_gen3::reflection_of;
 use blam_shade::shader_compiler::material_shader_halo4::{H4_DEFINES, H4ShaderSource, reflect_pass};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
-use crate::app::model_preview::materials::{MaterialTextures, ResolveCaches, TextureSlot};
+use crate::app::model_preview::materials::{ResolvedMaterial, ResolveCaches, TextureSlot};
 use super::{DecoratorShader, DetailFacing, WindDefinition, detail_object_pass};
 use crate::core::game::GameId;
 use blam_tags::bitmap::SamplerKind;
@@ -41,14 +41,14 @@ pub(in crate::app::model_preview) fn resolve_decorator_material(
     reader: &TagReader,
     set: &TagFile,
     caches: &mut ResolveCaches,
-) -> MaterialTextures {
+) -> ResolvedMaterial {
     let path = set
         .root()
         .read_tag_ref_path("texture")
         .map(|path| path.trim().to_owned())
         .unwrap_or_default();
     if path.is_empty() {
-        return MaterialTextures::failed("this decorator set names no texture");
+        return ResolvedMaterial::failed("this decorator set names no texture");
     }
     let mut textures = cutout(reader, &path, caches);
     if textures.error.is_none() && reader.game_shaders() {
@@ -67,14 +67,14 @@ pub(in crate::app::model_preview) fn resolve_detail_object_material(
     reader: &TagReader,
     collection: &TagFile,
     caches: &mut ResolveCaches,
-) -> MaterialTextures {
+) -> ResolvedMaterial {
     let path = collection
         .root()
         .read_tag_ref_path("sprite plate")
         .map(|path| path.trim().to_owned())
         .unwrap_or_default();
     if path.is_empty() {
-        return MaterialTextures::failed("this detail object collection names no sprite plate");
+        return ResolvedMaterial::failed("this detail object collection names no sprite plate");
     }
     let mut textures = cutout(reader, &path, caches);
     if textures.error.is_none() && reader.game_shaders() {
@@ -92,7 +92,7 @@ pub(in crate::app::model_preview) fn resolve_detail_object_material(
 }
 
 /// The bitmap at `path` as the base map and the map that cuts it out.
-fn cutout(reader: &TagReader, path: &str, caches: &mut ResolveCaches) -> MaterialTextures {
+fn cutout(reader: &TagReader, path: &str, caches: &mut ResolveCaches) -> ResolvedMaterial {
     let binding = SlotBitmap {
         path: path.to_owned(),
         image_index: 0,
@@ -100,10 +100,10 @@ fn cutout(reader: &TagReader, path: &str, caches: &mut ResolveCaches) -> Materia
         repeat_y: true,
         scale: [1.0, 1.0],
     };
-    let Some(image) = cached_bitmap(reader, &binding, caches) else {
-        return MaterialTextures::failed(format!("could not read its texture, {path}"));
+    let Some(image) = cached_bitmap(reader, &binding, &mut caches.bitmaps) else {
+        return ResolvedMaterial::failed(format!("could not read its texture, {path}"));
     };
-    let mut textures = MaterialTextures::default();
+    let mut textures = ResolvedMaterial::default();
     textures.slots[TextureSlot::Base as usize] = Some(image.clone());
     textures.slots[TextureSlot::AlphaTest as usize] = Some(image);
     textures

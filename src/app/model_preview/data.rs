@@ -2,7 +2,7 @@
 //! materials, markers and nodes, and the resolved variants beside it.
 
 use blam_sim::objects::object_functions::ChangeColors;
-use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolvedMaterial;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::models::models::{LoadedRenderModel, ModelVariant};
 use std::sync::Arc;
@@ -76,7 +76,7 @@ pub(in crate::app) struct ModelPreviewData {
     /// resolved them. `None` while that job is still running — the panel shows
     /// its spinner rather than drawing the model untextured, so a model never
     /// appears half-shaded and then changes under the cursor.
-    pub(in crate::app) textures: Option<std::sync::Arc<Vec<MaterialTextures>>>,
+    pub(in crate::app) textures: Option<std::sync::Arc<Vec<ResolvedMaterial>>>,
     /// Whether `textures` were resolved with what only Game Shaders draws
     /// (see `resolve_model_textures`). Plain ones stay drawn with Game Shaders
     /// off; turned on, they are resolved again.
@@ -146,7 +146,7 @@ impl<T> Default for PreviewMemo<T> {
 /// object.
 struct PreviewMemoEntries<T> {
     preview: std::sync::Weak<LoadedRenderModel>,
-    textures: Option<std::sync::Weak<Vec<MaterialTextures>>>,
+    textures: Option<std::sync::Weak<Vec<ResolvedMaterial>>>,
     entries: Vec<(u8, T)>,
 }
 
@@ -198,7 +198,7 @@ impl ModelPreviewData {
     pub(in crate::app) fn textures_for(
         &self,
         game_shaders: bool,
-    ) -> Option<&std::sync::Arc<Vec<MaterialTextures>>> {
+    ) -> Option<&std::sync::Arc<Vec<ResolvedMaterial>>> {
         self.textures
             .as_ref()
             .filter(|_| self.textures_game_shaders || !game_shaders)
@@ -210,7 +210,7 @@ impl ModelPreviewData {
     /// `textures_id`, they take a new one, so the renderer uploads them.
     pub(in crate::app) fn set_textures(
         &mut self,
-        textures: Vec<MaterialTextures>,
+        textures: Vec<ResolvedMaterial>,
         game_shaders: bool,
     ) -> bool {
         if self.textures_game_shaders && !game_shaders {
@@ -229,8 +229,8 @@ impl ModelPreviewData {
 mod tests {
     use super::*;
 
-    fn resolved(count: usize) -> Vec<MaterialTextures> {
-        (0..count).map(|_| MaterialTextures::default()).collect()
+    fn resolved(count: usize) -> Vec<ResolvedMaterial> {
+        (0..count).map(|_| ResolvedMaterial::default()).collect()
     }
 
     /// Plain textures serve the preview only with Game Shaders off; ones for

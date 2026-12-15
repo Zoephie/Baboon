@@ -3,7 +3,7 @@
 use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
-use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use crate::app::model_preview::materials::TextureSlot;
@@ -289,17 +289,17 @@ fn color_map(
             .get(usize::from(color.sampler))
             .map_or([1.0, 1.0], |xform| [xform[0], xform[1]]),
     };
-    cached_bitmap(reader, &binding, caches)
+    cached_bitmap(reader, &binding, &mut caches.bitmaps)
 }
 
 pub(in crate::app::model_preview) fn resolve_h4_material(
     reader: &TagReader,
     tag: &TagFile,
     caches: &mut ResolveCaches,
-) -> MaterialTextures {
+) -> ResolvedMaterial {
     let material = Material::from_tag(tag);
     if material.shader.is_empty() {
-        return MaterialTextures::failed("the material names no material shader");
+        return ResolvedMaterial::failed("the material names no material shader");
     }
     // Without Game Shaders only the colour map draws: no effect to parse and
     // no pass to translate (see `TagReader::game_shaders`).
@@ -307,13 +307,13 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
         let shader = match reader.load(&material.shader, "material_shader", *b"mats") {
             Ok(tag) => MaterialShader::from_tag(&tag),
             Err(error) => {
-                return MaterialTextures::failed(format!(
+                return ResolvedMaterial::failed(format!(
                     "Halo 4 material shader not read: {error}"
                 ));
             }
         };
         let baked = bake_material(reader, &material, &shader, caches);
-        let mut textures = MaterialTextures::default();
+        let mut textures = ResolvedMaterial::default();
         textures.set(TextureSlot::Base, color_map(reader, &baked, caches));
         return textures;
     }
@@ -328,7 +328,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 .h4
                 .shaders
                 .insert(material.shader.clone(), Err(Arc::clone(&error)));
-            return MaterialTextures::failed(format!("Halo 4 material shader not read: {error}"));
+            return ResolvedMaterial::failed(format!("Halo 4 material shader not read: {error}"));
         }
     };
     let baked = bake_material(reader, &material, &shader.shader, caches);
@@ -392,7 +392,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
         && !blended_hologram)
         .then(|| shader.pass("single_pass_single_probe"))
         .flatten();
-    let mut textures = MaterialTextures::default();
+    let mut textures = ResolvedMaterial::default();
     let result = match lit {
         Some((lit, lit_entry)) => {
             // `handle_object_part` clips a blended hologram below full alpha.

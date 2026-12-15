@@ -10,7 +10,7 @@
 
 use crate::app::Baboon;
 use crate::app::model_preview::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
-use crate::app::model_preview::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
+use crate::app::model_preview::materials::{MaterialEdit, ResolvedMaterial, resolve_caches, resolve_model_materials};
 use crate::app::{kits::KitStamp, shell::{WorkerMessage, spawn_worker}};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
@@ -235,7 +235,7 @@ impl Baboon {
         textures_id: u64,
         document: String,
         drawn: DrawnFrom,
-        textures: Result<Vec<MaterialTextures>, String>,
+        textures: Result<Vec<ResolvedMaterial>, String>,
     ) {
         let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
             return;

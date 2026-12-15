@@ -2,14 +2,14 @@
 
 use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::{
-    materials::MaterialTextures, state::ModelPreviewState};
+    materials::ResolvedMaterial, state::ModelPreviewState};
 use blam_sim::models::models::RenderModelLayer;
 
 /// Leave out what only a shield draws, once the materials are known.
 pub(in crate::app::model_preview) fn without_shield_parts(
     visible: &mut Vec<usize>,
     preview: &LoadedRenderModel,
-    textures: Option<&[MaterialTextures]>,
+    textures: Option<&[ResolvedMaterial]>,
 ) {
     let Some(textures) = textures else {
         return;
@@ -151,7 +151,7 @@ pub(in crate::app::model_preview) fn model_layer_visible(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::materials::MaterialTextures;
+    use crate::app::model_preview::materials::ResolvedMaterial;
     use blam_sim::models::models::RenderModelLayer;
     use blam_sim::models::models::LoadedRenderModel;
     use blam_sim::models::models::RenderModelBatch;
@@ -171,11 +171,11 @@ mod tests {
             ..Default::default()
         };
         let textures = [
-            MaterialTextures::default(),
-            MaterialTextures {
+            ResolvedMaterial::default(),
+            ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
                 shield_only: true,
                 ..Default::default()
-            },
+            }),
         ];
         let mut visible = vec![0, 1, 2];
         without_shield_parts(&mut visible, &preview, None);

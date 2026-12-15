@@ -2,7 +2,7 @@
 //! an object's overlay and damage shaders share with every material of it,
 //! the object lightmap's fallback, and the preview's shadow passes.
 
-use crate::app::model_preview::materials::MaterialTextures;
+use crate::app::model_preview::materials::ResolvedMaterial;
 use blam_sim::models::models::RenderModelMaterial;
 use super::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
@@ -12,7 +12,7 @@ use super::stage::Dx9VertexStage;
 /// resolved.
 pub(in crate::app::model_preview) fn finish_dx9_layers(
     materials: &[RenderModelMaterial],
-    textures: &mut [MaterialTextures],
+    textures: &mut [ResolvedMaterial],
     shadow_passes: &[(Dx9Layer, Dx9DrawPass)],
 ) {
     share_object_layers(materials, textures);
@@ -40,7 +40,7 @@ pub(in crate::app::model_preview) fn finish_dx9_layers(
 /// rest. A held weapon is an object of its own, without them.
 pub(in crate::app::model_preview) fn share_object_layers(
     materials: &[RenderModelMaterial],
-    textures: &mut [MaterialTextures],
+    textures: &mut [ResolvedMaterial],
 ) {
     let transparent = Dx9Layer::Transparent as usize;
     let bloom = Dx9Layer::Bloom as usize;
@@ -81,7 +81,7 @@ pub(in crate::app::model_preview) fn share_object_layers(
 /// Give every material of `object` a copy of `passes` as its `layer`.
 fn share_with_object(
     materials: &[RenderModelMaterial],
-    textures: &mut [MaterialTextures],
+    textures: &mut [ResolvedMaterial],
     object: u8,
     layer: usize,
     passes: &[Dx9DrawPass],
@@ -116,7 +116,7 @@ mod tests {
             material(0, false, Some(Dx9Layer::ShieldDamaged)),
             material(1, false, None),
         ];
-        let mut textures = vec![MaterialTextures::default(); materials.len()];
+        let mut textures = vec![ResolvedMaterial::default(); materials.len()];
         let [(_, pass), ..] = crate::app::model_preview::dx9::passes::dx9_shadow_passes();
         textures[1].dx9_layers[Dx9Layer::Transparent as usize] = vec![pass.clone()];
         textures[2].dx9_layers[Dx9Layer::Transparent as usize] = vec![pass];

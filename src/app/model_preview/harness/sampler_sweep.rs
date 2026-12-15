@@ -142,7 +142,7 @@ fn count_pass(tally: &mut Tally, grouping: &'static str, what: &str, textures: &
 fn resolve(reader: &TagReader, caches: &mut crate::app::model_preview::materials::ResolveCaches, path: &str, group: u32) -> Result<Arc<Gen3Material>, String> {
     let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
     let resolved = resolve_model_textures_with(reader, caches, &[wanted]).remove(0);
-    resolved.gen3.ok_or_else(|| resolved.game_shaders_error.or(resolved.error).unwrap_or_default())
+    resolved.gen3.ok_or_else(|| resolved.description.game_shaders_error.or(resolved.description.error).unwrap_or_default())
 }
 
 /// Every `stride`th material tag of `extensions` under `root`, in order.
