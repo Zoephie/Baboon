@@ -75,7 +75,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     if preview.h3.motion_blur.is_none()
         && preview.gen3.screen_effects.iter().any(|effect| effect.sucks())
     {
-        preview.h3.motion_blur = crate::app::model_preview::h3::vision::read_h3_motion_blur(reader);
+        preview.h3.motion_blur = blam_sim::render::render_hud_camera_view_odst::read_h3_motion_blur(reader);
     }
     // VISR too, with the main object's class, which its load kept: the
     // settings belong to the object being looked through.
@@ -84,7 +84,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
         && preview.gen3.screen_effects.iter().any(|effect| effect.turns_on_vision())
     {
         preview.h3.vision =
-            crate::app::model_preview::h3::vision::read_h3_vision_for_class(reader, class).map(Arc::new);
+            blam_sim::render::render_hud_camera_view_odst::read_h3_vision_for_class(reader, class).map(Arc::new);
     }
     let lights: Vec<_> = cx.named(lights).collect();
     preview.gen3.flares.extend(cx.named(flares));

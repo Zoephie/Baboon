@@ -29,7 +29,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     // extension weapons and any later attachment, whose screen effects read
     // VISR with the object's class.
     if reader.game_shaders() {
-        preview.h3.vision_class = Some(crate::app::model_preview::h3::vision::vision_class(model_tag));
+        preview.h3.vision_class = Some(blam_sim::render::render_hud_camera_view_odst::vision_class(model_tag));
     }
     // What hangs on any Halo 3 object, read as an attached one is, under no
     // name and on owner 0 (WP16b-06). The game has no fixed order between an
@@ -64,7 +64,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     // none), as the View menu's VISR toggle turns it on without an effect.
     if preview.h3.vision.is_none() {
         preview.h3.vision =
-            crate::app::model_preview::h3::vision::read_h3_vision(reader, model_tag).map(Arc::new);
+            blam_sim::render::render_hud_camera_view_odst::read_h3_vision(reader, model_tag).map(Arc::new);
     }
     if preview
         .gen3
@@ -72,7 +72,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         .iter()
         .any(|effect| effect.sucks())
     {
-        preview.h3.motion_blur = crate::app::model_preview::h3::vision::read_h3_motion_blur(reader);
+        preview.h3.motion_blur = blam_sim::render::render_hud_camera_view_odst::read_h3_motion_blur(reader);
     }
     let middle = crate::app::model_preview::common::camera::preview_center(preview);
     let leaves = blam_sim::effects::leaves_halo3::read_h3_leaves(reader, model_tag, &markers, middle);

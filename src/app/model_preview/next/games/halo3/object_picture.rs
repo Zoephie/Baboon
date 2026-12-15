@@ -52,7 +52,7 @@ use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-use crate::app::model_preview::h3::vision::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3Vision, H3VisionConstants, inverted};
+use blam_sim::render::render_hud_camera_view_odst::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3Vision, H3VisionConstants, inverted};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::held_bloom::hold_window;
@@ -646,7 +646,7 @@ mod tests {
             let looking = camera_view_frame(&frame.camera);
             let ahead = std::array::from_fn(|k| looking.eye[k] + looking.forward[k] * 0.25);
             let effect = blam_sim::effects::screen_effect::Gen3ScreenEffectAt::sucking_at(&reader, "objects\\characters\\odst_recon\\fx\\stamina_effect\\stamina_effect", ahead).expect("the stamina effect sucks");
-            let blur = crate::app::model_preview::h3::vision::read_h3_motion_blur(&reader).expect("the globals' motion blur");
+            let blur = blam_sim::render::render_hud_camera_view_odst::read_h3_motion_blur(&reader).expect("the globals' motion blur");
             {
                 let preview = Arc::make_mut(&mut frame.preview);
                 preview.gen3.screen_effects.push(effect);
