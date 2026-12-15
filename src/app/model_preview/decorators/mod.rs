@@ -56,6 +56,7 @@ pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_defini
     Class as Halo2Class, Permutation as Halo2Permutation,
 };
 pub(in crate::app::model_preview) use blam_sim::decorators::decorators_halo2::placement::{Record, scatter_halo_2};
+#[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::scenario::wind_definitions::WindDefinition;
 pub(in crate::app::model_preview) use blam_sim::structures::detail_object_definitions_halo1::{
     DetailType as HaloCeDetailType, HaloCeCollection, read_halo_ce_collection,

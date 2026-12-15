@@ -8,7 +8,6 @@
 //! their `hlsl_include` tags, Halo 4's from the source its
 //! `material_shader` carries.
 
-use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use blam_sim::render::render_blend::Gen3Blend;
@@ -21,19 +20,13 @@ use blam_sim::render_methods::render_method_types::Gen3Texture;
 use blam_shade::shader_compiler::shader_compiler_gen3::reflection_of;
 use blam_shade::shader_compiler::material_shader_halo4::{H4_DEFINES, H4ShaderSource, reflect_pass};
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
-use crate::app::model_preview::materials::{ResolvedMaterial, ResolveCaches, TextureSlot};
-use super::{DecoratorShader, DetailFacing, WindDefinition, detail_object_pass};
+use crate::app::model_preview::materials::{ResolvedMaterial, ResolveCaches};
+use super::{DecoratorShader, DetailFacing, detail_object_pass};
 use crate::core::game::GameId;
 use blam_tags::bitmap::SamplerKind;
 use blam_shade::hlsl::emit::Stage;
 use blam_tags::TagFile;
 use std::sync::Arc;
-
-/// `rasterizer_globals`' `default bitmaps` element `setup_wind_constants`
-/// binds when a wind names no gust noise (`get_default_texture_ref(10)`):
-/// `random4_warp`.
-const DEFAULT_WIND_BITMAP: usize = 10;
 
 /// `set`'s texture, as the base map and the map that cuts it out, and with
 /// Game Shaders its translated pass.
@@ -91,22 +84,10 @@ pub(in crate::app::model_preview) fn resolve_detail_object_material(
     textures
 }
 
-/// The bitmap at `path` as the base map and the map that cuts it out.
+/// The bitmap at `path` as the base map and the map that cuts it out (the
+/// engine's [`decorator_cutout`](blam_sim::decorators::decorator_placement::decorator_cutout)).
 fn cutout(reader: &TagReader, path: &str, caches: &mut ResolveCaches) -> ResolvedMaterial {
-    let binding = SlotBitmap {
-        path: path.to_owned(),
-        image_index: 0,
-        repeat_x: true,
-        repeat_y: true,
-        scale: [1.0, 1.0],
-    };
-    let Some(image) = cached_bitmap(reader, &binding, &mut caches.bitmaps) else {
-        return ResolvedMaterial::failed(format!("could not read its texture, {path}"));
-    };
-    let mut textures = ResolvedMaterial::default();
-    textures.slots[TextureSlot::Base as usize] = Some(image.clone());
-    textures.slots[TextureSlot::AlphaTest as usize] = Some(image);
-    textures
+    blam_sim::decorators::decorator_placement::decorator_cutout(reader, path, &mut caches.bitmaps).into()
 }
 
 /// The set's explicit shader, compiled from the kit's source, with its
@@ -148,11 +129,7 @@ fn game_material(
     let diffuse = sampler("diffuse_texture").ok_or("its shader samples no diffuse texture")?;
     let mut textures = vec![texture_of(reader, &diffuse, texture)?];
     if let Some(wind) = sampler("wind_texture") {
-        let gusts = WindDefinition::default_for(reader)
-            .map(|wind| wind.gust_bitmap)
-            .filter(|path| !path.is_empty())
-            .or_else(|| default_bitmap(reader, DEFAULT_WIND_BITMAP))
-            .ok_or("no gust noise for the wind")?;
+        let gusts = blam_sim::decorators::decorator_placement::wind_gust_bitmap(reader).ok_or("no gust noise for the wind")?;
         textures.push(texture_of(reader, &wind, &gusts)?);
     }
     Ok(Gen3Material {
@@ -188,19 +165,6 @@ fn texture_of(
     let (image, texels, mips) = read_gen3_bitmap(reader, path, 0, SamplerKind::Texture2D)
         .ok_or_else(|| format!("could not read {path}"))?;
     Ok(Gen3Texture::sampled(uniform, image, texels, mips, None))
-}
-
-/// `rasterizer_globals`' default bitmap `index`.
-fn default_bitmap(reader: &TagReader, index: usize) -> Option<String> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
-        .ok()?;
-    let defaults = elements(globals.root(), "default bitmaps");
-    defaults
-        .get(index)?
-        .read_tag_ref_path("default bitmaps")
-        .map(|path| path.trim().to_owned())
-        .filter(|path| !path.is_empty())
 }
 
 /// Where Halo 4 keeps its decorator shaders, which its `rasterizer_globals`
