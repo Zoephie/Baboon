@@ -4,13 +4,13 @@
 use crate::app::ModelVariantRegionChoice;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::RenderModelLayer;
-use blam_sim::models::models::ModelVariant;
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::load::PHYSICS_REGION;
 use std::collections::HashMap;
+pub(super) use blam_sim::models::models::{default_permutation_of, region_choice, selection_of};
 
 /// The variant to select on load: the one an object names, else one literally
 /// named `default`, else the first (the canonical entry — `chief`, `minor`,
@@ -59,51 +59,6 @@ pub(super) fn base_selection(
     selection_of(preview, None)
 }
 
-/// The region selection `selected_variant` (`None` = base) gives
-/// `preview`; an attached object's own, when it chooses its instances as it
-/// joins its parent ([`super::load::AttachedVariant`]).
-pub(super) fn selection_of(
-    preview: &LoadedRenderModel,
-    selected_variant: Option<&ModelVariant>,
-) -> HashMap<String, ModelRegionSelection> {
-    let mut selections = HashMap::new();
-    for region in &preview.regions {
-        let (enabled, permutation) = region_choice(preview, selected_variant, region);
-        selections.insert(
-            region.name.clone(),
-            ModelRegionSelection {
-                enabled,
-                permutation: permutation.to_owned(),
-            },
-        );
-    }
-    selections
-}
-
-/// Whether `region` draws under `selected_variant`, and in which
-/// permutation.
-fn region_choice<'a>(
-    preview: &LoadedRenderModel,
-    selected_variant: Option<&'a ModelVariant>,
-    region: &'a RenderModelPreviewRegion,
-) -> (bool, &'a str) {
-    let named = selected_variant.and_then(|variant| variant.regions.get(&region.name));
-    let hidden =
-        selected_variant.is_some_and(|variant| variant.hidden_regions.contains(&region.name));
-    match named {
-        Some(name) if region.permutations.contains(name) => (true, name.as_str()),
-        // The game resolves a name the render model lacks to no permutation.
-        Some(_) => (false, default_permutation_of(region)),
-        None => {
-            let empty = preview.instances.empty_regions.contains(&region.name);
-            (
-                !hidden && !empty && !region.permutations.is_empty(),
-                default_permutation_of(region),
-            )
-        }
-    }
-}
-
 /// Whether `selections` is what selecting `variant` produces
 /// ([`compute_variant_selection`]), told without building it: a region
 /// named twice counts once, at its last entry, as the map keeps it.
@@ -136,16 +91,6 @@ fn selection_matches(
 /// permutation, as a name starting `~` keeps one out of its choosing.
 pub(super) fn default_permutation(region: &RenderModelPreviewRegion) -> String {
     default_permutation_of(region).to_owned()
-}
-
-/// [`default_permutation`], borrowed.
-fn default_permutation_of(region: &RenderModelPreviewRegion) -> &str {
-    region
-        .permutations
-        .iter()
-        .find(|permutation| !permutation.starts_with('~'))
-        .or(region.permutations.first())
-        .map_or("", String::as_str)
 }
 
 /// Which variant the live region selection matches.

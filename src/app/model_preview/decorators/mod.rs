@@ -36,6 +36,7 @@ pub(in crate::app::model_preview) use blam_sim::decorators::decorators_halo2::ge
 pub(in crate::app::model_preview) use material::{
     resolve_decorator_material, resolve_detail_object_material,
 };
+#[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::models::render_models_dx9::DecoratorStream;
 
 // The set, its reading and its layout are the engine's.

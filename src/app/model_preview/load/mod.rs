@@ -40,7 +40,7 @@ pub(in crate::app::model_preview) use games::{
     decode_own_animation, has_vertex_stream, list_own_animations,
     OwnClip, own_clip_after_listing, own_load_start, own_shield_gates, own_state_moves, own_view_settings,
     pad_vertex_streams, read_attached_features, read_extension_weapon_features, read_pose_solvers,
-    resolve_own_shader, rules, shadow_passes, vertex_streams,
+    resolve_own_shader, rules, shadow_passes,
 };
 mod rules;
 pub(in crate::app::model_preview) use rules::GameRules;

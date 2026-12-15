@@ -5,8 +5,6 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::animations::animation_pose::DecodedAnimationPose;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::objects::object_markers::MarkerFrame;
-use blam_sim::models::render_models::VertexStreamKind;
-use blam_sim::models::render_models::VertexStream;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::{
@@ -407,35 +405,7 @@ pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPa
     passes
 }
 
-/// The streams the games' models carry beside their vertices, in the order
-/// the slot uploads them.
-pub(in crate::app::model_preview) fn vertex_streams() -> [&'static dyn VertexStream; 3] {
-    [
-        &crate::app::model_preview::h2::prt_stream::H2PrtStream,
-        &crate::app::model_preview::gen3::prt_stream::Gen3PrtStream,
-        &crate::app::model_preview::decorators::DecoratorStream,
-    ]
-}
-
-/// Whether `preview` carries the stream of `kind`.
-pub(in crate::app::model_preview) fn has_vertex_stream(
-    preview: &LoadedRenderModel,
-    kind: VertexStreamKind,
-) -> bool {
-    vertex_streams()
-        .iter()
-        .any(|stream| stream.kind() == kind && stream.present(preview))
-}
-
-/// Keep every stream parallel to `count` added vertices that have none.
-pub(in crate::app::model_preview) fn pad_vertex_streams(
-    preview: &mut LoadedRenderModel,
-    count: usize,
-) {
-    for stream in vertex_streams() {
-        stream.pad(preview, count);
-    }
-}
+pub(in crate::app::model_preview) use blam_sim::models::render_models::{has_vertex_stream, pad_vertex_streams};
 
 /// A material whose game resolves its own shaders, as `resolve_model_textures`
 /// asks: Halo 4's materials, Halo CE's shaders and Halo 2's `shad`. None for a
