@@ -39,7 +39,7 @@ pub(super) fn load_model(
         let preview = std::sync::Arc::make_mut(&mut data.object.model);
         let variants = &mut data.object.variants;
         let attach = |preview: &mut LoadedRenderModel| {
-            crate::app::model_preview::weapons::variants::attach_variant_objects(
+            blam_sim::models::models::attach_variant_objects(
                 reader, model_tag, variants, preview, None,
             )
         };

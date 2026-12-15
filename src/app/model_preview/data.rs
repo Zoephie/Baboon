@@ -61,9 +61,9 @@ pub(in crate::app) struct ModelPreviewData {
     /// it and what it can hold.
     pub(in crate::app) ce: super::ce::object::CeObjectData,
     /// Halo 2 and later units: what they can hold.
-    pub(in crate::app) weapons: Option<super::weapons::UnitWeapons>,
+    pub(in crate::app) weapons: Option<blam_sim::units::units::UnitWeapons>,
     /// Halo 2 and later units: what they hold.
-    pub(in crate::app) attached: Vec<super::weapons::attached::AttachedObject>,
+    pub(in crate::app) attached: Vec<blam_sim::objects::objects::AttachedObject>,
     /// `.model` tags only: the linked animation graph's animation list, once
     /// the worker has read it. `None` elsewhere and before it lands.
     pub(in crate::app) animations: Option<std::sync::Arc<Vec<PreviewAnimationEntry>>>,

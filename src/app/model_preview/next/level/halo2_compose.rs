@@ -3770,7 +3770,7 @@ fn model_mesh(
 /// default.
 fn level_variant_index(data: &crate::app::model_preview::data::ModelPreviewData, name: Option<&str>, placed: bool) -> Option<usize> {
     if placed {
-        return crate::app::model_preview::weapons::variants::placed_variant_index(&data.variants, name.unwrap_or_default(), data.default_variant.as_deref());
+        return blam_sim::models::models::placed_variant_index(&data.variants, name.unwrap_or_default(), data.default_variant.as_deref());
     }
     let named = name.and_then(|name| data.variants.iter().position(|v| v.name.eq_ignore_ascii_case(name)));
     named.or(crate::app::model_preview::selection::default_variant_index(data))

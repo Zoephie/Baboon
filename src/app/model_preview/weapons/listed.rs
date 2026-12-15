@@ -1,7 +1,7 @@
 //! A unit's weapons, listed off the load: the picker asks for them when it
 //! first opens, as listing reads every weapon in the kit.
 
-use super::Equippable;
+use blam_sim::units::unit_animation::Equippable;
 use crate::app::model_preview::ce::weapons::{CeEquippable, list_ce_weapons};
 use crate::app::model_preview::load::{OpenedTag, TagReader, read_opened_tag};
 use crate::core::game::GameId;

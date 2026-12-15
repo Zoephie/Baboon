@@ -22,6 +22,30 @@ use super::{GameRules, LoadCx, TagReader, feature_into};
 use crate::app::model_preview::panel::games::OwnViewSettings;
 use std::sync::Arc;
 
+/// What the engine's object readers read through: the load's loader, its
+/// game's load rules, and the per-game readers of what an attached object
+/// brings, by game (Halo 3's and ODST's the engine's own).
+impl blam_sim::objects::objects::ObjectReader for TagReader {
+    fn load_rules(&self) -> &blam_sim::game::game_rules::LoadRules {
+        &self.rules().load
+    }
+
+    fn read_attached_features<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
+        cx: &LoadCx<'_, F>,
+        attached: &LoadedRenderModel,
+        preview: &mut LoadedRenderModel,
+    ) {
+        read_attached_features(cx, attached, preview);
+    }
+
+    fn read_extension_weapon_features<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
+        cx: &LoadCx<'_, F>,
+        preview: &mut LoadedRenderModel,
+    ) {
+        read_extension_weapon_features(cx, preview);
+    }
+}
+
 /// The kit's game's load rules: its own folder's.
 pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static GameRules {
     match game {
@@ -59,7 +83,7 @@ pub(super) fn read_object_features(
                     model_tag,
                     model,
                     preview,
-                    |cx, preview| crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview),
+                    |cx, preview| blam_sim::objects::objects::read_extension_weapons(cx, preview),
                 );
             });
         }
@@ -133,7 +157,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
         }
         _ if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 => {
             blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);
-            crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview);
+            blam_sim::objects::objects::read_extension_weapons(cx, preview);
         }
         _ => crate::app::model_preview::h2::attached::read_h2_features(cx, preview),
     }

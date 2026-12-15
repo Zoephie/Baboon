@@ -456,7 +456,7 @@ pub(in crate::app::model_preview) struct PreviewLoadSettings {
     /// Halo 2 and later units: what the left hand holds, by path.
     pub(in crate::app::model_preview) secondary_weapon: Option<String>,
     /// Halo 2 and later units: their weapons, when an earlier load found them.
-    pub(in crate::app::model_preview) equippable: Option<Vec<crate::app::model_preview::weapons::Equippable>>,
+    pub(in crate::app::model_preview) equippable: Option<Vec<blam_sim::units::unit_animation::Equippable>>,
     /// What the load reads for: [`super::TagReader::game_shaders`].
     pub(in crate::app::model_preview) game_shaders: bool,
     /// The editing kit's root folder, as the kit names it: where Halo CE's
@@ -1288,7 +1288,8 @@ mod tests {
     /// still stops it waiting, so it can ask again.
     #[test]
     fn listed_weapons_land_in_the_load_that_asked_for_them() {
-        use crate::app::model_preview::weapons::{ListedWeapons, UnitWeapons};
+        use crate::app::model_preview::weapons::ListedWeapons;
+        use blam_sim::units::units::UnitWeapons;
         let mut app = Baboon::for_test();
         let stamp = app.model.kit_stamp();
         let key = "file:a.biped".to_owned();

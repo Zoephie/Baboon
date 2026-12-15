@@ -57,7 +57,7 @@ use crate::core::source::{TagEntry, TagSource};
 /// The clip of `clips` the rest pose names: a named clip by its name (what
 /// follows a `%` aside), a unit's action by the graph's search over `graph`
 /// (the unit's `UnitWeapons`). Only a playable clip.
-pub(in crate::app::model_preview) fn rest_clip_index(clips: &[PreviewAnimationEntry], graph: Option<&crate::app::model_preview::weapons::UnitWeapons>, rest: &Halo2RestPose) -> Option<usize> {
+pub(in crate::app::model_preview) fn rest_clip_index(clips: &[PreviewAnimationEntry], graph: Option<&blam_sim::units::units::UnitWeapons>, rest: &Halo2RestPose) -> Option<usize> {
     let base = |entry: &PreviewAnimationEntry| entry.name.split('%').next().unwrap_or_default().to_owned();
     let name = match &rest.clip {
         Halo2RestClip::Named(name) => (*name).to_owned(),
@@ -87,7 +87,7 @@ pub(in crate::app::model_preview) fn rest_skinning(source: &TagSource, entry: &T
     let graph = match &rest.clip {
         Halo2RestClip::UnitAction { .. } => {
             let reader = crate::app::model_preview::load::TagReader::new(source);
-            Some(crate::app::model_preview::weapons::unit_weapons(&reader, tag, None))
+            Some(blam_sim::units::units::unit_weapons(&reader, tag, None))
         }
         Halo2RestClip::Named(_) => None,
     };
@@ -320,7 +320,7 @@ pub(in crate::app::model_preview) fn vehicle_rest_skinning(
     let clips = list_model_animations(source, entry)?;
     let names: Vec<&str> = clips.iter().map(|entry| entry.name.as_str()).collect();
     let reader = crate::app::model_preview::load::TagReader::new(source);
-    let weapons = crate::app::model_preview::weapons::unit_weapons(&reader, tag, None);
+    let weapons = blam_sim::units::units::unit_weapons(&reader, tag, None);
     let index_of = |clip: &str| {
         let clip = clip.split('%').next().unwrap_or_default();
         clips.iter().position(|entry| entry.playable && entry.name.split('%').next().unwrap_or_default() == clip)

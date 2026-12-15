@@ -1164,7 +1164,7 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
 
 #[test]
 fn the_weapon_picker_filters_only_a_list_that_scrolls() {
-    let weapon = |class: &str, name: &str| crate::app::model_preview::weapons::WeaponOption {
+    let weapon = |class: &str, name: &str| blam_sim::units::units::WeaponOption {
         path: name.to_owned(),
         name: name.to_owned(),
         class: class.to_owned(),

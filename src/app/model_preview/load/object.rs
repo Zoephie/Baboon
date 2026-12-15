@@ -46,12 +46,12 @@ pub(super) fn load_object(
         // A placed object: its variant's children alone, as the game makes
         // them (`object_create_children`, H2 MCC Sapien 0x9CB360).
         let only = settings.variant_children.as_deref().map(|wanted| {
-            crate::app::model_preview::weapons::variants::placed_variant_index(&data.variants, wanted, data.default_variant.as_deref())
+            blam_sim::models::models::placed_variant_index(&data.variants, wanted, data.default_variant.as_deref())
         });
         let preview = std::sync::Arc::make_mut(&mut data.object.model);
         let variants = &mut data.object.variants;
         let attach = |preview: &mut LoadedRenderModel| {
-            crate::app::model_preview::weapons::variants::attach_variant_objects(
+            blam_sim::models::models::attach_variant_objects(
                 reader, model, variants, preview, only,
             )
         };
@@ -132,7 +132,7 @@ impl ObjectLoad<'_> {
         let known = settings.equippable.as_deref();
         let is_biped = model_tag.header.group_tag == u32::from_be_bytes(*b"bipd");
         let weapons = feature(notes, "the unit's weapons", || {
-            is_biped.then(|| crate::app::model_preview::weapons::unit_weapons(reader, model_tag, known))
+            is_biped.then(|| blam_sim::units::units::unit_weapons(reader, model_tag, known))
         });
         if let Some(weapons) = weapons {
             let preview = std::sync::Arc::make_mut(&mut data.object.model);
@@ -145,7 +145,7 @@ impl ObjectLoad<'_> {
                 // `unit_apply_ik` leaves two weapons in their own hands.
                 let ik = (secondary.is_none() && legacy_weapon_ik).then_some(&weapons);
                 let attach = |preview: &mut LoadedRenderModel| {
-                    crate::app::model_preview::weapons::attach_weapon(
+                    blam_sim::units::units::attach_weapon(
                         reader, model_tag, path, left, owner, ik, preview,
                     )
                 };

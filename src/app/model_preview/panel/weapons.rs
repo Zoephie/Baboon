@@ -13,7 +13,7 @@ pub(in crate::app::model_preview) const WEAPON_PICKER_HEIGHT: f32 = 300.0;
 /// Whether the weapon list overflows its popup: `None`, a heading per class,
 /// and a row per weapon.
 pub(in crate::app::model_preview) fn weapon_picker_scrolls(
-    weapons: &[&crate::app::model_preview::weapons::WeaponOption],
+    weapons: &[&blam_sim::units::units::WeaponOption],
     row_height: f32,
 ) -> bool {
     let classes = weapons.chunk_by(|a, b| a.class == b.class).count();
@@ -22,7 +22,7 @@ pub(in crate::app::model_preview) fn weapon_picker_scrolls(
 
 /// A weapon's row survives a search by its own name or its class's.
 pub(in crate::app::model_preview) fn weapon_matches(
-    weapon: &crate::app::model_preview::weapons::WeaponOption,
+    weapon: &blam_sim::units::units::WeaponOption,
     query: &str,
 ) -> bool {
     weapon.name.to_lowercase().contains(query) || weapon.class.to_lowercase().contains(query)
@@ -64,7 +64,7 @@ pub(in crate::app::model_preview) fn weapon_dropdown(
     label: &str,
     label_width: f32,
     salt: (&str, &str),
-    weapons: Option<&[&crate::app::model_preview::weapons::WeaponOption]>,
+    weapons: Option<&[&blam_sim::units::units::WeaponOption]>,
     held: Option<&str>,
 ) -> WeaponPick {
     let mut pick = WeaponPick { chosen: None, opened: false };

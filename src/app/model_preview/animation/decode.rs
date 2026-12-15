@@ -53,9 +53,9 @@ fn lay_over(
     base_graph: usize,
     skeleton: &Skeleton,
     left_arm: &[bool],
-    layer: &crate::app::model_preview::weapons::PoseLayer,
+    layer: &blam_sim::units::unit_animation::PoseLayer,
 ) {
-    use crate::app::model_preview::weapons::Arm;
+    use blam_sim::units::unit_animation::Arm;
     let Some((graph, group)) = find_in_chain(animations, &layer.clip) else {
         return;
     };
@@ -122,7 +122,7 @@ pub(in crate::app::model_preview) fn decode_held_animation(
     source: &TagSource,
     entry: &TagEntry,
     animation_index: usize,
-    layers: &[crate::app::model_preview::weapons::PoseLayer],
+    layers: &[blam_sim::units::unit_animation::PoseLayer],
 ) -> Result<DecodedAnimationPose, String> {
     let model =
         crate::core::source::read_entry(source, entry).map_err(|error| error.to_string())?;
@@ -227,7 +227,7 @@ pub(in crate::app::model_preview) fn decode_held_animation(
         );
     }
     if !layers.is_empty() {
-        let left_arm = crate::app::model_preview::weapons::left_arm_nodes(jmad);
+        let left_arm = blam_sim::units::unit_animation::left_arm_nodes(jmad);
         for layer in layers {
             lay_over(&mut pose, &chain, &animations, graph, &skeleton, &left_arm, layer);
         }

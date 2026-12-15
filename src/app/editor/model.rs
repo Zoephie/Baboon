@@ -15,21 +15,7 @@ pub(in crate::app) fn is_object_family_group(group_tag: u32, game: Option<GameId
     }
 }
 
-pub(in crate::app) use blam_sim::tag_files::tag_fields::{OBJECT_PARENTS, object_reference};
-
-/// The variant an object starts in, when it names one.
-pub(in crate::app) fn object_default_variant(tag: &TagFile) -> Option<String> {
-    let root = tag.root();
-    OBJECT_PARENTS.iter().find_map(|parent| {
-        let field = root.field_path(&format!("{parent}/default model variant"))?;
-        match field.value()? {
-            TagFieldData::StringId(id) | TagFieldData::OldStringId(id) if !id.string.is_empty() => {
-                Some(id.string)
-            }
-            _ => None,
-        }
-    })
-}
+pub(in crate::app) use blam_sim::tag_files::tag_fields::{object_default_variant, object_reference};
 
 pub(in crate::app) fn is_model_group(group_tag: u32, names: &TagNameIndex) -> bool {
     // By FOURCC and the kit's game's name for it: Halo CE names its legacy

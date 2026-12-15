@@ -173,7 +173,7 @@ pub(super) fn held_layers(
     index: usize,
     data: &ModelPreviewData,
     state: &ModelPreviewState,
-) -> Vec<crate::app::model_preview::weapons::PoseLayer> {
+) -> Vec<blam_sim::units::unit_animation::PoseLayer> {
     let (Some(weapons), Some(clip)) = (data.weapons.as_ref(), clips.get(index)) else {
         return Vec::new();
     };

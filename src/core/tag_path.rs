@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 pub(crate) use blam_tags::paths::{
-    SEPARATOR, from_unreal, join, relative_tag_path, resolve_tag_path, strip_prefix_ignore_ascii_case, to_unreal,
+    SEPARATOR, from_unreal, join, name, relative_tag_path, resolve_tag_path, strip_prefix_ignore_ascii_case, to_unreal,
 };
 
 /// The path relative to the tags folder that a tag path (or a folder's) names.
@@ -103,11 +103,6 @@ pub(crate) use blam_tags::paths::is_windows_reserved_name as is_windows_device_n
 /// are the same. For comparing; never written.
 pub(crate) fn comparable(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
-}
-
-/// A tag path's last segment: `objects\props\crate` is `crate`.
-pub(crate) fn name(path: &str) -> &str {
-    path.rsplit_once(SEPARATOR).map_or(path, |(_, name)| name)
 }
 
 /// A tag path split before the extension its name ends in, or `None` when it

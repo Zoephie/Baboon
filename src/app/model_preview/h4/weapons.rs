@@ -2,7 +2,7 @@
 
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::holder_of;
-use crate::app::model_preview::weapons::string_id_in;
+use blam_sim::units::unit_animation::string_id_in;
 use blam_tags::TagFile;
 
 /// Halo 4's `unit_show_weapon_from_inventory` (X360 0x84AB9B40): the unit's

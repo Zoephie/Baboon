@@ -26,7 +26,7 @@ use crate::app::tag_path;
 use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions;
 use blam_sim::objects::object_functions::object_functions_halo1::read_ce_forced_permutation;
 use blam_sim::objects::object_functions::object_functions_halo1::read_ce_object_functions;
-use crate::app::model_preview::weapons::WeaponOption;
+use blam_sim::units::units::WeaponOption;
 use std::collections::HashMap;
 
 /// The stance a unit nobody is driving stands in.

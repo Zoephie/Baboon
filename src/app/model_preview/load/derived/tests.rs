@@ -787,7 +787,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
     use blam_sim::models::render_model_markers::ModelRegionSelection;
     use blam_sim::models::models::ModelVariant;
     use blam_sim::models::models::RenderModelBatch;
-    use crate::app::model_preview::load::merge::{AttachedVariant, merge_attached};
+    use blam_sim::models::render_models_merge::{AttachedVariant, merge_attached};
     // Each batch draws its own triangle: batch `at` the indices from 3 * at.
     let batch = |at: u32, region: &str| RenderModelBatch {
         region_name: region.to_owned(),

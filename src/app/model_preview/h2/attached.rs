@@ -53,7 +53,7 @@ pub(in crate::app::model_preview) fn read_h2_features<
     let liquids = blam_sim::effects::liquid_halo2::read_h2_liquids(reader, object, owner, markers, frame);
     preview.h2.liquids.extend(named(liquids, name));
     blam_sim::objects::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
-    crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview);
+    blam_sim::objects::objects::read_extension_weapons(cx, preview);
 }
 
 /// `cx`'s object's flares, point lights and gel lights, under its name.
