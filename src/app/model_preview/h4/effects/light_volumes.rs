@@ -250,7 +250,7 @@ mod tests {
         // (`next::games::halo4::object_strips`, `StripKind::buffer`) and the
         // overall state it writes member by member. The control: a tracer's
         // buffer, which a volume's pass does not read, is not there.
-        use crate::core::hlsl::parse::TextureKind;
+        use blam_shade::hlsl::parse::TextureKind;
         let reads_buffer = |name: &str| material.pass.textures.iter().any(|(texture, kind)| texture == name && *kind == TextureKind::Bytes);
         assert!(reads_buffer("vs_light_volume_state_buffer"), "{:?}", material.pass.textures);
         assert!(!reads_buffer("vs_tracer_profile_state_buffer"), "control: {:?}", material.pass.textures);

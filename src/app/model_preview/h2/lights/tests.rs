@@ -54,7 +54,7 @@ use blam_sim::effects::effect_parts_halo2::H2EffectLight;
 #[allow(unused_imports)]
 use blam_sim::effects::effect_parts_halo2::H2EffectPart;
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
 use blam_sim::objects::lights_halo2::place::*;
 #[allow(unused_imports)]

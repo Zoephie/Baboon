@@ -3,7 +3,7 @@
 
 use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::load::TagReader;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;

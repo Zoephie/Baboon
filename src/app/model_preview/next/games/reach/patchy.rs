@@ -78,7 +78,7 @@ use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId, Scene, VertexKind, VisibleSet,
 };
 use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
 
 /// The prepass's entry (`albedo`).

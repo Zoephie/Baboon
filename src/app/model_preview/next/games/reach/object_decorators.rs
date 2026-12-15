@@ -48,7 +48,7 @@ use crate::app::model_preview::next::scene::{DrawableTags, EntryName, Scene, Vis
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
 use crate::core::game::GameId;
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
 
 /// The end that [`preview_definition`] gives Reach's one level: far past

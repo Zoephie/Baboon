@@ -96,11 +96,11 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, PassFilter, Select, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
-use crate::core::hlsl::wgpu::attribute_location;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, WgpuInterface};
-use crate::core::shader_translate::SamplerKind;
-use crate::core::shader_translate::Target;
-use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx_entry_for, translate_fx_for};
+use blam_shade::hlsl::wgpu_layout::attribute_location;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, WgpuInterface};
+use blam_tags::bitmap::SamplerKind;
+use blam_shade::translate::Target;
+use blam_shade::translate::translate_halo1::{TranslatedFxShader, translate_fx_entry_for, translate_fx_for};
 use crate::core::source::TagSource;
 
 /// Opaque structure's lightmap pass (pass 5).
@@ -1980,8 +1980,8 @@ mod tests {
     /// naga refuses.
     #[test]
     fn a10a_structure_passes_validate_in_naga() {
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some((source, structure, geometry, lightmap)) = a10a() else {
             eprintln!("a10a_structure_passes_validate_in_naga: kit skipped (no Halo CE kit)");
             return;

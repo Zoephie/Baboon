@@ -46,8 +46,8 @@ use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock};
-use crate::core::shader_translate::wgpu_pixel_stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock};
+use blam_shade::translate::wgpu_pixel_stage;
 
 /// The opaque passes of an object's shader (`Dx9Layer::Lightmap`, the
 /// layer a CE model shader's passes are in).
@@ -538,7 +538,7 @@ pub(super) fn put(bytes: &mut [u8], block: &UniformBlock, name: &str, element: u
 /// member), else `ce_registers[register]` (`own_register_location`).
 pub(super) fn put_register(bytes: &mut [u8], block: &UniformBlock, register: u32, value: [f32; 4]) {
     if !put(bytes, block, &format!("c{register}"), 0, &value) {
-        put(bytes, block, crate::core::shader_translate::ce::REGISTER_ARRAY, register, &value);
+        put(bytes, block, blam_shade::translate::translate_halo1::REGISTER_ARRAY, register, &value);
     }
 }
 
@@ -1195,7 +1195,7 @@ mod tests {
             repeat_y: true,
             scale: [1.0; 2],
         }));
-        let unit = Dx9DrawTexture::image(0, crate::core::shader_translate::SamplerKind::Texture2D, Some(flat));
+        let unit = Dx9DrawTexture::image(0, blam_tags::bitmap::SamplerKind::Texture2D, Some(flat));
         let bound = unit_texture(Some(&unit), InterfaceTextureKind::D2);
         assert!(bound.key.tag.starts_with("<ce image"));
         assert_eq!(bound.sampler.address[0], wgpu::AddressMode::ClampToEdge);
@@ -1203,7 +1203,7 @@ mod tests {
         assert_eq!((mips, bytes.len()), (2, 16 + 4), "the chain to 1 × 1");
         let wrong = unit_texture(Some(&unit), InterfaceTextureKind::Cube);
         assert!(wrong.key.tag.starts_with("<ce solid"), "a flat image in a cube unit is the placeholder");
-        let normal = Dx9DrawTexture { slot: 3, kind: crate::core::shader_translate::SamplerKind::Cube, source: Dx9TextureSource::Normalization, mips: None, address: None };
+        let normal = Dx9DrawTexture { slot: 3, kind: blam_tags::bitmap::SamplerKind::Cube, source: Dx9TextureSource::Normalization, mips: None, address: None };
         let Ok(OwnedTexture::Raw { kind, bytes, .. }) = unit_texture(Some(&normal), InterfaceTextureKind::Cube).source.load() else { panic!() };
         assert_eq!((kind, bytes.len()), (TextureKind::Cube, 6 * 64 * 64 * 4));
     }
@@ -1247,9 +1247,9 @@ mod tests {
             tag.root(),
             *b"swat",
             &mut |_, kind| match kind {
-                crate::core::shader_translate::SamplerKind::Cube => Some(Arc::new(Image::cube_of(1, std::array::from_fn(|_| vec![0; 4])))),
-                crate::core::shader_translate::SamplerKind::Volume => None,
-                crate::core::shader_translate::SamplerKind::Texture2D => Some(ripple_map(256)),
+                blam_tags::bitmap::SamplerKind::Cube => Some(Arc::new(Image::cube_of(1, std::array::from_fn(|_| vec![0; 4])))),
+                blam_tags::bitmap::SamplerKind::Volume => None,
+                blam_tags::bitmap::SamplerKind::Texture2D => Some(ripple_map(256)),
             },
             &mut crate::app::model_preview::ce::shaders::CeTranslated::default(),
             &mut Vec::new(),

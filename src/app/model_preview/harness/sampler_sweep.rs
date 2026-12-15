@@ -30,17 +30,17 @@ use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Definition;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
-use crate::app::model_preview::gen3::shaders::VERTEX_RIGID;
-use crate::app::model_preview::gen3::shaders::VERTEX_SKINNED;
+use blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_RIGID;
+use blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_SKINNED;
 use crate::app::model_preview::gen3::shaders::read_h3_definition;
-use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource};
+use blam_shade::shader_compiler::material_shader_halo4::{H4_DEFINES, H4ShaderSource};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{resolve_caches, resolve_model_textures_with};
 use crate::core::game::GameId;
-use crate::core::hlsl::emit::Stage;
-use crate::core::hlsl::parse::Program;
-use crate::core::hlsl::wgpu::SamplerSlots;
-use crate::core::shader_interface::MAX_SAMPLERS;
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::hlsl::parse::Program;
+use blam_shade::hlsl::wgpu_layout::SamplerSlots;
+use blam_shade::interface::MAX_SAMPLERS;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -99,7 +99,7 @@ fn slot_count(textures: &[String], groups: &[(String, u32)]) -> u32 {
 }
 
 /// Both stages' textures, each once, vertex stage first.
-fn union(vertex: &[(String, crate::core::hlsl::parse::TextureKind)], pixel: &[(String, crate::core::hlsl::parse::TextureKind)]) -> Vec<String> {
+fn union(vertex: &[(String, blam_shade::hlsl::parse::TextureKind)], pixel: &[(String, blam_shade::hlsl::parse::TextureKind)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for (name, _) in vertex.iter().chain(pixel) {
         if !names.contains(name) {

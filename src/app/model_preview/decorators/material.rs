@@ -15,18 +15,18 @@ use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use crate::app::model_preview::gen3::shaders::Gen3MaterialDialect;
 use crate::app::model_preview::gen3::shaders::Gen3MaterialExtension;
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
 use crate::app::model_preview::gen3::shaders::Gen3Texture;
-use crate::app::model_preview::gen3::shaders::reflection_of;
-use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, reflect_pass};
+use blam_shade::shader_compiler::shader_compiler_gen3::reflection_of;
+use blam_shade::shader_compiler::material_shader_halo4::{H4_DEFINES, H4ShaderSource, reflect_pass};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
 use crate::app::model_preview::materials::{MaterialTextures, ResolveCaches, TextureSlot};
 use super::{DecoratorShader, DetailFacing, WindDefinition, detail_object_pass};
 use crate::core::game::GameId;
-use crate::core::shader_translate::SamplerKind;
-use crate::core::hlsl::emit::Stage;
+use blam_tags::bitmap::SamplerKind;
+use blam_shade::hlsl::emit::Stage;
 use blam_tags::TagFile;
 use std::sync::Arc;
 
@@ -215,7 +215,7 @@ fn halo_4_pass(reader: &TagReader, file: &str) -> Result<Arc<Gen3Pass>, String> 
     let program = source.program(&H4_DEFINES)?;
     let vertex = reflect_pass(&program, "_default", "decorator", Stage::Vertex)?;
     let pixel = reflect_pass(&program, "_default", "decorator", Stage::Pixel)?;
-    Ok(Arc::new(reflection_of(vertex, pixel)))
+    Ok(Arc::new(reflection_of(vertex, pixel, crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES)))
 }
 
 /// What a Halo 4 decorator carries as its material's extension: nothing of

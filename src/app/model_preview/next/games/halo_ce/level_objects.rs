@@ -319,7 +319,7 @@ impl<'a> CeObjectBuilder<'a> {
                 // generic shader has no base slot).
                 let base = textures.slots[TextureSlot::Base as usize].as_ref().map(|image| Arc::new(Image::Flat(image.clone()))).or_else(|| {
                     let path = fallback_map(&self.reader, material.shader_group.to_be_bytes(), &material.shader_path)?;
-                    crate::app::model_preview::materials::decode_game_image(&self.reader, &path, crate::core::shader_translate::SamplerKind::Texture2D, 0)
+                    crate::app::model_preview::materials::decode_game_image(&self.reader, &path, blam_tags::bitmap::SamplerKind::Texture2D, 0)
                 });
                 let entry = if sky { TRANSPARENT } else { OPAQUE };
                 let mut fallback = CePlainFallback::new(entry, layout, base.as_ref());
@@ -460,7 +460,7 @@ impl<'a> CeObjectBuilder<'a> {
                 let base = root
                     .read_tag_ref_path("base map")
                     .filter(|p| !p.is_empty())
-                    .and_then(|p| crate::app::model_preview::materials::decode_image(&self.reader, &p, crate::core::shader_translate::SamplerKind::Texture2D, 0))
+                    .and_then(|p| crate::app::model_preview::materials::decode_image(&self.reader, &p, blam_tags::bitmap::SamplerKind::Texture2D, 0))
                     .map(Arc::new);
                 let made = Arc::new(CeShadowMapMaterial::new(
                     &source,

@@ -408,7 +408,7 @@ pub fn forward_gobo_textures(
             spot.gobo = None;
         }
         textures.push(spot.gobo.as_ref().map(|gobo| {
-            let bitmap = BitmapSource { source: source.clone(), path: gobo.path.clone(), image: 0, kind: crate::core::shader_interface::TextureKind::D2 };
+            let bitmap = BitmapSource { source: source.clone(), path: gobo.path.clone(), image: 0, kind: blam_shade::interface::TextureKind::D2 };
             H4Bitmap(bitmap).texture(gobo_sampler(gobo.tile))
         }));
     }

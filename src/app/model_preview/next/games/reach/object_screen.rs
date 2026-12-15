@@ -59,7 +59,7 @@ use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
 use crate::app::model_preview::reach::screen_noise::reach_composite_gamma;
 use crate::app::model_preview::reach::screen_noise::reach_noise_offset;
 use crate::app::model_preview::reach::screen_noise::reach_noise_params;
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
 
 /// The composite's entry.
 pub const SCREEN_COMPOSITE: EntryName = EntryName("reach_object_screen_composite");

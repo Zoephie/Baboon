@@ -69,7 +69,7 @@ pub const DEFAULT_LIGHTMAP: &str = "rasterizer\\default_2d";
 
 /// The level's vertex (see the module doc).
 pub fn h2_level_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
     VertexLayout {
         stride: H2_LEVEL_STRIDE,

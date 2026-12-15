@@ -26,12 +26,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::app::model_preview::gen3::shaders::{Gen3Definition, Gen3Sources, base_defines};
+use crate::app::model_preview::gen3::shaders::{Gen3Definition, Gen3Sources};
+use blam_shade::shader_compiler::shader_define_gen3::base_defines;
 use crate::app::model_preview::next::games::halo3::shaders::{Halo3Shaders, Halo3Stage, Halo3Vertex};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::PassRef;
-use crate::core::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, link};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, link};
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// The structure entries a Reach level's parts select, in the rmdf's names
@@ -333,7 +334,7 @@ mod tests {
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
     use crate::app::model_preview::load::TagReader;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::{block_disagreement, naga_check};
+    use blam_shade::hlsl::naga_check::{block_disagreement, naga_check};
     use blam_tags::render_method::RenderMethod;
     use std::collections::{BTreeMap, BTreeSet};
 

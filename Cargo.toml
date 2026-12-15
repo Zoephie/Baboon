@@ -55,6 +55,7 @@ uuid = { version = "1", features = ["v4"] }
 # GLSL and WGSL front ends, and the engine's level readers. No GL anywhere:
 # DX12 (with DXC linked in, as the Windows CI gates), Metal and Vulkan.
 blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798" }
+blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798" }
 blam-tags-definitions = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798" }
 wgpu = { version = "30", default-features = false, features = ["dx12", "glsl", "metal", "parking_lot", "static-dxc", "std", "vulkan", "wgsl"] }
 
@@ -67,6 +68,7 @@ wgpu = { version = "30", default-features = false, features = ["dx12", "glsl", "
 blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798", features = ["audio", "iostore", "halo5", "test-kits"] }
 # The moved preview code's test helpers (`cfg(feature = "test-support")`).
 blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798", features = ["test-support"] }
+blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798", features = ["test-support"] }
 naga = { version = "=30.0.0", features = ["glsl-in", "wgsl-in", "msl-out", "spv-out", "hlsl-out", "wgsl-out"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -120,4 +122,5 @@ debug = false
 [patch."https://github.com/camden-smallwood/blam-tags"]
 blam-tags = { path = "../blam-tags/blam-tags" }
 blam-sim = { path = "../blam-tags/blam-sim" }
+blam-shade = { path = "../blam-tags/blam-shade" }
 blam-tags-definitions = { path = "../blam-tags/blam-tags-definitions" }

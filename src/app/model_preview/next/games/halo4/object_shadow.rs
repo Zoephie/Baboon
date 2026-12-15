@@ -76,7 +76,7 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::scene::mesh::VertexLayout;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
-use crate::core::shader_interface::texture_binding;
+use blam_shade::interface::texture_binding;
 
 /// The object's depth mirror: drawn only by the generate stage.
 pub const SELF_SHADOW_MIRROR: DrawableTags = DrawableTags::H4_SELF_SHADOW_MIRROR;
@@ -120,7 +120,7 @@ pub fn generate_view(camera: &H4ShadowCamera) -> View {
 /// nodes of three rows each, placed by the instance, into the light's clip
 /// space, `y = −y` as every renderer stage.
 pub fn generate_source(rows: usize) -> String {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     let last = (rows / 3).max(1) - 1;
     format!(
         r"struct Draw {{

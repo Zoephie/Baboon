@@ -5,7 +5,7 @@ use crate::app::model_preview::load::TagReader;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use super::effects::light_volumes::Gen3VolumeDefinition;
 use blam_sim::render::parameter_animation_gen3::Gen3Clock;
-use super::shaders::RenderMethodDialect;
+use blam_tags::render_method::dialect::RenderMethodDialect;
 use blam_tags::TagStruct;
 use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
 

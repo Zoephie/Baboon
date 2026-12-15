@@ -73,8 +73,8 @@ use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
-use crate::core::dxbc::{Library, Role};
-use crate::core::shader_interface::{
+use blam_shade::dxbc::{Library, Role};
+use blam_shade::interface::{
     Attribute, SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, sampler_binding, texture_binding,
 };
 use crate::core::source::TagSource;
@@ -580,7 +580,7 @@ mod tests {
             eprintln!("kit_flare_role_binds: kit skipped (no Halo 2 kit executables)");
             return;
         };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let stage = screen_stage(&library, Role::LensFlare).expect("lens_flare.flare");
         eprintln!("NOTE lens_flare.flare slots {:?} rows {}", stage.texture_slots, stage.rows);
         assert_eq!(stage.texture_slots.len(), 1);
@@ -720,7 +720,7 @@ mod tests {
             return;
         };
         let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_wall_hides_a_flare_and_the_open_view_shows_it") else { return };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let source = TagSource::LooseFolder { root: crate::core::test_kits::h2ek_tags(), game: Some(blam_tags::game::GameId::Halo2), definitions_root: crate::core::bundled::locate_definitions_root() };
         let mut d = definition(0, 0);
         d.bitmap = Some(blam_sim::tag_files::TagRef { group: "bitmap".to_owned(), path: "effects\\bitmaps\\lens_flares\\flares_generic".to_owned() });

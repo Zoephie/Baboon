@@ -122,7 +122,8 @@ use super::level_frame::{ALBEDO_TARGET, SHADOW_MASK_TARGET};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::h4_frame_value;
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -153,8 +154,8 @@ use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, link, translate};
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, link, translate};
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// The decorator stage's entry.
@@ -877,7 +878,7 @@ pub(crate) enum TechniqueRef<'a> {
     Place(usize),
 }
 
-fn pass_shader<'p>(program: &'p crate::core::hlsl::parse::Program, technique: TechniqueRef<'_>, pass: &str, stage: &str) -> Option<&'p crate::core::hlsl::parse::PassShader> {
+fn pass_shader<'p>(program: &'p blam_shade::hlsl::parse::Program, technique: TechniqueRef<'_>, pass: &str, stage: &str) -> Option<&'p blam_shade::hlsl::parse::PassShader> {
     match technique {
         TechniqueRef::Named(name) => program.pass_function(name, pass, stage),
         TechniqueRef::Place(index) => {
@@ -938,7 +939,7 @@ fn translated_pass_with(
     // Both translations kept on disk between runs (TAG-LOAD step 3): the
     // first learns the textures (`group` names their samplers), the second
     // is the pass. Read back, neither shader is parsed.
-    let stages_with = |shaders: &mut H4Shaders, states: &[(&str, u32)]| -> Result<(crate::core::hlsl::emit::Translated, crate::core::hlsl::emit::Translated), String> {
+    let stages_with = |shaders: &mut H4Shaders, states: &[(&str, u32)]| -> Result<(blam_shade::hlsl::emit::Translated, blam_shade::hlsl::emit::Translated), String> {
         let vertex_program = shaders.program(vertex_path)?;
         let pixel_program = shaders.program(pixel_path)?;
         let vs = pass_shader(&vertex_program, technique, passes.0, "vs").ok_or_else(|| format!("{vertex_path}: no vs in {technique:?}/{}", passes.0))?;
@@ -987,7 +988,7 @@ pub fn decorator_sampler_group(name: &str) -> u32 {
 /// the first texture in its sampler slot: textures that share a slot bind one
 /// sampler.
 #[allow(clippy::needless_range_loop)]
-pub fn share_slot_samplers(bindings: &[&crate::core::shader_interface::TextureBinding], mut textures: Vec<MaterialTexture>) -> Vec<MaterialTexture> {
+pub fn share_slot_samplers(bindings: &[&blam_shade::interface::TextureBinding], mut textures: Vec<MaterialTexture>) -> Vec<MaterialTexture> {
     for k in 0..textures.len().min(bindings.len()) {
         if let Some(first) = (0..k).find(|&j| bindings[j].sampler_slot == bindings[k].sampler_slot) {
             textures[k].sampler = textures[first].sampler;
@@ -1566,7 +1567,7 @@ mod tests {
     fn halo4_decorator_passes_build() {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("halo4_decorator_passes_build: kit skipped (no Halo 4 kit)");
             return;

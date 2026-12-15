@@ -4,10 +4,10 @@
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use std::sync::Arc;
 
-use crate::app::model_preview::gen3::shaders::{
-    Gen3Pass, Gen3Sources, SCREEN_VERTEX, VERTEX_SKINNED, base_defines, pass_of,
-};
-use crate::core::hlsl::emit::{Stage, Translated};
+use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use blam_shade::shader_compiler::shader_compiler_gen3::{Gen3Pass, SCREEN_VERTEX, VERTEX_SKINNED, pass_of};
+use blam_shade::shader_compiler::shader_define_gen3::base_defines;
+use blam_shade::hlsl::emit::{Stage, Translated};
 
 impl Gen3Sources {
     /// One of Reach's `light_apply` explicit shaders (`lights\\<file>`): its
@@ -31,7 +31,7 @@ impl Gen3Sources {
         // as the object passes need it (an invariant position, varyings
         // widened to the pixel stage's, node slots); the full-screen
         // triangle takes none of that, so its own source goes back in.
-        let mut pass = pass_of(vertex, pixel);
+        let mut pass = pass_of(vertex, pixel, crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES);
         SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
         Ok(Arc::new(pass))

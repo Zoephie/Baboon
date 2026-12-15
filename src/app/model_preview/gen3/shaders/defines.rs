@@ -1,39 +1,7 @@
-//! The preprocessor defines a pass compiles with: the base set and each chosen option's.
+//! The preprocessor defines a pass compiles with for each chosen option (the
+//! base set is blam-shade's `shader_define_gen3::base_defines`).
 
-use super::Stage;
-use super::definition::{Gen3Definition, VERTEX_TYPES};
-use super::dialect::RenderMethodDialect;
-
-/// `sub_140C587A0`: what every shader compiles with. Reach's `sub_141171B10`
-/// adds `_standard_vs`, without which every vertex shader body is compiled
-/// out, and `disable_register_reorder`.
-pub(in crate::app::model_preview) fn base_defines(
-    dialect: RenderMethodDialect,
-    vertex_type: usize,
-    stage: Stage,
-) -> Vec<(String, String)> {
-    let (vertex, deform) = VERTEX_TYPES[vertex_type];
-    let stage = match stage {
-        Stage::Vertex => "VERTEX_SHADER",
-        Stage::Pixel => "PIXEL_SHADER",
-    };
-    let mut defines = vec![
-        ("vertex_type", vertex),
-        ("deform", deform),
-        ("SHADER_30", "1"),
-        ("pc", "1"),
-        ("DX_VERSION", "11"),
-        ("PARAM_ALLOC_FIRST_PASS", "1"),
-        (stage, "1"),
-    ];
-    if dialect == RenderMethodDialect::Reach {
-        defines.extend([("_standard_vs", "1"), ("disable_register_reorder", "1")]);
-    }
-    defines
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
-}
+use super::definition::Gen3Definition;
 
 /// `sub_140C589E0`: each category's function, as its option's. Reach's
 /// `build_options_macro` (0x141171D10) also takes no option at all, which

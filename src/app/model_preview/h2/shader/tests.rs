@@ -410,10 +410,10 @@ fn brute_hair_resolves_from_the_kit() {
         .join("rasterizer/pixel_shaders_dx9")
         .join(pass.pixel_shader_file());
     let source = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
-    let translated = crate::core::shader_translate::h2::translate(
+    let translated = blam_shade::translate::translate_halo2::translate(
         &source,
         "#version 330\n",
-        &crate::core::shader_translate::h2::PixelShaderOptions::default(),
+        &blam_shade::translate::translate_halo2::PixelShaderOptions::default(),
     )
     .unwrap();
     assert_eq!(translated.samplers.len(), 2);

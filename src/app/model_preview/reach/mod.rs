@@ -29,7 +29,7 @@ pub(crate) struct ReachFeatures {
     pub cheap_lights: Vec<blam_sim::objects::object_lights_reach::CheapLight>,
     /// `light_apply`, `_frustum`, `_specular` and `_frustum_specular`, by
     /// `combo` (frustum 1, specular 2), for its screen-space lights.
-    pub light_passes: Vec<Option<std::sync::Arc<super::gen3::shaders::Gen3Pass>>>,
+    pub light_passes: Vec<Option<std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>>,
     /// Reach's shield impact, as its damage sections choose it.
     pub shield: Option<std::sync::Arc<shield::ReachShield>>,
     /// `globals`' active camo curves, for a Reach object.

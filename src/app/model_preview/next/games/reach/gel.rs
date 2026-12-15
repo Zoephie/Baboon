@@ -74,7 +74,7 @@ pub fn gel_xform(scale: f32, speed: f32, direction_degrees: f32, d: [f32; 3], ti
 /// (scale 1, speed 0, direction 0 without skies).
 pub fn reach_gel_load(source: &crate::core::source::TagSource, scenario: &blam_tags::TagFile, warnings: &mut Vec<String>) -> Arc<ReachGel> {
     use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
-    use crate::core::shader_translate::SamplerKind;
+    use blam_tags::bitmap::SamplerKind;
     let root = scenario.root();
     let mut out = ReachGel { scale: 1.0, ..ReachGel::default() };
     let Some(skies) = root.field("skies").and_then(|f| f.as_block()) else { return Arc::new(out) };
@@ -90,7 +90,7 @@ pub fn reach_gel_load(source: &crate::core::source::TagSource, scenario: &blam_t
             match read_gen3_bitmap(&reader, &path, 0, SamplerKind::Texture2D) {
                 Some((image, _, _)) => Some(crate::app::model_preview::next::games::halo2::materials::image_texture(
                     &image,
-                    crate::core::shader_interface::TextureKind::D2,
+                    blam_shade::interface::TextureKind::D2,
                     crate::app::model_preview::next::gpu::SamplerState::wrap(),
                 )),
                 None => {

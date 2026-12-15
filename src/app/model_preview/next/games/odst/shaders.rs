@@ -26,8 +26,8 @@ use crate::app::model_preview::gen3::shaders::{Gen3Definition, Gen3Sources};
 use crate::app::model_preview::next::games::halo3::shaders::{Halo3Shaders, Halo3Stage, Halo3Vertex, halo3_layout};
 use crate::app::model_preview::next::gpu::{CullKey, PassState, ShaderId};
 use crate::app::model_preview::next::scene::PassRef;
-use crate::core::hlsl::emit::{Backend, Stage, link};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::hlsl::emit::{Backend, Stage, link};
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// ODST's fade pre-pass entry (1-odst section 2.2: `entry_point_enum` 18).
@@ -153,7 +153,7 @@ mod tests {
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
     use crate::app::model_preview::load::TagReader;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::{block_disagreement, naga_check};
+    use blam_shade::hlsl::naga_check::{block_disagreement, naga_check};
     use blam_tags::render_method::RenderMethod;
     use std::collections::{BTreeMap, BTreeSet};
 

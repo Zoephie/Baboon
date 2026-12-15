@@ -38,7 +38,8 @@ use super::level_frame::{BILINEAR_CLAMP, H4Exposure, h4_level_frame_value};
 use super::shaders::H4Shaders;
 use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -50,7 +51,7 @@ use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// `volumetric_light_shafts`' and the bloom downsample's places in
@@ -475,7 +476,7 @@ mod tests {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::next::games::halo4::bloom::h4_bloom_chain;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     const SETTINGS: H4BloomSettings = H4BloomSettings { highlight: 0.05, inherent: 0.0, self_illum: 5.0, intensity: 3.0, colors: [[1.0; 3]; 3], resolution_scaled: true };
 
@@ -615,7 +616,7 @@ mod tests {
             assert_eq!(has_sun, kind == ShaftPassKind::March, "{kind:?}");
             for stage in &pass.stages {
                 let StageSource::Glsl { source, fragment } = &stage.source else { continue };
-                let k = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+                let k = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 if let Err(e) = naga_check(source, k) {
                     panic!("{kind:?}: {e}");
                 }

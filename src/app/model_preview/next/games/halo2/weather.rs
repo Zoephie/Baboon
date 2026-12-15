@@ -45,8 +45,8 @@ use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, Shad
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
-use crate::core::dxbc::{Library, Role};
-use crate::core::shader_interface::{Attribute, StorageBinding, UniformBlock, ValueType};
+use blam_shade::dxbc::{Library, Role};
+use blam_shade::interface::{Attribute, StorageBinding, UniformBlock, ValueType};
 use crate::core::source::TagSource;
 
 /// The weather stage's entry.
@@ -379,7 +379,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod tests {
     #[test]
     fn kit_weather_roles_bind() {
         let Some(root) = kit_exe_root() else { return };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let tinted = screen_stage(&library, Role::WeatherTinted).expect("weather.tinted");
         let plain = screen_stage(&library, Role::VertexColor).expect("shared.vertex_color");
         eprintln!("NOTE weather.tinted slots {:?} rows {}; vertex colour slots {:?}", tinted.texture_slots, tinted.rows, plain.texture_slots);
@@ -420,7 +420,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod tests {
     fn kit_weather_flakes_stay_in_the_world() {
         use blam_sim::render::render_weather_halo2::{WeatherKind, WeatherWind, weather_corners, weather_field, weather_world_to_camera};
         let Some(root) = kit_exe_root() else { return };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let source = TagSource::LooseFolder { root: crate::core::test_kits::h2ek_tags(), game: Some(blam_tags::game::GameId::Halo2), definitions_root: crate::core::bundled::locate_definitions_root() };
         // 06a's snow_light, as the tag reads (its kit test in blam-sim).
         let wind = WeatherWind { turbulence_scale: [1.0, 1.0, 0.0], turbulence_rate: 1.0, gravity: 9.8, ..WeatherWind::default() };

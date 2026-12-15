@@ -226,8 +226,8 @@ pub fn app_decoders() -> usize {
 }
 
 /// Whether a texture of shape `kind` binds where `declared` is declared.
-pub fn fits(kind: TextureKind, declared: crate::core::shader_interface::TextureKind) -> bool {
-    use crate::core::shader_interface::TextureKind as Declared;
+pub fn fits(kind: TextureKind, declared: blam_shade::interface::TextureKind) -> bool {
+    use blam_shade::interface::TextureKind as Declared;
     matches!(
         (kind, declared),
         (TextureKind::D2, Declared::D2) | (TextureKind::D2Array(_), Declared::D2Array) | (TextureKind::Cube, Declared::Cube) | (TextureKind::D3(_), Declared::D3)
@@ -252,10 +252,10 @@ pub struct TextureCache {
     pub uploads: u64,
     white: Option<Arc<GpuTexture>>,
     /// 1×1 white stand-ins of the other kinds: array, cube, volume.
-    whites: HashMap<crate::core::shader_interface::TextureKind, Arc<GpuTexture>>,
+    whites: HashMap<blam_shade::interface::TextureKind, Arc<GpuTexture>>,
     /// 1×1 stand-ins of zero, one per binding kind: what a texture of
     /// another shape than its binding reads ([`Self::zero_of`]).
-    zeros: HashMap<crate::core::shader_interface::TextureKind, Arc<GpuTexture>>,
+    zeros: HashMap<blam_shade::interface::TextureKind, Arc<GpuTexture>>,
     /// Decodes on workers when set ([`Self::decode_on_workers`]); else each
     /// texture decodes where it is first asked for.
     decoder: Option<Decoder>,
@@ -410,7 +410,7 @@ impl TextureCache {
         &mut self,
         gpu: &Gpu,
         texture: &MaterialTexture,
-        declared: crate::core::shader_interface::TextureKind,
+        declared: blam_shade::interface::TextureKind,
     ) -> Result<(Arc<GpuTexture>, bool), Refusal> {
         self.get_or_upload_noting(gpu, texture, declared).map(|(made, filterable, _)| (made, filterable))
     }
@@ -429,13 +429,13 @@ impl TextureCache {
         &mut self,
         gpu: &Gpu,
         texture: &MaterialTexture,
-        declared: crate::core::shader_interface::TextureKind,
+        declared: blam_shade::interface::TextureKind,
     ) -> Result<(Arc<GpuTexture>, bool, Option<String>), Refusal> {
         let (made, kind) = self.get_or_upload_shaped(gpu, texture)?;
         let name = || format!("texture {} #{}", texture.key.tag, texture.key.image);
         let (made, note) = if fits(kind, declared) {
             (made, None)
-        } else if declared == crate::core::shader_interface::TextureKind::D2 && matches!(kind, TextureKind::D2Array(_) | TextureKind::Cube) {
+        } else if declared == blam_shade::interface::TextureKind::D2 && matches!(kind, TextureKind::D2Array(_) | TextureKind::Cube) {
             let view = self.layer_view(&texture.key, &made);
             (view, Some(format!("{} is a {kind:?} texture; its binding samples a D2: its layer 0 is bound as a 2D view", name())))
         } else {
@@ -506,7 +506,7 @@ impl TextureCache {
     /// on a 2D binding, binds its layer 0 ([`Self::get_or_upload_noting`]).
     /// Same rule as `games::halo3::level_frame::MISMATCH_RGBA`. Outside the
     /// budget.
-    pub fn zero_of(&mut self, gpu: &Gpu, kind: crate::core::shader_interface::TextureKind) -> Option<Arc<GpuTexture>> {
+    pub fn zero_of(&mut self, gpu: &Gpu, kind: blam_shade::interface::TextureKind) -> Option<Arc<GpuTexture>> {
         if let Some(found) = self.zeros.get(&kind) {
             return Some(found.clone());
         }
@@ -520,8 +520,8 @@ impl TextureCache {
     /// A 1×1 opaque white texture of the kind a binding declares: what a
     /// missing texture samples (a 2D stand-in on a cube, array or volume
     /// binding fails bind group validation). Outside the budget.
-    pub fn white_of(&mut self, gpu: &Gpu, kind: crate::core::shader_interface::TextureKind) -> Option<Arc<GpuTexture>> {
-        use crate::core::shader_interface::TextureKind as Declared;
+    pub fn white_of(&mut self, gpu: &Gpu, kind: blam_shade::interface::TextureKind) -> Option<Arc<GpuTexture>> {
+        use blam_shade::interface::TextureKind as Declared;
         let shape = match kind {
             Declared::D2 => return self.white(gpu),
             Declared::D2Array => TextureKind::D2Array(1),
@@ -563,7 +563,7 @@ fn upload(gpu: &Gpu, owned: &OwnedTexture) -> Result<GpuTexture, crate::app::mod
 mod tests {
     use super::*;
     use crate::app::model_preview::next::gpu::SamplerState;
-    use crate::core::shader_interface::TextureKind as Declared;
+    use blam_shade::interface::TextureKind as Declared;
 
     /// A 4 × 4 texture of one shape from shared pixels, as a decoded image
     /// is shared: its key names the pixels by their address.

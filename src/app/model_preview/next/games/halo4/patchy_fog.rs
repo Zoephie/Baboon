@@ -38,7 +38,8 @@ use super::fog::{fog_layout, view_inverse};
 use super::level_frame::{BILINEAR_CLAMP, H4Exposure, h4_level_frame_value};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
@@ -51,7 +52,7 @@ use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::interface::WgpuInterface;
 
 /// `patchy_fog`'s place in `rasterizer_globals.explicit shaders`.
 pub const PATCHY_FOG_EXPLICIT: usize = 56;
@@ -390,7 +391,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     fn level_view() -> View {
         crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view([640, 360])
@@ -634,7 +635,7 @@ mod tests {
             };
             let mut stages = vec![clear, white, opaque];
             if let Some(turned) = fog {
-                let noise = constant_texture(crate::core::shader_interface::TextureKind::D2, [255; 4]);
+                let noise = constant_texture(blam_shade::interface::TextureKind::D2, [255; 4]);
                 let pass = H4PatchyPass::new(&mut shaders, &source, PATCHY_APPLY, "_default", noise, buffers).expect("the apply translates");
                 let mut patchy = Halo4PatchyFogConstants { inverse_z_transform: patchy_view(&view).inverse_z, ..Default::default() };
                 patchy.tint_color = [1.0, 0.0, 0.0, 0.0];
@@ -818,7 +819,7 @@ mod tests {
             return;
         };
         let mut shaders = H4Shaders::new(&source);
-        let noise = constant_texture(crate::core::shader_interface::TextureKind::D2, [255; 4]);
+        let noise = constant_texture(blam_shade::interface::TextureKind::D2, [255; 4]);
         let buffers = [TargetRef::Frame(0), TargetRef::Frame(1)];
         for (entry, technique, wanted) in [(PATCHY_PREPASS, "albedo", "k_ps_texcoord_offsets"), (PATCHY_APPLY, "_default", "k_ps_depth_fade_scales")] {
             let pass = H4PatchyPass::new(&mut shaders, &source, entry, technique, noise.clone(), buffers).unwrap_or_else(|e| panic!("{technique}: {e}"));
@@ -827,7 +828,7 @@ mod tests {
             assert!(members.contains(&wanted), "{technique} has no {wanted}");
             for stage in &pass.stages {
                 let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
-                let kind = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+                let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 if let Err(e) = naga_check(source, kind) {
                     panic!("{technique}: {e}");
                 }

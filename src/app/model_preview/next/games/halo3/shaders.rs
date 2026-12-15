@@ -23,11 +23,11 @@ use std::sync::Arc;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Definition;
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
-use crate::app::model_preview::gen3::shaders::base_defines;
+use blam_shade::shader_compiler::shader_define_gen3::base_defines;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::{PassRef, VertexKind};
-use crate::core::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, link};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, link};
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// A Halo 3 vertex type a render-method pass compiles for: an index into
@@ -418,7 +418,7 @@ mod tests {
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
     use crate::app::model_preview::load::TagReader;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::{block_disagreement, naga_check};
+    use blam_shade::hlsl::naga_check::{block_disagreement, naga_check};
     use blam_tags::render_method::RenderMethod;
     use std::collections::{BTreeMap, BTreeSet};
 

@@ -598,7 +598,7 @@ mod tests {
         use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureSource};
         use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
         use crate::app::model_preview::next::games::reach::level::ReachBitmap;
-        use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+        use blam_shade::interface::TextureKind as InterfaceTextureKind;
         use blam_tags::bitmap::BitmapFormat;
         let Some(loaded) = forge_halo() else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);

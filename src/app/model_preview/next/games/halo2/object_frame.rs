@@ -1691,7 +1691,7 @@ pub(super) mod tests {
             use crate::app::model_preview::next::harness::shot::shoot_into;
             use crate::app::model_preview::next::games::halo2::level_frame::{H2Bloom, RESOLVED_TARGET, bloom_size, blur_kernels, entries};
             use crate::app::model_preview::next::games::halo2::object_screen::BLOOM_PASSES;
-            use crate::core::dxbc::Role;
+            use blam_shade::dxbc::Role;
             use crate::app::model_preview::next::stages::plain_object::{grid_stage, plain_object_scene};
             use crate::app::model_preview::next::stages::{FrameStats, run_frame};
 

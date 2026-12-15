@@ -313,7 +313,7 @@ impl<'a> ReachObjectMeshes<'a> {
     /// nothing runs.
     fn prewarm(&mut self, methods: &[Result<RenderMethod, String>], textures: &[crate::app::model_preview::materials::MaterialTextures]) {
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-        if crate::app::model_preview::common::program_memo::current().is_none() {
+        if blam_shade::hlsl::program_memo::current().is_none() {
             return;
         }
         let mut passes = Vec::new();

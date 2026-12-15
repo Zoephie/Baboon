@@ -495,7 +495,7 @@ fn water_flipbook(reader: &TagReader, shader_path: &str, name: &str, bitmap: &st
     let animation = IndexAnimation::read(shader.root(), template.as_ref().map(|t| t.root()), name)?;
     let count = reader.load(bitmap, "bitmap", *b"bitm").ok()?.root().field("bitmaps").and_then(|f| f.as_block()).map_or(0, |b| b.len());
     let frames: Vec<MaterialTexture> = (0..count)
-        .filter_map(|i| crate::app::model_preview::materials::decode_game_image(reader, bitmap, crate::core::shader_translate::SamplerKind::Texture2D, i))
+        .filter_map(|i| crate::app::model_preview::materials::decode_game_image(reader, bitmap, blam_tags::bitmap::SamplerKind::Texture2D, i))
         .filter_map(|image| signed_texture(&image))
         .collect();
     (frames.len() == count && count > 1).then_some(WaterFlipbook { slot, frames, animation })
@@ -507,7 +507,7 @@ impl WaterPass {
     /// stage sampled with the pass's own address modes (`address`).
     pub fn replaced_textures(&self) -> Vec<(u32, MaterialTexture)> {
         use crate::app::model_preview::dx9::passes::Dx9TextureSource;
-        use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+        use blam_shade::interface::TextureKind as InterfaceTextureKind;
         let mut out: Vec<(u32, MaterialTexture)> = self.reflection.iter().map(|&slot| (slot, reflection_texture())).collect();
         let addressed = |slot: u32, mut texture: MaterialTexture| {
             if let Some((_, modes)) = self.address.iter().find(|(s, _)| *s == slot) {
@@ -1075,9 +1075,9 @@ mod tests {
     fn the_alpha_clear_writes_alpha_only() {
         use crate::app::model_preview::next::cache::shaders::StageSource;
         let clear = H2WaterAlphaClear::new().unwrap_or_else(|why| panic!("{why}"));
-        for (stage, kind) in [(&clear.stages.vertex, crate::core::hlsl::emit::Stage::Vertex), (&clear.stages.fragment, crate::core::hlsl::emit::Stage::Pixel)] {
+        for (stage, kind) in [(&clear.stages.vertex, blam_shade::hlsl::emit::Stage::Vertex), (&clear.stages.fragment, blam_shade::hlsl::emit::Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL") };
-            crate::core::hlsl::wgpu_tests::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
+            blam_shade::hlsl::naga_check::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
         }
         let state = H2WaterAlphaClear::state();
         assert_eq!(state.write_mask[0], wgpu::ColorWrites::ALPHA.bits() as u8);
@@ -1138,7 +1138,7 @@ mod tests {
         let flipbook = built.flipbook.as_ref().expect("zanzibar's bump animates its bitmap index");
         let keys: std::collections::HashSet<_> = flipbook.frames.iter().map(|t| t.key.clone()).collect();
         assert_eq!(keys.len(), flipbook.frames.len(), "one key an image");
-        let image = crate::app::model_preview::materials::decode_game_image(&reader, "scenarios\\bitmaps\\water\\water_mip", crate::core::shader_translate::SamplerKind::Texture2D, 0).expect("image 0");
+        let image = crate::app::model_preview::materials::decode_game_image(&reader, "scenarios\\bitmaps\\water\\water_mip", blam_tags::bitmap::SamplerKind::Texture2D, 0).expect("image 0");
         assert_eq!(signed_texture(&image).unwrap().key, signed_texture(&image).unwrap().key);
     }
 
@@ -1335,10 +1335,10 @@ mod tests {
         assert!(!reflection.is_empty(), "the reflection extern is bound at a stage");
         let stages = super::super::shaders::link_translated(pass.vertex_source.as_deref().expect("translated"), pass.fragment.glsl()).unwrap_or_else(|why| panic!("{why}"));
         use crate::app::model_preview::next::cache::shaders::StageSource;
-        use crate::core::hlsl::emit::Stage;
+        use blam_shade::hlsl::emit::Stage;
         for (stage, kind) in [(&stages.vertex, Stage::Vertex), (&stages.fragment, Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("not GLSL") };
-            crate::core::hlsl::wgpu_tests::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
+            blam_shade::hlsl::naga_check::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
         }
         assert!(water_pass(&reader, "shaders\\none\\such").is_err());
     }

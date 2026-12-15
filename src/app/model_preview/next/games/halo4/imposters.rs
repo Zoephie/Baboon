@@ -40,7 +40,8 @@ use super::level_frame::{ALBEDO_TARGET, H4Slot, NORMAL_TARGET};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::h4_frame_value;
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
@@ -54,7 +55,7 @@ use crate::app::model_preview::next::scene::material::{DrawContext, MaterialText
 use crate::app::model_preview::next::scene::{EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// The imposter stage's entry.
@@ -267,7 +268,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     /// The state writes both targets in mode 9; the stage draws into the
     /// albedo and normal at the decorators' slot, stamping bit 7 (what stage
@@ -349,7 +350,7 @@ mod tests {
             assert_eq!(pass.layout, imposter_layout().id());
             for stage in &stages {
                 let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
-                let kind = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+                let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 if let Err(e) = naga_check(source, kind) {
                     panic!("{technique}: {e}");
                 }

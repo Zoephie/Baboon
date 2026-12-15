@@ -62,7 +62,7 @@ use crate::app::model_preview::next::scene::material::{DrawContext, MaterialEntr
 use crate::app::model_preview::next::scene::{EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::effects::particles::SpriteShader;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::length;
 

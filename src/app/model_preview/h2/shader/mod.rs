@@ -14,8 +14,9 @@ use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
 use blam_sim::objects::object_functions::object_input;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use blam_sim::tag_files::tag_fields::has_flag;
-use crate::core::shader_translate::h2::{ConstantBinding, PixelShaderOptions, translate};
-use crate::core::shader_translate::{AlphaCompare, AlphaTest, SamplerBinding, SamplerKind};
+use blam_shade::translate::translate_halo2::{ConstantBinding, PixelShaderOptions, translate};
+use blam_shade::translate::{AlphaCompare, AlphaTest, SamplerBinding};
+use blam_tags::bitmap::SamplerKind;
 
 mod passes;
 pub(in crate::app::model_preview) mod resolve;

@@ -8,7 +8,7 @@ use crate::app::model_preview::load::TagReader;
 use blam_sim::math::function_definitions::tag_function_at;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 /// `global_z_near` and `global_z_far`, which the outline's depth is measured by.
 pub(crate) const GAME_NEAR: f32 = 0.0078125;

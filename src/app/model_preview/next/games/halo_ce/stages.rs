@@ -38,11 +38,11 @@ use std::sync::Arc;
 
 use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, translate};
-use crate::core::hlsl::parse::parse;
-use crate::core::hlsl::pre::{Lines, Preprocessor};
-use crate::core::hlsl::wgpu::{Layout, attribute_location, uniform_block, varying_location};
-use crate::core::shader_interface::{
+use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, translate};
+use blam_shade::hlsl::parse::parse;
+use blam_shade::hlsl::pre::{Lines, Preprocessor};
+use blam_shade::hlsl::wgpu_layout::{Layout, attribute_location, uniform_block, varying_location};
+use blam_shade::interface::{
     Attribute, Interpolation, UniformBlock, ValueType, Varying, WgpuInterface,
 };
 
@@ -183,7 +183,7 @@ const OBJECT_MAIN: &str = "void main() {
 /// A uniform declaration's shape in the block: `type name;` or
 /// `type name[count];`, of the types the CE stages declare. Arrays of
 /// scalars or 2-vectors are refused (std140 strides them at 16, which the
-/// back ends do not agree on: `core/hlsl/wgpu.rs`).
+/// back ends do not agree on: `blam_shade::hlsl::wgpu_layout`).
 fn parse_member(code: &str) -> Result<(String, Layout), String> {
     let code = code.trim().trim_end_matches(';').trim();
     let (ty, name) = code.split_once(' ').ok_or_else(|| format!("unreadable uniform `{code}`"))?;
@@ -614,7 +614,7 @@ void main() {
     /// it; the GL text itself is what naga refuses (loose uniforms).
     #[test]
     fn ce_object_stages_translate_and_validate() {
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::naga_check::naga_check;
         let gl = Dx9VertexStage::CeModel.source(PASS_GLSL_VERSION);
         assert!(naga_check(&gl, Stage::Vertex).is_err(), "the GL text must be what naga refuses");
         let mut failures = Vec::new();

@@ -1320,7 +1320,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
             use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
             let sampler = crate::app::model_preview::next::gpu::SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..crate::app::model_preview::next::gpu::SamplerState::wrap() };
-            let mut texture = |path: &str| Some(BitmapSource { source: tag_source.clone(), path: path.to_owned(), image: 0, kind: crate::core::shader_interface::TextureKind::D2 }.texture(sampler));
+            let mut texture = |path: &str| Some(BitmapSource { source: tag_source.clone(), path: path.to_owned(), image: 0, kind: blam_shade::interface::TextureKind::D2 }.texture(sampler));
             Arc::new(H4DecoratorWind::read_gen3(&provider, &level.scenario.path, WindRule::Reach, &mut texture))
         };
         decorator_wind = Some(Arc::clone(&wind));
@@ -1455,7 +1455,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         // The underwater fog (explicit 58's `shadow_apply`, `render_water`'s
         // `render_underwater_fog`), drawn while the camera is in a volume.
         let fog = shaders.explicit(ReachExplicit::WaterRipple("shadow_apply"), &[]).and_then(|pass| {
-            let stage = |id| shaders.stage(id).map(|s| (Arc::clone(&s.source), s.stage == crate::core::hlsl::emit::Stage::Pixel));
+            let stage = |id| shaders.stage(id).map(|s| (Arc::clone(&s.source), s.stage == blam_shade::hlsl::emit::Stage::Pixel));
             reach_underwater_fog(&pass, stage, Some(Arc::clone(&layer_state)), &targets)
         });
         let fog = match fog {

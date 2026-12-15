@@ -42,7 +42,7 @@ use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 #[allow(unused_imports)]
 use blam_sim::objects::antennas::antenna_halo1::*;

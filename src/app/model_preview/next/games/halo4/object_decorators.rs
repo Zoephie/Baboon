@@ -52,7 +52,7 @@ use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Materi
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
 use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, StageDesc};
 use crate::core::game::GameId;
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
 
 /// The sun the GL preview sets, as a level's baked sun: `decorator_sun`

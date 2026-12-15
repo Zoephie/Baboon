@@ -16,7 +16,7 @@
 //!   from the position's w (`binormal_scale = w * 2 - 1`, kit
 //!   `templated\deform.fx`). The GL preview's three-component positions leave
 //!   w at 1, so it patches the text to take the sign from the authored
-//!   binormal (`gen3/shaders/pass.rs`, `AUTHORED_BINORMAL_SCALE`). Here the
+//!   binormal (blam-shade's `shader_compiler_gen3`, `AUTHORED_BINORMAL_SCALE`). Here the
 //!   position stream is four floats and w carries that same sign as the game
 //!   stores it (0 or 1), so the translated text is not touched. Nothing else
 //!   of the vertex reads w (the deforms carry it through; only the object
@@ -66,9 +66,9 @@ use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLaye
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
-use crate::core::hlsl::emit::Stage;
+use blam_shade::hlsl::emit::Stage;
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, TextureOrigin, UniformBlock, ValueType, WgpuInterface, texture_binding_name};
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, TextureOrigin, UniformBlock, ValueType, WgpuInterface, texture_binding_name};
 
 /// The material's lit pass (see the module doc): opaque parts into the
 /// accumulation after the albedo pass, blended parts among the transparents.
@@ -152,7 +152,7 @@ pub fn camo_state(opaque: bool, two_sided: bool) -> PassState {
 /// `active_camo` pixel stage; an error when its text no longer ends as the
 /// rewrite expects (the GL preview notes "active camo not drawn").
 pub fn camo_rewrite(pixel: &str) -> Result<String, String> {
-    let pass = crate::app::model_preview::gen3::shaders::Gen3Pass { fullscreen: false, vertex: String::new(), pixel: pixel.to_owned(), uniforms: Vec::new(), textures: Vec::new() };
+    let pass = blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass { fullscreen: false, vertex: String::new(), pixel: pixel.to_owned(), uniforms: Vec::new(), textures: Vec::new() };
     crate::app::model_preview::reach::camo::camo_pass(&pass).map(|pass| pass.pixel)
 }
 
@@ -270,7 +270,7 @@ pub const REACH_SKINNED_STRIDE: u32 = 80;
 /// declaration as the translated stages read it, `float4 node_weights`), all
 /// floats, the position's w the binormal's handedness. 80 bytes.
 pub fn reach_skinned_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
     VertexLayout {
         stride: REACH_SKINNED_STRIDE,
@@ -633,8 +633,8 @@ pub(crate) fn is_stand_in(key: &crate::app::model_preview::next::cache::textures
 /// The parse kind a pass interface's texture kind declares (what
 /// [`crate::app::model_preview::gen3::materials::parameter_textures`] reads a
 /// bitmap as).
-fn parse_texture_kind(kind: InterfaceTextureKind) -> crate::core::hlsl::parse::TextureKind {
-    use crate::core::hlsl::parse::TextureKind as Parse;
+fn parse_texture_kind(kind: InterfaceTextureKind) -> blam_shade::hlsl::parse::TextureKind {
+    use blam_shade::hlsl::parse::TextureKind as Parse;
     match kind {
         InterfaceTextureKind::D2 => Parse::Flat,
         InterfaceTextureKind::D2Array => Parse::FlatArray,
@@ -1238,7 +1238,7 @@ impl ReachMaterial {
         if cfg!(test) && std::env::var_os("BABOON_P2_NO_PARAMETER_TEXTURES").is_some() {
             return;
         }
-        let mut wanted: Vec<(String, crate::core::hlsl::parse::TextureKind)> = Vec::new();
+        let mut wanted: Vec<(String, blam_shade::hlsl::parse::TextureKind)> = Vec::new();
         let mut arrays: Vec<String> = Vec::new();
         for binding in self.passes.iter().flat_map(|pass| pass.interface.textures.iter()) {
             if texture_binding_name(&binding.name).0 != TextureOrigin::UserParameter {
@@ -1257,10 +1257,10 @@ impl ReachMaterial {
             wanted.push((binding.name.clone(), parse_texture_kind(binding.kind)));
         }
         let reader = shaders.reader();
-        if crate::core::shader_interface::f17_off("params") {
+        if blam_shade::interface::f17_off("params") {
             wanted.clear();
         }
-        if crate::core::shader_interface::f17_off("arrays") {
+        if blam_shade::interface::f17_off("arrays") {
             arrays.clear();
         }
         if !wanted.is_empty() {
@@ -1738,7 +1738,7 @@ impl ReachMaterial {
     /// interface (as [`Self::pass_textures`] resolves it, default values).
     #[cfg(test)]
     pub(crate) fn key_for_binding(&self, name: &str, kind: InterfaceTextureKind) -> crate::app::model_preview::next::cache::textures::TextureKey {
-        let binding = crate::core::shader_interface::TextureBinding { name: name.to_owned(), kind, binding: 0, sampler_slot: 0 };
+        let binding = blam_shade::interface::TextureBinding { name: name.to_owned(), kind, binding: 0, sampler_slot: 0 };
         let interface = WgpuInterface { textures: vec![binding], ..Default::default() };
         self.pass_textures(&interface, &ReachObjectValues::default(), None, false).remove(0).key
     }
@@ -1865,7 +1865,7 @@ mod tests {
         let sum: u32 = layout.attributes.iter().map(|a| a.format.size()).sum();
         assert_eq!(sum, layout.stride);
         assert_eq!((layout.attributes[0].location, layout.attributes[0].format), (0, VertexFormat::Float32x4));
-        let attribute = |semantic: &str, ty| crate::core::shader_interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
+        let attribute = |semantic: &str, ty| blam_shade::interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
         let fed = WgpuInterface { attributes: vec![attribute("POSITION0", ValueType::Vec4), attribute("BLENDWEIGHT0", ValueType::Vec4)], ..Default::default() };
         assert!(attributes_fed(&fed).is_ok());
         let binormal = WgpuInterface { attributes: vec![attribute("BINORMAL0", ValueType::Vec3)], ..Default::default() };
@@ -1913,7 +1913,7 @@ mod tests {
         assert_eq!(reach_prt_entry(&definition(&["static_sh"]), Gen3Blend::Opaque), None);
         assert_ne!(reach_prt_layout_id(), reach_skinned_layout().id());
         let prt = WgpuInterface {
-            attributes: vec![crate::core::shader_interface::Attribute { semantic: "BLENDWEIGHT1".to_owned(), location: 0, ty: ValueType::Float }],
+            attributes: vec![blam_shade::interface::Attribute { semantic: "BLENDWEIGHT1".to_owned(), location: 0, ty: ValueType::Float }],
             ..WgpuInterface::default()
         };
         assert!(attributes_fed_by(&prt, &PRT_SKINNED_SEMANTICS).is_ok());
@@ -2136,7 +2136,7 @@ mod tests {
     #[test]
     fn only_the_engine_depth_buffer_binds_the_depth() {
         use crate::app::model_preview::next::stages::desc::TargetRef;
-        use crate::core::shader_interface::TextureBinding;
+        use blam_shade::interface::TextureBinding;
         let frame = super::super::level_frame::reach_level_frame(ShaderId(3), Vec::new());
         assert!(frame.stages.iter().any(|s| s.name == REACH_DEPTH_READ_STAGE && s.depth_read_only));
         let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };

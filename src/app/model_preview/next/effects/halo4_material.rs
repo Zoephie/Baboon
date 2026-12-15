@@ -98,9 +98,9 @@ use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTe
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
-use crate::core::hlsl::parse::Program;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
+use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
+use blam_shade::hlsl::parse::Program;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
 
 /// What the wgpu back end writes for `SV_InstanceID` (`core::hlsl::emit`),
 /// and what the particle's vertex stage reads in its place: the one strip of
@@ -1839,7 +1839,7 @@ mod tests {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
         use crate::core::game::GameId;
-        use crate::core::hlsl::wgpu_tests::{naga_block_offsets, naga_check};
+        use blam_shade::hlsl::naga_check::{naga_block_offsets, naga_check};
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("halo4_particle_passes_translate_and_validate: kit skipped (no Halo 4 kit)");
             return;

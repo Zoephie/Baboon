@@ -48,7 +48,7 @@ use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageD
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use blam_sim::effects::particles::SimFrame;
 use crate::app::model_preview::particles::cheap::{CheapEmitterAt, CheapField, CheapRenderTexture, read_reach_cheap_emitters};
-use crate::core::shader_interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
+use blam_shade::interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
 use crate::core::source::TagSource;
 
 use super::attached_lights::{effect_markers, world_frame};

@@ -830,7 +830,7 @@ mod tests {
     #[test]
     fn valhalla_per_vertex_ao_bitmap_uploads_as_an_array() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::core::shader_interface::TextureKind as Interface;
+        use blam_shade::interface::TextureKind as Interface;
         let Some(source) = kit_source(crate::core::game::GameId::Halo4) else {
             eprintln!("valhalla_per_vertex_ao_bitmap_uploads_as_an_array: kit skipped (no Halo 4 kit)");
             return;

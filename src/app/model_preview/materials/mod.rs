@@ -10,7 +10,7 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::render_layers_dx9::DX9_LAYER_COUNT;
 use super::dx9::passes::Dx9DrawPass;
 use super::gen3::shaders::{Gen3Material, Gen3Shield, Gen3Sources};
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 use super::gen3::materials::{
     gen3_xform, prepare_gen3_material, reference_shader, shader_version_update,

@@ -122,7 +122,7 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::stages::desc::{PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::dot;
 use blam_sim::math::real_math::lerp;
@@ -844,7 +844,7 @@ impl MaterialPasses for CeFlareMaterial {
                 texture.sampler.address = [wgpu::AddressMode::ClampToEdge; 3];
                 texture
             }
-            None => solid(crate::core::shader_interface::TextureKind::D2, Some([0, 0, 0, 0])),
+            None => solid(blam_shade::interface::TextureKind::D2, Some([0, 0, 0, 0])),
         };
         vec![map, MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp())]
     }

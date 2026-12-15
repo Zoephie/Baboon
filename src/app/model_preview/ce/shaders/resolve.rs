@@ -13,7 +13,7 @@ use crate::app::model_preview::materials::{
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_tags::TagFile;
 use crate::app::model_preview::load::TagReader;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use blam_sim::tag_files::tag_fields::scale_or_one;
 use blam_sim::render_methods::render_method_options_halo1::CeDetailFunction;
 use blam_sim::render_methods::render_method_options_halo1::CeDetailMask;

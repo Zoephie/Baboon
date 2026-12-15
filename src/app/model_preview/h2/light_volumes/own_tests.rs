@@ -54,7 +54,7 @@ use blam_sim::render::render_quads::facing_quad;
 #[allow(unused_imports)]
 use blam_sim::render::render_quads::screen_axes;
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 use crate::app::export::load_referenced_tag_from_source;
 #[allow(unused_imports)]

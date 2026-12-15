@@ -16,7 +16,7 @@ use blam_sim::bitmaps::bitmap_images::Sampler;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use blam_sim::math::function_definitions::NamedFunction;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 /// `shield_impact` `flags`.
 const PROCEDURAL_UV: &str = "use procedural uv generation";

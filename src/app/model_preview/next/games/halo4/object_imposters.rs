@@ -82,7 +82,8 @@ use super::shaders::H4Shaders;
 use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::h4_frame_value;
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
@@ -102,7 +103,7 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// The object imposter stage's entry.
@@ -226,7 +227,7 @@ pub fn object_imposter_layout() -> Result<VertexLayout, String> {
 pub fn object_imposter_layout_for(packing: ObjectImposterPacking) -> Result<VertexLayout, String> {
     let mut attributes = Vec::with_capacity(7);
     for &(semantic, format, offset) in packing.attributes() {
-        let location = crate::core::hlsl::wgpu::attribute_location(semantic).ok_or_else(|| format!("the object imposter vertex's {semantic} is not in the translator's attribute table"))?;
+        let location = blam_shade::hlsl::wgpu_layout::attribute_location(semantic).ok_or_else(|| format!("the object imposter vertex's {semantic} is not in the translator's attribute table"))?;
         attributes.push(VertexAttribute { location, format, offset });
     }
     Ok(VertexLayout { stride: packing.stride(), attributes })
@@ -868,7 +869,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     fn lod(imposter: bool, policy: Halo4ImposterPolicy) -> Halo4ModelLod {
         // R 0.5: begin 40, disappear 50, imposter render 12.5.
@@ -1085,7 +1086,7 @@ mod tests {
         assert!(members.iter().any(|m| m.contains("imposter_adjustment_constants")), "the brightness is read: {members:?}");
         for stage in &stages {
             let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
-            let kind = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+            let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
             if let Err(e) = naga_check(source, kind) {
                 panic!("_default: {e}");
             }

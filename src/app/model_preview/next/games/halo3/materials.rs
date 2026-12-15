@@ -73,8 +73,8 @@ use crate::app::model_preview::next::scene::mesh::{StreamKind, layout_id_with};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, StreamDesc, StreamStep, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
 
 /// The albedo pass: into the albedo and normal targets, laying depth.
 pub const ALBEDO: EntryName = EntryName("albedo");
@@ -226,7 +226,7 @@ pub fn halo3_tree_animation_timer(time: f32) -> f32 {
 /// TEXCOORD3` of `static_per_vertex_color_vs` (Halo 3 `entry_points.fx`),
 /// three floats a vertex.
 pub fn vertex_color_stream_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     VertexLayout { stride: VERTEX_COLOR_STRIDE, attributes: vec![VertexAttribute { location: at("TEXCOORD3"), format: VertexFormat::Float32x3, offset: 0 }] }
 }
 
@@ -253,7 +253,7 @@ pub fn vertex_color_layout_id() -> VertexLayoutId {
 /// bytes in), the GL preview's `PRT_ATTRIBUTES` at the wgpu back end's
 /// fixed locations.
 pub fn prt_stream_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     VertexLayout {
         stride: PRT_STRIDE,
         attributes: vec![
@@ -330,7 +330,7 @@ pub fn patch_stage(stage: &str, kind: Stage, depth: DepthConvention) -> Result<S
     if kind == Stage::Vertex && positions == 0 {
         return Err("a vertex stage that never writes gl_Position".to_owned());
     }
-    Ok(if kind == Stage::Pixel && !crate::core::shader_interface::f17_off("ddy") { screen_y_derivatives_as_dx11(&out) } else { out })
+    Ok(if kind == Stage::Pixel && !blam_shade::interface::f17_off("ddy") { screen_y_derivatives_as_dx11(&out) } else { out })
 }
 
 /// `text` (a pixel stage) with its `dFdy` turned to DirectX 11's `ddy`.
@@ -374,7 +374,7 @@ pub fn screen_y_derivatives_as_dx11(text: &str) -> String {
 /// unless `DX_VERSION == 11`, and the translated stages read it as `vec4`
 /// (round 1's gate: every pass refused a `uint4` stream). 88 bytes.
 pub fn skinned_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
     VertexLayout {
         stride: SKINNED_STRIDE,
@@ -950,7 +950,7 @@ const DEPTH_READ_ONLY_STAGES: [&str; 2] = [super::level_frame::SKY_TRANSPARENTS_
 /// form `common.fx`'s patched `z_to_w` reads ([`INCLUDE_PATCHES`]).
 ///
 /// [`FREE_CAMERA_NEAR`]: crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR
-/// [`INCLUDE_PATCHES`]: crate::app::model_preview::gen3::shaders::INCLUDE_PATCHES
+/// [`INCLUDE_PATCHES`]: blam_shade::shader_compiler::shader_include_gen3::INCLUDE_PATCHES
 pub fn soft_fade_reads_depth(stage: &str, view: &View) -> bool {
     use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
     let p = &view.projection;
@@ -983,7 +983,7 @@ pub fn direct_depth_decode(view: &View) -> Option<(f32, f32)> {
 /// surface faded out whole: s3d_lockout's lightning, storm clouds and
 /// smoke. A material with a bitmap of its own by that name keeps it.
 pub fn bind_soft_fade_depth<'a>(bindings: impl IntoIterator<Item = &'a TextureBinding>, own: &[Gen3Texture], textures: &mut [MaterialTexture]) {
-    use crate::app::model_preview::gen3::shaders::SOFT_FADE_DEPTH;
+    use blam_shade::shader_compiler::shader_include_gen3::SOFT_FADE_DEPTH;
     if own.iter().any(|texture| texture.uniform == SOFT_FADE_DEPTH) {
         return;
     }
@@ -2664,7 +2664,7 @@ mod tests {
         let sum: u32 = layout.attributes.iter().map(|a| a.format.size()).sum();
         assert_eq!(sum, layout.stride);
         assert_eq!(layout.attributes[0].location, 0, "POSITION0 is location 0");
-        let attribute = |semantic: &str, ty| crate::core::shader_interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
+        let attribute = |semantic: &str, ty| blam_shade::interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
         let fed = WgpuInterface { attributes: vec![attribute("POSITION0", ValueType::Vec3), attribute("BLENDINDICES0", ValueType::Vec4)], ..Default::default() };
         assert!(attributes_fed(&fed, false).is_ok());
         let colour = WgpuInterface { attributes: vec![attribute("COLOR0", ValueType::Vec4)], ..Default::default() };
@@ -2689,7 +2689,7 @@ mod tests {
         let offsets: Vec<u32> = layout.attributes.iter().map(|a| a.offset).collect();
         assert_eq!(offsets, [0, 12, 24]);
         assert_eq!(layout.attributes[0].format, VertexFormat::Float32x4);
-        let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).unwrap();
+        let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).unwrap();
         assert_eq!(layout.attributes.iter().map(|a| a.location).collect::<Vec<_>>(), [at("BLENDWEIGHT1"), at("BLENDWEIGHT2"), at("BLENDWEIGHT3")]);
         let skinned: Vec<u32> = skinned_layout().attributes.iter().map(|a| a.location).collect();
         assert!(layout.attributes.iter().all(|a| !skinned.contains(&a.location)));
@@ -2838,7 +2838,7 @@ mod tests {
     /// textures (the control) stay as they were.
     #[test]
     fn only_the_soft_fade_map_binds_the_depth() {
-        use crate::app::model_preview::gen3::shaders::SOFT_FADE_DEPTH;
+        use blam_shade::shader_compiler::shader_include_gen3::SOFT_FADE_DEPTH;
         let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };
         // Listed out of binding order: textures follow the binding order.
         let interface = WgpuInterface { textures: vec![binding(SOFT_FADE_DEPTH, 1), binding("UserParameterTexture_base_map", 0)], ..Default::default() };
@@ -2857,7 +2857,7 @@ mod tests {
     /// `base_map`.
     #[test]
     fn the_depth_follows_the_order_the_textures_are_listed_in() {
-        use crate::app::model_preview::gen3::shaders::SOFT_FADE_DEPTH;
+        use blam_shade::shader_compiler::shader_include_gen3::SOFT_FADE_DEPTH;
         let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };
         let listed = [binding(SOFT_FADE_DEPTH, 1), binding("UserParameterTexture_base_map", 0)];
         let mut textures = vec![material_texture_placeholder("depth"), material_texture_placeholder("base")];

@@ -73,7 +73,7 @@ use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::scene::SortPoint;
 use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// The pick kind of a light cone.

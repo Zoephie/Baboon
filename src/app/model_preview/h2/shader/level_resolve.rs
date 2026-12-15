@@ -51,8 +51,8 @@ use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::decode_image;
-use crate::core::shader_translate::SamplerKind;
-use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
+use blam_tags::bitmap::SamplerKind;
+use blam_shade::translate::translate_halo2::{PixelShaderOptions, translate};
 
 /// A part's lightmap mode: render layer 3's implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -657,7 +657,7 @@ pub(in crate::app::model_preview) const SHADER_LIGHTMAP_SPECULAR_BRIGHTNESS: &st
 /// into `constants` at the components `bindings` bind them to.
 pub(in crate::app::model_preview) fn fill_shader_value_externs(
     constants: &mut Vec<(u32, [f32; 4])>,
-    bindings: &[crate::core::shader_translate::h2::ConstantBinding],
+    bindings: &[blam_shade::translate::translate_halo2::ConstantBinding],
     parameters: &[(String, Dx9ParameterValue)],
     specular_brightness: f32,
 ) {
@@ -889,7 +889,7 @@ mod tests {
     /// other extern keeps what the shared constants gave it.
     #[test]
     fn shader_specular_brightness_fills_its_binding() {
-        use crate::core::shader_translate::h2::ConstantBinding;
+        use blam_shade::translate::translate_halo2::ConstantBinding;
         let bindings = [
             ConstantBinding { register: 1, components: "a".to_owned(), source: "lightmap_specular_brightness".to_owned() },
             ConstantBinding { register: 3, components: "rgb".to_owned(), source: "specular_color".to_owned() },

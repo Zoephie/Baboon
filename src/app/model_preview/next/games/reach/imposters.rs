@@ -113,8 +113,8 @@ use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// The imposter stage's entry.
@@ -143,7 +143,7 @@ const IMPOSTER_ATTRIBUTES: [(&str, VertexFormat, u32); 2] = [("POSITION0", Verte
 /// The imposter vertex, or the semantics the translator's attribute table
 /// does not place.
 pub fn try_imposter_layout() -> Result<VertexLayout, String> {
-    let missing: Vec<&str> = IMPOSTER_ATTRIBUTES.iter().filter(|(semantic, _, _)| crate::core::hlsl::wgpu::attribute_location(semantic).is_none()).map(|(semantic, _, _)| *semantic).collect();
+    let missing: Vec<&str> = IMPOSTER_ATTRIBUTES.iter().filter(|(semantic, _, _)| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).is_none()).map(|(semantic, _, _)| *semantic).collect();
     if missing.is_empty() {
         Ok(imposter_layout())
     } else {
@@ -157,7 +157,7 @@ pub fn imposter_layout() -> VertexLayout {
         stride: IMPOSTER_STRIDE,
         attributes: IMPOSTER_ATTRIBUTES
             .iter()
-            .filter_map(|&(semantic, format, offset)| crate::core::hlsl::wgpu::attribute_location(semantic).map(|location| VertexAttribute { location, format, offset }))
+            .filter_map(|&(semantic, format, offset)| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).map(|location| VertexAttribute { location, format, offset }))
             .collect(),
     }
 }

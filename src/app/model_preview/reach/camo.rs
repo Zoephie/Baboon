@@ -5,7 +5,7 @@ use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFunction;
 
 use blam_sim::math::function_definitions::tag_function_at;
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
 use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
 
 /// `active camo[0]`'s third person curves.

@@ -1,7 +1,7 @@
 //! Halo 2's dx9 passes as wgpu stages (H2-B): the GL preview's own vertex
 //! stage text (`dx9/stage`, `Dx9VertexStage::source`) and its translated
 //! pixel stage (`shader_translate::h2`, the `Dx9DrawPass`'s fragment),
-//! rewritten for the binding convention (`core/shader_interface.rs`) and
+//! rewritten for the binding convention (`blam_shade::interface`) and
 //! linked into one pass with one uniform block.
 //!
 //! What the rewrite does, and nothing more, so the GL preview stays the
@@ -56,9 +56,9 @@ use crate::app::model_preview::dx9::passes::{Dx9DrawPass, PASS_GLSL_VERSION};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
-use crate::core::hlsl::wgpu::{Layout, attribute_location, uniform_block, varying_location};
-use crate::core::shader_interface::{Attribute, ValueType, WgpuInterface};
-use crate::core::shader_translate::wgpu_pixel_stage;
+use blam_shade::hlsl::wgpu_layout::{Layout, attribute_location, uniform_block, varying_location};
+use blam_shade::interface::{Attribute, ValueType, WgpuInterface};
+use blam_shade::translate::wgpu_pixel_stage;
 
 /// Each `v_` varying's semantic: the vertex stage's `oD0`, `oD1`, `oT0`..`oT7`
 /// and fog, as `shader_translate::h2` names the pixel stage's inputs.
@@ -751,8 +751,8 @@ mod tests {
     #[test]
     fn world_lightmap_stages_link_and_validate() {
         use crate::app::model_preview::h2::shader::level_resolve::world_stage_source;
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         for per_vertex in [false, true] {
             let source = world_stage_source(Dx9VertexStage::Lightmap, per_vertex);
             let linked = link(&source, PIXEL).unwrap();
@@ -779,8 +779,8 @@ mod tests {
     /// naga; the controls: two clip writes, or none, are refused.
     #[test]
     fn translated_stages_link_with_their_bank() {
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         const TRANSLATED: &str = "#version 410 core\nuniform vec4 c[208];\nin vec4 a_POSITION0;\nin vec4 a_TEXCOORD0;\nin vec4 a_COLOR1;\nout vec4 v_tc0;\nout vec4 v_color0;\nvoid main() {\n    vec4 p = a_POSITION0;\n    v_tc0 = a_TEXCOORD0 * c[18] + a_COLOR1;\n    v_color0 = vec4(1.0);\n    gl_Position = vec4(dot(p, c[0]), dot(p, c[1]), dot(p, c[2]), dot(p, c[3]));\n}\n";
         let linked = link_translated(TRANSLATED, PIXEL).unwrap();
         let StageSource::Glsl { source: vertex, .. } = &linked.vertex.source else { panic!("GLSL") };
@@ -806,8 +806,8 @@ mod tests {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::app::model_preview::load::TagReader;
         use crate::core::game::GameId;
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = kit_source(GameId::Halo2) else {
             eprintln!("kit_decorator_stages_link_translated: kit skipped (no Halo 2 kit)");
             return;
@@ -834,8 +834,8 @@ mod tests {
     #[test]
     fn self_shadow_and_gel_stages_link_and_validate() {
         use crate::app::model_preview::dx9::passes::dx9_shadow_passes;
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         let [(_, caster), (_, mask)] = dx9_shadow_passes();
         let linked = pass_stages(&caster).unwrap_or_else(|why| panic!("caster: {why}"));
         let StageSource::Glsl { source: vertex, .. } = &linked.vertex.source else { panic!("GLSL") };
@@ -978,8 +978,8 @@ mod tests {
     /// Both stages through naga as wgpu takes them, and every writer a wgpu
     /// back end uses (B-3's `naga_check`).
     pub(super) fn validate(stages: &H2Stages) -> Result<(), String> {
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         for (stage, kind) in [(&stages.vertex, Stage::Vertex), (&stages.fragment, Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { return Err("not GLSL".to_owned()) };
             naga_check(source, kind).map_err(|why| format!("{kind:?}: {why}"))?;

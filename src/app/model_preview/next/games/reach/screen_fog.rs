@@ -56,8 +56,8 @@ use crate::app::model_preview::next::scene::PassRef;
 use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::WgpuInterface;
 
 /// The fog table stage's entry.
 pub const FOG_TABLE: EntryName = EntryName("reach_fog_table");

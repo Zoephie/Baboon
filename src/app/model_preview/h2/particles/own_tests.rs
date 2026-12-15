@@ -56,7 +56,7 @@ use blam_sim::effects::particles::H2_LOD;
 #[allow(unused_imports)]
 use blam_sim::effects::particles::baked_lod_with;
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
 use std::sync::Arc;
 

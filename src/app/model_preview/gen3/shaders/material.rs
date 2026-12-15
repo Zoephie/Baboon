@@ -1,9 +1,9 @@
 //! A material's passes and what they bind: textures, values and the shield.
 
 use blam_sim::render::parameter_animation_gen3::Gen3Animation;
-use super::dialect::{Gen3Dialect, RenderMethodDialect};
+use blam_tags::render_method::dialect::{Gen3Dialect, RenderMethodDialect};
 use blam_sim::render::render_blend::Gen3Blend;
-use super::pass::Gen3Pass;
+use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
 use super::{Image, ImageTexels, Sampler};
 use blam_sim::tag_files::extension::Extension;
 use std::sync::Arc;
@@ -340,7 +340,8 @@ pub(crate) struct Gen3ShieldSettings {
 #[cfg(test)]
 mod scene_tests {
     use crate::app::model_preview::gen3::shaders::*;
-    use crate::core::hlsl::parse::TextureKind;
+    use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
+    use blam_shade::hlsl::parse::TextureKind;
     use std::sync::Arc;
 
     fn material(textures: &[&str], screen_maps: &[&str]) -> Gen3Material {

@@ -102,7 +102,7 @@ use crate::app::model_preview::next::scene::{
     VertexKind,
 };
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
-use crate::core::shader_interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
+use blam_shade::interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
 
 /// The antennas' entry and stage.
 pub const ANTENNAS: EntryName = EntryName("reach object antennas");

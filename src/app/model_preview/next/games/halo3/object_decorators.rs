@@ -54,7 +54,7 @@ use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
 use crate::app::model_preview::next::scene::DrawableTags;
 use crate::core::game::GameId;
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
 
 /// The albedo and normal targets, MCC's formats (`level_frame`'s).

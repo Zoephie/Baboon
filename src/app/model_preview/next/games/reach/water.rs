@@ -465,10 +465,10 @@ fn bilinear_clamp() -> SamplerState {
     SamplerState { filter: Filter::Bilinear, ..SamplerState::point_clamp() }
 }
 
-/// An engine texture's name ([`crate::core::shader_interface::texture_binding_name`]);
+/// An engine texture's name ([`blam_shade::interface::texture_binding_name`]);
 /// a method parameter keeps its whole name, so it is never taken for one.
 fn engine_name(name: &str) -> &str {
-    use crate::core::shader_interface::{TextureOrigin, texture_binding_name};
+    use blam_shade::interface::{TextureOrigin, texture_binding_name};
     match texture_binding_name(name) {
         (TextureOrigin::UserParameter, _) => name,
         (_, bare) => bare,

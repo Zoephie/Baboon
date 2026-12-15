@@ -5,7 +5,7 @@ use blam_sim::bitmaps::bitmap_images::mcc_sampler_filter;
 use super::{Gen3Blend, Gen3Pass, Program, Sampler, Stage, elements};
 use blam_tags::material::{MaterialAlphaBlendMode, MaterialShader};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
-use crate::core::hlsl::emit::Translated;
+use blam_shade::hlsl::emit::Translated;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -137,7 +137,7 @@ pub(super) fn read_shader(reader: &TagReader, path: &str) -> Result<H4Shader, St
 }
 
 /// A `material_shader`'s effect, parsed with Halo 4's defines the first
-/// time it is asked for ([`super::shaders::h4_parsed`]: once a load).
+/// time it is asked for ([`blam_shade::shader_compiler::material_shader_halo4::h4_parsed`]: once a load).
 pub(in crate::app::model_preview) struct LazyProgram {
     source: crate::core::source::TagSource,
     path: String,
@@ -147,7 +147,7 @@ pub(in crate::app::model_preview) struct LazyProgram {
 impl LazyProgram {
     /// The parsed effect.
     pub(super) fn get(&self) -> Result<Arc<Program>, String> {
-        self.parsed.get_or_init(|| super::shaders::h4_parsed(&TagReader::new(&self.source), &self.path)).clone()
+        self.parsed.get_or_init(|| blam_shade::shader_compiler::material_shader_halo4::h4_parsed(&TagReader::new(&self.source), &self.path)).clone()
     }
 
     /// `make`'s translation from this effect, kept on disk between runs
@@ -162,7 +162,8 @@ impl LazyProgram {
         let key = kit.as_ref().map(|root| format!("h4 object|{}|{}|{what}", root.display(), self.path));
         let sources: Vec<std::path::PathBuf> =
             kit.as_ref().map(|root| crate::core::tag_path::resolve_tag_path(root, &self.path, "material_shader")).into_iter().collect();
-        crate::app::model_preview::common::translation_cache::get_or_make_from(key.as_deref(), kit.as_deref(), &sources, || make(&*self.get()?))
+        crate::app::model_preview::common::shader_cache_policy::install();
+        blam_shade::translate::translation_cache::get_or_make_from(key.as_deref(), kit.as_deref(), &sources, || make(&*self.get()?))
     }
 }
 
@@ -182,21 +183,21 @@ impl H4Shader {
 impl LazyProgram {
     /// `technique`'s pass ([`H4Shader::pass`]): its reflection.
     pub(in crate::app::model_preview) fn pass(&self, technique: &'static str) -> Option<Arc<Gen3Pass>> {
-        use crate::app::model_preview::gen3::shaders::reflection_of;
+        use blam_shade::shader_compiler::shader_compiler_gen3::reflection_of;
         let (vertex, pixel) = self.reflected_stages(technique).ok()?;
-        Some(Arc::new(reflection_of(vertex, pixel)))
+        Some(Arc::new(reflection_of(vertex, pixel, crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES)))
     }
 
     /// `technique`'s two stages as the wgpu back end reflects them
-    /// ([`reflect_pass`](super::shaders::reflect_pass): no text, so no
+    /// ([`reflect_pass`](blam_shade::shader_compiler::material_shader_halo4::reflect_pass): no text, so no
     /// sampler limit), kept on disk.
     fn reflected_stages(&self, technique: &'static str) -> Result<(Translated, Translated), String> {
         self.kept(&format!("pass|{technique}|wgpu reflection"), |program| {
             if !program.techniques.iter().any(|candidate| &*candidate.name == technique) {
                 return Err(format!("no technique {technique}"));
             }
-            let vertex = super::shaders::reflect_pass(program, technique, "skinned", Stage::Vertex)?;
-            let pixel = match super::shaders::reflect_pass(program, technique, "_default", Stage::Pixel) {
+            let vertex = blam_shade::shader_compiler::material_shader_halo4::reflect_pass(program, technique, "skinned", Stage::Vertex)?;
+            let pixel = match blam_shade::shader_compiler::material_shader_halo4::reflect_pass(program, technique, "_default", Stage::Pixel) {
                 Err(_) if technique == "shadow_generate" => empty_stage(),
                 other => other?,
             };

@@ -81,7 +81,7 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// The two calls' entries.
@@ -549,7 +549,7 @@ mod tests {
     fn halo4_decal_shaders_validate_in_naga() {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("halo4_decal_shaders_validate_in_naga: kit skipped (no Halo 4 kit)");
             return;
@@ -561,7 +561,7 @@ mod tests {
                 eprintln!("NOTE {shader} {pass}: {} block bytes, {} textures", interface.block.as_ref().map_or(0, |b| b.size), interface.textures.len());
                 for stage in &stages {
                     let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
-                    let kind = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+                    let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                     if let Err(e) = naga_check(source, kind) {
                         panic!("{shader} {pass}: {e}");
                     }

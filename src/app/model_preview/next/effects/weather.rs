@@ -74,7 +74,7 @@ use blam_sim::effects::particles::sprite_frame;
 #[cfg(test)]
 use blam_sim::effects::particles::ParticleCorner;
 use crate::core::game::GameId;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::cross as cross3;
 
 // ---------------------------------------------------------------- Halo 3, ODST

@@ -77,7 +77,7 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::dot;
 
 /// The mask pass (effect 77 passes 1 and 2).

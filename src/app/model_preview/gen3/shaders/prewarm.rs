@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{Gen3Definition, Gen3Sources};
-use crate::app::model_preview::common::program_memo::{current, install};
-use crate::core::hlsl::emit::Backend;
+use blam_shade::hlsl::program_memo::{current, install};
+use blam_shade::hlsl::emit::Backend;
 use crate::core::source::TagSource;
 
 /// One pass a builder will ask for: its definition, options and entry, the
@@ -29,7 +29,7 @@ pub(in crate::app::model_preview) struct PrewarmPass {
     pub vertex_type: usize,
     pub own_albedo: bool,
     pub backend: Backend,
-    /// Texture name → sampler state id ([`crate::core::hlsl::emit::TranslateOptions::sampler_states`]).
+    /// Texture name → sampler state id ([`blam_shade::hlsl::emit::TranslateOptions::sampler_states`]).
     pub states: Vec<(String, u32)>,
 }
 
@@ -75,7 +75,7 @@ pub(in crate::app::model_preview) fn prewarm_passes(source: &TagSource, passes: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::common::program_memo::with_load_memo;
+    use blam_shade::hlsl::program_memo::with_load_memo;
     use crate::core::game::GameId;
 
     /// Prewarmed passes are what a builder's own ask then translates, found
@@ -105,7 +105,7 @@ mod tests {
                     definition: Arc::clone(&definition),
                     options: options.clone(),
                     entry: entry.to_owned(),
-                    vertex_type: super::super::VERTEX_RIGID,
+                    vertex_type: blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_RIGID,
                     own_albedo: false,
                     backend: Backend::Wgpu450,
                     states: Vec::new(),

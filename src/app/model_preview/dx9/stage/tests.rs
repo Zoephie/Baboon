@@ -2,7 +2,7 @@ use super::*;
 use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
-use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
+use blam_shade::translate::translate_halo2::{PixelShaderOptions, translate};
 
 /// Every stage whose source the preview holds, from the one list that
 /// cannot miss a new one ([`Dx9VertexStage::PLAIN`]).

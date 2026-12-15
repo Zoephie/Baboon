@@ -30,8 +30,8 @@ use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
 use blam_sim::render::render_blend_halo1::FramebufferBlend;
-use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
-use crate::core::shader_translate::SamplerKind;
+use blam_shade::translate::translate_halo1::{TranslatedFxShader, translate_fx};
+use blam_tags::bitmap::SamplerKind;
 
 mod base;
 pub(in crate::app::model_preview) mod resolve;

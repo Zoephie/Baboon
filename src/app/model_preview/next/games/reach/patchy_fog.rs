@@ -87,8 +87,8 @@ use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 use blam_sim::math::real_math::dot;
 
@@ -345,7 +345,7 @@ pub fn reach_planar_fogs_load(p: &BackendTags, level: &Level, warnings: &mut Vec
 /// A planar fog vertex: its position (`s_fog_vertex`'s `POSITION`; the
 /// full screen entry makes its corners from `SV_VertexID`).
 pub fn planar_fog_layout() -> VertexLayout {
-    let location = crate::core::hlsl::wgpu::attribute_location("POSITION0").unwrap_or(0);
+    let location = blam_shade::hlsl::wgpu_layout::attribute_location("POSITION0").unwrap_or(0);
     VertexLayout { stride: 12, attributes: vec![VertexAttribute { location, format: VertexFormat::Float32x3, offset: 0 }] }
 }
 

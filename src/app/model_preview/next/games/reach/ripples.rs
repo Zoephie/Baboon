@@ -181,7 +181,7 @@ pub fn reach_explicit_material(
         let kept = shaders.stage(id).ok_or_else(|| format!("{label}: a stage the shaders did not keep"))?;
         let stage = ShaderStage {
             label,
-            source: StageSource::Glsl { source: Arc::clone(&kept.source), fragment: kept.stage == crate::core::hlsl::emit::Stage::Pixel },
+            source: StageSource::Glsl { source: Arc::clone(&kept.source), fragment: kept.stage == blam_shade::hlsl::emit::Stage::Pixel },
             entry: "main".to_owned(),
         };
         let id = stage.id();

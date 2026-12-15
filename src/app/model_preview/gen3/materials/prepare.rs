@@ -64,7 +64,7 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
     // passes bind their textures and values by name from what this binds,
     // which is every parameter the method's options declare rather than
     // those a translation of each entry reflects.
-    let passes = if crate::app::model_preview::common::program_memo::reflection_only() {
+    let passes = if blam_shade::hlsl::program_memo::reflection_only() {
         vec![Arc::new(parameter_pass(reader, values))]
     } else {
         material_passes(&material)
@@ -89,7 +89,7 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
 /// `environment_maps` (Reach), the rasterizer's two dynamic cube maps too,
 /// which [`default_environment_maps`] binds by name.
 fn parameter_pass(reader: &TagReader, values: &Values<'_>) -> Gen3Pass {
-    use crate::core::hlsl::parse::{Scalar, Type};
+    use blam_shade::hlsl::parse::{Scalar, Type};
     let mut uniforms = Vec::new();
     let mut textures = Vec::new();
     for parameter in values.resolved.map_or(&[][..], |resolved| resolved.parameters.as_slice()) {
@@ -179,7 +179,7 @@ fn compile_passes(
     // A level load translates no entry here (LOAD-PERF E3): each pass is
     // kept empty, for what the material draws through, and the bindings
     // come from its parameters ([`parameter_pass`]).
-    let reflection = crate::app::model_preview::common::program_memo::reflection_only();
+    let reflection = blam_shade::hlsl::program_memo::reflection_only();
     let untranslated = || Arc::new(Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms: Vec::new(), textures: Vec::new() });
     let definition = sources
         .definition(&method.definition_path)

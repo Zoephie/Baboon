@@ -93,7 +93,7 @@ use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTe
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::TargetRef;
-use crate::core::shader_interface::{UniformBlock, UniformMember, ValueType};
+use blam_shade::interface::{UniformBlock, UniformMember, ValueType};
 
 /// A strip's instance: an object's, so the transparents stage (which selects
 /// the object's transparent parts) sorts it among them (module doc). No
@@ -777,8 +777,8 @@ mod kit {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::emit::Stage;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::emit::Stage;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     #[test]
     fn the_halo4_light_volume_pass_translates_for_wgpu() {

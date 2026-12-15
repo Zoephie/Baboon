@@ -76,8 +76,8 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
 use crate::app::model_preview::reach::lighting::reach_frame_values;
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, ValueType};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, ValueType};
 
 /// The shield's mesh, drawn only by the shield's stage: the central
 /// [`DrawableTags::SHIELD`], shared with Halo 4's
@@ -154,7 +154,7 @@ pub fn shield_depth_constants(fade: [f32; 4], procedural_fade: f32) -> [f32; 4] 
 /// the vertex stage's renamed oscillation samplers ([`SHIELD_OSCILLATION`])
 /// read `OSCILLATION`, the pixel stage's noise `PLASMA`.
 pub fn shield_map_uniform(binding: &str) -> Option<&'static str> {
-    let name = crate::core::shader_interface::texture_binding_name(binding).1;
+    let name = blam_shade::interface::texture_binding_name(binding).1;
     for (index, (noise, oscillation)) in SHIELD_OSCILLATION.iter().enumerate() {
         if name == *oscillation {
             return Some(OSCILLATION[index]);
@@ -170,8 +170,8 @@ pub fn shield_map_uniform(binding: &str) -> Option<&'static str> {
 /// depth fade, else the shield's own map ([`shield_map_uniform`]), else the
 /// fallback.
 pub fn reach_shield_texture(textures: &[Gen3Texture], name: &str, kind: InterfaceTextureKind) -> MaterialTexture {
-    let (origin, bare) = crate::core::shader_interface::texture_binding_name(name);
-    if origin != crate::core::shader_interface::TextureOrigin::UserParameter && bare == "depth_buffer" {
+    let (origin, bare) = blam_shade::interface::texture_binding_name(name);
+    if origin != blam_shade::interface::TextureOrigin::UserParameter && bare == "depth_buffer" {
         return MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp());
     }
     bound_texture(textures, shield_map_uniform(name).unwrap_or(name), kind, None)
@@ -245,7 +245,7 @@ pub struct ReachShieldMaterial {
     effect: Option<EffectShieldSource>,
     vertex: ShaderStage,
     fragment: ShaderStage,
-    interface: Arc<crate::core::shader_interface::WgpuInterface>,
+    interface: Arc<blam_shade::interface::WgpuInterface>,
     textures: Vec<MaterialTexture>,
     layout: VertexLayoutId,
     /// Part `i`'s node map, when the shield mesh is split.
@@ -437,12 +437,12 @@ fn level_view_matrices(view: &crate::app::model_preview::next::camera::projectio
 
 /// The `Nodes` slots `interface` holds ([`DEFAULT_NODE_SLOTS`] when it
 /// names none).
-fn shield_node_slots(interface: &crate::core::shader_interface::WgpuInterface) -> usize {
+fn shield_node_slots(interface: &blam_shade::interface::WgpuInterface) -> usize {
     interface.block.as_ref().and_then(|block| block.members.iter().find(|member| member.name == "Nodes")).map_or(DEFAULT_NODE_SLOTS, |member| member.count as usize / 3)
 }
 
 /// The shield pass's textures in binding order ([`reach_shield_texture`]).
-fn shield_textures(interface: &crate::core::shader_interface::WgpuInterface, settings: &ShieldSettings) -> Vec<MaterialTexture> {
+fn shield_textures(interface: &blam_shade::interface::WgpuInterface, settings: &ShieldSettings) -> Vec<MaterialTexture> {
     let mut bindings: Vec<_> = interface.textures.iter().collect();
     bindings.sort_by_key(|binding| binding.binding);
     bindings.iter().map(|binding| reach_shield_texture(&settings.textures, &binding.name, binding.kind)).collect()
@@ -501,7 +501,7 @@ impl MaterialPasses for ReachShieldMaterial {
 /// The shield's translated pass (61, or 119 for `procedural` UVs when it
 /// translates: `ReachShield::pass`), its stages patched for `depth` and its
 /// depth decode rewired.
-fn translate_shield(shaders: &mut ReachShaders, procedural: bool, depth: DepthConvention) -> Result<(ShaderStage, ShaderStage, Arc<crate::core::shader_interface::WgpuInterface>), String> {
+fn translate_shield(shaders: &mut ReachShaders, procedural: bool, depth: DepthConvention) -> Result<(ShaderStage, ShaderStage, Arc<blam_shade::interface::WgpuInterface>), String> {
     let translated = if procedural {
         shaders.explicit(ReachExplicit::ShieldImpact(true), &[]).or_else(|_| shaders.explicit(ReachExplicit::ShieldImpact(false), &[]))
     } else {
@@ -694,7 +694,7 @@ mod kit {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     /// With the Reach kit: the shield pass's stages, as drawn, validate; its
     /// pixel stage held the depth decode the rewire needs; its textures name

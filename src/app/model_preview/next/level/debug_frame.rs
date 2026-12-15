@@ -1233,7 +1233,7 @@ mod level_shot {
         let member = |name: &str| -> Vec<f32> {
             let Some(m) = layout.members.iter().find(|m| m.name == name) else { return Vec::new() };
             let floats = match m.ty {
-                crate::core::shader_interface::ValueType::Mat3 => 12,
+                blam_shade::interface::ValueType::Mat3 => 12,
                 _ => m.count.max(1) as usize * 4,
             };
             (0..floats).filter_map(|k| block.get(m.offset as usize + 4 * k..m.offset as usize + 4 * k + 4)).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
@@ -3666,7 +3666,7 @@ mod lod_bias_walk {
     use crate::app::model_preview::next::scene::DrawContext;
     use crate::app::model_preview::next::stages::executor::vertex_kind;
     use crate::core::game::GameId;
-    use crate::core::shader_interface::UniformMember;
+    use blam_shade::interface::UniformMember;
     use std::sync::Arc;
 
     const SIZE: [u32; 2] = [1476, 946];

@@ -58,7 +58,7 @@ use blam_sim::math::real_math::dot;
 #[allow(unused_imports)]
 use blam_sim::math::real_math::minus;
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
 use blam_sim::effects::particles::rules::*;
 #[allow(unused_imports)]

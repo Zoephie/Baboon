@@ -732,8 +732,8 @@ mod tests {
         use super::super::lights::{GOBO_SPECULAR, POINT_PHYSICALLY_CORRECT, light_pixel_stage};
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("halo4_shadow_light_techniques_bind_the_map: kit skipped (no Halo 4 kit)");
             return;

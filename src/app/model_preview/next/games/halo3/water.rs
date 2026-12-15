@@ -110,7 +110,7 @@ use crate::app::model_preview::next::scene::{
     MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, StorageData, StreamDesc, VertexKind, VertexLayout,
 };
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetRef};
-use crate::core::shader_interface::{UniformMember, ValueType, WgpuInterface};
+use blam_shade::interface::{UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
 
 use super::level_frame::{BitmapSource, BlockValue, Halo3LevelState, halo3_view_projection, write_block};
@@ -1645,7 +1645,7 @@ pub fn ripple_apply_textures(names: &[String], pattern: Option<&(TagSource, Stri
         .iter()
         .map(|name| match (name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name.as_str()), pattern) {
             ("tex_ripple_pattern", Some((source, path, _))) => {
-                BitmapSource { source: source.clone(), path: path.clone(), image: 0, kind: crate::core::shader_interface::TextureKind::D2Array }.texture(bilinear_clamp())
+                BitmapSource { source: source.clone(), path: path.clone(), image: 0, kind: blam_shade::interface::TextureKind::D2Array }.texture(bilinear_clamp())
             }
             (other, _) => missing_texture(other),
         })
@@ -2536,7 +2536,7 @@ mod tests {
 
     impl MaterialPasses for NamedTexture {
         fn pass(&self, entry: EntryName, vertex: crate::app::model_preview::next::scene::VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
-            use crate::core::shader_interface::{TextureBinding, TextureKind, WgpuInterface};
+            use blam_shade::interface::{TextureBinding, TextureKind, WgpuInterface};
             let pass = crate::app::model_preview::next::stages::plain::PlainMaterial::new([1.0; 4]).pass(entry, vertex)?;
             let interface = WgpuInterface {
                 block: None,
@@ -2657,7 +2657,7 @@ mod tests {
 
     fn interface_with(members: Vec<UniformMember>, size: u32) -> WgpuInterface {
         WgpuInterface {
-            block: Some(crate::core::shader_interface::UniformBlock { size, members }),
+            block: Some(blam_shade::interface::UniformBlock { size, members }),
             textures: Vec::new(),
             samplers: Vec::new(),
             buffers: Vec::new(),
@@ -3073,7 +3073,7 @@ mod tests {
         use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc};
         use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
         use crate::core::game::GameId;
-        use crate::core::hlsl::emit::Stage;
+        use blam_shade::hlsl::emit::Stage;
         let Some(root) = kit_root(GameId::HaloReach) else { return };
         let Some(gpu) = gpu() else { return };
         let source = kit_source_at(&root, GameId::HaloReach);

@@ -33,7 +33,7 @@ pub(in crate::app::model_preview) struct H4ResolveCaches {
     pub(in crate::app::model_preview) shaders: HashMap<String, Result<super::H4Shader, Arc<str>>>,
     /// The explicit shaders' parsed effects by path ([`super::shaders::h4_program`]).
     pub(in crate::app::model_preview) programs:
-        HashMap<String, Result<Arc<crate::core::hlsl::parse::Program>, Arc<str>>>,
+        HashMap<String, Result<Arc<blam_shade::hlsl::parse::Program>, Arc<str>>>,
     /// Bitmaps by path: whether each exists, and is a cube.
     pub(in crate::app::model_preview) bitmap_kinds: HashMap<String, Option<bool>>,
     /// `rasterizer_globals`' two hologram screen materials, read once, or
@@ -44,15 +44,6 @@ pub(in crate::app::model_preview) struct H4ResolveCaches {
     pub(in crate::app::model_preview) camo_texture: blam_sim::tag_files::lazy::Tried<String>,
 }
 
-/// A full-screen triangle for an explicit shader's pass, its texcoord running
-/// up the picture as GL's targets do: v is GL's t. The hologram's screen
-/// rectangles are handed over in the same terms (see `h4_holograms.rs`).
-const SCREEN_VERTEX: &str = include_str!("shaders/screen.vert");
-
-/// [`SCREEN_VERTEX`], for the light passes.
-pub(in crate::app::model_preview) fn h4_screen_vertex() -> &'static str {
-    SCREEN_VERTEX
-}
 
 /// One of `rasterizer_globals`' explicit shaders that is a `material`, baked
 /// as any material is, its one pass (`screen`) over the picture.
@@ -84,7 +75,7 @@ fn screen_material(
     };
     // Its textures by the wgpu reflection (GL removal P4).
     let reflected = shader.program.kept("screen pixel|wgpu reflection", |program| {
-        crate::app::model_preview::h4::materials::shaders::reflect_pass(program, "", "screen", Stage::Pixel)
+        blam_shade::shader_compiler::material_shader_halo4::reflect_pass(program, "", "screen", Stage::Pixel)
     });
     let baked = bake_material(reader, &material, &shader.shader, caches);
     caches

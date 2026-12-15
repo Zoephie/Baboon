@@ -85,8 +85,8 @@ use crate::app::model_preview::next::scene::mesh::{StreamDesc, StreamKind, Strea
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
-use crate::core::hlsl::wgpu::attribute_location;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
+use blam_shade::hlsl::wgpu_layout::attribute_location;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 
 /// The texaccum target (`target_t`): the object and level frames' target 0.
 pub const TEXACCUM_TARGET: TargetRef = TargetRef::Frame(0);
@@ -1286,7 +1286,7 @@ mod tests {
         let prt = block.members.iter().find(|m| m.name == "u_prt").expect("u_prt in the block");
         assert_eq!(prt.count as usize, crate::app::model_preview::h2::prt::H2_PRT_REGISTERS);
         assert!(block.members.iter().any(|m| m.name == "u_prt_light"));
-        crate::core::hlsl::wgpu_tests::naga_check(vertex, crate::core::hlsl::emit::Stage::Vertex).unwrap();
+        blam_shade::hlsl::naga_check::naga_check(vertex, blam_shade::hlsl::emit::Stage::Vertex).unwrap();
         // The stream: 20 bytes a vertex, zero past the PRT's own vertices.
         let stream = h2_prt_stream(&[[2.0, 0.5, 0.25, 0.125, 1.0]], 2);
         let bytes = stream.bytes.as_ref().unwrap();
@@ -1334,7 +1334,7 @@ mod tests {
             return;
         };
         let reader = crate::app::model_preview::load::TagReader::new(&source);
-        let image = |path: &str| crate::app::model_preview::materials::decode_game_image(&reader, path, crate::core::shader_translate::SamplerKind::Texture2D, 0).unwrap_or_else(|| panic!("{path} decodes"));
+        let image = |path: &str| crate::app::model_preview::materials::decode_game_image(&reader, path, blam_tags::bitmap::SamplerKind::Texture2D, 0).unwrap_or_else(|| panic!("{path} decodes"));
         // `park_pond`'s bump (`water_mip`, v8u8): signed, as MCC creates it.
         assert_eq!(stored_texels(&image("scenarios\\bitmaps\\water\\water_mip")), ImageTexels::Signed);
         // The control: a colour map stays linear.
@@ -1344,7 +1344,7 @@ mod tests {
     #[test]
     fn object_pass_stages_take_their_address_states() {
         use crate::app::model_preview::dx9::passes::{Dx9Address, Dx9DrawTexture};
-        use crate::core::shader_translate::SamplerKind;
+        use blam_tags::bitmap::SamplerKind;
         let image = Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: Arc::new(vec![10, 20, 30, 255].into()),
             width: 1,

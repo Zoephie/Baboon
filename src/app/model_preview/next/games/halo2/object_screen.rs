@@ -45,7 +45,7 @@ use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef,
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
-use crate::core::dxbc::{Library, Role};
+use blam_shade::dxbc::{Library, Role};
 use crate::core::source::TagSource;
 
 /// Alpha to 0 before the bloom layers.
@@ -143,7 +143,7 @@ fn composite_state() -> PassState {
 /// `halo2_tag_test.exe` (as `halo2_compose` finds it).
 pub fn kit_library(source: &TagSource) -> Option<Arc<Library>> {
     let root = source.loose_root()?.parent()?;
-    root.join("halo2_tag_test.exe").is_file().then(|| crate::core::dxbc::scan::cached(root))
+    root.join("halo2_tag_test.exe").is_file().then(|| blam_shade::dxbc::scan::cached(root))
 }
 
 /// The object's bloom chain (see the module doc): one material per pass of
@@ -251,9 +251,9 @@ mod tests {
         use crate::app::model_preview::next::cache::shaders::StageSource;
         for (entry, alpha) in [(ALPHA_CLEAR, 0.0), (ALPHA_FILL, 1.0)] {
             let fill = H2AlphaFill::new(entry, alpha).unwrap_or_else(|why| panic!("{why}"));
-            for (stage, kind) in [(&fill.stages.vertex, crate::core::hlsl::emit::Stage::Vertex), (&fill.stages.fragment, crate::core::hlsl::emit::Stage::Pixel)] {
+            for (stage, kind) in [(&fill.stages.vertex, blam_shade::hlsl::emit::Stage::Vertex), (&fill.stages.fragment, blam_shade::hlsl::emit::Stage::Pixel)] {
                 let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL") };
-                crate::core::hlsl::wgpu_tests::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
+                blam_shade::hlsl::naga_check::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
             }
             let StageSource::Glsl { source, .. } = &fill.stages.fragment.source else { panic!("GLSL") };
             assert!(source.contains(&format!("{alpha:?})")), "{source}");

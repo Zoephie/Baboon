@@ -47,7 +47,7 @@ use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
-use crate::core::dxbc::{Library, Role};
+use blam_shade::dxbc::{Library, Role};
 use crate::core::source::TagSource;
 
 /// The plates' stage entry.
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn kit_rain_snow_binds() {
         let Some(root) = super::super::weather::tests::kit_exe_root() else { return };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let stage = screen_stage(&library, Role::WeatherRainSnow).expect("weather.rain_snow");
         eprintln!("NOTE weather.rain_snow slots {:?} rows {}", stage.texture_slots, stage.rows);
         assert_eq!((stage.texture_slots.clone(), stage.rows), (vec![0, 1, 2, 3], 6));

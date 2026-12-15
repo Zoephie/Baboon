@@ -10,20 +10,20 @@ use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use crate::app::model_preview::gen3::shaders::Gen3MaterialDialect;
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
 use crate::app::model_preview::gen3::shaders::Gen3Texture;
 use blam_sim::bitmaps::bitmap_images::Sampler;
-use crate::core::shader_translate::SamplerKind;
-use crate::core::hlsl::parse::TextureKind;
+use blam_tags::bitmap::SamplerKind;
+use blam_shade::hlsl::parse::TextureKind;
 
-use crate::app::model_preview::h4::materials::shaders::reflect_pass;
+use blam_shade::shader_compiler::material_shader_halo4::reflect_pass;
 #[cfg(test)]
-use crate::app::model_preview::h4::materials::shaders::H4_DEFINES;
+use blam_shade::shader_compiler::material_shader_halo4::H4_DEFINES;
 use crate::app::model_preview::h4::materials::submit::{
     H4HologramPost, H4ScreenMaterial, H4Submit,
 };
-use crate::core::hlsl::emit::Stage;
-use crate::core::hlsl::parse::Program;
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::hlsl::parse::Program;
 
 mod options;
 pub(in crate::app::model_preview) use options::*;

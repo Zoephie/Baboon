@@ -1,28 +1,12 @@
 //! A render method definition: its categories, options, vertex types and shared stages, as read off the tag.
 
 use crate::app::model_preview::load::TagReader;
-use super::dialect::RenderMethodDialect;
+use blam_shade::shader_compiler::shader_compiler_gen3::entry_name;
+use blam_tags::render_method::dialect::RenderMethodDialect;
 use blam_sim::render::render_blend::Gen3Blend;
 use super::{Stage, elements, has_flag, has_flag_labelled};
 use blam_tags::TagStruct;
 use blam_tags::render_method::BlendDialect;
-
-/// Indices into [`VERTEX_TYPES`]. The rigid one is read only by the shader
-/// sweeps (`harness::sweeps` on macOS, `harness::wgpu_sweeps` everywhere).
-#[cfg(test)]
-pub(crate) const VERTEX_RIGID: usize = 1;
-
-pub(crate) const VERTEX_SKINNED: usize = 2;
-
-/// tool's tables of entry point, vertex type and deform names, in the order
-/// of [`VERTEX_TYPE_OPTIONS`], then the flat types decals draw on.
-pub(super) const VERTEX_TYPES: [(&str, &str); 5] = [
-    ("s_world_vertex", "deform_world"),
-    ("s_rigid_vertex", "deform_rigid"),
-    ("s_skinned_vertex", "deform_skinned"),
-    ("s_flat_world_vertex", "deform_flat_world"),
-    ("s_flat_rigid_vertex", "deform_flat_rigid"),
-];
 
 /// Reach's `shared pixel shader compilation`, and what its tags' layouts
 /// label it.
@@ -31,7 +15,7 @@ const SHARED_PIXEL: [&str; 2] = [
     "shared entry point compilation",
 ];
 
-/// The `vertex type` options [`VERTEX_TYPES`] stand for.
+/// The `vertex type` options blam-shade's `VERTEX_TYPES` stand for.
 const VERTEX_TYPE_OPTIONS: [&str; 3] = ["world", "rigid", "skinned"];
 
 #[derive(Debug, Clone)]
@@ -88,7 +72,7 @@ pub(crate) struct Gen3Definition {
 }
 
 pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3Definition> {
-    let dialect = RenderMethodDialect::of(reader.source());
+    let dialect = crate::app::model_preview::load::rules(reader.source().game()).gen3.dialect;
     let tag = reader
         .load(path, "render_method_definition", *b"rmdf")
         .ok()?;
@@ -272,55 +256,11 @@ impl Gen3Definition {
     }
 }
 
-/// tool's name for an entry point, where the tag's enum spells it for people.
-fn entry_name(dialect: RenderMethodDialect, option: &str) -> &str {
-    match (dialect, option) {
-        (_, "vertex color lighting") => "static_per_vertex_color",
-        (_, "water tessellation") => "water_tessellation",
-        (_, "water shading") => "water_shading",
-        // Reach tool's `entry_point` table, `off_14290E110`.
-        (RenderMethodDialect::Reach, "imposter_static_lighting_sh") => "imposter_static_sh",
-        (RenderMethodDialect::Reach, "imposter_static_lighting_prt_ambient") => {
-            "imposter_static_prt_ambient"
-        }
-        (_, other) => other,
-    }
-}
-
-/// The function each stage compiles. Some entry points share one. Reach's
-/// are tool's `off_14290DCC0` (vertex) and `off_14290DBD0` (pixel).
-pub(super) fn entry_functions(dialect: RenderMethodDialect, entry: &str) -> (String, String) {
-    let pair = |vertex: &str, pixel: &str| (vertex.to_owned(), pixel.to_owned());
-    match (dialect, entry) {
-        (_, "static_prt_ambient" | "static_prt_linear" | "static_prt_quadratic") => {
-            (format!("{entry}_vs"), "static_prt_ps".to_owned())
-        }
-        (RenderMethodDialect::Halo3, "dynamic_light_cinematic") => {
-            pair("dynamic_light_cine_vs", "dynamic_light_cine_ps")
-        }
-        (RenderMethodDialect::Reach, "dynamic_light") => {
-            pair("default_dynamic_light_vs", "dynamic_light_ps")
-        }
-        (RenderMethodDialect::Reach, "dynamic_light_cinematic") => {
-            pair("default_dynamic_light_vs", "dynamic_light_cine_ps")
-        }
-        (RenderMethodDialect::Reach, "dynamic_light_hq_shadows") => {
-            pair("default_dynamic_light_vs", "dynamic_light_hq_shadows_ps")
-        }
-        (RenderMethodDialect::Reach, "dynamic_light_cinematic_hq_shadows") => pair(
-            "default_dynamic_light_vs",
-            "dynamic_light_cine_hq_shadows_ps",
-        ),
-        (RenderMethodDialect::Reach, "imposter_static_prt_ambient") => {
-            pair("imposter_static_prt_ambient_vs", "imposter_static_prt_ps")
-        }
-        (_, other) => (format!("{other}_vs"), format!("{other}_ps")),
-    }
-}
-
 #[cfg(test)]
 mod stage_option_tests {
     use crate::app::model_preview::gen3::shaders::*;
+    use super::super::defines::option_defines;
+    use blam_tags::render_method::dialect::RenderMethodDialect;
 
     fn category(name: &str, options: &[&str]) -> Gen3Category {
         let option = |name: &&str| Gen3Option {

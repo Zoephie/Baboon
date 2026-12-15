@@ -12,9 +12,9 @@
 //! position has no need of.
 
 use crate::app::model_preview::load::TagReader;
-use crate::core::hlsl::emit::{Stage, TranslateOptions, translate};
-use crate::core::hlsl::parse::parse;
-use crate::core::hlsl::pre::Preprocessor;
+use blam_shade::hlsl::emit::{Stage, TranslateOptions, translate};
+use blam_shade::hlsl::parse::parse;
+use blam_shade::hlsl::pre::Preprocessor;
 use std::sync::Arc;
 use std::fmt::Write as _;
 

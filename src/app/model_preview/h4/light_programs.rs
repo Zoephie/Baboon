@@ -1,7 +1,7 @@
 //! Halo 4's light passes: explicit shader 187's or 204's `tiny_position`
 //! techniques, translated once per preview for its screen-space lights.
 
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass;
 use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use blam_sim::objects::object_lights_halo4::GOBO_SPECULAR;
 use blam_sim::objects::object_lights_halo4::H4LightKind;
@@ -9,7 +9,7 @@ use blam_sim::objects::object_lights_halo4::POINT_PHYSICALLY_CORRECT;
 use blam_sim::objects::object_lights_halo4::SMALLEST;
 use blam_sim::objects::object_lights_halo4::TECHNIQUE_SPECULAR;
 use blam_sim::objects::object_lights_halo4::TECHNIQUE_SPOT;
-use crate::core::hlsl::emit::Stage;
+use blam_shade::hlsl::emit::Stage;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -64,8 +64,9 @@ pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModel
 pub(crate) fn h4_light_program(
     reader: &TagReader,
     physical: bool,
-) -> Result<Arc<crate::core::hlsl::parse::Program>, String> {
-    use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
+) -> Result<Arc<blam_shade::hlsl::parse::Program>, String> {
+    use super::materials::shaders::{h4_explicit_path, h4_program};
+    use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
     let index = if physical {
         POINT_PHYSICALLY_CORRECT
     } else {
@@ -77,10 +78,10 @@ pub(crate) fn h4_light_program(
 
 /// A technique's `tiny_position` pixel shader over a full-screen triangle.
 pub(crate) fn h4_light_pass(
-    program: &crate::core::hlsl::parse::Program,
+    program: &blam_shade::hlsl::parse::Program,
     technique: usize,
 ) -> Result<Gen3Pass, String> {
-    let pixel = super::materials::shaders::translate_technique(
+    let pixel = blam_shade::shader_compiler::material_shader_halo4::translate_technique(
         program,
         technique,
         "tiny_position",
@@ -88,7 +89,7 @@ pub(crate) fn h4_light_pass(
     )?;
     Ok(Gen3Pass {
         fullscreen: true,
-        vertex: crate::app::model_preview::h4::materials::h4_screen_vertex().to_owned(),
+        vertex: blam_shade::shader_compiler::material_shader_halo4::SCREEN_VERTEX.to_owned(),
         pixel: pixel.source,
         uniforms: pixel.uniforms,
         textures: pixel.textures,

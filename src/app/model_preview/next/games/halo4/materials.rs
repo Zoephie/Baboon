@@ -29,7 +29,7 @@
 //!   in the tangent's w (`generate_binormal(normal, tangent, tangent.w)`).
 //!   The GL preview's three-component tangent leaves w at 1, so it patches
 //!   the text to take the sign from the authored binormal
-//!   (`gen3/shaders/pass.rs`, `TANGENT_WITHOUT_HANDEDNESS`). Here the tangent
+//!   (blam-shade's `shader_compiler_gen3`, `TANGENT_WITHOUT_HANDEDNESS`). Here the tangent
 //!   stream is four floats and w is that sign, so the text is not touched.
 //!   `BLENDINDICES` (`uint4` under DX11) arrives as floats, as the emitter
 //!   feeds every input not named an integer. `TEXCOORD5` is the raw
@@ -61,8 +61,8 @@ use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, Instance, InstanceLighting, MaterialPasses, PassRef, VertexKind};
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
 
 pub use crate::app::model_preview::next::games::halo3::materials::{ALBEDO, ALBEDO_TARGET, NORMAL_TARGET};
 
@@ -237,7 +237,7 @@ pub fn camo_depth_state(two_sided: bool) -> crate::app::model_preview::next::gpu
 }
 
 /// The camo's read of what lies behind, as the emitter writes it, and the
-/// GL preview's patch of it (`gen3/shaders/pass.rs`, `TRUE_SCENE_COLOR`):
+/// GL preview's patch of it (blam-shade's `shader_compiler_gen3`, `TRUE_SCENE_COLOR`):
 /// the game reads its light ahead of the tone curve, the preview's copy has
 /// been through it, so the curve `1.5x − 0.5x³` is undone.
 const TRUE_SCENE_COLOR: &str = "vec3 l_true_scene_color = l_ldr_color.xyz;";
@@ -265,7 +265,7 @@ pub const H4_SKINNED_STRIDE: u32 = 96;
 pub const H4_LEVEL_STRIDE: u32 = 72;
 
 fn location(semantic: &str) -> u32 {
-    crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table")
+    blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table")
 }
 
 fn attribute(semantic: &str, format: VertexFormat, offset: u32) -> VertexAttribute {
@@ -361,7 +361,7 @@ pub fn tangent_sign(normal: [f32; 3], tangent: [f32; 3], binormal: [f32; 3]) -> 
     if side < 0.0 { -1.0 } else { 1.0 }
 }
 
-/// The GL preview's read of the shadow mask (`gen3/shaders/pass.rs`,
+/// The GL preview's read of the shadow mask (blam-shade's `shader_compiler_gen3`,
 /// `SHADOW_MASK_FETCH`) and the read it is patched to.
 const SHADOW_MASK_FETCH: &str = "texelFetch(l_shadowMask, l_screen_texcoord.xy, l_screen_texcoord.z)";
 const SHADOW_MASK_CLAMPED: &str = "texelFetch(l_shadowMask, min(l_screen_texcoord.xy, textureSize(l_shadowMask, 0) - 1), 0)";
@@ -1424,7 +1424,7 @@ mod tests {
             assert_eq!(sum, layout.stride);
         }
         assert_ne!(h4_skinned_layout().id(), h4_level_layout().id());
-        let attribute = |semantic: &str, ty| crate::core::shader_interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
+        let attribute = |semantic: &str, ty| blam_shade::interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
         let skinned = WgpuInterface { attributes: vec![attribute("POSITION0", ValueType::Vec4), attribute("BLENDINDICES0", ValueType::Vec4)], ..Default::default() };
         assert!(attributes_fed(&skinned, SKINNED_SEMANTICS).is_ok());
         assert!(attributes_fed(&skinned, LEVEL_SEMANTICS).is_err(), "the level vertex has no node indices");
@@ -1469,8 +1469,8 @@ mod tests {
     /// states, wants a slot each, 18, past the 16 a stage binds.
     #[test]
     fn a_lit_pass_of_18_textures_groups_within_16_samplers() {
-        use crate::core::hlsl::wgpu::assign_sampler_slots;
-        use crate::core::shader_interface::MAX_SAMPLERS;
+        use blam_shade::hlsl::wgpu_layout::assign_sampler_slots;
+        use blam_shade::interface::MAX_SAMPLERS;
         let maps = ["base_map", "detail_map", "bump_map", "bump_detail_map", "specular_map", "color_mask_map"];
         let mut names: Vec<String> = maps.iter().map(|name| (*name).to_owned()).collect();
         names.extend(ENGINE_POINT.iter().chain(&ENGINE_BILINEAR).map(|name| (*name).to_owned()));
@@ -1639,7 +1639,7 @@ mod tests {
     #[test]
     fn only_the_depth_sampler_binds_the_depth() {
         use crate::app::model_preview::next::stages::desc::TargetRef;
-        use crate::core::shader_interface::TextureBinding;
+        use blam_shade::interface::TextureBinding;
         let frame = super::super::level_frame::h4_level_frame(7, super::super::level_frame::DEFAULT_LIT_CLEAR, Vec::new());
         assert!(frame.stages.iter().any(|s| s.name == H4_DEPTH_READ_STAGE && s.depth_read_only));
         let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };

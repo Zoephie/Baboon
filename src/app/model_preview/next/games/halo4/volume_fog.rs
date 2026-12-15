@@ -75,7 +75,8 @@ use super::level_frame::{BILINEAR_CLAMP, H4Exposure, h4_level_frame_value};
 use super::materials::H4LevelGlobals;
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::{Gen3Material, Gen3Value};
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
@@ -92,7 +93,7 @@ use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::interface::WgpuInterface;
 
 /// `volume_fog`'s place in `rasterizer_globals.explicit shaders`.
 pub const VOLUME_FOG_EXPLICIT: usize = 25;
@@ -688,7 +689,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     fn level_view() -> View {
         crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view([640, 360])
@@ -788,7 +789,7 @@ mod tests {
             eprintln!("NOTE volume fog {name}: members {members:?}, textures {textures:?}");
             for stage in &pass.stages {
                 let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
-                let kind = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+                let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 naga_check(source, kind).unwrap_or_else(|e| panic!("{name}: {e}"));
             }
         }

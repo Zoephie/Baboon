@@ -56,7 +56,7 @@ use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, SortLayer};
 use crate::app::model_preview::next::scene::{EntryName, MaterialEntry, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, ValueType};
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, ValueType};
 use crate::core::source::TagSource;
 
 /// Bytes of a [`reach_level_layout`] vertex.
@@ -74,7 +74,7 @@ const LEVEL_SEMANTICS: [(&str, &[ValueType]); 5] = [
 /// Reach's structure vertex (see the module doc): position (w the
 /// handedness), normal, texcoord, tangent, lightmap texcoord; all floats.
 pub fn reach_level_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
     VertexLayout {
         stride: LEVEL_STRIDE as u32,
@@ -530,7 +530,7 @@ impl ReachStructureBuilder {
     /// states. Changes nothing it gets; outside a load's memo, nothing runs.
     fn prewarm(&self, shaders: &mut ReachShaders, requests: &[(StructureKey, Option<TagRef>, [f32; 4])], resolved: &HashMap<String, Result<Arc<Method>, String>>) {
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-        if crate::app::model_preview::common::program_memo::current().is_none() {
+        if blam_shade::hlsl::program_memo::current().is_none() {
             return;
         }
         let mut passes = Vec::new();
@@ -777,7 +777,7 @@ mod tests {
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
         use crate::app::model_preview::load::TagReader;
         use crate::core::game::GameId;
-        use crate::core::shader_interface::{TextureOrigin, texture_binding_name};
+        use blam_shade::interface::{TextureOrigin, texture_binding_name};
         let root = kit_root(GameId::HaloReach)?;
         let source = kit_source_at(&root, GameId::HaloReach);
         let reader = TagReader::new(&source);

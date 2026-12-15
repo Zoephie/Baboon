@@ -17,7 +17,7 @@ use crate::app::model_preview::h2::shader::{
     H2Map, h2_pass_needs_frame_texture, prepare_draw_pass_stored, resolve_h2_layer_passes,
 };
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use super::template::Dx9ParameterValue;
 use std::collections::HashMap;
 use std::sync::Arc;

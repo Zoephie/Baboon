@@ -87,7 +87,7 @@ use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryNam
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
-use crate::core::dxbc::{Library, Role};
+use blam_shade::dxbc::{Library, Role};
 
 /// Target 10 (`target_shadow`) and 11 (`shadow_scratch1`) as frame targets
 /// 10 and 11 (after the water's 8 and the patchy fog's 9).
@@ -140,7 +140,7 @@ const GENERATE_ROWS: usize = 5;
 /// vertex in the world first: here the instance record) and
 /// `shadow_generate_0.psh`.
 pub fn generate_source() -> String {
-    let position = crate::core::hlsl::wgpu::attribute_location("POSITION0").unwrap_or(0);
+    let position = blam_shade::hlsl::wgpu_layout::attribute_location("POSITION0").unwrap_or(0);
     format!(
         "struct Draw {{\n    view_proj: mat4x4<f32>,\n    eye: vec4<f32>,\n    params: vec4<f32>,\n    shadow: array<vec4<f32>, {GENERATE_ROWS}>,\n}};\n\
 @group(0) @binding(0) var<uniform> draw: Draw;\n\
@@ -710,8 +710,8 @@ mod tests {
     /// pass naga as wgpu takes them (no sample in non-uniform control flow).
     #[test]
     fn the_apply_pass_links_and_validates() {
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         let stages = link(&apply_vertex_source(), APPLY_PIXEL).expect("linked");
         let block = stages.interface.block.as_ref().expect("a block");
         for name in ["u_shadow", "u_bones", "c1", "c2"] {

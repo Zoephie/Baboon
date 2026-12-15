@@ -68,7 +68,7 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::desc::{PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::scene::VisibleSet;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::dot as dot3;
 
 /// The fog screen stage's entry.
@@ -559,13 +559,13 @@ impl MaterialPasses for CeFogScreen {
                 let image = frame.as_ref().filter(|f| i < f.layers).and_then(|f| images.and_then(|maps| maps.get(f.bitmaps[i])));
                 match image {
                     Some(image) => MaterialTexture { sampler: wrap, ..image_texture(image) },
-                    None => solid(crate::core::shader_interface::TextureKind::D2, Some([0, 0, 0, 255])),
+                    None => solid(blam_shade::interface::TextureKind::D2, Some([0, 0, 0, 255])),
                 }
             })
             .collect();
         textures.push(match &self.density {
             Some(image) => MaterialTexture { sampler: clamp_bilinear(), ..image_texture(image) },
-            None => solid(crate::core::shader_interface::TextureKind::D2, None),
+            None => solid(blam_shade::interface::TextureKind::D2, None),
         });
         textures.push(MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()));
         textures

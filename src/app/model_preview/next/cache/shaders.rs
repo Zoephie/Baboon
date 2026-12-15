@@ -1,5 +1,5 @@
 //! Shader stages by id, and the bind group layouts of the binding
-//! convention (`core/shader_interface.rs`). A pipeline worker compiles a
+//! convention (`blam_shade::interface`). A pipeline worker compiles a
 //! stage from its source; nothing here blocks on the GPU. Owned by B-2.
 
 use std::collections::HashMap;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::app::model_preview::next::gpu::pipeline::{ShaderCode, ShaderStageDesc};
 use crate::app::model_preview::next::gpu::{Gpu, PipelineKey, ShaderId};
-use crate::core::shader_interface::{TextureKind, sampler_binding, texture_binding};
+use blam_shade::interface::{TextureKind, sampler_binding, texture_binding};
 use super::budget::Owners;
 
 /// A stage's source.
@@ -362,8 +362,8 @@ pub fn slot_filtering(slots: &[u32], unfilterable: u64) -> Vec<bool> {
 #[cfg(test)]
 mod slot_tests {
     use super::slot_filtering;
-    use crate::core::hlsl::wgpu::assign_sampler_slots;
-    use crate::core::shader_interface::MAX_SAMPLERS;
+    use blam_shade::hlsl::wgpu_layout::assign_sampler_slots;
+    use blam_shade::interface::MAX_SAMPLERS;
 
     /// 18 textures over 3 states make 3 sampler entries; the control, a slot
     /// a texture (the old layout), makes 18, past 16. An unfilterable texture

@@ -48,7 +48,7 @@ use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryNam
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
 use crate::core::game::GameId;
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// `EngineMaterialPS`' `ps_textureSize` (`k_ps_texture_size`).
@@ -191,7 +191,8 @@ pub struct H2aUnderwaterPass {
 
 impl H2aUnderwaterPass {
     pub fn new(shaders: &mut H4Shaders, source: &TagSource, exposure: Arc<H4Exposure>) -> Result<Self, String> {
-        use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+        use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+        use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
         let reader = TagReader::new(source);
         let vertex_path = h4_explicit_path(&reader, UNDERWATER_EXPLICIT, ExplicitStage::Vertex)?;
         let pixel_path = h4_explicit_path(&reader, UNDERWATER_EXPLICIT, ExplicitStage::Pixel)?;

@@ -108,7 +108,7 @@ pub const DEFAULT_LIGHTING_MAX: f32 = 2.0;
 /// `TEXCOORD1` (zero), `COLOR0` (the baked colour), `TEXCOORD4` (a quad
 /// corner's offset) and `TEXCOORD5` (its axis).
 pub fn decorator_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
     VertexLayout {
         stride: DECORATOR_STRIDE,

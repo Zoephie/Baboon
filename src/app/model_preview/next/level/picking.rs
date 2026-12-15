@@ -155,7 +155,7 @@ pub fn pick_in(scene: &LevelScene, instances: &Scene, visible: &[u32], origin: [
 pub fn skinned_vertex_position(desc: &MeshDesc, i: usize, bones: &[[f32; 4]]) -> [f32; 3] {
     let position = mesh_vertex_position(desc, i);
     let read = |semantic: &str| -> Option<[f32; 4]> {
-        let location = crate::core::hlsl::wgpu::attribute_location(semantic)?;
+        let location = blam_shade::hlsl::wgpu_layout::attribute_location(semantic)?;
         let attribute = desc.layout.attributes.iter().find(|a| a.location == location && a.format == crate::app::model_preview::next::scene::mesh::VertexFormat::Float32x4)?;
         let at = i * desc.layout.stride as usize + attribute.offset as usize;
         let bytes = desc.vertices.get(at..at + 16)?;

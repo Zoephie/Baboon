@@ -78,7 +78,7 @@ use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,
     PartKind, PassRef, PickId, Scene, SortPoint, VertexKind,
 };
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
 
 /// The groups' own stage's entry, for a frame whose transparents do not
 /// sort them in (`draw_own_sprites`).

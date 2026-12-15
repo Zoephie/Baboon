@@ -33,7 +33,7 @@ use blam_sim::math::real_math::length;
 use blam_sim::math::random_math::high16_over_65535;
 use blam_sim::math::random_math::lcg_step;
 use blam_sim::render::render_quads::AntennaQuad;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 pub(in crate::app::model_preview) mod property;
 pub(in crate::app::model_preview) use property::*;

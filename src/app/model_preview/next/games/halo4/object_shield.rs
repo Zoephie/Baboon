@@ -49,7 +49,8 @@ use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projec
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
 use crate::app::model_preview::gen3::shield::draws_shield;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::h4::shield::H4Shield;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
@@ -65,9 +66,9 @@ use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialId, MaterialPasses, MeshDesc, MeshId, MeshPart, PartKind, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
-use crate::core::hlsl::parse::Program;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface};
+use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
+use blam_shade::hlsl::parse::Program;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface};
 
 /// `rasterizer_globals`' explicit shader 61, `shield_impact`.
 pub const SHIELD_IMPACT: usize = 61;
@@ -585,7 +586,7 @@ mod kit {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::{block_disagreement, naga_check};
+    use blam_shade::hlsl::naga_check::{block_disagreement, naga_check};
 
     /// With the Halo 4 kit: the shield pass's two stages parse and validate
     /// and agree with the interface; it reads the skinning matrices and the

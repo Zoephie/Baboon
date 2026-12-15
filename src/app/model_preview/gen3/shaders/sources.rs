@@ -1,79 +1,19 @@
-//! The kit's shader sources and their includes.
+//! The kit's render method definitions and the passes they compile; the
+//! sources and their includes are blam-shade's (`shader_include_gen3`),
+//! read through the reader.
 
+use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
 use crate::app::model_preview::load::TagReader;
-use super::defines::{base_defines, option_defines};
-use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3_definition};
-use super::dialect::RenderMethodDialect;
-use super::pass::{Gen3Pass, reflection_of};
-use super::{Preprocessor, Stage, TagSource, Translated, parse};
-use crate::core::hlsl::emit::{Backend, TranslateOptions, reflect, translate};
-use crate::core::hlsl::parse::Program;
-use crate::core::hlsl::pre::Lines;
+use super::defines::option_defines;
+use super::definition::{Gen3Definition, read_h3_definition};
+use super::{Stage, TagSource, Translated};
+use blam_shade::hlsl::emit::{Backend, TranslateOptions};
+use blam_shade::shader_compiler::shader_compiler_gen3::{Gen3Pass, VERTEX_SKINNED, entry_functions, reflection_of, without_text};
+use blam_shade::shader_compiler::shader_define_gen3::base_defines;
+use blam_shade::shader_compiler::shader_include_gen3::ShaderIncludes;
+use blam_tags::render_method::dialect::RenderMethodDialect;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// The tag behind an `#include`. Halo 3 keeps every source in one folder:
-/// `global.fx` is `shaders\global_fx`. Reach's `c_tag_d3dx_include`
-/// (tool `sub_141219410`) keeps the folder and cuts the last extension:
-/// `templated\albedo.fx` is `shaders\templated\albedo`.
-fn include_tag(dialect: RenderMethodDialect, name: &str) -> String {
-    match dialect {
-        RenderMethodDialect::Halo3 => {
-            let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            format!("shaders\\{}", file.replace('.', "_"))
-        }
-        RenderMethodDialect::Reach => {
-            let path = name.replace('/', "\\");
-            let stem = crate::core::tag_path::without_extension(&path);
-            format!("shaders\\{stem}")
-        }
-    }
-}
-
-/// Headers a kit's sources include that the kit has no tag of their own for,
-/// with what the game's compiled shaders show they held. Reach's
-/// `decorators.hlsl` includes `decorators\decorators.h`, which the include
-/// rule above cuts to `decorators\decorators`, the decorator source itself;
-/// the header only sets the alpha test, and Reach's compiled decorator
-/// shaders clip at 0.5.
-const HEADER_SHIMS: [(RenderMethodDialect, &str, &str); 1] = [(
-    RenderMethodDialect::Reach,
-    "decorators\\decorators.h",
-    "#define k_decorator_alpha_test_threshold 0.5f\n",
-)];
-
-/// Text a kit's include holds that names the game's own projection, and what
-/// the preview's projection puts in its place: `(dialect, include, game's
-/// text, preview's text)`.
-///
-/// Halo 3 MCC's `common.fx` turns the scene depth back into view distance
-/// for the soft fade (`apply_soft_fade_on`, `use_soft_z`) with the game's
-/// planes written in (`z_to_w_coeffs`: near 1/128, far 10240, reversed).
-/// The level's free camera draws reversed depth with no far plane, `near /
-/// distance` ([`reversed_infinite_projection`] at [`FREE_CAMERA_NEAR`]):
-/// its own near and a far past any distance make `z_to_w` exact for the
-/// depth the level binds as `depth_map` (`next::games::halo3::materials`,
-/// [`SOFT_FADE_DEPTH`]). Cleared depth (0) reads as past everything, as the
-/// game's cleared 0 reads as its far plane.
-///
-/// [`reversed_infinite_projection`]: crate::app::model_preview::next::camera::projection::reversed_infinite_projection
-/// [`FREE_CAMERA_NEAR`]: crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR
-pub(crate) const INCLUDE_PATCHES: [(RenderMethodDialect, &str, &str, &str); 2] = [
-    (RenderMethodDialect::Halo3, "common.fx", "zf = 0.007812500f", "zf = 0.0100000f"),
-    (RenderMethodDialect::Halo3, "common.fx", "zn = 10240.00000f", "zn = 1.0e30f"),
-];
-
-/// The texture the soft fade reads the scene depth from (`common.fx`'s
-/// `PARAM_SAMPLER_2D(depth_map)`, as the translation names it).
-pub(crate) const SOFT_FADE_DEPTH: &str = "UserParameterTexture_depth_map";
-
-/// `text` with every [`INCLUDE_PATCHES`] entry for `name` applied.
-fn patch_include(dialect: RenderMethodDialect, name: &str, text: &str) -> String {
-    INCLUDE_PATCHES
-        .iter()
-        .filter(|(patched, include, _, _)| *patched == dialect && include.eq_ignore_ascii_case(name))
-        .fold(text.to_owned(), |text, (_, _, from, to)| text.replace(from, to))
-}
 
 /// What a pass is compiled from: its template, its options in both stages,
 /// its entry point, and whether it takes its own albedo.
@@ -89,69 +29,40 @@ struct PassKey {
 
 /// A kit's sources, read once.
 pub(crate) struct Gen3Sources {
-    /// Its own reader: the definitions and files below keep what it reads.
-    reader: TagReader,
-    dialect: RenderMethodDialect,
+    /// Its includes, read through its own reader: the definitions below
+    /// keep what it reads.
+    includes: ShaderIncludes<TagReader>,
     definitions: HashMap<String, Option<Arc<Gen3Definition>>>,
-    /// Each `hlsl_include` read, split into lines once for every compile.
-    files: HashMap<String, Option<Arc<Lines>>>,
     /// Each pass asked for, or why it could not be made: a template that
     /// fails to preprocess or translate fails the same way for every
     /// material that asks, so the failure is kept too.
     passes: HashMap<PassKey, Result<Arc<Gen3Pass>, Arc<str>>>,
-    /// While set, [`Self::compile_for`] reflects ([`reflect`]) rather than
-    /// translates: [`Self::reflected`]'s stages.
+    /// While set, [`Self::compile_for`] reflects rather than translates:
+    /// [`Self::reflected`]'s stages.
     reflecting: bool,
 }
 
 impl Gen3Sources {
     pub(crate) fn new(source: &TagSource) -> Self {
-        let dialect = RenderMethodDialect::of(source);
-        let reader = TagReader::new(source);
+        crate::app::model_preview::common::shader_cache_policy::install();
+        let dialect = crate::app::model_preview::load::rules(source.game()).gen3.dialect;
         Self {
-            reader,
-            dialect,
+            includes: ShaderIncludes::new(TagReader::new(source), dialect),
             definitions: HashMap::new(),
-            files: HashMap::new(),
             passes: HashMap::new(),
             reflecting: false,
         }
     }
 
     pub(crate) fn dialect(&self) -> RenderMethodDialect {
-        self.dialect
+        self.includes.dialect()
     }
 
     pub(crate) fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
-        let reader = &self.reader;
+        let reader = self.includes.sources();
         self.definitions
             .entry(path.to_owned())
             .or_insert_with(|| read_h3_definition(reader, path).map(Arc::new))
-            .clone()
-    }
-
-    fn file(&mut self, name: &str) -> Option<Arc<Lines>> {
-        let (reader, dialect) = (&self.reader, self.dialect);
-        self.files
-            .entry(name.to_owned())
-            .or_insert_with(|| {
-                let shim = HEADER_SHIMS.iter().find(|(shimmed, header, _)| {
-                    *shimmed == dialect && header.eq_ignore_ascii_case(&name.replace('/', "\\"))
-                });
-                if let Some((_, _, text)) = shim {
-                    return Some(Arc::new(Lines::of(text)));
-                }
-                let tag = reader
-                    .load(&include_tag(dialect, name), "hlsl_include", *b"hlsl")
-                    .ok()?;
-                let data = tag.root().field("include file")?.as_data()?.to_vec();
-                let text = String::from_utf8_lossy(&data);
-                Some(Arc::new(Lines::of(&patch_include(
-                    dialect,
-                    name,
-                    text.trim_end_matches('\0'),
-                ))))
-            })
             .clone()
     }
 
@@ -168,11 +79,12 @@ impl Gen3Sources {
         own_albedo: bool,
         target: TranslateOptions<'_>,
     ) -> Result<Translated, String> {
-        let mut defines = base_defines(self.dialect, vertex_type, stage);
+        let dialect = self.dialect();
+        let mut defines = base_defines(dialect, vertex_type, stage);
         defines.push(("entry_point".to_owned(), entry.to_owned()));
         // `sub_140C587A0`: a blended shader has no albedo pass to read back.
         // Reach's sources never read it; its blended shaders go by `blend_type`.
-        if own_albedo && self.dialect == RenderMethodDialect::Halo3 {
+        if own_albedo && dialect == RenderMethodDialect::Halo3 {
             defines.push(("maybe_calc_albedo".to_owned(), "1".to_owned()));
         }
         defines.extend(option_defines(
@@ -180,7 +92,7 @@ impl Gen3Sources {
             &definition.stage_options(options, entry, stage),
         ));
         let main = format!("#include \"{}\"\n", definition.source_file);
-        let (vertex, pixel) = entry_functions(self.dialect, entry);
+        let (vertex, pixel) = entry_functions(dialect, entry);
         self.compile_for(
             target,
             &defines,
@@ -204,7 +116,8 @@ impl Gen3Sources {
         self.compile_for(TranslateOptions::default(), defines, main, entry, stage)
     }
 
-    /// [`Self::compile`] with `target`'s backend and sampler states.
+    /// [`Self::compile`] with `target`'s backend and sampler states
+    /// (reflected while [`Self::reflected`]'s stages are made).
     pub(in crate::app::model_preview) fn compile_for(
         &mut self,
         target: TranslateOptions<'_>,
@@ -213,51 +126,7 @@ impl Gen3Sources {
         entry: &str,
         stage: Stage,
     ) -> Result<Translated, String> {
-        let options = TranslateOptions { backend: target.backend, sampler_states: target.sampler_states, integer_inputs: target.integer_inputs, lod_bias: target.lod_bias, ..TranslateOptions::default() };
-        // A stage is a pure function of its program and these options: kept
-        // for the load's other readers too (LOAD-PERF E: the material
-        // resolve's reflection and the wgpu passes translate the same).
-        let reflecting = self.reflecting;
-        let key = self.program_key(defines, main).map(|program| {
-            let kind = if reflecting { "|reflection" } else { "" };
-            let bias = if options.lod_bias { "|lod bias" } else { "" };
-            format!("{program}|{entry}|{stage:?}|{:?}|{:?}|{:?}{kind}{bias}", options.backend, options.sampler_states, options.integer_inputs)
-        });
-        // Kept on disk between runs too (TAG-LOAD step 3).
-        let kit = self.reader.source().loose_root().map(std::path::Path::to_path_buf);
-        let disk_key = key.clone();
-        crate::app::model_preview::common::program_memo::memo_translation(key, || {
-            crate::app::model_preview::common::translation_cache::get_or_make(disk_key.as_deref(), kit.as_deref(), || {
-                let program = self.program(defines, main)?;
-                if reflecting { reflect(&program, entry, stage, &options) } else { translate(&program, entry, stage, &options) }
-            })
-        })
-    }
-
-    /// `main` preprocessed with `defines` and its includes, and parsed:
-    /// once a load for every reader of the kit on the load's thread
-    /// (LOAD-PERF C, [`memo_program`]), as the program is a pure function
-    /// of the kit's includes, the dialect, `main` and `defines`.
-    ///
-    /// [`memo_program`]: crate::app::model_preview::common::program_memo::memo_program
-    fn program(&mut self, defines: &[(String, String)], main: &str) -> Result<Arc<Program>, String> {
-        use crate::app::model_preview::common::program_memo::memo_program;
-        let key = self.program_key(defines, main);
-        memo_program(key, || {
-            let borrowed: Vec<_> = defines
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str()))
-                .collect();
-            let mut include = |name: &str, _: &str| self.file(name).map(|lines| (Arc::from(name), lines));
-            let tokens = Preprocessor::new(&borrowed, &mut include).run(main)?;
-            parse(&tokens)
-        })
-    }
-
-    /// What [`Self::program`] keeps its program by: the kit, the dialect,
-    /// `main` and `defines` (`None` for a source that is not a loose kit).
-    fn program_key(&self, defines: &[(String, String)], main: &str) -> Option<String> {
-        self.reader.source().loose_root().map(|root| format!("gen3|{}|{:?}|{main}|{defines:?}", root.display(), self.dialect))
+        self.includes.compile_for(self.reflecting, target, defines, main, entry, stage)
     }
 
     /// A decorator set's explicit shader, `file`, as its reflection (no
@@ -267,18 +136,19 @@ impl Gen3Sources {
     /// its textures by these names; the wgpu decorator draws translate their
     /// own stages.
     pub(crate) fn decorator_pass(&mut self, file: &str) -> Result<Arc<Gen3Pass>, String> {
-        let (main, integer_inputs): (String, &[&str]) = match self.dialect {
+        let dialect = self.dialect();
+        let (main, integer_inputs): (String, &[&str]) = match dialect {
             RenderMethodDialect::Halo3 => (format!("#include \"{file}.hlsl\"\n"), &[]),
             RenderMethodDialect::Reach => (format!("#include \"decorators\\{file}.hlsl\"\n"), &["POSITION1"]),
         };
-        let vertex_defines = base_defines(self.dialect, VERTEX_SKINNED, Stage::Vertex);
-        let pixel_defines = base_defines(self.dialect, VERTEX_SKINNED, Stage::Pixel);
+        let vertex_defines = base_defines(dialect, VERTEX_SKINNED, Stage::Vertex);
+        let pixel_defines = base_defines(dialect, VERTEX_SKINNED, Stage::Pixel);
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
         self.reflecting = true;
         let vertex = self.compile_for(TranslateOptions { integer_inputs, ..wgpu }, &vertex_defines, &main, "default_vs", Stage::Vertex);
         let pixel = self.compile_for(wgpu, &pixel_defines, &main, "default_ps", Stage::Pixel);
         self.reflecting = false;
-        Ok(Arc::new(reflection_of(vertex?, pixel?)))
+        Ok(Arc::new(reflection_of(vertex?, pixel?, MAX_PREVIEW_BONES)))
     }
 
     /// A `shader_screen`'s pixel shader, fed by a triangle over the picture
@@ -320,7 +190,7 @@ impl Gen3Sources {
     }
 
     /// [`Self::translate_entry_for`]'s two stages reflected for the wgpu back
-    /// end ([`reflect`]: no text, so past the sampler limit too): what a
+    /// end (`reflect`: no text, so past the sampler limit too): what a
     /// sweep groups sampler states by.
     #[cfg(test)]
     pub(crate) fn reflect_entry_for(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, vertex_type: usize, own_albedo: bool) -> Result<(Translated, Translated), String> {
@@ -366,7 +236,7 @@ impl Gen3Sources {
 impl Gen3Sources {
     /// An entry point's reflection (LOAD-PERF E; GL removal P4): its
     /// uniforms and textures as the wgpu back end emits them, with no text
-    /// written ([`reflect`]: so a pass past the back end's sampler limit
+    /// written (`reflect`: so a pass past the back end's sampler limit
     /// reflects too), merged as [`pass_of`] merges them. No OpenGL
     /// translation is made. `p4_material_reflections_agree_in_every_kit_shader`
     /// holds it equal to the OpenGL pass's.
@@ -376,13 +246,13 @@ impl Gen3Sources {
         let stages = self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu);
         self.reflecting = false;
         let (vertex, pixel) = stages?;
-        Ok(Arc::new(reflection_of(vertex, pixel)))
+        Ok(Arc::new(reflection_of(vertex, pixel, MAX_PREVIEW_BONES)))
     }
 
     /// The reader its definitions and files came through (its render method
     /// definitions, options and bitmaps are kept there too).
     pub(crate) fn reader(&self) -> &TagReader {
-        &self.reader
+        self.includes.sources()
     }
 
     /// An entry point's pass, kept for the next material of its template:
@@ -405,7 +275,7 @@ impl Gen3Sources {
             entry: entry.to_owned(),
             // Only Halo 3's compile reads it (`stage`), so Reach materials
             // that differ in it alone share their pass.
-            own_albedo: own_albedo && self.dialect == RenderMethodDialect::Halo3,
+            own_albedo: own_albedo && self.dialect() == RenderMethodDialect::Halo3,
         };
         if let Some(pass) = self.passes.get(&key) {
             return pass.clone().map_err(|error| error.to_string());
@@ -416,14 +286,10 @@ impl Gen3Sources {
     }
 }
 
-/// `pass`'s reflection, no text.
-pub(in crate::app::model_preview) fn without_text(pass: &Gen3Pass) -> Gen3Pass {
-    Gen3Pass { fullscreen: pass.fullscreen, vertex: String::new(), pixel: String::new(), uniforms: pass.uniforms.clone(), textures: pass.textures.clone() }
-}
-
 #[cfg(test)]
 mod include_patch_tests {
     use super::*;
+    use blam_shade::shader_compiler::shader_include_gen3::{INCLUDE_PATCHES, include_tag, patch_include};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
     use crate::core::game::GameId;

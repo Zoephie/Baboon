@@ -125,7 +125,7 @@ const FOG_STRIDE: u32 = 32;
 
 /// `s_screen_vertex`: position (2), texcoord (2), colour (4).
 pub fn fog_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     VertexLayout {
         stride: FOG_STRIDE,
         attributes: vec![
@@ -192,7 +192,7 @@ pub struct H4FogPass {
     table: bool,
     stages: Vec<ShaderStage>,
     pass: PassRef,
-    interface: Arc<crate::core::shader_interface::WgpuInterface>,
+    interface: Arc<blam_shade::interface::WgpuInterface>,
     constants: Mutex<Halo4ScreenFogConstants>,
     functions: Mutex<Option<Halo4FogFunctionTables>>,
     /// The level's view exposure (the apply's `ps_view_exposure`).
@@ -222,8 +222,8 @@ impl H4FogPass {
             }
         };
         let reader = crate::app::model_preview::load::TagReader::new(source);
-        let vertex_path = crate::app::model_preview::h4::materials::shaders::h4_explicit_path(&reader, index, crate::app::model_preview::h4::materials::shaders::ExplicitStage::Vertex)?;
-        let pixel_path = crate::app::model_preview::h4::materials::shaders::h4_explicit_path(&reader, index, crate::app::model_preview::h4::materials::shaders::ExplicitStage::Pixel)?;
+        let vertex_path = crate::app::model_preview::h4::materials::shaders::h4_explicit_path(&reader, index, blam_shade::shader_compiler::material_shader_halo4::ExplicitStage::Vertex)?;
+        let pixel_path = crate::app::model_preview::h4::materials::shaders::h4_explicit_path(&reader, index, blam_shade::shader_compiler::material_shader_halo4::ExplicitStage::Pixel)?;
         let (made, vertex, fragment, interface) = super::decorators::translated_pass_by(
             shaders,
             &vertex_path,

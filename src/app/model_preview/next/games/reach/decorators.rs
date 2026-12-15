@@ -132,8 +132,8 @@ use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// The decorator stage's entry.
@@ -183,7 +183,7 @@ const DECORATOR_ATTRIBUTES: [(&str, VertexFormat, u32); 7] = [
 /// fixed attribute table (`core::hlsl::wgpu::attribute_location`) does not
 /// place: an error the compose reports, never a panic.
 pub fn try_decorator_layout() -> Result<VertexLayout, String> {
-    let missing: Vec<&str> = DECORATOR_ATTRIBUTES.iter().filter(|(semantic, _, _)| crate::core::hlsl::wgpu::attribute_location(semantic).is_none()).map(|(semantic, _, _)| *semantic).collect();
+    let missing: Vec<&str> = DECORATOR_ATTRIBUTES.iter().filter(|(semantic, _, _)| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).is_none()).map(|(semantic, _, _)| *semantic).collect();
     if missing.is_empty() {
         Ok(decorator_layout())
     } else {
@@ -198,7 +198,7 @@ pub fn decorator_layout() -> VertexLayout {
         stride: DECORATOR_STRIDE,
         attributes: DECORATOR_ATTRIBUTES
             .iter()
-            .filter_map(|&(semantic, format, offset)| crate::core::hlsl::wgpu::attribute_location(semantic).map(|location| VertexAttribute { location, format, offset }))
+            .filter_map(|&(semantic, format, offset)| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).map(|location| VertexAttribute { location, format, offset }))
             .collect(),
     }
 }

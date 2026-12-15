@@ -68,7 +68,8 @@ use blam_sim::math::real_math::rows4_inverse;
 use blam_sim::math::real_math::rows_product;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use blam_sim::objects::object_lights_halo4::H4LitLight;
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -80,8 +81,8 @@ use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, Shad
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, translate};
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, translate};
+use blam_shade::interface::WgpuInterface;
 use blam_sim::math::real_math::cross as cross3;
 use blam_sim::math::real_math::dot as dot3;
 
@@ -204,7 +205,7 @@ impl H4Gobo {
             Halo4GoboTile::Mirror => wgpu::AddressMode::MirrorRepeat,
         };
         let sampler = SamplerState { address: [address; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
-        let bitmap = BitmapSource { source: source.clone(), path: gobo.path.clone(), image: 0, kind: crate::core::shader_interface::TextureKind::D2 };
+        let bitmap = BitmapSource { source: source.clone(), path: gobo.path.clone(), image: 0, kind: blam_shade::interface::TextureKind::D2 };
         Some(H4Gobo {
             texture: H4Bitmap(bitmap).texture(sampler),
             rows: gobo_rows(light),
@@ -677,7 +678,7 @@ mod tests {
     fn halo4_gobo_light_techniques_validate_in_naga() {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("halo4_gobo_light_techniques_validate_in_naga: kit skipped (no Halo 4 kit)");
             return;

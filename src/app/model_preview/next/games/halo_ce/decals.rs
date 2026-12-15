@@ -39,9 +39,9 @@ use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,
     MeshPart, PartKind, PassRef, PickId, Scene, VertexKind,
 };
-use crate::core::hlsl::wgpu::attribute_location;
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
-use crate::core::shader_translate::SamplerKind;
+use blam_shade::hlsl::wgpu_layout::attribute_location;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
+use blam_tags::bitmap::SamplerKind;
 
 /// Decal layers light (2) and alpha-tested (3): before the diffuse texture
 /// pass (pass 9).
@@ -440,8 +440,8 @@ mod tests {
     #[test]
     fn the_decal_stages_validate_in_naga() {
         use crate::app::model_preview::next::cache::shaders::StageSource;
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloCe) else {
             eprintln!("the_decal_stages_validate_in_naga: kit skipped (no Halo CE kit)");
             return;

@@ -88,8 +88,8 @@ use crate::app::model_preview::next::stages::plain::PlainMaterial;
 use crate::app::model_preview::next::stages::{
     ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet,
 };
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
 
 // ---------------------------------------------------------------------------
@@ -2108,7 +2108,7 @@ impl Halo3MaterialBuilder {
     /// vertices [`Self::finish_with_methods`] asks for, so its own asks find
     /// them. Changes nothing it gets; outside a load's memo, nothing runs.
     fn prewarm(&mut self, requests: &[MaterialRequest]) {
-        if crate::app::model_preview::common::program_memo::current().is_none() {
+        if blam_shade::hlsl::program_memo::current().is_none() {
             return;
         }
         let mut passes = Vec::new();
@@ -2351,7 +2351,7 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
     let (mut params, bitmaps, dynamic) = method_parameters(method, &resolved, reader.source().game());
     // Reach's samplers' LOD bias for each parameter's own bitmap, as
     // `(mode, by height)`: `MethodValues::value` takes it at the view's height.
-    if reader.rules().gen3.dialect == crate::app::model_preview::gen3::shaders::RenderMethodDialect::Reach {
+    if reader.rules().gen3.dialect == blam_tags::render_method::dialect::RenderMethodDialect::Reach {
         // Every bitmap parameter, an extern's too: the bake gives each
         // postprocess texture a mode and the submit sets it before binding
         // the bitmap or the extern (haloreach.dll 0x1802637F4).
@@ -2965,7 +2965,7 @@ mod tests {
         state.set_simple_lights(SimpleLightRows::default());
         assert_eq!(halo3_global("v_simple_light_count", &view, &state.view()), Some(BlockValue::vec4([0.0, 0.0, 5.0, 0.0])), "control: none");
     }
-    use crate::core::shader_interface::UniformBlock;
+    use blam_shade::interface::UniformBlock;
 
     /// Structure and instanced geometry cull their back faces in the albedo
     /// and static-lighting passes (`c_structure_renderer`'s `_cull_mode_cw`;
@@ -3325,7 +3325,7 @@ mod tests {
             (TEXCOORD3, "TEXCOORD3"),
             (TEXCOORD3 + 4, "TEXCOORD7"),
         ] {
-            assert_eq!(crate::core::hlsl::wgpu::attribute_location(semantic), Some(location), "{semantic}");
+            assert_eq!(blam_shade::hlsl::wgpu_layout::attribute_location(semantic), Some(location), "{semantic}");
         }
         let base = base_layout();
         assert_eq!(base.attributes.iter().map(|a| a.format.size()).sum::<u32>(), base.stride);

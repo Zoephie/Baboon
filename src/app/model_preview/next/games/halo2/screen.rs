@@ -40,10 +40,10 @@ use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialId, MaterialPasses, MeshDesc, MeshId, MeshPart, PartKind, PassRef,
     PickId, VertexKind,
 };
-use crate::core::dxbc::reflect::ConstantBuffer;
-use crate::core::dxbc::wgsl::Translation;
-use crate::core::dxbc::{Bindings, Library, Role};
-use crate::core::shader_interface::{
+use blam_shade::dxbc::reflect::ConstantBuffer;
+use blam_shade::dxbc::wgsl::Translation;
+use blam_shade::dxbc::{Bindings, Library, Role};
+use blam_shade::interface::{
     Attribute, SamplerBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface, sampler_binding,
     texture_binding,
 };
@@ -456,7 +456,7 @@ pub fn gradient_texture() -> MaterialTexture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::dxbc::wgsl::{ConstantBufferUse, ResourceUse};
+    use blam_shade::dxbc::wgsl::{ConstantBufferUse, ResourceUse};
 
     fn translation(textures: &[u32], samplers: &[u32], cbs: &[u32]) -> Translation {
         let mut wgsl = String::new();
@@ -471,7 +471,7 @@ mod tests {
         }
         Translation {
             wgsl,
-            stage: crate::core::dxbc::Stage::Pixel,
+            stage: blam_shade::dxbc::Stage::Pixel,
             entry: "ps_main",
             constant_buffers: cbs.iter().map(|slot| ConstantBufferUse { slot: *slot, rows: 2, binding: *slot }).collect(),
             textures: textures.iter().map(|slot| ResourceUse { slot: *slot, binding: 64 + slot }).collect(),
@@ -554,7 +554,7 @@ mod tests {
             eprintln!("kit_screen_roles_bind_and_validate: kit skipped (no Halo 2 kit executables)");
             return;
         };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let mut failures = Vec::new();
         for role in super::super::level_frame::SCREEN_ROLES {
             match screen_stage(&library, role) {

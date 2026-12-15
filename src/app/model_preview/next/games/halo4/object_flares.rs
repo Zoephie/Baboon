@@ -76,7 +76,7 @@ use crate::app::model_preview::next::scene::{
     PassRef, PickId, Scene, SortPoint, VertexKind,
 };
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
-use crate::core::shader_interface::{
+use blam_shade::interface::{
     Attribute, SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface, sampler_binding,
     texture_binding,
 };

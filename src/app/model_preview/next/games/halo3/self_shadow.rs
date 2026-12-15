@@ -50,7 +50,7 @@ use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, PassRef};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
-use crate::core::shader_interface::texture_binding;
+use blam_shade::interface::texture_binding;
 
 /// The caster pass into the map.
 pub const SELF_SHADOW_GENERATE: EntryName = EntryName("halo3_self_shadow_generate");
@@ -181,7 +181,7 @@ pub fn self_shadow_apply_state(two_sided: bool) -> PassState {
 /// `c_object_renderer::render_shadows_generate` halo3.dll 0x1802B485C, ODST
 /// atlas_tag_test 0x140978700), whose pixel stage alpha-tests.
 pub fn patch_self_shadow_generate(stage: &str) -> Result<String, String> {
-    use crate::core::hlsl::emit::Stage;
+    use blam_shade::hlsl::emit::Stage;
     const FLIP: &str = "    gl_Position.y = -gl_Position.y;\n";
     let patched = super::materials::patch_stage(stage, Stage::Vertex, DepthConvention::Direct)?;
     if !patched.contains(FLIP) {
@@ -195,7 +195,7 @@ pub fn patch_self_shadow_generate(stage: &str) -> Result<String, String> {
 /// caster (`vs_generate`, no fragment stage), and the apply (`vs_apply`,
 /// `fs_apply`: `shadow_apply.glsl`).
 pub fn self_shadow_source(depth: DepthConvention) -> String {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).expect("a semantic of the fixed table");
     let (position, indices, weights) = (at("POSITION0"), at("BLENDINDICES0"), at("BLENDWEIGHT0"));
     // As `patch_stage` follows a translated stage's `gl_Position`.
     let fixup = if depth == DepthConvention::GlFixup { "    c.z = (c.w - c.z) * 0.5;\n" } else { "" };

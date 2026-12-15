@@ -1561,7 +1561,7 @@ fn the_warthog_normal_map_uploads_as_its_stored_blocks() {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::load::TagReader;
     use crate::core::game::GameId;
-    use crate::core::shader_translate::SamplerKind;
+    use blam_tags::bitmap::SamplerKind;
     let Some(source) = kit_source(GameId::Halo4) else { return };
     let Some(gpu) = gpu_for("the_warthog_normal_map_uploads_as_its_stored_blocks") else { return };
     let cache = PipelineCache::new(gpu, 2);

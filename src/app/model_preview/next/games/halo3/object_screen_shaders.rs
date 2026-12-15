@@ -123,8 +123,8 @@ use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::scene::VertexLayout;
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetRef, TargetSet};
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{UniformBlock, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{UniformBlock, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// `s_screen_effect_shader_sample_result`'s `shader_count` limit (the GL
@@ -354,7 +354,7 @@ pub const SCREEN_CORNERS: [([f32; 2], [f32; 2]); 3] = [([-1.0, -1.0], [0.0, 1.0]
 /// and texcoord set, every other attribute 0 (a four-wide position's w 1).
 pub fn screen_triangle_mesh(layout: &VertexLayout, material: MaterialId) -> Result<MeshDesc, String> {
     let at = |semantic: &str| -> Result<(u32, VertexFormat), String> {
-        let location = crate::core::hlsl::wgpu::attribute_location(semantic).ok_or_else(|| format!("no location for {semantic}"))?;
+        let location = blam_shade::hlsl::wgpu_layout::attribute_location(semantic).ok_or_else(|| format!("no location for {semantic}"))?;
         layout.attributes.iter().find(|attribute| attribute.location == location).map(|attribute| (attribute.offset, attribute.format)).ok_or_else(|| format!("the layout has no {semantic}"))
     };
     let (position, position_format) = at("POSITION0")?;
@@ -894,8 +894,8 @@ mod tests {
         };
         for layout in [skinned_layout(), crate::app::model_preview::next::games::reach::materials::reach_skinned_layout()] {
             let mesh = screen_triangle_mesh(&layout, MaterialId(2)).unwrap();
-            let position = layout.attributes.iter().find(|a| a.location == crate::core::hlsl::wgpu::attribute_location("POSITION0").unwrap()).unwrap().offset;
-            let texcoord = layout.attributes.iter().find(|a| a.location == crate::core::hlsl::wgpu::attribute_location("TEXCOORD0").unwrap()).unwrap().offset;
+            let position = layout.attributes.iter().find(|a| a.location == blam_shade::hlsl::wgpu_layout::attribute_location("POSITION0").unwrap()).unwrap().offset;
+            let texcoord = layout.attributes.iter().find(|a| a.location == blam_shade::hlsl::wgpu_layout::attribute_location("TEXCOORD0").unwrap()).unwrap().offset;
             assert_eq!(mesh.vertices.len(), 3 * layout.stride as usize);
             for (vertex, (corner, uv)) in SCREEN_CORNERS.iter().enumerate() {
                 assert_eq!([read(&mesh, vertex, position), read(&mesh, vertex, position + 4)], *corner);

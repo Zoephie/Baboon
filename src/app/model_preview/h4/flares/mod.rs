@@ -20,7 +20,7 @@ use blam_sim::objects::object_attachments::object_attachments;
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_sim::math::real_math::dot;
 use blam_sim::math::real_math::unit_unless_under_micro;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 mod read;
 pub(in crate::app::model_preview) use read::*;

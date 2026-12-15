@@ -17,7 +17,7 @@ use blam_sim::effects::particles::parameter_at_rest;
 use blam_sim::effects::particles::read_albedo_constants;
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::bitmaps::bitmap_images::Sampler;
-use blam_sim::bitmaps::bitmap_images::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 use crate::app::model_preview::gen3::shaders::read_h3_definition;
 use super::{Gen3Bitmap, read_gen3_bitmap, read_resolved_map, resolve_embedded_method};
 use blam_tags::render_method::{

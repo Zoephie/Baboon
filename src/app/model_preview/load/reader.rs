@@ -134,7 +134,7 @@ impl HostDecode for Preview {
         &self,
         loader: &TagLoader,
         path: &str,
-        kind: crate::core::shader_translate::SamplerKind,
+        kind: blam_tags::bitmap::SamplerKind,
         index: usize,
     ) -> Option<blam_sim::bitmaps::bitmap_images::Image> {
         crate::app::model_preview::materials::decode_image(TagReader::of(loader), path, kind, index)
@@ -145,7 +145,7 @@ impl HostDecode for Preview {
         loader: &TagLoader,
         path: &str,
         index: i16,
-        kind: crate::core::shader_translate::SamplerKind,
+        kind: blam_tags::bitmap::SamplerKind,
     ) -> Option<Gen3Bitmap> {
         crate::app::model_preview::gen3::materials::read_gen3_bitmap(TagReader::of(loader), path, index, kind)
     }
@@ -285,5 +285,34 @@ mod tests {
         let again = reader.load(path, "biped", *b"bipd").unwrap();
         assert!(Arc::ptr_eq(&first, &again), "read once, handed out twice");
         assert_eq!(reader.read_count(), 1);
+    }
+}
+
+/// blam-shade reads a kit's shader source through the reader: the
+/// `hlsl_include` tags, the sources a `material_shader` embeds, and the
+/// loose kit's tags folder that keys the memo and the disk cache.
+impl blam_shade::ShaderSources for TagReader {
+    fn hlsl_include(&self, path: &str) -> Option<Vec<u8>> {
+        let tag = self.load(path, "hlsl_include", *b"hlsl").ok()?;
+        Some(tag.root().field("include file")?.as_data()?.to_vec())
+    }
+
+    fn material_shader_files(&self, path: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let tag = self.load(path, "material_shader", *b"mats").map_err(|error| error.to_string())?;
+        Ok(blam_sim::tag_files::tag_fields::elements(tag.root(), "source shader files")
+            .into_iter()
+            .filter_map(|file| {
+                let name = file.read_long_string("shader path")?;
+                let data = file
+                    .field("shader data")
+                    .and_then(|field| field.as_data().map(<[u8]>::to_vec))
+                    .unwrap_or_default();
+                Some((name, data))
+            })
+            .collect())
+    }
+
+    fn loose_root(&self) -> Option<std::path::PathBuf> {
+        self.source().loose_root().map(std::path::Path::to_path_buf)
     }
 }

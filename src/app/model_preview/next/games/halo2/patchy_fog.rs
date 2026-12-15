@@ -48,7 +48,7 @@ use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::core::dxbc::{Library, Role};
+use blam_shade::dxbc::{Library, Role};
 use crate::core::source::TagSource;
 
 /// Target 19 (`target_active_camo`, the patchy layers) in the level frame's
@@ -467,7 +467,7 @@ mod tests {
             eprintln!("kit_patchy_roles_bind_and_validate: kit skipped (no Halo 2 kit executables)");
             return;
         };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let mut failures = Vec::new();
         for (role, _) in PATCHY_PASSES {
             match screen_stage(&library, role) {

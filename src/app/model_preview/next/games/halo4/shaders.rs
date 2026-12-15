@@ -30,9 +30,9 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Stage;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::PassRef;
-use crate::core::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, Translated, link, translate};
-use crate::core::hlsl::parse::Program;
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, Translated, link, translate};
+use blam_shade::hlsl::parse::Program;
+use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// The vertex types a Halo 4 technique has a pass for that the renderer
@@ -127,7 +127,7 @@ impl H4Shaders {
         if let Some(known) = self.programs.get(path) {
             return known.clone().map_err(|error| error.to_string());
         }
-        let program = crate::app::model_preview::h4::materials::shaders::h4_parsed(&self.reader, path)
+        let program = blam_shade::shader_compiler::material_shader_halo4::h4_parsed(&self.reader, path)
             .map_err(|error| Arc::<str>::from(format!("{path}: {error}")));
         self.programs.insert(path.to_owned(), program.clone());
         program.map_err(|error| error.to_string())
@@ -148,7 +148,8 @@ impl H4Shaders {
             .as_ref()
             .map(|root| paths.iter().map(|path| crate::core::tag_path::resolve_tag_path(root, path, "material_shader")).collect())
             .unwrap_or_default();
-        crate::app::model_preview::common::translation_cache::get_or_make_from(key.as_deref(), kit.as_deref(), &sources, || make(self))
+        crate::app::model_preview::common::shader_cache_policy::install();
+        blam_shade::translate::translation_cache::get_or_make_from(key.as_deref(), kit.as_deref(), &sources, || make(self))
     }
 
     /// Whether the shader at `path` has `technique`.
@@ -181,7 +182,8 @@ impl H4Shaders {
         let disk_key = kit.as_ref().map(|root| format!("h4 pass|lod bias|{}|{path}|{technique}|{}|{states:?}", root.display(), vertex.pass()));
         let sources: Vec<std::path::PathBuf> =
             kit.as_ref().map(|root| crate::core::tag_path::resolve_tag_path(root, path, "material_shader")).into_iter().collect();
-        let made = crate::app::model_preview::common::translation_cache::get_or_make_from(disk_key.as_deref(), kit.as_deref(), &sources, || {
+        crate::app::model_preview::common::shader_cache_policy::install();
+        let made = blam_shade::translate::translation_cache::get_or_make_from(disk_key.as_deref(), kit.as_deref(), &sources, || {
             let program = self.program(path)?;
             if !program.techniques.iter().any(|candidate| &*candidate.name == technique) {
                 return Err(format!("no technique {technique}"));
@@ -211,7 +213,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use crate::core::hlsl::wgpu_tests::{block_disagreement, naga_check};
+    use blam_shade::hlsl::naga_check::{block_disagreement, naga_check};
 
     fn validate(shaders: &H4Shaders, pass: &PassRef) -> Result<(), String> {
         let interface = pass.interface.as_deref().ok_or("a pass without an interface")?;

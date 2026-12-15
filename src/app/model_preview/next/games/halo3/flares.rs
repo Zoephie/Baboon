@@ -1277,10 +1277,10 @@ pub(super) fn add_flare_quads(rig: &mut Halo3LightingRig, layer: &mut Halo3Layer
                     source: source.clone(),
                     path: path.clone(),
                     image: tag.bitmap_index,
-                    kind: crate::core::shader_interface::TextureKind::D2,
+                    kind: blam_shade::interface::TextureKind::D2,
                 }
                 .texture(clamp),
-                None => constant_texture(crate::core::shader_interface::TextureKind::D2, [255; 4]),
+                None => constant_texture(blam_shade::interface::TextureKind::D2, [255; 4]),
             };
             layer.materials.push(MaterialEntry {
                 passes: std::sync::Arc::new(FlareMaterial {

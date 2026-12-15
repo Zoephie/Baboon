@@ -34,8 +34,8 @@ use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PartKind,
     PassRef, PickId, Scene, StorageData, VertexKind,
 };
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
-use crate::core::shader_translate::SamplerKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
+use blam_tags::bitmap::SamplerKind;
 
 /// Floats of one decal vertex record: position (w 1), colour (RGBA), uv.
 pub const LIVE_DECAL_FLOATS: usize = 12;

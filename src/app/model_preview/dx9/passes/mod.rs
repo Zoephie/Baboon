@@ -12,7 +12,7 @@ use blam_sim::math::function_definitions::tag_function_at;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::bitmaps::bitmap_images::Image;
 use super::stage::Dx9VertexStage;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 #[allow(unused_imports)]
 use blam_sim::render::render_layers_dx9::*;

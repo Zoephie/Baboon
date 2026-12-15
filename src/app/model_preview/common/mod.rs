@@ -14,8 +14,9 @@ pub(in crate::app::model_preview) mod grid;
 pub(in crate::app::model_preview) mod glslang;
 pub(in crate::app::model_preview) mod model_glsl;
 pub(in crate::app::model_preview) mod palette;
-pub(in crate::app::model_preview) mod program_memo;
+#[cfg(test)]
+mod program_memo_tests;
+pub(in crate::app::model_preview) mod shader_cache_policy;
 pub(in crate::app::model_preview) mod stream_kind;
 pub(in crate::app::model_preview) mod streams;
-pub(in crate::app::model_preview) mod translation_cache;
 pub(in crate::app::model_preview) mod view;

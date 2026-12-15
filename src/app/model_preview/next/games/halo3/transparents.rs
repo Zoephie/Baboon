@@ -62,7 +62,7 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::desc::{StageDesc, TargetRef, TargetSet};
 #[cfg(test)]
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind};
-use crate::core::hlsl::emit::Stage;
+use blam_shade::hlsl::emit::Stage;
 use super::level_frame::{BlockValue, Halo3LevelState, Halo3ViewGlobals, halo3_global, write_block};
 use super::shaders::{Halo3Explicit, Halo3Shaders, Halo3Vertex};
 
@@ -471,7 +471,7 @@ impl MaterialPasses for ExplicitMaterial {
 /// `attribute`'s fixed location (`core::hlsl::wgpu`'s table, by canonical
 /// semantic).
 pub fn location(semantic: &str) -> u32 {
-    crate::core::hlsl::wgpu::attribute_location(semantic).unwrap_or_else(|| panic!("{semantic} has no fixed location"))
+    blam_shade::hlsl::wgpu_layout::attribute_location(semantic).unwrap_or_else(|| panic!("{semantic} has no fixed location"))
 }
 
 /// A vertex attribute at `semantic`'s fixed location.
@@ -946,7 +946,7 @@ const PATCHY_FOG_WORLD_LINE: (&str, &str) =
 /// the vertex stage's `world_space` taken through it. An error (nothing
 /// changed) when the translation does not hold the lines patched.
 pub fn patch_patchy_fog_world(material: &mut ExplicitMaterial) -> Result<(), String> {
-    use crate::core::shader_interface::{UniformMember, ValueType};
+    use blam_shade::interface::{UniformMember, ValueType};
     let mut interface = material.pass.interface.as_deref().cloned().ok_or("patchy fog: no interface")?;
     let block = interface.block.as_mut().ok_or("patchy fog: no uniform block")?;
     let offset = block.size.div_ceil(16) * 16;
@@ -1111,7 +1111,7 @@ mod tests {
     use crate::app::model_preview::next::stages::executor::plan_frame;
     use crate::app::model_preview::next::stages::FrameDesc;
     use crate::app::model_preview::next::stages::plain::PlainMaterial;
-    use crate::core::shader_interface::{UniformBlock, UniformMember, ValueType, WgpuInterface};
+    use blam_shade::interface::{UniformBlock, UniformMember, ValueType, WgpuInterface};
     use blam_tags::math::RealPoint3d;
 
     fn view() -> View {

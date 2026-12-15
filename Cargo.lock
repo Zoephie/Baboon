@@ -247,6 +247,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "blam-shade",
  "blam-sim",
  "blam-tags",
  "blam-tags-definitions",
@@ -349,6 +350,17 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures 0.3.0",
+]
+
+[[package]]
+name = "blam-shade"
+version = "0.1.0"
+dependencies = [
+ "blam-tags",
+ "flate2",
+ "naga",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

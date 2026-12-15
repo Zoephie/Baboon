@@ -41,8 +41,8 @@ use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, StageDesc, StageView, TargetSet};
-use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// The pre-pass entry the ODST frame's stipple stages ask for.
@@ -488,7 +488,7 @@ mod tests {
 
     fn interface(members: Vec<UniformMember>, size: u32) -> WgpuInterface {
         WgpuInterface {
-            block: Some(crate::core::shader_interface::UniformBlock { size, members }),
+            block: Some(blam_shade::interface::UniformBlock { size, members }),
             textures: Vec::new(),
             samplers: Vec::new(),
             buffers: Vec::new(),

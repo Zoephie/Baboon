@@ -11,7 +11,7 @@ use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey,
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::core::shader_interface::WgpuInterface;
+use blam_shade::interface::WgpuInterface;
 
 /// A material's index in [`Scene::materials`](super::Scene::materials).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,7 +53,7 @@ impl SortLayer {
 }
 
 /// A texture a pass samples, in binding order (texture `i` at
-/// [`texture_binding`](crate::core::shader_interface::texture_binding)`(i)`).
+/// [`texture_binding`](blam_shade::interface::texture_binding)`(i)`).
 #[derive(Clone)]
 pub struct MaterialTexture {
     pub key: TextureKey,

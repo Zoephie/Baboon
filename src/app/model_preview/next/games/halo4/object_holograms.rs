@@ -65,7 +65,8 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::holograms::{HologramCamera, HologramScreen, IDENTITY_CURVE, draws_as_hologram, hologram_screen, hologram_sphere};
 use crate::app::model_preview::h4::lighting::{H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
+use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, H4HologramPost, H4ScreenMaterial};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
@@ -78,7 +79,7 @@ use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, Filter, PassState, Samp
 use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture};
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialId, MaterialPasses, MeshEntry, MeshId, PartKind, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetRef, TargetSet};
-use crate::core::shader_interface::{Attribute, SamplerBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface, sampler_binding, texture_binding};
+use blam_shade::interface::{Attribute, SamplerBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface, sampler_binding, texture_binding};
 use crate::core::source::TagSource;
 
 /// The hologram bloom's curve, drawn by its stage on its quad.
@@ -912,8 +913,8 @@ mod tests {
     fn the_hologram_screen_passes_validate_and_name_their_targets() {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
-        use crate::core::hlsl::emit::Stage;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::emit::Stage;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("the_hologram_screen_passes_validate_and_name_their_targets: kit skipped (no Halo 4 kit)");
             return;

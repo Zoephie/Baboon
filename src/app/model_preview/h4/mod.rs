@@ -41,10 +41,10 @@ pub(crate) struct H4Features {
     /// Explicit 187 and 204's screen-space passes, by (physically correct,
     /// technique).
     pub light_passes:
-        std::collections::BTreeMap<(bool, usize), std::sync::Arc<super::gen3::shaders::Gen3Pass>>,
+        std::collections::BTreeMap<(bool, usize), std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
     /// Halo 4's attached `lens_flare`s, and explicit 46's pass that draws them.
     pub flares: Vec<super::h4::flares::H4FlareAt>,
-    pub flare_pass: Option<std::sync::Arc<super::gen3::shaders::Gen3Pass>>,
+    pub flare_pass: Option<std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
     /// `globals`' active camo, for a Halo 4 object.
     pub camo: Option<std::sync::Arc<super::h4::camo::H4Camo>>,
     /// A Halo 4 object's shield impact.

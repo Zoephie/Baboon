@@ -81,7 +81,7 @@ pub struct LoadedLevel {
     /// the edited object's tags from it.
     pub source: LevelSource,
     /// What the load's parsed-program memo did (LOAD-PERF C).
-    pub(in crate::app::model_preview) memo: crate::app::model_preview::common::program_memo::MemoStats,
+    pub(in crate::app::model_preview) memo: blam_shade::hlsl::program_memo::MemoStats,
 }
 
 /// What an ODST load keeps beyond Halo 3's assembly.
@@ -175,7 +175,7 @@ pub fn load_level_cancellable_with(request: LevelRequest, creation: &CreationOpt
     // Each tag file the load reads is read and parsed once (TAG-LOAD step 2:
     // the tag store, pinned for the load).
     let (loaded, memo) = crate::core::source::store::scope(|| {
-        crate::app::model_preview::common::program_memo::with_level_memo(level_reflection_only(), || load_level_memoized(request, creation, cancel, documents))
+        blam_shade::hlsl::program_memo::with_level_memo(level_reflection_only(), || load_level_memoized(request, creation, cancel, documents))
     });
     loaded.map(|mut loaded| {
         if let Some(level) = Arc::get_mut(&mut loaded) {
@@ -893,11 +893,11 @@ mod tests {
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
         // The memo is what is measured: translations kept on disk would
         // answer first (TAG-LOAD step 3), so the disk cache is off here.
-        crate::app::model_preview::common::translation_cache::set_enabled(false);
+        blam_shade::translate::translation_cache::set_enabled(false);
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
-                crate::app::model_preview::common::translation_cache::set_enabled(true);
+                blam_shade::translate::translation_cache::set_enabled(true);
             }
         }
         let _restore = Restore;
@@ -928,7 +928,7 @@ mod tests {
                 }
             };
             let memoized = load_level(request()).expect("loads with the memo");
-            assert!(crate::app::model_preview::common::program_memo::current().is_none());
+            assert!(blam_shade::hlsl::program_memo::current().is_none());
             let plain = load_level_memoized(request(), &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), Vec::new()).expect("loads without it");
             println!("{scenario}: with the memo {:?} ({:?}), without {:?}", memoized.elapsed, memoized.memo, plain.elapsed);
             assert_eq!(plain.memo, Default::default(), "control: no memo outside a load's scope");
@@ -1439,7 +1439,7 @@ mod tag_store_tests {
     /// cache off (the control). Prints the three times and the hits.
     #[test]
     fn a_level_loads_the_same_from_the_shader_cache() {
-        use crate::app::model_preview::common::translation_cache;
+        use blam_shade::translate::translation_cache;
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
         let folder = crate::core::test_kits::unique_temp_dir("level-shader-cache");
         translation_cache::set_folder(folder.clone());

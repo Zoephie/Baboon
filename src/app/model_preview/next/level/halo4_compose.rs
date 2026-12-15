@@ -152,7 +152,7 @@ use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, 
 use crate::app::model_preview::next::gpu::SamplerState;
 use crate::app::model_preview::next::scene::{EntryName, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, PartKind};
 use crate::app::model_preview::next::stages::FrameDesc;
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
 
 /// What dressing a Halo 4 level made of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1352,7 +1352,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let grading = post
         .grading
         .as_deref()
-        .and_then(|path| crate::app::model_preview::gen3::materials::read_gen3_bitmap(&reader, path, 0, crate::core::shader_translate::SamplerKind::Volume))
+        .and_then(|path| crate::app::model_preview::gen3::materials::read_gen3_bitmap(&reader, path, 0, blam_tags::bitmap::SamplerKind::Volume))
         .or_else(|| read_h4_color_grading(&reader))
         .map(|(image, ..)| image);
     let size = grading.as_deref().and_then(|image| match image {

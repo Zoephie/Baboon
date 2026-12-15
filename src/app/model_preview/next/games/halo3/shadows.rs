@@ -648,7 +648,7 @@ fn posed_generate_source(position: VertexFormat) -> Option<String> {
         VertexFormat::Float32x4 => "vec4<f32>",
         _ => return None,
     };
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic);
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic);
     let (position, indices, weights) = (at("POSITION0")?, at("BLENDINDICES0")?, at("BLENDWEIGHT0")?);
     let rows = POSED_CASTER_NODES * 3;
     let last = POSED_CASTER_NODES - 1;
@@ -691,7 +691,7 @@ impl PosedShadowGenerate {
     /// weights at their semantics' locations.
     pub fn new(layout: &VertexLayout, devices: super::device_animation::DeviceAnimations) -> Option<Self> {
         let at = |semantic: &str| {
-            let location = crate::core::hlsl::wgpu::attribute_location(semantic)?;
+            let location = blam_shade::hlsl::wgpu_layout::attribute_location(semantic)?;
             layout.attributes.iter().find(|a| a.location == location).map(|a| a.format)
         };
         if at("BLENDINDICES0")? != VertexFormat::Float32x4 || at("BLENDWEIGHT0")? != VertexFormat::Float32x4 {

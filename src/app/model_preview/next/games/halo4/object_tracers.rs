@@ -76,7 +76,7 @@ use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind,
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::TargetRef;
 use blam_sim::effects::particles::SimFrame;
-use crate::core::shader_interface::{UniformBlock, UniformMember, ValueType};
+use blam_shade::interface::{UniformBlock, UniformMember, ValueType};
 
 /// `TracerGpu::k_profilesPerRow`.
 pub const PROFILES_PER_ROW: usize = 16;

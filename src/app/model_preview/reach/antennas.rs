@@ -21,7 +21,7 @@ use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::materials::decode_image;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 
 /// What Reach takes off a sprite's pixels besides its spacing:
 /// `get_vertex_scale_by_distance` (the 360's 0x82C93A88, its

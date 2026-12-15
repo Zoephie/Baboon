@@ -1897,8 +1897,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         use crate::app::model_preview::next::games::halo2::dynamic_lights::falloff_sampler;
         use crate::app::model_preview::next::games::halo2::materials::image_texture;
         use blam_sim::objects::object_attachments_halo2::HALO2_DISTANCE_ATTENUATION;
-        match crate::app::model_preview::materials::decode_game_image(materials.resolver.reader(), HALO2_DISTANCE_ATTENUATION, crate::core::shader_translate::SamplerKind::Volume, 0) {
-            Some(image) => materials.light_falloff = Some(image_texture(&image, crate::core::shader_interface::TextureKind::D3, falloff_sampler())),
+        match crate::app::model_preview::materials::decode_game_image(materials.resolver.reader(), HALO2_DISTANCE_ATTENUATION, blam_tags::bitmap::SamplerKind::Volume, 0) {
+            Some(image) => materials.light_falloff = Some(image_texture(&image, blam_shade::interface::TextureKind::D3, falloff_sampler())),
             None => notes.push(format!("dynamic lights: {HALO2_DISTANCE_ATTENUATION} did not decode: the falloff reads its placeholder")),
         }
     }
@@ -1971,7 +1971,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // from the kit's decal blobs, in its cluster (a cluster in the PVS
     // creates its runtime decals, `structure_runtime_decals_update_for_pvs`).
     let kit_root = source.kit_root();
-    let library = kit_root.as_ref().map(|root| crate::core::dxbc::scan::cached(root));
+    let library = kit_root.as_ref().map(|root| blam_shade::dxbc::scan::cached(root));
     let first_decal = out.scene.instances.len() as u32;
     let mut decal_sources = Vec::new();
     if !assembly.decals.is_empty() {
@@ -3243,7 +3243,7 @@ fn light_mesh_over(source: &MeshDesc, parts: Vec<MeshPart>) -> Option<MeshDesc> 
 struct ShadowInputs<'a> {
     structure: &'a [StructureSource],
     objects: &'a [H2ObjectRecord],
-    library: Option<&'a crate::core::dxbc::Library>,
+    library: Option<&'a blam_shade::dxbc::Library>,
     near_fade: MaterialTexture,
 }
 
@@ -4748,7 +4748,7 @@ mod tests {
         /// `dst + 0·(1 − dst)` is `dst`). The view's own bloom's change is
         /// printed (a dark view need not bloom).
         fn gate_bloom(scenario: &str, part: &Halo2Part, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, scene: &Scene, visible: &VisibleSet, view: &View) {
-            if part.screens.as_ref().is_none_or(|screens| screens.materials.iter().all(|m| m.role() != crate::core::dxbc::Role::BloomComposite)) {
+            if part.screens.as_ref().is_none_or(|screens| screens.materials.iter().all(|m| m.role() != blam_shade::dxbc::Role::BloomComposite)) {
                 println!("  bloom: skipped (no kit bloom passes)");
                 return;
             }

@@ -83,7 +83,7 @@ fn resolve_with_shader(
     let (vertex, pixel) = shader.program.kept(&format!("effect|{vertex_pass}|wgpu reflection"), |program| {
         Ok((reflect_pass(program, "_default", vertex_pass, Stage::Vertex)?, reflect_pass(program, "_default", "_default", Stage::Pixel)?))
     })?;
-    let pass = Arc::new(crate::app::model_preview::gen3::shaders::reflection_of(vertex, pixel));
+    let pass = Arc::new(blam_shade::shader_compiler::shader_compiler_gen3::reflection_of(vertex, pixel, crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES));
     let baked = bake_material(reader, material, &shader.shader, caches);
     // A parameter's value: the material's, else the shader's default.
     let mut reals = std::collections::BTreeMap::new();

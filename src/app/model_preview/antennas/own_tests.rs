@@ -46,7 +46,7 @@ use blam_sim::math::real_math::UNSET;
 #[allow(unused_imports)]
 use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 #[allow(unused_imports)]

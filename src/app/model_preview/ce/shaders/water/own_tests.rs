@@ -42,9 +42,9 @@ use blam_sim::math::random_math::high16_times_inverse_65535;
 #[allow(unused_imports)]
 use blam_sim::math::random_math::lcg_step;
 #[allow(unused_imports)]
-use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
+use blam_shade::translate::translate_halo1::{TranslatedFxShader, translate_fx};
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::base::*;
 #[allow(unused_imports)]
@@ -216,11 +216,11 @@ fn the_reflection_reads_the_bump_in_place_of_s0() {
 #[test]
 fn the_rippled_reflection_links_for_wgpu() {
     use crate::app::model_preview::next::games::halo_ce::stages::{PIXEL_VARYINGS, link, object_vertex_stage};
-    use crate::core::hlsl::emit::Stage;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::emit::Stage;
+    use blam_shade::hlsl::naga_check::naga_check;
     let Some(passes) = b30_water_passes() else { return };
     let reflection = &passes[1];
-    let (pixel, interface) = crate::core::shader_translate::wgpu_pixel_stage(&reflection.fragment, &PIXEL_VARYINGS).expect("a wgpu pixel stage");
+    let (pixel, interface) = blam_shade::translate::wgpu_pixel_stage(&reflection.fragment, &PIXEL_VARYINGS).expect("a wgpu pixel stage");
     let vertex = object_vertex_stage(Dx9VertexStage::Bumped).expect("the bumped stage");
     let linked = link(&vertex, &pixel, &interface).expect("the pass links");
     for name in ["c2", "c7", "u_view_size"] {

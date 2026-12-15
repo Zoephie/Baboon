@@ -51,7 +51,7 @@ use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
-use crate::core::dxbc::{Library, Role};
+use blam_shade::dxbc::{Library, Role};
 
 /// The full-screen roles the level frame draws.
 #[cfg(test)]
@@ -921,7 +921,7 @@ mod tests {
             return;
         };
         let Some(gpu) = device::gpu_for("the_kit_gamma_pass_keeps_the_picture_at_rest") else { return };
-        let library = crate::core::dxbc::scan::cached(&root);
+        let library = blam_shade::dxbc::scan::cached(&root);
         let screens = H2LevelScreens::new(&library);
         let gamma = screens.materials.iter().find(|material| material.role() == Role::ScreenGamma).expect("the kit's gamma pass").clone();
         let size = [64, 48];

@@ -392,7 +392,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
     // (`next::games::halo4::object_tracers`, `draw_storage`). The control: a
     // light volume's buffer, which a tracer's pass does not read, is not there.
     let reads_buffer = |name: &str| {
-        tracer.material.pass.textures.iter().any(|(texture, kind)| texture == name && *kind == crate::core::hlsl::parse::TextureKind::Bytes)
+        tracer.material.pass.textures.iter().any(|(texture, kind)| texture == name && *kind == blam_shade::hlsl::parse::TextureKind::Bytes)
     };
     assert!(reads_buffer("vs_tracer_profile_state_buffer"), "{:?}", tracer.material.pass.textures);
     assert!(!reads_buffer("vs_light_volume_state_buffer"), "control: {:?}", tracer.material.pass.textures);

@@ -38,7 +38,7 @@ use blam_sim::math::real_math::nonzero_unit;
 #[allow(unused_imports)]
 use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
 use blam_sim::objects::widgets_halo1::light_volume::*;
 #[allow(unused_imports)]

@@ -58,7 +58,7 @@ use blam_sim::math::bounds::transform_vector;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::material::DrawContext;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshId, PassRef, Scene, SortPlane, VertexKind, VisibleSet};
-use crate::core::shader_interface::{
+use blam_shade::interface::{
     INSTANCE_GROUP, STORAGE_GROUP, TEXTURE_GROUP, TextureKind as InterfaceTextureKind, UNIFORM_GROUP,
 };
 
@@ -977,13 +977,13 @@ fn prepare_batch(
             Slot::Target(target) => cx.sample_view(*target)?,
         };
         entries.push(wgpu::BindGroupEntry {
-            binding: crate::core::shader_interface::texture_binding(i as u32),
+            binding: blam_shade::interface::texture_binding(i as u32),
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
     for (slot, sampler) in samplers.iter().enumerate() {
         entries.push(wgpu::BindGroupEntry {
-            binding: crate::core::shader_interface::sampler_binding(slot as u32),
+            binding: blam_shade::interface::sampler_binding(slot as u32),
             resource: wgpu::BindingResource::Sampler(sampler),
         });
     }
@@ -3005,8 +3005,8 @@ struct Record { row0: vec4<f32>, row1: vec4<f32>, row2: vec4<f32>, fade: vec4<f3
     impl MaterialPasses for StorageColour {
         fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
             let _ = vertex;
-            let interface = crate::core::shader_interface::WgpuInterface {
-                buffers: vec![crate::core::shader_interface::StorageBinding { name: "colour".into(), binding: 0 }],
+            let interface = blam_shade::interface::WgpuInterface {
+                buffers: vec![blam_shade::interface::StorageBinding { name: "colour".into(), binding: 0 }],
                 ..Default::default()
             };
             (entry == plain::MATERIAL).then(|| crate::app::model_preview::next::scene::PassRef {

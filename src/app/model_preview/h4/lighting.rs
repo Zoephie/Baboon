@@ -225,7 +225,7 @@ pub(in crate::app::model_preview) fn read_h4_color_grading(
         reader,
         &path,
         0,
-        crate::core::shader_translate::SamplerKind::Volume,
+        blam_tags::bitmap::SamplerKind::Volume,
     )
 }
 

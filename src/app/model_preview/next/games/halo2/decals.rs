@@ -45,8 +45,8 @@ use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, MeshDesc, MeshPart, PartKind, PassRef, VertexKind};
-use crate::core::dxbc::{Library, Role};
-use crate::core::shader_interface::{Attribute, UniformBlock, ValueType};
+use blam_shade::dxbc::{Library, Role};
+use blam_shade::interface::{Attribute, UniformBlock, ValueType};
 
 /// Bytes of a decal vertex: position, then the decal UV.
 pub const DECAL_STRIDE: u32 = 20;

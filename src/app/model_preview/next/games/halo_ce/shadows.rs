@@ -60,8 +60,8 @@ use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
 use crate::app::model_preview::next::stages::StageDesc;
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
-use crate::core::shader_translate::SamplerKind;
+use blam_shade::interface::TextureKind as InterfaceTextureKind;
+use blam_tags::bitmap::SamplerKind;
 
 /// The shadow map's pass of a caster's mirror.
 pub const SHADOW_MAP_ENTRY: EntryName = EntryName("ce shadow map");
@@ -116,7 +116,7 @@ const MIRROR_BONES: usize = super::stages::OBJECT_BONES;
 /// `animated.x` 1 the vertex is first skinned by `bones` (three rows a node,
 /// bind-relative), as the object stages' `ce_skinned_pose` does.
 pub fn shadow_map_source() -> String {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).unwrap_or(0);
+    let at = |semantic: &str| blam_shade::hlsl::wgpu_layout::attribute_location(semantic).unwrap_or(0);
     let rows = MIRROR_BONES * 3;
     format!(
         "struct Draw {{\n    view_proj: mat4x4<f32>,\n    eye: vec4<f32>,\n    params: vec4<f32>,\n    uv_scale: vec4<f32>,\n    animated: vec4<f32>,\n    bones: array<vec4<f32>, {rows}>,\n}};\n\

@@ -88,8 +88,8 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
-use crate::core::hlsl::parse::TextureKind as ParseTextureKind;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use blam_shade::hlsl::parse::TextureKind as ParseTextureKind;
+use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
 /// The colour draw's entry and the depth draw's.
@@ -118,7 +118,7 @@ pub fn water_scene_copy_target() -> TargetDesc {
 /// The placeholder vertex: one float the water stage never reads (it reads
 /// the storage buffer by vertex index).
 pub fn water_layout() -> VertexLayout {
-    let location = crate::core::hlsl::wgpu::attribute_location("POSITION0").expect("a semantic of the fixed table");
+    let location = blam_shade::hlsl::wgpu_layout::attribute_location("POSITION0").expect("a semantic of the fixed table");
     VertexLayout { stride: 4, attributes: vec![VertexAttribute { location, format: VertexFormat::Float32, offset: 0 }] }
 }
 
@@ -681,7 +681,7 @@ mod tests {
     fn halo4_water_entry_two_validates_in_naga() {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
-        use crate::core::hlsl::wgpu_tests::naga_check;
+        use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("halo4_water_entry_two_validates_in_naga: kit skipped (no Halo 4 kit)");
             return;
@@ -698,7 +698,7 @@ mod tests {
             assert!(depth.fragment.is_none());
             for stage in &stages {
                 let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
-                let kind = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+                let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 naga_check(source, kind).unwrap_or_else(|e| panic!("{path}: {e}"));
             }
             let compute = super::super::decorators::translated_pass_by(&mut shaders, path, path, super::super::decorators::TechniqueRef::Place(1), (WATER_PASS, WATER_PASS), &[], &|_: &str| 0u32, "control");
