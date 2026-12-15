@@ -16,7 +16,6 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         weapon_hand_marker: Some(super::weapons::weapon_specific_marker),
         ik_markers_on_weapons: true,
         textures: true,
-        ..LoadRules::DEFAULT
     },
     sim: SimRules {
         // Halo 4's simulation is Reach's, with terms of its own.
