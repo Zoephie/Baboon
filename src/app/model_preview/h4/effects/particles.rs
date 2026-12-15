@@ -9,7 +9,6 @@ use blam_sim::effects::particles::ParticleMaterial;
 use blam_sim::effects::particles::plate_aspect;
 use blam_sim::effects::particles::sprite_corner;
 use blam_sim::effects::particles::sprite_frame;
-use crate::app::model_preview::load::TagReader;
 use blam_tags::TagStruct;
 use blam_tags::bitmap::BitmapDefinition;
 
@@ -202,9 +201,9 @@ pub(crate) fn read_h4_particle_material(
     root: TagStruct<'_>,
     model: Option<&blam_tags::ParticleModelStrip>,
 ) -> Result<std::sync::Arc<dyn ParticleMaterial>, String> {
-    // The material resolves through the preview's own reader (its resolve
-    // caches); the simulation hands it back as the loader it holds.
-    let reader = TagReader::of(loader);
+    // The material resolves through the preview's resolve caches, which
+    // the loader the simulation hands back keeps as its host state.
+    let reader = loader;
     Ok(std::sync::Arc::new(read_h4_particle_render(
         reader, root, model,
     )?))
@@ -222,7 +221,7 @@ impl ParticleMaterial for H4ParticleRender {
 }
 
 pub(crate) fn read_h4_particle_render(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     root: TagStruct<'_>,
     model: Option<&blam_tags::ParticleModelStrip>,
 ) -> Result<H4ParticleRender, String> {

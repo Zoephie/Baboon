@@ -11,7 +11,6 @@ use crate::app::model_preview::gen3::effects::light_volumes::{
     Gen3VolumeDefinition, read_material_definition,
 };
 use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
-use crate::app::model_preview::load::TagReader;
 use super::particles::{f32_to_f16, pack_argb8};
 use blam_tags::TagStruct;
 
@@ -22,9 +21,9 @@ pub(in crate::app::model_preview) fn read_h4_definition(
     loader: &blam_sim::tag_files::tag_loader::TagLoader,
     element: TagStruct<'_>,
 ) -> Option<Gen3VolumeDefinition> {
-    // The material resolves through the preview's own reader (its resolve
-    // caches); the simulation hands it back as the loader it holds.
-    let reader = TagReader::of(loader);
+    // The material resolves through the preview's resolve caches, which
+    // the loader the simulation hands back keeps as its host state.
+    let reader = loader;
     let material =
         blam_tags::material::Material::from_struct(&element.descend("actual material?")?);
     let resolved = resolve_h4_effect_material(reader, &material, "light_volume")

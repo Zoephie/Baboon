@@ -1,6 +1,7 @@
 //! An effect's material: its shader resolved for the effect passes.
 
-use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
+use crate::app::model_preview::load::reader::PreviewLoader;
+use crate::app::model_preview::materials::ResolveCaches;
 use super::options::{ENTRY_DEFAULT, read_shader};
 use super::resolve::{Frames, bake_material, baked_texture};
 use super::{Gen3Pass, Gen3Texture, H4Submit, Stage, reflect_pass};
@@ -47,7 +48,7 @@ impl H4EffectMaterial {
 /// ([`TagReader::with_resolve_caches`]): a shader every particle, tracer or
 /// light volume of the load names is read and parsed once.
 pub(in crate::app::model_preview) fn resolve_h4_effect_material(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     material: &Material,
     vertex_pass: &str,
 ) -> Result<H4EffectMaterial, String> {
@@ -72,7 +73,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
 
 /// [`resolve_h4_effect_material`] once its shader is read.
 fn resolve_with_shader(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     material: &Material,
     vertex_pass: &str,
     shader: &super::H4Shader,

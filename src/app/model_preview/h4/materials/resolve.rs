@@ -149,7 +149,7 @@ fn hologram_post(
 /// not read is stood in for by `first`, so the images after it keep their
 /// places for the frame index (and a texture array its layers).
 pub(super) fn bitmap_frames(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     path: &str,
     count: usize,
     kind: SamplerKind,
@@ -209,7 +209,7 @@ pub(super) enum Frames {
 /// texture in `known` already took that sampler, or its bitmap does not
 /// read.
 pub(super) fn baked_texture(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     texture: &BakedTexture,
     wanted: &[(String, TextureKind)],
     known: &[Gen3Texture],
@@ -258,7 +258,7 @@ pub(super) fn baked_texture(
 
 /// `material` baked over its `shader`, each bitmap's kind looked up once.
 pub(super) fn bake_material(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     material: &Material,
     shader: &MaterialShader,
     caches: &mut ResolveCaches,

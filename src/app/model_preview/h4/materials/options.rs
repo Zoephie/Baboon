@@ -1,5 +1,6 @@
 //! A Halo 4 shader's entry points, blend and sampler options, as read off the tag.
 
+use crate::app::model_preview::load::reader::PreviewLoader;
 use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
 use blam_sim::bitmaps::bitmap_images::mcc_sampler_filter;
 use super::{Gen3Blend, Gen3Pass, Program, Sampler, Stage, elements};
@@ -108,7 +109,7 @@ pub(super) fn h4_sampler(texture: &blam_tags::material::BakedTexture) -> Sampler
 
 /// Whether a bitmap tag exists, and whether its first image is a cube.
 pub(super) fn bitmap_kind(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     path: &str,
     caches: &mut ResolveCaches,
 ) -> Option<bool> {
@@ -125,7 +126,7 @@ pub(super) fn bitmap_kind(
     found
 }
 
-pub(super) fn read_shader(reader: &TagReader, path: &str) -> Result<H4Shader, String> {
+pub(super) fn read_shader(reader: &blam_sim::tag_files::tag_loader::TagLoader, path: &str) -> Result<H4Shader, String> {
     let tag = reader
         .load(path, "material_shader", *b"mats")
         .map_err(|error| error.to_string())?;
