@@ -68,12 +68,13 @@ use crate::app::model_preview::next::games::halo3::level_frame::{
 use blam_sim::render::lighting_interface::Halo3Lighting;
 use blam_sim::scenario::scenario_level_assembly::Halo3LevelAssembly;
 use blam_sim::scenario::scenario_level_assembly_odst::OdstLevelAssembly;
-use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxLayer;
+use blam_sim::render::camera_fx_settings::CameraFxLayer;
 use crate::app::model_preview::next::games::halo3::level_frame::BuiltMethod;
 use crate::app::model_preview::next::games::odst::visr::VisrOverlay;
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
+use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
 /// Bytes per vertex: position (3), normal (3), lightmap texcoord (2).
 pub const LEVEL_VERTEX_STRIDE: usize = 32;

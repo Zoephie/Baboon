@@ -352,7 +352,7 @@ pub struct ReachBloomSettings {
 impl ReachBloomSettings {
     /// From the camera effects a view holds (Reach's chain, its palette
     /// bloom override by Reach's rule).
-    pub fn from_camera_fx(values: &crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues) -> Self {
+    pub fn from_camera_fx(values: &blam_sim::render::camera_fx_settings::CameraFxValues) -> Self {
         Self { highlight: values.bloom_point, inherent: values.bloom_inherent, intensity: values.bloom_intensity, colors: values.bloom_colors, exposure_sensitivity: values.exposure_sensitivity }
     }
 

@@ -325,7 +325,7 @@ mod tests {
 /// in bursts as the GPU returns them (every 6 frames, 6 at a time).
 #[cfg(test)]
 mod meter {
-    use crate::app::model_preview::next::games::halo3::camera_fx::{Exposure, ExposureMeter};
+    use blam_sim::render::camera_fx_settings::{Exposure, ExposureMeter};
 
     fn exposure() -> Exposure {
         Exposure { auto: true, stops: 0.0, min: -10.0, max: 10.0, brightness: 0.0, blend_speed: 0.1, delay: 0.33 }

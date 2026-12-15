@@ -135,7 +135,7 @@ use crate::app::model_preview::next::games::halo4::volume_fog::{
     stencil_pass_state, volume_fog_shaders, volume_fog_targets,
 };
 use crate::app::model_preview::next::games::halo4::bloom::{H4BloomLayer, H4BloomSettings, bloom_result, bloom_targets, is_bloom_stage, swap_bloom};
-use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
+use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
 use crate::app::model_preview::next::games::halo3::level_frame::Halo3Layer;
 use crate::app::model_preview::next::games::reach::flares::ReachFlares;
 use crate::app::model_preview::next::games::halo4::light_cones::h4_light_cones_layer;
@@ -1738,7 +1738,7 @@ impl Halo4Part {
 
     /// The held cluster's exposure parameter and its movement, when it
     /// meters (auto, with an exposure surface).
-    fn metered_exposure(&self) -> Option<(crate::app::model_preview::next::games::halo3::camera_fx::Exposure, crate::app::model_preview::next::games::halo4::exposure::H4ExposureRule)> {
+    fn metered_exposure(&self) -> Option<(blam_sim::render::camera_fx_settings::Exposure, crate::app::model_preview::next::games::halo4::exposure::H4ExposureRule)> {
         let fx = self.camera_fx.as_ref().filter(|_| self.exposure_stages.is_some())?;
         let cluster = self.cluster.lock().ok().and_then(|held| *held);
         let entry = fx.entry_index(cluster);

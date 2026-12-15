@@ -29,11 +29,11 @@
 //!   have neither field, and no ODST level object starts one at rest (the
 //!   kit's blurring `sefc`s are cinematic, scripted or equipment).
 //!
-//! [`ScreenFx`]: super::camera_fx::ScreenFx
+//! [`ScreenFx`]: blam_sim::render::camera_fx_settings::ScreenFx
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::camera_fx::{CameraFxValues, ScreenFx};
+use blam_sim::render::camera_fx_settings::{CameraFxValues, ScreenFx};
 use blam_sim::effects::effects::EffectOnsets;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::screen_effect::Gen3ScreenEffectAt;
@@ -161,7 +161,7 @@ mod tests {
         assert!((inside.screen.contrast - 0.25).abs() < 1e-3, "1 − 0.75 gamma reduce");
         assert!(inside.screen.colours());
         // Grey goes blue-ish and darker in red (the filter's 0.18 red).
-        let grey = super::super::camera_fx::screen_colour(&inside.screen, [0.5; 3]);
+        let grey = blam_sim::render::camera_fx_settings::screen_colour(&inside.screen, [0.5; 3]);
         assert!(grey[2] > grey[0], "the blue filter: {grey:?}");
         // Controls: 500 units above the lift, past every effect's reach,
         // and the level's values with nothing sampled.

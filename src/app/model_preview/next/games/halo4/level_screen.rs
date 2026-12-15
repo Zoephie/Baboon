@@ -68,7 +68,7 @@ use blam_sim::effects::screen_effect::read_h4_screen_settings;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
-use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
+use blam_sim::render::camera_fx_settings::CameraFxValues;
 use crate::core::source::TagSource;
 
 /// `k_real_epsilon` in `evaluate_falloff` (M 0x1403BD2D0's `0.000099999997`).

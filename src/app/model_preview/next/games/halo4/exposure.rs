@@ -56,7 +56,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::games::halo3::camera_fx::{EXPOSURE_QUEUE, Exposure, exposure_target};
+use blam_sim::render::camera_fx_settings::{EXPOSURE_QUEUE, Exposure, exposure_target};
 use crate::app::model_preview::next::scene::DrawableTags;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};

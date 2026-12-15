@@ -76,6 +76,8 @@ use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
+#[cfg(test)]
+use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
 /// The albedo pass: into the albedo and normal targets, laying depth.
 pub const ALBEDO: EntryName = EntryName("albedo");
@@ -2641,7 +2643,7 @@ mod tests {
     /// other name is left to `level_global`.
     #[test]
     fn a_level_view_fogs_and_exposes_object_draws() {
-        use super::super::camera_fx::CameraFxValues;
+        use blam_sim::render::camera_fx_settings::CameraFxValues;
         let mut atmosphere = blam_sim::sky_atm::atmosphere::DISABLED;
         for (i, c) in atmosphere.iter_mut().enumerate() {
             *c = [i as f32 + 0.5; 4];
@@ -2821,7 +2823,7 @@ mod tests {
     fn the_soft_fade_reads_depth_in_the_level_transparents_only() {
         use super::super::level_frame::halo3_frame;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
+        use blam_sim::render::camera_fx_settings::CameraFxValues;
         let frame = halo3_frame(&CameraFxValues::default().post_chain(), &[], &[]);
         for name in DEPTH_READ_ONLY_STAGES {
             let stage = frame.stages.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));

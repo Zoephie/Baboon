@@ -86,7 +86,7 @@ use super::debug_frame::material_colour;
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, starting_camera};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
+use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
 use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState, LevelSource};
 use crate::app::model_preview::next::games::halo3::transparents::{FrameSlot, Layer, LayerTargets};
@@ -206,7 +206,7 @@ pub struct ReachPart {
     pub applied_stops: Mutex<Option<f32>>,
     /// The view's auto exposure (`c_exposure`), metered from the exposure
     /// surface ([`Self::meter_exposure`]); `None` until a frame is metered.
-    pub exposure: Mutex<Option<crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter>>,
+    pub exposure: Mutex<Option<blam_sim::render::camera_fx_settings::ExposureMeter>>,
     /// The screen fog, whose atmosphere and exposure follow the view.
     pub screen_fog: Option<Arc<ReachScreenFog>>,
     /// The planar fogs, made per view.
@@ -460,7 +460,7 @@ impl ReachPart {
     /// the game's adaptation (FIRST-FRAME). Returns whether the view may
     /// show (a fixed level always may).
     ///
-    /// [`ExposureMeter::snap`]: crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::snap
+    /// [`ExposureMeter::snap`]: blam_sim::render::camera_fx_settings::ExposureMeter::snap
     pub fn snap_exposure(&self, measured: &[f32]) -> bool {
         let cluster = self.frame_cluster.lock().ok().and_then(|held| *held).or(self.view_table.start);
         let exposure = self.view_table.camera_fx(cluster).exposure;
@@ -468,7 +468,7 @@ impl ReachPart {
             return true;
         }
         let Ok(mut meter) = self.exposure.lock() else { return true };
-        let meter = meter.get_or_insert_with(crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach);
+        let meter = meter.get_or_insert_with(blam_sim::render::camera_fx_settings::ExposureMeter::reach);
         meter.snap(&exposure, measured);
         meter.settled
     }
@@ -480,7 +480,7 @@ impl ReachPart {
             return;
         }
         if let Ok(mut meter) = self.exposure.lock() {
-            meter.get_or_insert_with(crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach).step(&exposure, measured);
+            meter.get_or_insert_with(blam_sim::render::camera_fx_settings::ExposureMeter::reach).step(&exposure, measured);
         }
     }
 
@@ -496,10 +496,10 @@ impl ReachPart {
         if !exposure.auto {
             return None;
         }
-        let mut meter = self.exposure.lock().ok()?.take().unwrap_or_else(crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach);
+        let mut meter = self.exposure.lock().ok()?.take().unwrap_or_else(blam_sim::render::camera_fx_settings::ExposureMeter::reach);
         let settled = meter.settle(&exposure, |e| {
             if let Ok(mut held) = self.exposure.lock() {
-                let mut at = crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach();
+                let mut at = blam_sim::render::camera_fx_settings::ExposureMeter::reach();
                 at.exposure = e;
                 *held = Some(at);
             }
@@ -3155,7 +3155,7 @@ mod tests {
     /// none.
     #[test]
     fn camera_fx_follow_the_view_cluster() {
-        let at = |stops: f32| CameraFxValues { exposure: crate::app::model_preview::next::games::halo3::camera_fx::Exposure { stops, ..CameraFxValues::default().exposure }, ..CameraFxValues::default() };
+        let at = |stops: f32| CameraFxValues { exposure: blam_sim::render::camera_fx_settings::Exposure { stops, ..CameraFxValues::default().exposure }, ..CameraFxValues::default() };
         let mut table = ReachViewTable { start: Some(ClusterReference { bsp: 0, cluster: 0 }), outside: at(-1.0), ..ReachViewTable::default() };
         table.by_palette = vec![(None, at(0.5)), (Some(1), at(2.0))];
         table.clusters.insert((0, 0), (None, Some(3)));

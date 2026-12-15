@@ -16,7 +16,7 @@
 //! frame does not draw either. The exposure maths, the bloom chain and the
 //! still view's clamp are Halo 3's (the same `2^S / 1.4938016`).
 
-use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, Param, camera_fx_values};
+use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues, PaletteOverride, Param, camera_fx_values};
 
 /// `choose_valid_parameter` over `levels` in order: the first whose struct
 /// does not say `use default`, else the last level present.
@@ -95,7 +95,8 @@ mod tests {
     /// own selection, which keeps them.
     #[test]
     fn odst_turns_off_halo3_post() {
-        use crate::app::model_preview::next::games::halo3::camera_fx::{ColorGrading, Lightshafts};
+        use blam_sim::render::color_grading::ColorGrading;
+        use blam_sim::render::camera_fx_settings::Lightshafts;
         let mut l = CameraFxLayer::engine_defaults();
         l.grading = Param::new(false, ColorGrading { enabled: true, ..ColorGrading::OFF });
         l.lightshafts = Param::new(false, Lightshafts::defaults(true));
@@ -105,7 +106,7 @@ mod tests {
             assert!(!v.grading.enabled && !v.lightshafts.enabled && !v.ssao.enabled);
         }
     }
-    use crate::app::model_preview::next::games::halo3::camera_fx::Exposure;
+    use blam_sim::render::camera_fx_settings::Exposure;
 
     fn layer(stops: f32, bloom_point: f32) -> CameraFxLayer {
         let mut l = CameraFxLayer::engine_defaults();

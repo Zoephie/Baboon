@@ -113,6 +113,8 @@ use crate::app::model_preview::next::effects::flocks::{FlockPlacement, append_fl
 use crate::app::model_preview::next::games::halo3::level_frame::SCENE_COPY;
 use crate::app::model_preview::next::stages::TargetRef;
 use blam_sim::render::render_objects_static_lighting::ravi_constants;
+#[cfg(test)]
+use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
 #[cfg(test)]
 thread_local! {
@@ -1087,7 +1089,7 @@ mod tests {
     fn effects_sort_with_patchy_fog_in_the_shared_transparent_sort() {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::effects::layer::particle_stage;
-        use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
+        use blam_sim::render::camera_fx_settings::CameraFxValues;
         use crate::app::model_preview::next::games::halo3::level_frame::{SCENE_DRAWABLES, TRANSPARENTS_STAGE, halo3_frame};
         use blam_sim::math::bounds::translation;
         use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
@@ -1424,7 +1426,8 @@ mod tests {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::render::render_view::View;
         use crate::app::model_preview::next::effects::flocks::flock_instances_read;
-        use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxValues, ColorGrading, camera_fx_values};
+        use blam_sim::render::camera_fx_settings::{CameraFxValues, camera_fx_values};
+        use blam_sim::render::color_grading::ColorGrading;
         use crate::app::model_preview::next::level::halo3_compose::LayerCounts;
         use crate::app::model_preview::next::scene::DrawableTags;
         use std::sync::Arc;

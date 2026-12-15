@@ -60,6 +60,8 @@ use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene, VisibilityRegionView, VisibleSet, cull};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
+#[cfg(test)]
+use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
 /// How the level view draws: the game's own frame, or a debug colouring.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -3300,7 +3302,7 @@ mod zz_docks_probe {
 mod auto_exposure {
     use super::*;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::games::halo3::camera_fx::exposure_target;
+    use blam_sim::render::camera_fx_settings::exposure_target;
     use crate::app::model_preview::next::games::halo3::exposure::read_exposure;
     use crate::app::model_preview::next::gpu::SceneTargets;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};

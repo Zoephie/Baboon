@@ -18,9 +18,12 @@ use super::stipple::{StippleSets, insert_stipple_stages};
 use super::visr::{VisrOverlay, insert_visr};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PostChain};
+use crate::app::model_preview::next::games::halo3::camera_fx::PostChain;
+use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues};
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LevelState, Halo3Slot, halo3_frame};
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+#[cfg(test)]
+use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
 /// What ODST adds to a frame for one view.
 #[derive(Default)]
@@ -95,7 +98,7 @@ pub fn odst_view_camera_fx(state: &Halo3LevelState, camera: Option<ClusterRefere
 mod tests {
     use super::*;
     use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
-    use crate::app::model_preview::next::games::halo3::camera_fx::{Exposure, PaletteOverride, Param};
+    use blam_sim::render::camera_fx_settings::{Exposure, PaletteOverride, Param};
     use crate::app::model_preview::next::games::halo3::level_frame::ClusterSelections;
     use crate::app::model_preview::next::scene::VisibleSet;
     use crate::app::model_preview::next::stages::StageKind;
@@ -284,7 +287,8 @@ mod tests {
     #[test]
     fn odst_threshold_decodes_the_taps_sum() {
         use crate::app::model_preview::next::cache::shaders::StageSource;
-        use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxValues, odst_threshold_decode};
+        use crate::app::model_preview::next::games::halo3::camera_fx::odst_threshold_decode;
+        use blam_sim::render::camera_fx_settings::CameraFxValues;
         use crate::app::model_preview::next::games::halo3::level_frame::halo3_frame;
         let decode = odst_threshold_decode;
         assert!((decode(0.25) - 0.0625).abs() < 2e-3 && (decode(1.0) - 0.252).abs() < 2e-3, "{} {}", decode(0.25), decode(1.0));

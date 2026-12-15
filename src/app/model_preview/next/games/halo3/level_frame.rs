@@ -61,7 +61,8 @@ use blam_tags::render_method::{
 };
 
 use blam_sim::sky_atm::atmosphere::{self, AtmosphereConstants, LevelAtmosphere};
-use super::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, PostChain, PostShader, SsaoConsole, camera_fx_values};
+use super::camera_fx::{PostChain, PostShader};
+use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues, PaletteOverride, SsaoConsole, camera_fx_values};
 use super::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
 use blam_sim::render::lighting_interface::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
@@ -92,6 +93,8 @@ use crate::app::model_preview::next::stages::{
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
+#[cfg(test)]
+use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
 // ---------------------------------------------------------------------------
 // Entries, slots, layers
@@ -844,7 +847,7 @@ pub struct Halo3LevelState {
     /// An auto level's exposure meter (`camera_fx::ExposureMeter`), made by
     /// the first measurement or [`Self::settle_exposure`]; `None`: the view
     /// holds the starting target.
-    exposure: std::sync::Mutex<Option<super::camera_fx::ExposureMeter>>,
+    exposure: std::sync::Mutex<Option<blam_sim::render::camera_fx_settings::ExposureMeter>>,
 }
 
 impl Halo3LevelState {
@@ -3524,7 +3527,7 @@ mod tests {
     /// lightshafts off) give the old frame, the composite on the screen.
     #[test]
     fn ssao_and_lightshafts_take_their_places_in_the_frame() {
-        use super::super::camera_fx::{Lightshafts, SsaoConsole};
+        use blam_sim::render::camera_fx_settings::{Lightshafts, SsaoConsole};
         let camera = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
             yaw: 0.0,
