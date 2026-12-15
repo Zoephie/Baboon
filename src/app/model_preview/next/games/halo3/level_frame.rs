@@ -63,7 +63,8 @@ use blam_tags::render_method::{
 use blam_sim::sky_atm::atmosphere::{self, AtmosphereConstants, LevelAtmosphere};
 use super::camera_fx::{PostChain, PostShader};
 use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues, PaletteOverride, SsaoConsole, camera_fx_values};
-use super::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
+use super::cubemaps::{CubemapSource, cubemap_sampler};
+use blam_sim::cubemaps::cubemap::{CubemapChoice, Halo3Cubemaps};
 use blam_sim::render::lighting_interface::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use super::sky::{self, SkyLight};
@@ -1011,7 +1012,7 @@ impl Halo3LevelState {
             return constant_texture(InterfaceTextureKind::Cube, [255; 4]);
         };
         MaterialTexture {
-            key: Halo3Cubemaps::texture_key(&source.tags_root, &choice),
+            key: crate::app::model_preview::next::games::halo3::cubemaps::cubemap_texture_key(&source.tags_root, &choice),
             sampler: cubemap_sampler(),
             source: Arc::new(CubemapSource {
                 tags_root: source.tags_root.clone(),
@@ -3473,15 +3474,15 @@ mod tests {
         let key = |root: &str| BitmapSource { source: kit(root), path: "shaders\\default_bitmaps\\bitmaps\\default_detail".to_owned(), image: 0, kind: InterfaceTextureKind::D2 }.texture(SamplerState::wrap()).key;
         assert_ne!(key("/halo3/tags"), key("/halo3odst/tags"), "two kits' tags of one path are two textures");
         assert_eq!(key("/halo3/tags"), key("/halo3/tags"), "control: the same tags are one texture");
-        let choice = super::super::cubemaps::CubemapChoice::Bitmap { path: "levels\\a\\cubes".into(), image: 1 };
-        let cube = |root: &str| Halo3Cubemaps::texture_key(std::path::Path::new(root), &choice);
+        let choice = blam_sim::cubemaps::cubemap::CubemapChoice::Bitmap { path: "levels\\a\\cubes".into(), image: 1 };
+        let cube = |root: &str| crate::app::model_preview::next::games::halo3::cubemaps::cubemap_texture_key(std::path::Path::new(root), &choice);
         assert_ne!(cube("/halo3/tags"), cube("/halo3odst/tags"), "a cubemap of one path in two kits");
         assert_eq!(cube("/halo3/tags"), cube("/halo3/tags"), "control: one kit, one cubemap");
     }
 
     #[test]
     fn dynamic_cubemaps_follow_the_instance() {
-        use super::super::cubemaps::{BspCubemaps, DEFAULT_DYNAMIC_CUBE_MAP};
+        use blam_sim::cubemaps::cubemap::{BspCubemaps, DEFAULT_DYNAMIC_CUBE_MAP};
         use crate::app::model_preview::next::scene::{FadeRange, MeshId, PickId};
         let state = Halo3LevelState {
             cubemaps: Halo3Cubemaps {

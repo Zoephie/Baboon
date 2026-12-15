@@ -30,7 +30,8 @@ use blam_sim::scenario::scenario_lightmap_halo4::{DEFAULT_LIGHTING, Halo4Vmf, MI
 
 use super::level_frame::{ALBEDO, SHADOW_MASK_TARGET, STATIC_LIGHTING, TRANSPARENT};
 use super::materials::{H4_DYNAMIC_CUBEMAP, H4LevelGlobals, H4Material, h4_skinned_layout};
-use crate::app::model_preview::next::games::halo3::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
+use crate::app::model_preview::next::games::halo3::cubemaps::{CubemapSource, cubemap_sampler};
+use blam_sim::cubemaps::cubemap::{CubemapChoice, Halo3Cubemaps};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
@@ -165,7 +166,7 @@ impl H4DynamicCubemaps {
         }
         let source = self.source.as_ref()?;
         Some(MaterialTexture {
-            key: Halo3Cubemaps::texture_key(&source.tags_root, &choice),
+            key: crate::app::model_preview::next::games::halo3::cubemaps::cubemap_texture_key(&source.tags_root, &choice),
             sampler: cubemap_sampler(),
             source: Arc::new(CubemapSource { tags_root: source.tags_root.clone(), game: source.game, definitions_root: source.definitions_root.clone(), choice }),
         })
@@ -711,7 +712,7 @@ mod tests {
     /// a cubemap, and an index past the bitmap's images bind nothing.
     #[test]
     fn objects_bind_their_bsps_cubemap() {
-        use crate::app::model_preview::next::games::halo3::cubemaps::BspCubemaps;
+        use blam_sim::cubemaps::cubemap::BspCubemaps;
         use blam_sim::tag_files::TagRef;
         let source = LevelSource { tags_root: "/h2a/tags".into(), game: blam_tags::game::GameId::Halo2Amp, definitions_root: "/defs".into(), kit_root: None };
         let cube = TagRef { group: "bitmap".into(), path: "levels\\sway\\ca_relic\\textures\\ca_relic_cubemap".into() };
@@ -721,7 +722,7 @@ mod tests {
         };
         let at = |cluster: Option<(u8, u16)>, cubemap: Option<u16>| Instance { cluster, cubemap, ..instance(InstanceLighting::Probe(0)) };
         let bound = cubemaps.texture(Some(&at(Some((0, 1)), None))).expect("the BSP's cube");
-        assert_eq!(bound.key, Halo3Cubemaps::texture_key(&source.tags_root, &CubemapChoice::Bitmap { path: cube.path, image: 0 }));
+        assert_eq!(bound.key, crate::app::model_preview::next::games::halo3::cubemaps::cubemap_texture_key(&source.tags_root, &CubemapChoice::Bitmap { path: cube.path, image: 0 }));
         assert_eq!(bound.sampler, cubemap_sampler());
         assert!(cubemaps.texture(Some(&at(None, None))).is_none(), "control: no cluster");
         assert!(cubemaps.texture(Some(&at(Some((1, 0)), None))).is_none(), "control: a BSP without a cubemap");

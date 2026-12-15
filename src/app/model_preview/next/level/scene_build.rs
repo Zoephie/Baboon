@@ -620,7 +620,7 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     use blam_sim::scenario::scenario_lightmap::{LightmapRecordKind, cluster_part_lighting, instance_lighting};
     use crate::app::model_preview::next::scene::VertexKind;
 
-    use crate::app::model_preview::next::games::halo3::cubemaps::{Halo3Cubemaps, instance_cubemap, structure_part_cubemap};
+    use blam_sim::cubemaps::cubemap::{Halo3Cubemaps, instance_cubemap, structure_part_cubemap};
     let mut timings = Timings::start();
     let mut warnings = Vec::new();
     let mut state = halo3_level_state(level, assembly, source, &mut warnings);
