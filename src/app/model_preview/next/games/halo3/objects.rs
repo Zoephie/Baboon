@@ -75,6 +75,7 @@ use crate::app::model_preview::next::scene::object::{
     FunctionSlot, ModelId, ObjectId, ObjectInstance, ObjectLighting, RegionMask,
 };
 use crate::app::model_preview::next::scene::Scene;
+use blam_sim::devices::devices::{DeviceRest, device_rest};
 
 // ---------------------------------------------------------------------------
 // 4x3 transforms (column major: x, y, z axes, then the translation)
@@ -727,17 +728,6 @@ fn object_model(model: &RenderModel, path: &str, lod: Option<String>) -> Halo3Ob
 // ---------------------------------------------------------------------------
 // Objects
 
-/// A device at rest (2-h3-placed §12): `position` is the position group's
-/// value (else 1 when `initially open`, else 0), `power` the power group's
-/// (else 0 when `initially off`, else 1). The pose plays the `position`
-/// animation at `position` (`1 − position` when reversed), then `power`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DeviceRest {
-    pub position: f32,
-    pub power: f32,
-    pub reversed: bool,
-}
-
 /// An object's dynamic cubemap: both maps the same entry, blend 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectCubemap {
@@ -1048,15 +1038,6 @@ pub fn seeded_change_color(permutations: &[InitialPermutation], variant: &str, [
     let Some((_, chosen)) = chosen else { return [1.0; 3] };
     let color = blam_sim::objects::object_change_colors_halo2::rgb_colors_interpolate(chosen.lower, chosen.upper, between, true, false);
     color.map(|c| c.clamp(0.0, 1.0))
-}
-
-/// The device's rest values (2-h3-placed §12, G `0x180394554`).
-pub fn device_rest(m: &ScenarioModel, p: &Placement, position: Option<f32>) -> Option<DeviceRest> {
-    let device = p.device.as_ref()?;
-    let group = |g: Option<u16>| g.and_then(|g| m.device_groups.get(usize::from(g))).map(|g| g.initial_value);
-    let position = position.or_else(|| group(device.position_group)).unwrap_or(if device.initially_open { 1.0 } else { 0.0 });
-    let power = group(device.power_group).unwrap_or(if device.initially_off { 0.0 } else { 1.0 });
-    Some(DeviceRest { position, power, reversed: device.position_reversed })
 }
 
 /// The cluster holding `p`: the first active BSP with a leaf there

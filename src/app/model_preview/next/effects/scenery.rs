@@ -394,7 +394,7 @@ impl SceneryFunctions {
         let name = placement.variant.as_deref().filter(|v| !v.is_empty()).unwrap_or(self.default_variant.as_str());
         let variant = if name.is_empty() { (!self.variants.is_empty()).then_some(0) } else { self.variants.iter().position(|v| v == name) };
         let device_position = level.objects.get(object).and_then(|o| o.device_position);
-        let device = crate::app::model_preview::next::games::halo3::objects::device_rest(&level.scenario, placement, device_position)
+        let device = blam_sim::devices::devices::device_rest(&level.scenario, placement, device_position)
             .map(|d| DeviceRestValues { position: d.position, power: d.power });
         halo3_rest_inputs(object as u32, variant.map(|v| (v, self.variants.len())), device)
     }

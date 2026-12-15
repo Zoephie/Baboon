@@ -1332,7 +1332,7 @@ fn h2_turn_gears(b: &mut H2ObjectBuilder<'_>, level: &Level, machines: &[(u32, u
         let Some(object) = level.objects.get(i) else { continue };
         let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
         let Some(definition) = placement.definition.as_ref() else { continue };
-        let Some(rest) = crate::app::model_preview::next::games::halo3::objects::device_rest(&level.scenario, placement, object.device_position) else { continue };
+        let Some(rest) = blam_sim::devices::devices::device_rest(&level.scenario, placement, object.device_position) else { continue };
         let Some((powered, depowered, drops)) = gear_rates(&mut b.change_provider, definition) else { continue };
         let velocity = gear_velocity(rest.power, powered, depowered);
         if velocity.abs() <= GEAR_VELOCITY_EPSILON {

@@ -120,7 +120,7 @@ pub fn gear_wrap(drops_last_frame: bool, frame_count: usize) -> f32 {
 
 /// The playback ratio a device at rest shows: its position, `1 − position`
 /// when reversed.
-pub fn device_rest_ratio(rest: &super::objects::DeviceRest) -> f32 {
+pub fn device_rest_ratio(rest: &blam_sim::devices::devices::DeviceRest) -> f32 {
     if rest.reversed { 1.0 - rest.position } else { rest.position }
 }
 
@@ -624,7 +624,7 @@ mod tests {
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let clip = position_clip(&source, &tag).expect("decodes").expect("the door has a `device:position`");
         let rest = |position: f32, reversed: bool| {
-            let ratio = device_rest_ratio(&super::super::objects::DeviceRest { position, power: 1.0, reversed });
+            let ratio = device_rest_ratio(&blam_sim::devices::devices::DeviceRest { position, power: 1.0, reversed });
             DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, ratio, 0.0).rows_at(0.0)
         };
         let (closed, open) = (rest(0.0, false), rest(1.0, false));

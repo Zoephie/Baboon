@@ -2346,7 +2346,8 @@ mod tests {
     /// the table takes the default.
     #[test]
     fn a_level_draw_takes_its_own_objects_values() {
-        use super::super::objects::{DeviceRest, Halo3LevelObject, Halo3LevelObjects};
+        use super::super::objects::{Halo3LevelObject, Halo3LevelObjects};
+        use blam_sim::devices::devices::DeviceRest;
         use crate::app::model_preview::next::scene::PickId;
         use blam_sim::math::bounds::BoundingSphere;
         let object = |colour: f32, device: Option<DeviceRest>| Halo3LevelObject {
