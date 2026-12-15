@@ -29,7 +29,6 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         single_pass_entries: true,
         shadow_generate: true,
         environment_maps: true,
-        ..Gen3Rules::DEFAULT
     },
     textures: true,
     ..GameRules::DEFAULT
