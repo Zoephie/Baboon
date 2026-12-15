@@ -87,7 +87,7 @@ pub(super) fn preview_tag_stem(entry: &TagEntry) -> String {
 // A render model's and a particle model's geometry, its part rules and sort,
 // its skeleton and markers are the engine's (`models::render_models`).
 pub(in crate::app::model_preview) use blam_sim::models::render_models::{
-    PartRule, PartSort, point3_to_array, vector3_to_array, node_world_transforms as preview_node_world_transforms,
+    PartRule, PartSort, node_world_transforms as preview_node_world_transforms,
     particle_model_geometry as build_particle_model_preview, render_model_geometry_at as build_render_preview_at,
     render_model_to_loaded as render_model_to_preview, skeleton_nodes as preview_skeleton_nodes,
 };
