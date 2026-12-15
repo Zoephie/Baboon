@@ -26,7 +26,7 @@ use blam_tags::math::RealPoint3d;
 use blam_tags::{TagBlockElement, TagFieldData, TagFile};
 use eframe::egui;
 
-use super::subjects::{SubjectRef, block_key};
+use blam_sim::scenario::scenario_subjects::{SubjectRef, block_key};
 
 /// Where a copy came from: the tab and the open document (a paste back into
 /// the same document keeps palette indices and object names as they are).
@@ -225,7 +225,7 @@ pub fn copy(tag: &TagFile, game: GameId, source: ClipSource, subjects: &[Subject
 mod tests {
     use super::*;
     use blam_sim::objects::object_placement::ObjectType;
-    use crate::app::model_preview::next::editor::subjects::SubjectSource;
+    use blam_sim::scenario::scenario_subjects::SubjectSource;
     use crate::core::bundled::locate_definitions_root;
 
     fn scenario() -> TagFile {

@@ -54,7 +54,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::{BackendTags, TagRef};
 
 use super::placement_index::PlacementIndex;
-use super::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
 use crate::app::model_preview::next::host::layers::{LayerFilter, LevelLayers};
 use crate::app::model_preview::next::level::debug_frame::{LevelClock, VisibleLevel};

@@ -54,7 +54,7 @@ use blam_sim::camera::flying_camera::STAND_OFF_DISTANCE;
 use crate::app::model_preview::next::editor::catalog::{self, CatalogRow, ElementPath, NodeKind};
 use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::selection::{ClickModifier, EditorTabState, Selection};
-use crate::app::model_preview::next::editor::subjects::{SubjectRef, SubjectSource};
+use blam_sim::scenario::scenario_subjects::{SubjectRef, SubjectSource};
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};

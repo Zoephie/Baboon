@@ -15,7 +15,7 @@
 //!   release selects every element whose screen box lies inside the band.
 
 use super::history::NavigationHistory;
-use super::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_sim::render::render_view::View;
 use blam_sim::math::bounds::Aabb;
 
@@ -331,7 +331,7 @@ mod tests {
     use super::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::objects::object_placement::ObjectType;
-    use crate::app::model_preview::next::editor::subjects::SubjectSource;
+    use blam_sim::scenario::scenario_subjects::SubjectSource;
     use blam_tags::math::RealPoint3d;
 
     fn s(i: u32) -> SubjectRef {

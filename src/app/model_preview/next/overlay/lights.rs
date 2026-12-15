@@ -69,7 +69,7 @@ use blam_tags::{TagFile, TagStruct};
 use eframe::egui;
 
 use super::{CARD_LIGHTING, LabelRole, MARKER_HALF, OverlayCx, OverlayKey, OverlayKind, OverlayOut, glyph_sphere, with_overlay_state};
-use crate::app::model_preview::next::editor::subjects::{SubjectRef, SubjectSource};
+use blam_sim::scenario::scenario_subjects::{SubjectRef, SubjectSource};
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel};

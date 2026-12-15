@@ -46,7 +46,7 @@ use eframe::egui;
 use super::{LabelRole, OverlayCx, OverlayKey, OverlayKind, OverlayOut, with_overlay_state};
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::Selection;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::effects::scenery::placement_transform_of;
 use crate::app::model_preview::next::host::layers::{Layer, LevelLayers};
 use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};

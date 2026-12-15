@@ -61,8 +61,8 @@ use super::{
 use crate::app::model_preview::next::editor::catalog;
 use crate::app::model_preview::next::editor::selection::Selection;
 use blam_sim::scenario::scenario_subjects::SubjectBlockId;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
-use crate::app::model_preview::next::editor::subjects::SubjectSource;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectSource;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};

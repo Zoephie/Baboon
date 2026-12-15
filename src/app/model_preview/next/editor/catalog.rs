@@ -42,8 +42,8 @@ use blam_tags::{TagBlockDefinition, TagStruct, TagStructDefinition, clean_field_
 
 use blam_sim::scenario::scenario_subjects::ElementIndex;
 use blam_sim::scenario::scenario_subjects::SubjectBlockId;
-use super::subjects::SubjectRef;
-use super::subjects::SubjectSource;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectSource;
 use crate::app::model_preview::next::host::sidebar::{CardId, GameSet};
 
 /// The deepest block nesting a row lists (`squads/spawn points/points`,

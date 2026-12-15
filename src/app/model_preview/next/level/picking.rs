@@ -13,7 +13,7 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, mesh_vertex_position};
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshDesc, Scene};
 use blam_sim::math::bounds::max_axis_scale;
@@ -601,7 +601,7 @@ mod tests {
     fn marker(i: u32, origin: [f32; 3], shape: MarkerShape) -> AnalyticSubject {
         use blam_sim::scenario::scenario_subjects::ElementIndex;
         use blam_sim::scenario::scenario_subjects::SubjectBlockId;
-        use crate::app::model_preview::next::editor::subjects::SubjectSource;
+        use blam_sim::scenario::scenario_subjects::SubjectSource;
         AnalyticSubject { subject: SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::TriggerVolume, ElementIndex::new(&[i])), origin, shape }
     }
 

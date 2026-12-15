@@ -46,7 +46,7 @@ use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::catalog;
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection};
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::host::input::with_viewport_state;
 use crate::app::model_preview::next::host::sidebar::hierarchy::HierarchyState;
 use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};

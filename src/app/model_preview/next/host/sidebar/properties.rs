@@ -56,8 +56,8 @@ use crate::app::editor::{
 use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::selection::EditorTabState;
 use blam_sim::objects::object_placement::ObjectType;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
-use crate::app::model_preview::next::editor::subjects::SubjectSource;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectSource;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};

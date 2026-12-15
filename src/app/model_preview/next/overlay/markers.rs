@@ -29,7 +29,7 @@ use super::{
     CARD_CINEMATICS, CARD_COMMENTS, CARD_NETGAME, CARD_VOLUMES, LabelRole, MARKER_HALF, OverlayCx, OverlayKey, OverlayKind, OverlayOut, add, cross, facing,
     glyph_arrow, glyph_cylinder, glyph_diamond, glyph_polygon, normalized, scale,
 };
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::host::sidebar::{CardId, GameSet};
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
 use blam_sim::math::bounds::Aabb;

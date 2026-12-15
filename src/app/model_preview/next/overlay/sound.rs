@@ -54,7 +54,7 @@ use super::lights::{
     OwnerTags, ReadStore, add, any_on, cached, cross, elements_of, hides_block, normalize, polyline_loop, provider_for, scale, sub, with_element, with_subjects,
 };
 use super::{CARD_SOUND, LabelRole, MARKER_HALF, OverlayCx, OverlayKey, OverlayKind, OverlayOut, glyph_arrow, glyph_diamond, glyph_polygon, glyph_sphere};
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel};
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
@@ -692,7 +692,7 @@ fn build(part: Part, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::editor::subjects::SubjectSource;
+    use blam_sim::scenario::scenario_subjects::SubjectSource;
     use blam_sim::scenario::scenario_subjects::ElementIndex;
 
     fn scenery(volume: SoundVolume, distance: Option<(f32, f32)>) -> SoundSceneryMarker {

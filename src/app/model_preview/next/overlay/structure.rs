@@ -65,7 +65,7 @@ use eframe::egui;
 
 use super::{BuildFn, CARD_CLUSTERS, LabelRole, MARKER_HALF, OverlayCx, OverlayKey, OverlayKind, OverlayOut, glyph_arrow, with_overlay_state};
 use crate::app::model_preview::next::editor::selection::Selection;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::debug_frame::{ClusterPaletteKind, DebugColour};

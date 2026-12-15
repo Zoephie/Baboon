@@ -48,7 +48,7 @@ use super::load::LoadedLevel;
 use super::scene_build::{LevelScene, ReplacedInstances, SceneParts, replace_instances};
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::placement_index::{PlacementIndex, halo3_list_placements, object_pick_placements};
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::effects::scenery::placement_transform_of;
 use crate::app::model_preview::next::games::halo3::objects::{compose, inverse};
 use blam_sim::math::bounds::BoundingSphere;

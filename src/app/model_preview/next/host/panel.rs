@@ -55,7 +55,7 @@ use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use blam_sim::objects::object_placement::ObjectType;
 use crate::app::model_preview::next::editor::{band_candidates, selection_overlay};
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::level::picking::pick_subject_in;
 use crate::app::model_preview::next::level::debug_frame::{
     DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,

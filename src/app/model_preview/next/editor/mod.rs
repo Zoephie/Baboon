@@ -1,5 +1,5 @@
 //! The scenario editor's model, apart from any widget: what can be
-//! selected ([`subjects`]), the selection with Sapien's click rules and the
+//! selected (`blam_sim::scenario::scenario_subjects::SubjectRef`), the selection with Sapien's click rules and the
 //! tab's editor state ([`selection`]), the navigation history
 //! ([`history`]), the map from what the scene drew to what the scenario
 //! stores ([`placement_index`]), and the per-game hierarchy ([`catalog`],
@@ -12,7 +12,6 @@ pub mod history;
 pub mod placement_index;
 pub mod pvs;
 pub mod selection;
-pub mod subjects;
 pub mod sync;
 
 use crate::app::model_preview::next::level::picking::AnalyticSubject;
@@ -21,7 +20,7 @@ use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::stages::overlay::{HOVER_COLOUR, OverlayInput, OverlayLines, PLACEMENT_COLOUR, SELECTION_COLOUR};
 use placement_index::PlacementIndex;
 use selection::Selection;
-use subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 
 /// How much the hover box is grown: Halo CE draws the handle under the
 /// cursor enlarged ×1.2 (PLAN §1.5).
@@ -79,7 +78,7 @@ pub fn selection_overlay(
 mod tests {
     use super::*;
     use crate::app::model_preview::next::level::picking::MarkerShape;
-    use subjects::SubjectSource;
+    use blam_sim::scenario::scenario_subjects::SubjectSource;
     use blam_sim::scenario::scenario_subjects::ElementIndex;
     use blam_sim::scenario::scenario_subjects::SubjectBlockId;
 

@@ -27,7 +27,7 @@ use blam_sim::scenario::scenario_constants::LevelFamily;
 use blam_sim::scenario::scenario_zone_state::Level;
 
 use blam_sim::objects::object_placement::ObjectType;
-use super::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 #[cfg(test)]
 use crate::app::model_preview::next::level::picking::Picked;

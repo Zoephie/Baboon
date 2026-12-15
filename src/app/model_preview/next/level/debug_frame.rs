@@ -1884,7 +1884,7 @@ mod level_shot {
             use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
             use crate::app::model_preview::next::editor::selection::{Selection, project_to_screen};
             use crate::app::model_preview::next::editor::selection_overlay;
-            use crate::app::model_preview::next::editor::subjects::SubjectRef;
+            use blam_sim::scenario::scenario_subjects::SubjectRef;
             use crate::app::model_preview::next::scene::PickId;
             use crate::app::model_preview::next::stages::overlay::OverlayRenderer;
             let index = PlacementIndex::build(&loaded.level, &loaded.scene);
@@ -1931,7 +1931,7 @@ mod level_shot {
         if P2E_KEYS.into_iter().any(p2e) {
             use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
             use crate::app::model_preview::next::editor::selection::Selection;
-            use crate::app::model_preview::next::editor::subjects::SubjectRef;
+            use blam_sim::scenario::scenario_subjects::SubjectRef;
             use crate::app::model_preview::next::overlay::{OverlayOut, grid, objects, ruler};
             use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
             let numbers = |var: &str| -> Option<Vec<f32>> { std::env::var(var).ok().map(|s| s.split(',').map(|n| n.trim().parse().unwrap_or_else(|_| panic!("{var}: numbers"))).collect()) };

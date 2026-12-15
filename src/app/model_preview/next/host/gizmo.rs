@@ -60,7 +60,7 @@ use crate::app::model_preview::next::editor::edit::{self, EditAction, ResetZDire
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection, project_to_screen};
 use blam_sim::scenario::scenario_subjects::SubjectBlockId;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::level::debug_frame::{camera_ray, tan_half};
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use crate::app::model_preview::next::level::object_patch::PlacementPose;
@@ -1741,7 +1741,7 @@ mod tests {
     use super::*;
     use blam_sim::scenario::scenario_subjects::ElementIndex;
     use blam_sim::objects::object_placement::ObjectType;
-    use crate::app::model_preview::next::editor::subjects::SubjectSource;
+    use blam_sim::scenario::scenario_subjects::SubjectSource;
 
     fn subject(i: u32) -> SubjectRef {
         SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: i }

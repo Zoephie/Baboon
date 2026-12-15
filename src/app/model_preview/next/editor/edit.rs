@@ -56,7 +56,7 @@ use eframe::egui;
 
 use super::clipboard::{self, ClipSource, ScenarioClipboard, block_path};
 use super::selection::{EditorTabState, Selection};
-use super::subjects::{SubjectRef, SubjectSource};
+use blam_sim::scenario::scenario_subjects::{SubjectRef, SubjectSource};
 use crate::app::model_preview::next::host::input::bindings::Chord;
 use crate::app::model_preview::next::host::sidebar::{CardCx, LogLevel};
 use crate::app::model_preview::next::host::state::with_tab_state;
