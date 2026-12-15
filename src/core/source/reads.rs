@@ -18,6 +18,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use blam_tags::tag_files::tag_files_sync::{TagFileCheck, TagFileStamp};
+use blam_tags::tag_files::tag_groups::observers::TagGroupsObserver;
+use blam_tags::tag_files::tag_groups::tag_group_loading_interceptor::{LoadTagFlags, LoadedInstance, TagInstanceLoader};
+use blam_tags::tag_files::{TagFileName, TagFilesBackend, TagFilesError};
 
 /// How a file was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,37 +110,92 @@ pub(crate) fn record_reads(files: &ReadFiles) -> Recording {
     Recording(RECORDING.with(|recording| recording.borrow_mut().replace(files.clone())))
 }
 
-/// Called by the loose tag readers for each file they open. Returns the open
-/// document's tag to read instead, shared, when the recording carries one
-/// for the file: its unsaved edits, or a clean document whose file still
-/// looks as it did when the document last matched it.
-pub(crate) fn note_read(path: &Path) -> Option<Arc<blam_tags::TagFile>> {
+/// The name Baboon's open documents answer loads under, as the observers
+/// are told.
+const OPEN_DOCUMENTS: &str = "open documents";
+
+/// The open document the recording on this thread carries for `path`, to
+/// read instead of the file, shared: its unsaved edits, or a clean document
+/// whose file still looks as it did when the document last matched it.
+fn open_document(path: &Path) -> Option<Arc<blam_tags::TagFile>> {
     RECORDING.with(|recording| {
-        let files = recording.borrow().as_ref().map(ReadFiles::clone)?;
-        let key = file_key(path);
-        let open = files.edits.get(&key);
+        let recording = recording.borrow();
+        let open = recording.as_ref()?.edits.get(&file_key(path))?;
+        let tag = open.tag.as_ref()?;
         // A clean document stands in for its file only while the file is as
         // the document last matched it: otherwise the file is read, and the
         // work noted as drawn from it as it is now.
-        let taken = open.and_then(|open| {
-            let tag = open.tag.as_ref()?;
-            match open.state {
-                OpenTagState::Edits(stamp) => Some((Arc::clone(tag), ReadAs::Edits(stamp))),
-                OpenTagState::Clean(disk) => {
-                    (disk.check(path) == TagFileCheck::Same).then(|| (Arc::clone(tag), ReadAs::Disk(Some(disk))))
-                }
-            }
-        });
-        let mut read = files.read.lock().ok()?;
-        // The first read is the one the work was built from.
-        read.entry(key).or_insert_with(|| match (&taken, open) {
-            (Some((_, read_as)), _) => *read_as,
-            // Edits whose tag has been let go are still the document's.
-            (None, Some(OpenTag { state: OpenTagState::Edits(stamp), .. })) => ReadAs::Edits(*stamp),
+        match open.state {
+            OpenTagState::Edits(_) => Some(Arc::clone(tag)),
+            OpenTagState::Clean(disk) => (disk.check(path) == TagFileCheck::Same).then(|| Arc::clone(tag)),
+        }
+    })
+}
+
+/// Note `path` as read by the work recording on this thread, if any:
+/// `from_document` when its open document was read in its place. The first
+/// read is the one the work was built from.
+fn record_read(path: &Path, from_document: bool) {
+    RECORDING.with(|recording| {
+        let Some(files) = recording.borrow().as_ref().map(ReadFiles::clone) else {
+            return;
+        };
+        let key = file_key(path);
+        let open = files.edits.get(&key).map(|open| open.state);
+        let Ok(mut read) = files.read.lock() else {
+            return;
+        };
+        read.entry(key).or_insert_with(|| match (from_document, open) {
+            (true, Some(OpenTagState::Clean(disk))) => ReadAs::Disk(Some(disk)),
+            // Edits read, or whose tag has been let go, are still the document's.
+            (_, Some(OpenTagState::Edits(stamp))) => ReadAs::Edits(stamp),
             _ => ReadAs::Disk(TagFileStamp::of_file(path).ok()),
         });
-        taken.map(|(tag, _)| tag)
-    })
+    });
+}
+
+/// Baboon's open documents as a loader of tag instances (the engine's
+/// `TagInstanceLoader`), above every other: work drawing from open tags reads
+/// the document instead of its file.
+pub(crate) struct OpenDocuments;
+
+impl TagInstanceLoader for OpenDocuments {
+    fn name(&self) -> &'static str {
+        OPEN_DOCUMENTS
+    }
+
+    fn load_tag_instance(
+        &self,
+        _backend: &dyn TagFilesBackend,
+        _tag: &TagFileName,
+        path: Option<&Path>,
+        _flags: LoadTagFlags,
+    ) -> Option<Result<LoadedInstance, TagFilesError>> {
+        let tag = open_document(path?)?;
+        Some(Ok(LoadedInstance { tag, read_only: false, stamp: None }))
+    }
+}
+
+/// The read recording as an observer of tag loads (the engine's
+/// `TagGroupsObserver`): every loose tag file a recording thread asks for is
+/// noted, with how it was read.
+pub(crate) struct ReadRecorder;
+
+impl TagGroupsObserver for ReadRecorder {
+    fn on_tag_get(&self, _backend: &dyn TagFilesBackend, _tag: &TagFileName, path: Option<&Path>, answered_by: Option<&str>) {
+        if let Some(path) = path {
+            record_read(path, answered_by == Some(OPEN_DOCUMENTS));
+        }
+    }
+}
+
+/// The two halves of a load as one, for a reader that opens a file itself:
+/// the open document to read instead, if the recording carries one, and the
+/// read noted.
+pub(crate) fn note_read(path: &Path) -> Option<Arc<blam_tags::TagFile>> {
+    let taken = open_document(path);
+    record_read(path, taken.is_some());
+    taken
 }
 
 /// How two spellings of one file compare: the file system is not case

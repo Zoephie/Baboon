@@ -184,6 +184,11 @@ impl Baboon {
             let paths: Vec<&Path> =
                 burst.paths.iter().map(PathBuf::as_path).filter(|path| !disk.own_write(path)).collect();
             disk.own_writes.clear();
+            // The tag instance table forgets what it kept of the files the
+            // watch named (its stamp check would find them too, on next use).
+            if let Some(source) = self.model.kits[index].source.as_ref() {
+                crate::core::source::store::instances().mark_changed(&source.source, &paths);
+            }
             if paths.is_empty() && !burst.incomplete {
                 continue;
             }

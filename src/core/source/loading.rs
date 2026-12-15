@@ -724,7 +724,7 @@ fn read_entry_as(source: &TagSource, entry: &TagEntry, how: super::store::Use) -
                 definitions_root,
                 ..
             },
-        ) => read_loose_tag(path, entry, *game, definitions_root, how)
+        ) => read_loose_tag(source, path, entry, *game, definitions_root, how)
             .with_context(|| format!("failed to load {}", path.display())),
         (TagEntryLocation::LooseFile(path), _) => read_non_classic_tag(path)
             .map(Arc::new)
@@ -802,20 +802,49 @@ pub fn probe_tag_group(path: &Path) -> Result<Option<u32>> {
 }
 
 fn read_loose_tag(
+    source: &TagSource,
     path: &Path,
     entry: &TagEntry,
     game: Option<GameId>,
     definitions_root: &Path,
     how: super::store::Use,
 ) -> Result<Arc<TagFile>> {
-    // Work drawing from open tags reads the document instead, shared; any
-    // other read is the tag store's (TAG-LOAD step 2).
+    // A file the instance table can name is read through it: work drawing
+    // from open tags reads the document instead (the open documents are its
+    // first loader), and any other read is kept by the table (TAG-LOAD step 2).
+    if let Some(tag) = loose_tag_name(source, path, entry) {
+        return super::store::read(source, &tag, how).map_err(anyhow::Error::from);
+    }
+    // One it cannot (a path outside the folder as spelled, a file named
+    // other than its group) is read as it is, still from an open document
+    // where there is one, but not kept.
     match super::reads::note_read(path) {
         Some(open) => Ok(open),
-        None => super::store::read(path, how, |bytes| {
-            single_tag_file_backend::parse_loose_tag(bytes, entry.group_tag, entry.group_name.as_deref(), game, definitions_root)
-        }),
+        None => single_tag_file_backend::parse_loose_tag(
+            &std::fs::read(path)?,
+            entry.group_tag,
+            entry.group_name.as_deref(),
+            game,
+            definitions_root,
+        )
+        .map(Arc::new),
     }
+}
+
+/// The instance-table name of the loose file `path` in `source`: its path
+/// under the tags folder without the extension, its group's tag, and its
+/// extension, which must be the entry's group name (the name a classic tag's
+/// layout is found by). `None` for a path not under the folder as the source
+/// spells it, or a file named otherwise.
+fn loose_tag_name(source: &TagSource, path: &Path, entry: &TagEntry) -> Option<blam_tags::tag_files::TagFileName> {
+    let root = source.loose_root()?;
+    let relative = path.strip_prefix(root).ok()?;
+    let extension = relative.extension()?.to_str()?;
+    if Some(extension) != entry.group_name.as_deref() {
+        return None;
+    }
+    let name = tag_path::relative_tag_path(&relative.with_extension(""));
+    Some(blam_tags::tag_files::TagFileName::new(entry.group_tag, extension, name))
 }
 
 #[cfg(test)]
