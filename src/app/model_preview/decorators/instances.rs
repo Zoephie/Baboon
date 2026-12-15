@@ -36,6 +36,10 @@
 //! steps its placements no more coarsely than a block.
 
 use super::Placement;
+use blam_sim::decorators::decorator_bake::{encode_instance, encode_rgbe};
+use blam_sim::decorators::decorator_bake_halo4::{halo4_pack_quaternion, halo4_pack_rgbk};
+use blam_sim::decorators::decorator_bake_reach::{pack_quaternion, pack_uhend3n};
+use blam_tags::math::RealQuaternion;
 
 /// One packed instance's size.
 pub(crate) const INSTANCE_BYTES: usize = 16;
@@ -155,76 +159,36 @@ pub(crate) fn pack(
             let placement = &placements[index];
             let motion = (placement.motion.clamp(0.0, 1.0) * 255.0).round() as u8;
             let type_byte = type_index.min(255) as u8;
-            let most = layout.vertex_scale();
-            let length = (placement.scale.clamp(0.0, most) / most).sqrt();
-            let rotation = placement.rotation.map(|component| component * length);
+            let [i, j, k, w] = placement.rotation;
+            let rotation = RealQuaternion { i, j, k, w };
             let along = |axis: usize| (placement.position[axis] - low[axis]) / scale[axis];
+            let light = light(placement);
+            // The tools' own packing (blam_sim::decorators), which the game reads.
             match layout {
                 InstanceLayout::Halo3 => {
-                    for axis in 0..3 {
-                        let steps = along(axis).round().clamp(0.0, 65_535.0) as u16;
-                        packed.bytes.extend_from_slice(&steps.to_le_bytes());
-                    }
-                    let shifted = u16::from(type_byte) << 8 | u16::from(motion);
-                    packed.bytes.extend_from_slice(&shifted.to_le_bytes());
-                    for component in rotation {
-                        packed.bytes.push(unorm8((component + 1.0) * 0.5));
-                    }
+                    let mut bytes = encode_instance(placement.position, low, scale, motion, type_byte, rotation, placement.scale, [0.0; 3], 0);
+                    bytes[12..16].copy_from_slice(&encode_rgbe(light));
+                    packed.bytes.extend_from_slice(&bytes);
                 }
                 InstanceLayout::Reach | InstanceLayout::Halo4 => {
-                    let bits = |axis: usize, most: f32| {
-                        (along(axis).clamp(0.0, 1.0) * most).round() as u32
-                    };
-                    let position = bits(0, 2047.0) | bits(1, 2047.0) << 11 | bits(2, 1023.0) << 22;
+                    let position = pack_uhend3n([along(0), along(1), along(2)]);
                     packed.bytes.extend_from_slice(&position.to_le_bytes());
-                    packed
-                        .bytes
-                        .extend_from_slice(&[FULL_SUN, 0, motion, type_byte]);
-                    let [x, y, z, w] = rotation;
-                    packed.bytes.extend([w, z, y, x].map(snorm8));
+                    packed.bytes.extend_from_slice(&[FULL_SUN, 0, motion, type_byte]);
+                    if layout == InstanceLayout::Reach {
+                        packed.bytes.extend_from_slice(&pack_quaternion(rotation, placement.scale).to_le_bytes());
+                        packed.bytes.extend_from_slice(&encode_rgbe(light));
+                    } else {
+                        packed.bytes.extend_from_slice(&halo4_pack_quaternion(rotation, placement.scale));
+                        packed.bytes.extend_from_slice(&halo4_pack_rgbk(light));
+                    }
                 }
             }
-            let light = light(placement);
-            packed.bytes.extend_from_slice(&match layout {
-                InstanceLayout::Halo3 | InstanceLayout::Reach => rgbe(light),
-                InstanceLayout::Halo4 => rgbk(light),
-            });
         }
         packed
             .types
             .push((first, packed.bytes.len() / INSTANCE_BYTES - first));
     }
     packed
-}
-
-/// `color` as `PackRGBk` writes it: `k`, the brightest channel rounded up
-/// to an eighth, over 31.875, and the channels over `k`.
-fn rgbk(color: [f32; 3]) -> [u8; 4] {
-    let brightest = color.iter().copied().fold(0.0_f32, f32::max);
-    let k = (brightest * 8.0 + 1.0).floor() / 8.0;
-    let [r, g, b] = color.map(|channel| unorm8(channel / k));
-    [r, g, b, unorm8(k / 31.875)]
-}
-
-fn snorm8(value: f32) -> u8 {
-    (value.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8
-}
-
-fn unorm8(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-/// `color` as the shader's `rgb · 2^(a · 63.75 − 31.75)`, `a` the fourth
-/// byte over 255: the least exponent that holds the brightest channel.
-fn rgbe(color: [f32; 3]) -> [u8; 4] {
-    let brightest = color.iter().copied().fold(0.0_f32, f32::max);
-    if brightest <= 0.0 {
-        return [0; 4];
-    }
-    let exponent = ((brightest.log2() + 31.75) * 4.0).ceil().clamp(0.0, 255.0);
-    let unit = (exponent / 4.0 - 31.75).exp2();
-    let [r, g, b] = color.map(|channel| unorm8(channel / unit));
-    [r, g, b, exponent as u8]
 }
 
 #[cfg(test)]
