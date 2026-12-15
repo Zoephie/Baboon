@@ -7,18 +7,15 @@ use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::dx9::passes::Dx9TextureSource;
 use crate::app::model_preview::materials::{
-    DetailComposition, DetailFunction, ResolvedMaterial, ResolveCaches, SlotBitmap, TextureSlot,
-    cached_bitmap, decode_game_image,
+    ResolvedMaterial, ResolveCaches, decode_game_image,
 };
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_tags::TagFile;
 use crate::app::model_preview::load::TagReader;
 use blam_tags::bitmap::SamplerKind;
-use blam_sim::tag_files::tag_fields::scale_or_one;
-use blam_sim::render_methods::render_method_options_halo1::CeDetailFunction;
-use blam_sim::render_methods::render_method_options_halo1::CeDetailMask;
-use blam_sim::tag_files::tag_options_halo1::CeOption;
-use blam_tags::TagStruct;
+use blam_sim::render::render_method_resolve_halo1::{halo1_bitmap_count, halo1_image_index, resolve_halo1_slots};
+#[cfg(test)]
+use blam_sim::render::render_method_resolve_halo1::ModelShaderScales;
 use std::collections::HashMap;
 
 /// What a resolve keeps of Halo CE's across a model's materials.
@@ -65,74 +62,11 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
 ) -> ResolvedMaterial {
     let root = shader.root();
     let flags = super::ShaderFlags::of(root);
-    let has = |flag: &str| flags.has(flag);
-    // Both scale fields store 0 for "unset" (the cyborg ships `detail map
-    // v-scale` 0): `scale_or_one` reads that as 1.
-    let mut bind = |path: Option<String>, scale: [f32; 2]| {
-        let path = path.filter(|path| !path.is_empty())?;
-        let image_index = ce_image_index(reader, &path, permutation, &mut caches.ce.image_counts);
-        let binding = SlotBitmap {
-            path,
-            image_index: i16::try_from(image_index).unwrap_or(i16::MAX),
-            repeat_x: true,
-            repeat_y: true,
-            scale,
-        };
-        cached_bitmap(reader, &binding, &mut caches.bitmaps)
-    };
-    let detail_function = |field: &str| match CeDetailFunction::read(root, field).unwrap_or_default() {
-        CeDetailFunction::Multiply => DetailFunction::Multiply,
-        CeDetailFunction::DoubleBiasedAdd => DetailFunction::BiasedAdd,
-        CeDetailFunction::DoubleBiasedMultiply => DetailFunction::BiasedMultiply,
-    };
-
-    let mut textures = ResolvedMaterial::default();
-    match &group {
-        b"soso" => {
-            let SosoScales {
-                map,
-                detail,
-                detail_v,
-            } = SosoScales::of(root);
-            textures.slots[TextureSlot::Base as usize] =
-                bind(root.read_tag_ref_path("base map"), map);
-            textures.slots[TextureSlot::Multipurpose as usize] =
-                bind(root.read_tag_ref_path("multipurpose map"), map);
-            textures.slots[TextureSlot::Detail as usize] = bind(
-                root.read_tag_ref_path("detail map"),
-                [map[0] * detail, map[1] * detail * detail_v],
-            );
-            textures.detail = DetailComposition {
-                function: detail_function("detail function"),
-                mask: CeDetailMask::read(root, "detail mask").unwrap_or_default().number() as u8,
-                xbox_channel_order: has("multipurpose map uses OG Xbox channel order"),
-            };
-            if !has("not alpha-tested") && !has("alpha-blended decal") {
-                let base = textures.slots[TextureSlot::Base as usize].clone();
-                textures.slots[TextureSlot::AlphaTest as usize] = base;
-            }
-        }
-        b"senv" => {
-            textures.slots[TextureSlot::Base as usize] =
-                bind(root.read_tag_ref_path("base map"), [1.0; 2]);
-            textures.slots[TextureSlot::Detail as usize] = bind(
-                root.read_tag_ref_path("primary detail map"),
-                [scale_or_one(root.read_real("primary detail map scale")); 2],
-            );
-            textures.detail = DetailComposition {
-                function: detail_function("detail map function"),
-                ..Default::default()
-            };
-            if has("alpha-tested") {
-                textures.slots[TextureSlot::AlphaTest as usize] =
-                    bind(root.read_tag_ref_path("bump map"), [1.0; 2]);
-            }
-        }
-        _ => {}
-    }
+    let mut textures: ResolvedMaterial =
+        resolve_halo1_slots(reader, root, group, permutation, &mut caches.ce.image_counts, &mut caches.bitmaps).into();
     let mut common = caches.ce.model_common.take();
     let mut bitmap = |path: &str, kind: SamplerKind| {
-        let image = ce_image_index(reader, path, permutation, &mut caches.ce.image_counts);
+        let image = halo1_image_index(reader, path, permutation, &mut caches.ce.image_counts);
         cached_dx9_image(reader, &mut caches.dx9_images, path, kind, image)
     };
     // Without the kit's shader source the material draws as with Game
@@ -222,7 +156,7 @@ fn expand_ce_digits(
             continue;
         };
         // A bitmap with no images makes no digit passes.
-        let count = ce_bitmap_count(reader, &numeric.map, &mut caches.ce.image_counts);
+        let count = halo1_bitmap_count(reader, &numeric.map, &mut caches.ce.image_counts);
         for digit in 0..count {
             let image = cached_dx9_image(
                 reader,
@@ -247,36 +181,6 @@ fn expand_ce_digits(
     expanded
 }
 
-/// The image a Halo CE permutation picks of a bitmap: `rasterizer_set_texture`
-/// wraps it at the bitmap's count.
-fn ce_image_index(
-    reader: &TagReader,
-    path: &str,
-    permutation: usize,
-    counts: &mut HashMap<String, usize>,
-) -> usize {
-    if permutation == 0 {
-        return 0;
-    }
-    permutation % ce_bitmap_count(reader, path, counts).max(1)
-}
-
-/// How many images the bitmap at `path` holds, read once into `counts`; 1
-/// for one that won't load.
-fn ce_bitmap_count(reader: &TagReader, path: &str, counts: &mut HashMap<String, usize>) -> usize {
-    *counts.entry(path.to_owned()).or_insert_with(|| {
-        reader
-            .load(path, "bitmap", *b"bitm")
-            .ok()
-            .and_then(|tag| {
-                blam_tags::bitmap::Bitmap::new(&tag)
-                    .ok()
-                    .map(|bitmap| bitmap.len())
-            })
-            .unwrap_or(1)
-    })
-}
-
 /// Image `index` of the bitmap at `path`, decoded in `kind`'s shape once into
 /// `images`.
 fn cached_dx9_image(
@@ -290,26 +194,6 @@ fn cached_dx9_image(
         .entry((path.to_owned(), kind, index))
         .or_insert_with(|| decode_game_image(reader, path, kind, index))
         .clone()
-}
-
-/// A `shader_model`'s map scales as `shader_model_postprocess` (MCC
-/// 0x5A6250) leaves them: `map u-scale`/`map v-scale` by [`super::map_scale`]
-/// (a 0 takes the other's, both 0 are 1), `detail map scale` and `detail map
-/// v-scale` each 0 read as 1 ([`scale_or_one`]).
-pub(super) struct SosoScales {
-    pub(super) map: [f32; 2],
-    pub(super) detail: f32,
-    pub(super) detail_v: f32,
-}
-
-impl SosoScales {
-    pub(super) fn of(root: TagStruct<'_>) -> Self {
-        Self {
-            map: super::map_scale(root.read_real("map u-scale").unwrap_or(0.0), root.read_real("map v-scale").unwrap_or(0.0)),
-            detail: scale_or_one(root.read_real("detail map scale")),
-            detail_v: scale_or_one(root.read_real("detail map v-scale")),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -333,7 +217,7 @@ mod tests {
             let mut root = tag.root_mut();
             root.field_mut("map u-scale").expect("map u-scale").set(TagFieldData::Real(u)).unwrap();
             root.field_mut("map v-scale").expect("map v-scale").set(TagFieldData::Real(v)).unwrap();
-            let read = SosoScales::of(tag.root());
+            let read = ModelShaderScales::of(tag.root());
             (read.map, read.detail, read.detail_v)
         };
         assert_eq!(scales(0.0, 6.0), ([6.0, 6.0], 1.0, 1.0));

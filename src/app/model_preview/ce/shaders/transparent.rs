@@ -196,20 +196,7 @@ fn transparent_stage(first_map: FirstMapType, screenspace: bool) -> Dx9VertexSta
     }
 }
 
-/// A map's `map u-scale` and `map v-scale` as the shader's postprocess
-/// leaves them (MCC `shader_postprocess` 0x5A6780, sapien): a 0 takes the
-/// other axis's scale, and both 0 are 1. So for a transparent shader's maps
-/// (`shader_transparent_generic_postprocess` 0x5A63F0, chicago's inline case,
-/// `shader_transparent_chicago_extended_postprocess` 0x5A6530) and for a
-/// `shader_model`'s own pair (`shader_model_postprocess` 0x5A6250, +156 and
-/// +160; its detail scales default to 1 each on their own). b30's `waves`
-/// detail map stores `(0, 18)`, drawn `(18, 18)`; read as `(1, 18)` it
-/// smeared the surf into streaks.
-pub(in crate::app::model_preview) fn map_scale(u: f32, v: f32) -> [f32; 2] {
-    let u = if u == 0.0 { v } else { u };
-    let v = if v == 0.0 { u } else { v };
-    if u == 0.0 && v == 0.0 { [1.0, 1.0] } else { [u, v] }
-}
+pub(in crate::app::model_preview) use blam_sim::render::render_method_resolve_halo1::map_scale;
 
 /// Read a transparent shader's maps into textures and animations.
 fn read_transparent_maps(

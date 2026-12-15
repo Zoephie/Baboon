@@ -231,7 +231,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
     let pass = if &group == b"soso" {
         let detail_mask = CeDetailMask::read(root, "detail mask").unwrap_or_default();
         let decal = has("alpha-blended decal");
-        let scales = super::resolve::SosoScales::of(root);
+        let scales = blam_sim::render::render_method_resolve_halo1::ModelShaderScales::of(root);
         let base_scale = scales.map;
         let xbox_order = if has("multipurpose map uses OG Xbox channel order") {
             1.0
