@@ -41,7 +41,7 @@ pub(crate) struct H4Features {
     pub light_passes:
         std::collections::BTreeMap<(bool, usize), std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
     /// Halo 4's attached `lens_flare`s, and explicit 46's pass that draws them.
-    pub flares: Vec<super::h4::flares::H4FlareAt>,
+    pub flares: Vec<blam_sim::effects::lens_flares_halo4::H4FlareAt>,
     pub flare_pass: Option<std::sync::Arc<blam_shade::shader_compiler::shader_compiler_gen3::Gen3Pass>>,
     /// `globals`' active camo, for a Halo 4 object.
     pub camo: Option<std::sync::Arc<blam_sim::render::render_active_camo_halo4::H4Camo>>,

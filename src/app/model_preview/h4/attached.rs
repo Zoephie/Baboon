@@ -55,7 +55,7 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     let tracers = crate::app::model_preview::h4::tracers::read_h4_tracers(reader, object, owner, markers, frame);
     preview.h4.tracers.extend(cx.named(tracers));
     read_reach_cheap_emitters(cx, preview);
-    let flares = crate::app::model_preview::h4::flares::read_h4_flares(reader, object, owner, markers, frame);
+    let flares = blam_sim::effects::lens_flares_halo4::read_h4_flares(reader, object, owner, markers, frame);
     preview.h4.flares.extend(cx.named(flares));
     if !preview.h4.flares.is_empty() && preview.h4.flare_pass.is_none() {
         preview.h4.flare_pass = crate::app::model_preview::h4::flares::h4_flare_pass(reader)

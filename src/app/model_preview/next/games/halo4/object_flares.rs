@@ -58,8 +58,8 @@ use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value};
 #[cfg(test)]
-use crate::app::model_preview::h4::flares::H4FlareDraw;
-use crate::app::model_preview::h4::flares::{H4FlareView, H4OcclusionRule, H4ReflectionDraw};
+use blam_sim::effects::lens_flares_halo4::H4FlareDraw;
+use blam_sim::effects::lens_flares_halo4::{H4FlareView, H4OcclusionRule, H4ReflectionDraw};
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;

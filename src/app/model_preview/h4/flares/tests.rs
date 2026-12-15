@@ -1,5 +1,7 @@
 use crate::app::TagSource;
 use super::*;
+use blam_sim::effects::lens_flares::OcclusionOffset;
+use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::sync::Arc;
@@ -201,8 +203,8 @@ fn visibility_counts_a_glimpse_as_ten_samples_and_expects_at_least_ten() {
 #[test]
 fn the_occlusion_index_follows_its_reflection_past_those_left_out() {
     let kept = [None, Some(0), Some(1)];
-    assert_eq!(read::kept_reflection(&kept, 2), Some(1));
-    assert_eq!(read::kept_reflection(&kept, 0), None);
-    assert_eq!(read::kept_reflection(&kept, -3), None);
-    assert_eq!(read::kept_reflection(&kept, 7), Some(usize::MAX));
+    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, 2), Some(1));
+    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, 0), None);
+    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, -3), None);
+    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, 7), Some(usize::MAX));
 }
