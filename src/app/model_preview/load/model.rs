@@ -2,13 +2,12 @@
 //! the engine (`models::model_definitions::model_object`) with its variants,
 //! instance groups and overlay shaders; what its variants attach.
 
-use blam_sim::models::models::LoadedRenderModel;
 use crate::app::{
     model_preview::data::ModelPreviewData, TagEntry,
     TagEntryLocation, TagNameIndex, file_entry_key, read_entry,
 };
 use blam_tags::{TagFile, paths::{group_tag_to_extension, resolve_tag_path}};
-use super::{TagReader, feature_into};
+use super::TagReader;
 
 /// A `.model`: the render model it names, the hologram and shield shaders it
 /// lays over that, its variants' instances, and, when the `.model` itself is
@@ -36,19 +35,10 @@ pub(super) fn load_model(
     let opened = entry.group_tag == u32::from_be_bytes(*b"hlmt");
     let reader = reader.filter(|reader| reader.rules().unit_weapons);
     if let Some(reader) = reader.filter(|_| opened) {
-        let preview = std::sync::Arc::make_mut(&mut data.object.model);
-        let variants = &mut data.object.variants;
-        let attach = |preview: &mut LoadedRenderModel| {
-            blam_sim::models::models::attach_variant_objects(
-                reader, model_tag, variants, preview, None,
-            )
-        };
-        data.attached.extend(feature_into(
-            &mut data.object.notes,
-            "the variants' children",
-            preview,
-            attach,
-        ));
+        let object = blam_sim::objects::objects::ObjectLoad { reader, object: model_tag, model: model_tag };
+        let mut notes = std::mem::take(&mut data.object.notes);
+        object.attach_variant_children(&mut data.object, &mut notes, None);
+        data.object.notes = notes;
     }
     Ok(data)
 }

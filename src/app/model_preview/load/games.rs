@@ -17,7 +17,7 @@ use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::models::models::RenderModelMaterial;
 use super::jobs::PreviewLoadSettings;
-use super::object::ObjectLoad;
+use blam_sim::objects::objects::ObjectLoad;
 use super::{GameRules, LoadCx, TagReader, feature_into};
 use crate::app::model_preview::panel::games::OwnViewSettings;
 use std::sync::Arc;
@@ -64,7 +64,7 @@ pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static Gam
 /// The object's change colors, functions and its game's own features, each
 /// noted if its reader crashes, by the kit's game.
 pub(super) fn read_object_features(
-    object: &ObjectLoad<'_>,
+    object: &ObjectLoad<'_, TagReader>,
     data: &mut ModelPreviewData,
     notes: &mut Vec<String>,
 ) {
@@ -74,23 +74,11 @@ pub(super) fn read_object_features(
         model,
     } = *object;
     match reader.source().game() {
-        Some(GameId::Halo3 | GameId::Halo3Odst) => {
-            object.read_colors_and_functions(data, notes);
-            let preview = std::sync::Arc::make_mut(&mut data.model);
-            feature_into(notes, "its lights and effects", preview, |preview| {
-                blam_sim::objects::objects::read_h3_object_features(
-                    reader,
-                    model_tag,
-                    model,
-                    preview,
-                    |cx, preview| blam_sim::objects::objects::read_extension_weapons(cx, preview),
-                );
-            });
-        }
+        Some(GameId::Halo3 | GameId::Halo3Odst) => object.read_h3_features(&mut data.object, notes),
         // Reach's attachments, lights and effects read differently, and wait
         // on their own readers; what the object's shaders read does not.
         Some(GameId::HaloReach) => {
-            object.read_colors_and_functions(data, notes);
+            object.read_colors_and_functions(&mut data.object, notes);
             let preview = std::sync::Arc::make_mut(&mut data.model);
             feature_into(notes, "its flares and lights", preview, |preview| {
                 crate::app::model_preview::reach::object::read_reach_object_features(
@@ -101,13 +89,13 @@ pub(super) fn read_object_features(
         // Halo 4's functions and switches feed its materials' functions; its
         // attachments, lights and effects wait on their own readers.
         Some(GameId::Halo4 | GameId::Halo2Amp) => {
-            object.read_colors_and_functions(data, notes);
+            object.read_colors_and_functions(&mut data.object, notes);
             crate::app::model_preview::h4::object::read_h4_object_features(
                 reader, model_tag, model, data, notes,
             );
         }
         Some(GameId::Halo2) => {
-            object.read_colors_and_functions(data, notes);
+            object.read_colors_and_functions(&mut data.object, notes);
             let preview = std::sync::Arc::make_mut(&mut data.model);
             feature_into(notes, "its lights and effects", preview, |preview| {
                 crate::app::model_preview::h2::attached::read_h2_object_features(reader, model_tag, preview);

@@ -60,10 +60,6 @@ pub(in crate::app) struct ModelPreviewData {
     /// An opened Halo CE object's own: its functions, what it brings with
     /// it and what it can hold.
     pub(in crate::app) ce: super::ce::object::CeObjectData,
-    /// Halo 2 and later units: what they can hold.
-    pub(in crate::app) weapons: Option<blam_sim::units::units::UnitWeapons>,
-    /// Halo 2 and later units: what they hold.
-    pub(in crate::app) attached: Vec<blam_sim::objects::objects::AttachedObject>,
     /// `.model` tags only: the linked animation graph's animation list, once
     /// the worker has read it. `None` elsewhere and before it lands.
     pub(in crate::app) animations: Option<std::sync::Arc<Vec<PreviewAnimationEntry>>>,
@@ -108,8 +104,6 @@ impl ModelPreviewData {
             textures: None,
             textures_game_shaders: false,
             ce: Default::default(),
-            weapons: None,
-            attached: Vec::new(),
             animations: None,
             shader_inputs: Default::default(),
             editor_materials: Default::default(),
