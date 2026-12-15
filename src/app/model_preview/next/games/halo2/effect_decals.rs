@@ -35,7 +35,7 @@ use blam_sim::structures::structure_runtime_decals_halo2::{
 use blam_sim::tag_files::TagRef;
 
 use blam_sim::render::render_view::posed_on;
-use crate::app::model_preview::h2::effect_decals::H2EffectDecal;
+use blam_sim::effects::decals_halo2::H2EffectDecal;
 use blam_sim::math::bounds::normalize;
 use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::transform_vector;

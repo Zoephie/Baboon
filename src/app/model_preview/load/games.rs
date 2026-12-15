@@ -382,12 +382,12 @@ pub(super) fn read_render_prt(
     render_meshes: &[blam_tags::render_model::RenderMesh],
     preview: &mut RenderModelPreview,
 ) {
-    preview.h2.prt = crate::app::model_preview::h2::prt::read_model_prt(render_tag, render_model, render_meshes)
+    preview.h2.prt = blam_sim::geometry::geometry_definitions_halo2::read_model_prt(render_tag, render_model, render_meshes)
         .filter(|prt| prt.vertices.len() == preview.vertices.len());
     // Instances draw `static_lighting_sh`, with no transfer of their own.
     let instance_vertices = preview.instances.vertex_count;
     preview.gen3.prt =
-        crate::app::model_preview::gen3::prt::read_gen3_prt(render_tag, render_model, render_meshes)
+        blam_sim::geometry::geometry_definitions::read_gen3_prt(render_tag, render_model, render_meshes)
             .map(|mut prt| {
                 prt.pad(instance_vertices);
                 prt

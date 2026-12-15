@@ -473,7 +473,7 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
         ..empty_preview()
     };
 
-    for (region_index, permutation, mesh_index) in preview_mesh_order(model, render_meshes.len()) {
+    for (region_index, permutation, mesh_index) in blam_sim::models::render_models::mesh_order(model, render_meshes.len()) {
         let (region, permutation) = (
             &model.regions[region_index],
             &model.regions[region_index].permutations[permutation],
@@ -522,31 +522,6 @@ fn marker_permutation(
         .permutations
         .get(usize::try_from(marker.permutation_index).ok()?)?;
     Some((region.name.clone(), permutation.name.clone()))
-}
-
-/// The meshes a preview holds, in the order its vertices lie: by region and
-/// permutation, which is not the tag's. Anything parallel to the vertices has
-/// to walk this too. Each is a region, permutation and mesh index.
-pub(in crate::app::model_preview) fn preview_mesh_order(
-    model: &RenderModel,
-    mesh_count: usize,
-) -> Vec<(usize, usize, usize)> {
-    let mut order = Vec::new();
-    for (region_index, region) in model.regions.iter().enumerate() {
-        for (permutation_index, permutation) in region.permutations.iter().enumerate() {
-            // NONE, whatever its count says: a permutation with no geometry.
-            let Ok(first_mesh) = usize::try_from(permutation.mesh_index) else {
-                continue;
-            };
-            let count = permutation.mesh_count.max(0) as usize;
-            for mesh_index in first_mesh..first_mesh.saturating_add(count) {
-                if mesh_index < mesh_count {
-                    order.push((region_index, permutation_index, mesh_index));
-                }
-            }
-        }
-    }
-    order
 }
 
 /// `render_object_context_instances`: each placement draws its subpart of the
@@ -1100,7 +1075,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            preview_mesh_order(&model, 3),
+            blam_sim::models::render_models::mesh_order(&model, 3),
             [(0, 0, 0), (2, 0, 1), (2, 0, 2)]
         );
     }

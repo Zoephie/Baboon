@@ -1152,7 +1152,7 @@ pub(in crate::app::model_preview) struct ModelLightData {
     rows: Option<Arc<[[f32; 4]]>>,
     /// The model's PRT data when its `sh prt` passes draw (F16 H2-MAT):
     /// each placement lights its clusters at its own probe.
-    prt: Option<Arc<crate::app::model_preview::h2::prt::H2Prt>>,
+    prt: Option<Arc<blam_sim::geometry::geometry_definitions_halo2::H2Prt>>,
     /// The object preview's light volumes and liquids (H2-FX-AUDIT,
     /// `games::halo2::level_volumes`).
     volumes: Vec<blam_sim::effects::light_volumes_halo2::H2LightVolume>,
@@ -1162,7 +1162,7 @@ pub(in crate::app::model_preview) struct ModelLightData {
     /// `dynamic_lights::H2LevelEffectLight`) and its effects' `decal` and
     /// `colony` parts (`games::halo2::effect_decals`).
     effect_lights: Vec<blam_sim::objects::lights_halo2::H2PointLight>,
-    effect_decals: crate::app::model_preview::h2::effect_decals::H2EffectDecalsFound,
+    effect_decals: blam_sim::effects::decals_halo2::H2EffectDecalsFound,
     /// Drawn in a hologram group (H2-HOLO), which no dynamic light lights:
     /// `visibility_collection_submit_object_sections` (MCC halo2_tag_test
     /// 0x5790A0, through `render_visible_section_add`) keeps an object's model
@@ -3445,7 +3445,7 @@ struct ModelRequest<'a> {
 
 /// Each preview vertex's (colour, incident direction) from a per-vertex
 /// scenery's bucket (F16 H2-MAT): the render model's sections walked in the
-/// preview's order (`preview_mesh_order`, as `read_h2_prt`), section `s`'s
+/// preview's order (`blam_sim::models::render_models::mesh_order`, as `read_h2_prt`), section `s`'s
 /// vertex `v` at bucket vertex `offsets[s] + v`; a component the bucket
 /// does not store reads zero. The model's own vertices lead the preview's:
 /// any after them are its variants' children (`attach_variant_objects`,
@@ -3460,7 +3460,7 @@ fn scenery_vertex_lighting(tag_source: &TagSource, render_model_path: &str, coun
     let model = blam_tags::RenderModel::from_tag(&tag).ok()?;
     let meshes = blam_tags::RenderModel::derive_render_meshes(&tag).ok()?;
     let mut out = Vec::with_capacity(count);
-    for (_, _, section) in crate::app::model_preview::load::preview_mesh_order(&model, meshes.len()) {
+    for (_, _, section) in blam_sim::models::render_models::mesh_order(&model, meshes.len()) {
         let first = usize::from(*bucket.offsets.get(section)?);
         for v in 0..meshes.get(section)?.vertices.len() {
             let (color, incident) = bucket_vertex(bucket.block, first + v)?;
@@ -3957,7 +3957,7 @@ pub(in crate::app::model_preview) fn h2_probe_sample(probes: &[H2Probe], at: [f3
 /// probe's bump direction as `c68`. `[divergence: the game samples at each
 /// section's node and rotates by that node; a level object at rest is
 /// sampled at its origin with its placement's rotation]`.
-fn h2_prt_lighting(prt: &crate::app::model_preview::h2::prt::H2Prt, probes: &[H2Probe], transform: &[f32; 12]) -> Option<crate::app::model_preview::next::games::halo2::level::H2PrtLighting> {
+fn h2_prt_lighting(prt: &blam_sim::geometry::geometry_definitions_halo2::H2Prt, probes: &[H2Probe], transform: &[f32; 12]) -> Option<crate::app::model_preview::next::games::halo2::level::H2PrtLighting> {
     let (sh, bump) = h2_probe_sample(probes, [transform[9], transform[10], transform[11]])?;
     let axis = |c: usize| {
         let v = [transform[3 * c], transform[3 * c + 1], transform[3 * c + 2]];
@@ -3966,7 +3966,7 @@ fn h2_prt_lighting(prt: &crate::app::model_preview::h2::prt::H2Prt, probes: &[H2
     };
     let [x, y, z] = [axis(0), axis(1), axis(2)];
     let rotation = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
-    let local = crate::app::model_preview::h2::prt::sh_rotate(&sh, rotation);
+    let local = blam_sim::geometry::geometry_definitions_halo2::sh_rotate(&sh, rotation);
     Some(crate::app::model_preview::next::games::halo2::level::H2PrtLighting { clusters: prt.clusters_from_sh(&local), light: bump })
 }
 
@@ -4309,7 +4309,7 @@ mod tests {
         let render = crate::app::export::load_referenced_tag_from_source(&source, model, "render_model", *b"mode").expect("the render model reads");
         let parsed = blam_tags::RenderModel::from_tag(&render).expect("a render model");
         let meshes = blam_tags::RenderModel::derive_render_meshes(&render).expect("meshes");
-        let prt = crate::app::model_preview::h2::prt::read_model_prt(&render, &parsed, &meshes).expect("the gondola has PRT data");
+        let prt = blam_sim::geometry::geometry_definitions_halo2::read_model_prt(&render, &parsed, &meshes).expect("the gondola has PRT data");
         let transform = placement_transform([-9.17, -188.03, 22.76], blam_tags::math::RealEulerAngles3d::default(), 1.0);
         let lit = h2_prt_lighting(&prt, &probes, &transform).expect("lit at a probe");
         assert_eq!(lit.clusters.len(), prt.clusters.len());

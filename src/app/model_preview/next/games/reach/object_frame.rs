@@ -495,7 +495,7 @@ impl MaterialPasses for ReachPrtPart {
 
 /// The PRT coefficients of `origins` (each copied vertex's source index) as
 /// the stream's bytes: nine little-endian floats a vertex (Halo 3's `PRT_STRIDE`).
-fn prt_bytes(coefficients: &[[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]], origins: impl Iterator<Item = u32>) -> Arc<[u8]> {
+fn prt_bytes(coefficients: &[[f32; blam_sim::geometry::geometry_definitions::COEFFICIENTS]], origins: impl Iterator<Item = u32>) -> Arc<[u8]> {
     let mut bytes = Vec::new();
     for origin in origins {
         let vertex = coefficients.get(origin as usize).copied().unwrap_or_default();
@@ -581,7 +581,7 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
         let own = &materials[material.0 as usize].1;
         let blended = own.blended();
         let first = frame.preview.indices.get(batch.index_start as usize).copied().unwrap_or(0);
-        let ambient = prt.is_some_and(|prt| prt.kind_at(first) == crate::app::model_preview::gen3::prt::Gen3PrtKind::Ambient);
+        let ambient = prt.is_some_and(|prt| prt.kind_at(first) == blam_sim::geometry::geometry_definitions::Gen3PrtKind::Ambient);
         let drawn = if ambient && own.has_prt() {
             prt_parts += 1;
             let at = prt_entries.iter().position(|of| *of == material).unwrap_or_else(|| {

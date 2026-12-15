@@ -3,7 +3,7 @@
 //! constants the passes read.
 
 use crate::app::model_preview::{common::camera::camera_light, frame::ModelGpuFrame};
-use super::prt::second_order_rotation;
+use blam_sim::geometry::geometry_definitions::second_order_rotation;
 
 /// `c_geometry_sampler::m_default_lightprobe_sample`, the first nine terms of
 /// each channel: the light of an object with no level around it.

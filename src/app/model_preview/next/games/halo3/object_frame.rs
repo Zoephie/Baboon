@@ -585,11 +585,11 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
 /// The PRT coefficients as the stream's bytes: nine little-endian floats a
 /// vertex, as `Gen3PrtStream` uploads them; with `origins` (a split mesh's
 /// copied vertices, each its source index) in the copies' order.
-fn prt_bytes(vertices: &[[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]], origins: Option<&[u32]>) -> Arc<[u8]> {
+fn prt_bytes(vertices: &[[f32; blam_sim::geometry::geometry_definitions::COEFFICIENTS]], origins: Option<&[u32]>) -> Arc<[u8]> {
     match origins {
         Some(origins) => origins
             .iter()
-            .flat_map(|&origin| vertices.get(origin as usize).copied().unwrap_or([0.0; crate::app::model_preview::gen3::prt::COEFFICIENTS]))
+            .flat_map(|&origin| vertices.get(origin as usize).copied().unwrap_or([0.0; blam_sim::geometry::geometry_definitions::COEFFICIENTS]))
             .flat_map(f32::to_le_bytes)
             .collect(),
         None => vertices.iter().flatten().flat_map(|value| value.to_le_bytes()).collect(),
@@ -1392,7 +1392,7 @@ mod tests {
     /// index past it, needs no split; without a split the stream is as it was.
     #[test]
     fn a_skeleton_past_the_block_splits_by_part() {
-        use crate::app::model_preview::gen3::prt::COEFFICIENTS;
+        use blam_sim::geometry::geometry_definitions::COEFFICIENTS;
         let vertices = [vertex([84.0, 2.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]), vertex([2.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])];
         assert!(names_past(&vertices, 69));
         assert!(!names_past(&vertices[1..], 69), "the control: within the block");

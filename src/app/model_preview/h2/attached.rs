@@ -41,7 +41,7 @@ pub(in crate::app::model_preview) fn read_h2_features<
         preview.antennas =
             blam_sim::objects::antennas::read_antennas(reader, object, markers, frame, None);
         // The object's own effects' decal parts, which only a level places.
-        preview.h2.effect_decals = super::effect_decals::read_h2_effect_decals(reader, object, markers, frame);
+        preview.h2.effect_decals = blam_sim::effects::decals_halo2::read_h2_effect_decals(reader, object, markers, frame);
     }
     // Particle systems carry the held object's event effects (`firing
     // effect` and the rest), which its owner's panel plays by name.

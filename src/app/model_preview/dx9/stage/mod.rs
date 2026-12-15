@@ -6,7 +6,7 @@
 //! transforms. The preview has no fog, and the pixel shaders scale the scene
 //! by `color1.a`, so `color1` is left at 1.
 
-use crate::app::model_preview::h2::prt::H2_PRT_REGISTERS;
+use blam_sim::geometry::geometry_definitions_halo2::H2_PRT_REGISTERS;
 use crate::app::model_preview::common::model_glsl::model_vertex_prelude;
 
 mod kind;

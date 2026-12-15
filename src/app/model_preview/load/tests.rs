@@ -311,18 +311,18 @@ fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
         let tag = TagFile::read(tags.join(path)).unwrap();
         let model = RenderModel::from_tag(&tag).unwrap();
         let meshes = RenderModel::derive_render_meshes(&tag).unwrap();
-        crate::app::model_preview::gen3::prt::read_gen3_prt(&tag, &model, &meshes).unwrap()
+        blam_sim::geometry::geometry_definitions::read_gen3_prt(&tag, &model, &meshes).unwrap()
     };
     // Its meshes bake quadratic transfer, which Reach's tool no longer lights by.
     let quadratic = read(QUADRATIC);
     assert!(
         (0..quadratic.vertices.len() as u32)
-            .all(|vertex| quadratic.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::None)
+            .all(|vertex| quadratic.kind_at(vertex) == blam_sim::geometry::geometry_definitions::Gen3PrtKind::None)
     );
     let ambient = read(AMBIENT);
     assert!(
         (0..ambient.vertices.len() as u32)
-            .any(|vertex| ambient.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::Ambient)
+            .any(|vertex| ambient.kind_at(vertex) == blam_sim::geometry::geometry_definitions::Gen3PrtKind::Ambient)
     );
     // The client's clamp to 0..1 is kept, but no object in the kit has an
     // ambient value outside it (all 1,549 render models scanned), so

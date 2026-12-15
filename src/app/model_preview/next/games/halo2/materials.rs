@@ -1284,7 +1284,7 @@ mod tests {
         assert!(!object.contains(&cluster) && !object.contains(&weights), "the stream's locations are free beside the object vertex");
         let block = stages.interface.block.as_ref().unwrap();
         let prt = block.members.iter().find(|m| m.name == "u_prt").expect("u_prt in the block");
-        assert_eq!(prt.count as usize, crate::app::model_preview::h2::prt::H2_PRT_REGISTERS);
+        assert_eq!(prt.count as usize, blam_sim::geometry::geometry_definitions_halo2::H2_PRT_REGISTERS);
         assert!(block.members.iter().any(|m| m.name == "u_prt_light"));
         blam_shade::hlsl::naga_check::naga_check(vertex, blam_shade::hlsl::emit::Stage::Vertex).unwrap();
         // The stream: 20 bytes a vertex, zero past the PRT's own vertices.

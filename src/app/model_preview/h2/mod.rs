@@ -5,7 +5,6 @@
 pub(in crate::app::model_preview) mod attached;
 #[cfg(test)]
 mod contrails;
-pub(in crate::app::model_preview) mod effect_decals;
 mod features;
 pub(in crate::app::model_preview) mod frame;
 #[cfg(test)]
@@ -15,7 +14,6 @@ mod lights;
 pub(in crate::app::model_preview) mod overlays;
 #[cfg(test)]
 mod particles;
-pub(in crate::app) mod prt;
 pub(in crate::app::model_preview) mod prt_stream;
 pub(in crate::app::model_preview) mod gel_mask;
 pub(in crate::app::model_preview) mod rules;
@@ -25,7 +23,7 @@ pub(in crate::app::model_preview) mod shader;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H2Features {
     /// Halo 2 precomputed radiance transfer, on the few models that have it.
-    pub prt: Option<super::h2::prt::H2Prt>,
+    pub prt: Option<blam_sim::geometry::geometry_definitions_halo2::H2Prt>,
     /// Halo 2: the function whose value above nothing turns on the model's
     /// hologram shader.
     pub hologram_control: Option<String>,
@@ -39,7 +37,7 @@ pub(crate) struct H2Features {
     pub liquids: Vec<blam_sim::effects::liquid_halo2::H2LiquidAt>,
     /// The `decal` parts (and count of `colony` parts) of the effects the
     /// object's own attachments run, for a level to place (H2-FX-AUDIT).
-    pub effect_decals: super::h2::effect_decals::H2EffectDecalsFound,
+    pub effect_decals: blam_sim::effects::decals_halo2::H2EffectDecalsFound,
     /// Each model placement's constants (`c203` to `c207`), by batch.
     pub decorator_rigid: std::collections::BTreeMap<usize, [[f32; 4]; 5]>,
     /// Each batch's permutation's fade rate (`c53.x`), by batch.

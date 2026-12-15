@@ -582,8 +582,8 @@ pub fn camo_pass_state(two_sided: bool) -> PassState {
 /// `gen3_lit_pass`'s slot for a part whose mesh baked `kind`: ambient,
 /// linear and quadratic are [`PRT_ENTRIES`] 0, 1 and 2; none draws the lit
 /// pass.
-pub fn prt_slot(kind: crate::app::model_preview::gen3::prt::Gen3PrtKind) -> Option<usize> {
-    use crate::app::model_preview::gen3::prt::Gen3PrtKind;
+pub fn prt_slot(kind: blam_sim::geometry::geometry_definitions::Gen3PrtKind) -> Option<usize> {
+    use blam_sim::geometry::geometry_definitions::Gen3PrtKind;
     match kind {
         Gen3PrtKind::Ambient => Some(0),
         Gen3PrtKind::Linear => Some(1),
@@ -2685,7 +2685,7 @@ mod tests {
     #[test]
     fn the_prt_stream_follows_gen3_prt_stream() {
         let layout = prt_stream_layout();
-        assert_eq!(layout.stride as usize, std::mem::size_of::<[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]>());
+        assert_eq!(layout.stride as usize, std::mem::size_of::<[f32; blam_sim::geometry::geometry_definitions::COEFFICIENTS]>());
         let offsets: Vec<u32> = layout.attributes.iter().map(|a| a.offset).collect();
         assert_eq!(offsets, [0, 12, 24]);
         assert_eq!(layout.attributes[0].format, VertexFormat::Float32x4);
@@ -2801,7 +2801,7 @@ mod tests {
     /// entry as its material does; its slot follows `gen3_lit_pass`.
     #[test]
     fn prt_slots_follow_gen3_lit_pass() {
-        use crate::app::model_preview::gen3::prt::Gen3PrtKind;
+        use blam_sim::geometry::geometry_definitions::Gen3PrtKind;
         assert_eq!(prt_slot(Gen3PrtKind::Ambient), Some(0));
         assert_eq!(prt_slot(Gen3PrtKind::Linear), Some(1));
         assert_eq!(prt_slot(Gen3PrtKind::Quadratic), Some(2));
