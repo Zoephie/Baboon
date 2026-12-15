@@ -654,7 +654,10 @@ pub(in crate::app) fn read_entry_dependencies(
     // A group whose definition has no tag reference field (a bitmap, say)
     // references nothing; reading it, often in full, would only find that out.
     if let (Some(game), Some((_, group))) = (source.game(), tag_path::split_extension(&entry.display_path))
-        && crate::core::reference_groups::cannot_reference(game, group)
+        && {
+            let groups = crate::core::group_hierarchy::bundled_group_hierarchy(Some(game));
+            groups.group_named(group).is_some_and(|tag| groups.never_references(tag))
+        }
     {
         return Ok(Vec::new());
     }

@@ -13,7 +13,7 @@ pub(in crate::app) fn strip_node_indices(path: &str) -> std::borrow::Cow<'_, str
 /// tags are excluded because they use the dedicated grid surface rather than
 /// the block tree; every other tag (including sound tags, which have a full
 /// field tree below their audition surface) supports it.
-pub(in crate::app) fn supports_field_search(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
+pub(in crate::app) fn supports_field_search(entry: &TagEntry, groups: &TagGroupTable) -> bool {
     !(is_material_tag(entry) || is_material_shader_tag(entry) || is_shader_tag(entry, groups))
 }
 

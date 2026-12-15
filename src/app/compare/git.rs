@@ -5,7 +5,7 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
-use crate::app::help::GroupHierarchy;
+use crate::app::help::TagGroupTable;
 
 /// One commit as `git log --format=%H%x09%h%x09%cs%x09%an%x09%s` prints it,
 /// for Git Review's list and Tag Compare's history alike.
@@ -325,7 +325,7 @@ pub(super) fn git_tags_prefix(source_root: &Path) -> Result<String, String> {
         .map(|text| text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-pub(super) fn parse_name_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile> {
+pub(super) fn parse_name_status(text: &str, groups: &TagGroupTable) -> Vec<GitReviewFile> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -344,7 +344,7 @@ pub(super) fn parse_name_status(text: &str, groups: &GroupHierarchy) -> Vec<GitR
 /// move is only a move between two tags: one from a tag to another kind of
 /// file (`rifle.weapon` to `rifle.weapon.bak`) is the tag removed, and one
 /// the other way is a tag added.
-pub(super) fn settled_move(status: String, path: &str, from: Option<&str>, groups: &GroupHierarchy) -> Option<GitReviewFile> {
+pub(super) fn settled_move(status: String, path: &str, from: Option<&str>, groups: &TagGroupTable) -> Option<GitReviewFile> {
     let group = tag_group_for_path(path, groups);
     let from_group = from.and_then(|from| tag_group_for_path(from, groups));
     match (group, from, from_group) {
@@ -371,7 +371,7 @@ pub(super) fn settled_move(status: String, path: &str, from: Option<&str>, group
     }
 }
 
-pub(super) fn parse_local_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile> {
+pub(super) fn parse_local_status(text: &str, groups: &TagGroupTable) -> Vec<GitReviewFile> {
     text.lines()
         .filter_map(|line| {
             if line.len() < 4 {
@@ -399,7 +399,7 @@ pub(super) fn parse_local_status(text: &str, groups: &GroupHierarchy) -> Vec<Git
 /// unstaged move would list as removed and new. The new tags are marked
 /// "intent to add" in a throwaway copy of the staging area for the one
 /// question; the repository's own is never touched.
-pub(super) fn local_status(repo: &Repo, groups: &GroupHierarchy) -> Result<Vec<GitReviewFile>, String> {
+pub(super) fn local_status(repo: &Repo, groups: &TagGroupTable) -> Result<Vec<GitReviewFile>, String> {
     let mut files = parse_local_status(
         &repo.text_untrimmed(&["status", "--short", "--untracked-files=all"])?,
         groups,

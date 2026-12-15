@@ -1,7 +1,7 @@
 //! Exact field matching and Find-dialog navigation.
 
 use super::*;
-use crate::app::help::{GroupHierarchy, bundled_group_hierarchy};
+use crate::app::help::{TagGroupTable, bundled_group_hierarchy};
 use std::fmt::Write as _;
 
 /// Temporary egui-memory key for the Find data shared with field widgets.
@@ -1367,7 +1367,7 @@ impl Baboon {
         &mut self,
         ctx: &egui::Context,
         mut run: FindRun,
-        groups: &GroupHierarchy,
+        groups: &TagGroupTable,
         label_root: Option<std::path::PathBuf>,
         label_game: Option<crate::core::game::GameId>,
     ) {
@@ -1752,7 +1752,7 @@ impl Baboon {
 
     /// The active kit's group hierarchy, for telling which tags Find can
     /// filter.
-    fn active_group_hierarchy(&self) -> std::sync::Arc<GroupHierarchy> {
+    fn active_group_hierarchy(&self) -> std::sync::Arc<TagGroupTable> {
         let game = self.model.kits[self.model.active]
             .source
             .as_ref()
@@ -1962,7 +1962,7 @@ fn cap_find_occurrences(occurrences: &mut Vec<FindOccurrence>, limit: usize) -> 
 
 /// Whether Find searches `entry`'s page: one drawn as fields, or as a shader
 /// grid. A `material_shader` page is neither, and stays unsearched.
-fn findable_page(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
+fn findable_page(entry: &TagEntry, groups: &TagGroupTable) -> bool {
     supports_field_search(entry, groups) || crate::app::editor::uses_shader_grid(entry, groups)
 }
 

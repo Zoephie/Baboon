@@ -1,7 +1,7 @@
 //! Read-only Git repository discovery and semantic tag comparison state.
 
 use super::*;
-use crate::app::help::{GroupHierarchy, group_hierarchy};
+use crate::app::help::{TagGroupTable, group_hierarchy};
 
 pub(in crate::app) const GIT_REVIEW_KEY: &str = "tool:git_review";
 pub(in crate::app) const GIT_REVIEW_TITLE: &str = "Git Review";
@@ -136,7 +136,7 @@ fn kit_file_path(source_root: &Path, tags_prefix: &str, git_path: &str) -> Optio
 /// The group a changed file is a tag of, by what the kit's game names its
 /// extension: `.shader` is a different group in Halo CE, Halo 2 and Halo 3.
 /// `None` for a file that isn't a tag of this game.
-pub(super) fn tag_group_for_path(path: &str, groups: &GroupHierarchy) -> Option<u32> {
+pub(super) fn tag_group_for_path(path: &str, groups: &TagGroupTable) -> Option<u32> {
     Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -146,7 +146,7 @@ pub(super) fn tag_group_for_path(path: &str, groups: &GroupHierarchy) -> Option<
 /// Keep only the kit's own tags: a repository may hold more than one kit's
 /// tags folder, or other files beside it. A tag moved out of the kit is
 /// removed from it, and one moved in is added.
-fn retain_source_tags(files: &mut Vec<GitReviewFile>, tags_prefix: &str, groups: &GroupHierarchy) {
+fn retain_source_tags(files: &mut Vec<GitReviewFile>, tags_prefix: &str, groups: &TagGroupTable) {
     let inside = |path: &str| path_in_tags_folder(path, tags_prefix).is_some();
     files.retain_mut(|file| {
         // Taken rather than cloned, and put back where the move stays one.
@@ -213,7 +213,7 @@ pub(in crate::app) struct GitReviewKit {
 
 impl GitReviewKit {
     /// The kit's game's groups, which say what each changed file is.
-    fn groups(&self) -> std::sync::Arc<GroupHierarchy> {
+    fn groups(&self) -> std::sync::Arc<TagGroupTable> {
         group_hierarchy(Some(&self.definitions_root), self.game)
     }
 }

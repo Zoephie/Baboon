@@ -1402,7 +1402,7 @@ impl<'a> FieldEditContext<'a> {
 /// per string-id row.
 #[derive(Default)]
 pub(in crate::app) struct DefinitionLookups<'a> {
-    hierarchy: std::cell::RefCell<Option<(DefinitionsKey<'a>, std::sync::Arc<GroupHierarchy>)>>,
+    hierarchy: std::cell::RefCell<Option<(DefinitionsKey<'a>, std::sync::Arc<TagGroupTable>)>>,
     element_labels: std::cell::RefCell<
         Option<(DefinitionsKey<'a>, Option<std::sync::Arc<blam_tags::element_label::ElementLabels>>)>,
     >,
@@ -1417,7 +1417,7 @@ type DefinitionsKey<'a> = (Option<&'a Path>, Option<GameId>);
 impl<'a> FieldEditContext<'a> {
     /// The game's group hierarchy (see [`crate::core::group_hierarchy::group_hierarchy`]),
     /// resolved once for this context's definitions folder and game.
-    pub(in crate::app) fn group_hierarchy(&self) -> std::sync::Arc<GroupHierarchy> {
+    pub(in crate::app) fn group_hierarchy(&self) -> std::sync::Arc<TagGroupTable> {
         let key = (self.definitions_root, self.game);
         let mut cached = self.lookups.hierarchy.borrow_mut();
         match &*cached {

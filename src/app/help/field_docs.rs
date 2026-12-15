@@ -177,7 +177,7 @@ pub(in crate::app) fn build_def_docs(definitions_root: &Path, game: GameId, grou
 /// Map a `parent_tag` (a four-CC like `obje`, or a group name like `unit`) to
 /// the definition file's group name, as this game names it: a four-CC can be
 /// a different group in another game (`gldf`).
-fn resolve_parent_group(hierarchy: &GroupHierarchy, parent_tag: &str) -> Option<String> {
+fn resolve_parent_group(hierarchy: &TagGroupTable, parent_tag: &str) -> Option<String> {
     if parent_tag.len() == 4
         && let Some(name) = parse_group_tag(parent_tag).and_then(|tag| hierarchy.name(tag))
     {
@@ -343,7 +343,7 @@ fn parse_guid_hex(s: &str) -> Option<[u8; 16]> {
 /// it without depending on the UI layer; these names stay put for the app's
 /// callers.
 pub(in crate::app) use crate::core::group_hierarchy::{
-    GroupHierarchy, bundled_group_hierarchy, group_hierarchy,
+    TagGroupTable, bundled_group_hierarchy, group_hierarchy,
 };
 
 #[cfg(test)]
@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn the_group_hierarchy_expands_a_parent_to_its_descendants() {
         let hierarchy =
-            GroupHierarchy::load(&crate::core::bundled::locate_definitions_root(), GameId::HaloReach);
+            TagGroupTable::load(&crate::core::bundled::locate_definitions_root(), GameId::HaloReach);
         let tag = |s: &str| blam_tags::parse_group_tag(s).unwrap();
         assert!(hierarchy.is_a(tag("bipd"), tag("unit")));
         assert!(hierarchy.is_a(tag("bipd"), tag("obje")), "two levels up");

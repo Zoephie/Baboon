@@ -13,7 +13,7 @@ use crate::app::search::{
     FindWithin, SearchCommand, find_render_cell_id, find_render_snapshot_id, find_text_ranges,
 };
 use crate::app::help::{
-    DefDocs, DefEntry, GroupHierarchy, SectionTint, build_def_docs, bundled_group_hierarchy, documentation_path,
+    DefDocs, DefEntry, TagGroupTable, SectionTint, build_def_docs, bundled_group_hierarchy, documentation_path,
     group_hierarchy,
 };
 use crate::app::export::{ExportCommand, load_referenced_tag_from_source};

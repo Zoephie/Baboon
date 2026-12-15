@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use crate::core::game::GameId;
 use crate::core::game_cache::GameCache;
-use crate::core::group_definitions::GroupDefinitions;
 
 /// The tag groups a script value type accepts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,16 +188,11 @@ fn same_kind(a: &Expected, b: &Expected) -> bool {
 pub(super) fn object_groups(game: GameId) -> Arc<HashSet<String>> {
     static CACHE: GameCache<Arc<HashSet<String>>> = GameCache::new();
     CACHE.get(game, || {
-        let definitions = GroupDefinitions::for_game(game);
-        let mut objects: HashSet<String> = definitions
+        let groups = crate::core::group_hierarchy::bundled_group_hierarchy(Some(game));
+        let object = u32::from_be_bytes(*b"obje");
+        let mut objects: HashSet<String> = groups
             .groups()
-            .filter(|group| {
-                definitions
-                    .ancestors(group)
-                    .0
-                    .iter()
-                    .any(|parent| parent.tag == "obje")
-            })
+            .filter(|group| groups.is_a(group.tag, object))
             .map(|group| group.name.clone())
             .collect();
         objects.insert("object".to_owned());
