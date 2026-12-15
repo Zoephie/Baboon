@@ -368,6 +368,7 @@ dependencies = [
  "anyhow",
  "bcdec_rs",
  "blake3",
+ "blam-tags-core",
  "byteorder",
  "crc32fast",
  "flate2",
@@ -389,10 +390,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "blam-tags-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "flate2",
+ "num-derive",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "strum",
+]
+
+[[package]]
 name = "blam-tags-definitions"
 version = "0.1.0"
 dependencies = [
- "blam-tags",
+ "blam-tags-core",
  "blam-tags-derive",
  "blam-tags-model",
  "serde_json",
