@@ -10,7 +10,6 @@ pub(in crate::app::model_preview) mod frame;
 mod light_volumes;
 #[cfg(test)]
 mod lights;
-pub(in crate::app::model_preview) mod overlays;
 #[cfg(test)]
 mod particles;
 pub(in crate::app::model_preview) mod prt_stream;

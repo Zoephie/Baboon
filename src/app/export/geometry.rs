@@ -329,7 +329,7 @@ pub(in crate::app) fn owning_model_skeleton(
 /// fallback because building it replaces whatever follows the last dot with the
 /// group's friendly extension, which truncates the handful of authoring names
 /// that contain a literal dot.
-fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> {
+pub(in crate::app) fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> {
     let extension = entry
         .group_name
         .as_deref()

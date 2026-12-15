@@ -10,9 +10,10 @@ use blam_sim::models::models::{ModelErrorShape, RenderModelLayer};
 use blam_tags::TagFile;
 use crate::app::model_preview::load::jobs::PreviewLoadSettings;
 use crate::app::model_preview::load::overlays::hlmt_collision_overlay;
+use blam_sim::geometry::derived_geometry::{physics_model_geometry as build_physics_preview, structure_bsp_geometry as build_sbsp_preview};
 use crate::app::model_preview::load::render_model::build_render_preview;
 use crate::app::model_preview::load::{
-    build_collision_preview, build_physics_preview, build_sbsp_preview, load_model_preview,
+    build_collision_preview, load_model_preview,
 };
 use blam_sim::render::render_error_report::*;
 use blam_tags::TagFieldData;

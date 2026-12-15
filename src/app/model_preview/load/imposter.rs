@@ -1,27 +1,8 @@
 //! Reach's and Halo 2 Anniversary's imposters are the engine's
 //! (`models::imposter_models_reach`); an `.imposter_model` opened on its own
-//! is loaded as a preview here.
+//! is loaded by the engine too (`imposter_model_object`); their kit tests stay
+//! here.
 
-use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::model_preview_data;
-use crate::app::TagEntry;
-use blam_tags::TagFile;
-pub(super) use blam_sim::models::imposter_models_reach::append_imposter;
-pub(in crate::app::model_preview) use blam_sim::models::imposter_models_reach::imposter_model_geometry as build_imposter_preview;
-
-/// An `.imposter_model` opened on its own.
-pub(super) fn load_imposter_tag(
-    tag: &TagFile,
-    entry: &TagEntry,
-) -> Result<ModelPreviewData, String> {
-    let preview = build_imposter_preview(tag)?;
-    Ok(model_preview_data(
-        entry.key.clone(),
-        entry.display_path.clone(),
-        preview,
-        Vec::new(),
-    ))
-}
 
 #[cfg(test)]
 mod tests {

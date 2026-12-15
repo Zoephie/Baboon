@@ -1,59 +1,12 @@
-//! Render models and particle models as preview geometry.
+//! Render models and particle models as preview geometry are the engine's
+//! (`models::render_models`: `render_model_object`, `particle_model_object`);
+//! the `.model` an object stands for is found here.
 
-use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::data::model_preview_data;
-use crate::app::TagEntry;
 use crate::app::TagSource;
 use crate::app::editor::is_object_family_group;
 use crate::app::editor::object_reference;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::tag_path;
 use blam_tags::TagFile;
-use crate::core::game::GameId;
-
-/// `particle_model` carries its geometry inline with no wrapper, but
-/// it is not a render_model: no regions, no permutations, no
-/// materials, no nodes. Its objects are the entries of the JMI the
-/// artist imported, so each becomes a preview region and gets its own
-/// toggle in the region list.
-pub(super) fn load_particle_model(
-    model_tag: &TagFile,
-    entry: &TagEntry,
-) -> Result<ModelPreviewData, String> {
-    let stem = preview_tag_stem(entry);
-    let preview = build_particle_model_preview(model_tag, &stem)?;
-    if preview.batches.is_empty() {
-        return Err("This particle_model has no previewable geometry.".to_owned());
-    }
-    Ok(model_preview_data(
-        entry.key.clone(),
-        entry.display_path.clone(),
-        preview,
-        Vec::new(),
-    ))
-}
-
-/// Halo CE `gbxmodel` (mod2) and a bare `render_model` (mode) ARE the
-/// render geometry — there is no `.model` (hlmt) wrapper carrying a
-/// "render model" reference, so preview the tag itself. `game` is the kit's
-/// game, where known.
-pub(super) fn load_render_tag(
-    model_tag: &TagFile,
-    entry: &TagEntry,
-    game: Option<GameId>,
-    detail_level: Option<usize>,
-) -> Result<ModelPreviewData, String> {
-    let preview = build_render_preview_at(model_tag, game, detail_level)?;
-    if preview.batches.is_empty() {
-        return Err("This render tag has no previewable draw batches.".to_owned());
-    }
-    Ok(model_preview_data(
-        entry.key.clone(),
-        entry.display_path.clone(),
-        preview,
-        Vec::new(),
-    ))
-}
 
 /// The `.model` an object stands for. `None` for any other tag, which is its
 /// own model, and for a Halo CE object, which has no `.model` to name.
@@ -72,23 +25,11 @@ pub(in crate::app::model_preview) fn preview_model_tag(
         .map_err(|error| format!("Could not load {reference}.model: {error}"))
 }
 
-/// Tag basename, used to name gen3 particle objects (`pmdf` stores no
-/// object names — see `blam_tags::particle_model`). Falls back to the
-/// entry key when the display path has no usable leaf.
-pub(super) fn preview_tag_stem(entry: &TagEntry) -> String {
-    // Only the last extension goes, as the JMI extract's file stem drops
-    // it: `spark.v2.particle_model` names its objects `spark.v2`.
-    Some(tag_path::without_extension(tag_path::name(&entry.display_path)))
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or("particle_model")
-        .to_owned()
-}
-
 // A render model's and a particle model's geometry, its part rules and sort,
 // its skeleton and markers are the engine's (`models::render_models`).
 pub(in crate::app::model_preview) use blam_sim::models::render_models::{
     PartRule, PartSort, node_world_transforms as preview_node_world_transforms,
-    particle_model_geometry as build_particle_model_preview, render_model_geometry_at as build_render_preview_at,
+    render_model_geometry_at as build_render_preview_at,
     render_model_to_loaded as render_model_to_preview, skeleton_nodes as preview_skeleton_nodes,
 };
 #[allow(unused_imports)]

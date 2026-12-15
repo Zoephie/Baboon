@@ -36,21 +36,6 @@ pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static Gam
     }
 }
 
-/// The game a model is previewed as: Halo CE's and Halo 2's by their tags'
-/// generation, the Halo 3 family's by the kit, which `Game::of` cannot tell
-/// apart.
-pub(super) fn game_of(
-    generation: blam_tags::game::Game,
-    source: Option<&TagSource>,
-) -> Option<GameId> {
-    match generation {
-        blam_tags::game::Game::Halo1 => Some(GameId::HaloCe),
-        blam_tags::game::Game::Halo2 => Some(GameId::Halo2),
-        blam_tags::game::Game::Halo3 => source.and_then(TagSource::game),
-    }
-}
-
-
 /// `object`'s functions as the kit's `game` reads them: Halo 3's and ODST's
 /// with their exporters at rest (`functions::RestGame`, as the level's
 /// objects), every other game's with what [`type_exports`] knows.
@@ -192,12 +177,6 @@ pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPr
         Arc::make_mut(&mut data.model).h4.color_grading =
             crate::app::model_preview::h4::lighting::read_h4_color_grading(reader);
     }
-}
-
-/// The shaders a `.model` lays over its render model: Halo 2's hologram and
-/// shield shaders, which no other game's `.model` names.
-pub(super) fn add_overlay_shaders(model_tag: &TagFile, preview: &mut LoadedRenderModel) {
-    crate::app::model_preview::h2::overlays::add_overlay_shaders(model_tag, preview);
 }
 
 /// The collision and physics overlays of an object whose game builds them

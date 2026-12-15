@@ -791,7 +791,7 @@ pub(in crate::app::model_preview) fn faded(set: &Halo2Set, fade: bool) -> Halo2S
     set
 }
 
-/// A Halo 2 set opened on its own (`load_halo_2_decorator_set`): its
+/// A Halo 2 set opened on its own (`blam_sim::decorators::decorator_set_patch::halo_2_decorator_set_object`): its
 /// preview records of the `shown` types (`Halo2Set::type_index`) as one run
 /// of one set, cluster 0, leaf 0, the records' cells counted from the
 /// origin; each record's colour and a model's c203 as the GL preview's bake

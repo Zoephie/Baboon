@@ -20,11 +20,8 @@
 //! hinge's turn about up, measured from left.
 
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
-use blam_sim::tag_files::tag_fields::elements;
 use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
-use crate::core::game::GameId;
 use blam_sim::animations::animation_pose_solver::{JointLimit, LimitKind};
-use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::collections::{BTreeMap, BTreeSet};
 use blam_sim::math::real_math::length as norm;
 use blam_sim::math::real_math::minus as sub;
@@ -967,124 +964,12 @@ pub(crate) fn resolve_limits(
     resolved
 }
 
-/// How a game's `c_havok_component::create_constraint` hands a physics
-/// model's joint ranges to Havok.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LimitReading {
-    /// Halo 3 (0x1803206F0, Ares `havok_component.cpp`): the twist as the
-    /// tag has it, the cone the larger of its two ends, the plane's and the
-    /// hinge's ranges negated. Halo 2's and ODST's elbows, knees and hips
-    /// bend the way they bend read so.
-    Negated,
-    /// Reach (X360 0x83178580) and Halo 4 (0x83322CC0): every range as the
-    /// tag has it, the twist and plane each held to a quarter turn either
-    /// side of straight, the cone the larger of its two ends' sizes, short
-    /// of a half turn. Read Halo 3's way their elbows and knees would bend
-    /// backward and their legs splay inward.
-    AsTagged,
-}
-
-impl LimitReading {
-    /// Halo 2 Anniversary's multiplayer (Halo 4's engine) and Campaign
-    /// Evolved (Reach's tags) are taken as Halo 4's and Reach's: neither's
-    /// code was read, nor its characters tried.
-    fn of(game: Option<GameId>) -> Self {
-        match game {
-            Some(GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp | GameId::CampaignEvolved) => Self::AsTagged,
-            _ => Self::Negated,
-        }
-    }
-}
-
-/// The physics model's ragdoll and limited hinge constraints, read by name,
-/// each range as `game` hands it to Havok ([`LimitReading`]). The tag holds
-/// degrees.
-pub(in crate::app::model_preview) fn read_joint_limits(physics: &TagFile, game: Option<GameId>) -> Vec<JointLimit> {
-    let root = physics.root();
-    let names: Vec<String> = elements(root, "nodes")
-        .iter()
-        .map(|node| node.read_string_id("name").unwrap_or_default())
-        .collect();
-    let real = |holder: &TagStruct<'_>, name: &str| limit_radians(holder.read_real(name));
-    let ordered = |low: f32, high: f32| [low.min(high), low.max(high)];
-    let negated = |low: f32, high: f32| ordered(-low, -high);
-    // Reach's and Halo 4's: a quarter turn at most either side of straight,
-    // the least never past straight, nor the most short of it.
-    let quarter = std::f32::consts::FRAC_PI_2;
-    let straddling = |low: f32, high: f32| {
-        let [low, high] = ordered(low, high);
-        [low.min(0.0).max(-quarter), high.min(quarter).max(0.0)]
-    };
-    let reading = LimitReading::of(game);
-    let mut limits = Vec::new();
-    for constraint in elements(root, "ragdoll constraints") {
-        let range = |low: &str, high: &str| (real(&constraint, low), real(&constraint, high));
-        let (twist, cone, plane) = (range("min twist", "max twist"), range("min cone", "max cone"), range("min plane", "max plane"));
-        let kind = match reading {
-            LimitReading::Negated => LimitKind::Ragdoll {
-                twist: ordered(twist.0, twist.1),
-                cone: cone.0.max(cone.1),
-                plane: negated(plane.0, plane.1),
-            },
-            LimitReading::AsTagged => LimitKind::Ragdoll {
-                twist: straddling(twist.0, twist.1),
-                cone: cone.0.abs().max(cone.1.abs()).min(std::f32::consts::PI - 1e-4),
-                plane: straddling(plane.0, plane.1),
-            },
-        };
-        limits.extend(read_bodies(&constraint, &names, kind));
-    }
-    for constraint in elements(root, "limited hinge constraints") {
-        let (low, high) = (real(&constraint, "limit min angle"), real(&constraint, "limit max angle"));
-        let kind = LimitKind::Hinge {
-            angle: match reading {
-                LimitReading::Negated => negated(low, high),
-                LimitReading::AsTagged => ordered(low, high),
-            },
-        };
-        limits.extend(read_bodies(&constraint, &names, kind));
-    }
-    limits
-}
-
-/// A limit's degrees in radians, 0 for one missing or not finite: a NaN
-/// bound would make every `clamp` on the limit panic mid-drag.
-fn limit_radians(degrees: Option<f32>) -> f32 {
-    degrees
-        .filter(|degrees| degrees.is_finite())
-        .unwrap_or(0.0)
-        .to_radians()
-}
-
-/// A constraint's `constraint bodies`: its two nodes and their frames.
-fn read_bodies(
-    constraint: &TagStruct<'_>,
-    names: &[String],
-    kind: LimitKind,
-) -> Option<JointLimit> {
-    let bodies = constraint.field("constraint bodies")?.as_struct()?;
-    let node = |field: &str| {
-        let index = usize::try_from(bodies.read_int_any(field)?).ok()?;
-        names.get(index).filter(|name| !name.is_empty()).cloned()
-    };
-    let vector = |field: &str| match bodies.field(field).and_then(|field| field.value()) {
-        Some(TagFieldData::RealVector3d(vector)) => Some(vector),
-        _ => None,
-    };
-    let frame = |side: &str| {
-        let [forward, left, up] =
-            ["forward", "left", "up"].map(|axis| vector(&format!("{side} {axis}")));
-        Some(RealQuaternion::from_basis_columns(forward?, left?, up?).normalized())
-    };
-    Some(JointLimit {
-        name: bodies.read_string_id("name").unwrap_or_default(),
-        a: node("node a")?,
-        b: node("node b")?,
-        frame_a: frame("a")?,
-        frame_b: frame("b")?,
-        kind,
-    })
-}
+// Reading a physics model's joint limits is the engine's
+// (`animations::animation_pose_solver::read_joint_limits`).
+#[cfg(test)]
+use blam_sim::animations::animation_pose_solver::read_joint_limits;
+#[cfg(test)]
+use crate::core::game::GameId;
 
 /// `limit`'s node b turned so its frame keeps to the limit against node a's.
 fn hold(
@@ -1311,14 +1196,6 @@ mod tests {
         assert_eq!(chain_above(&nodes, 3, 8), [2]);
         assert_eq!(chain_above(&nodes, 1, 8), [0]);
         assert!(!descends(&nodes, 2, 3));
-    }
-
-    #[test]
-    fn a_limit_that_is_not_a_number_reads_as_straight() {
-        assert_eq!(limit_radians(Some(f32::NAN)), 0.0);
-        assert_eq!(limit_radians(Some(f32::INFINITY)), 0.0);
-        assert_eq!(limit_radians(None), 0.0);
-        assert!((limit_radians(Some(90.0)) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
     }
 
     /// A point as the math types take it.

@@ -12,7 +12,7 @@ use crate::app::editor::{
 use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad;
 use crate::app::model_preview::harness::kit::kit_root;
-use crate::app::model_preview::load::build_particle_model_preview;
+use blam_sim::models::render_models::particle_model_geometry as build_particle_model_preview;
 use crate::app::model_preview::state::ModelTagPanelTab;
 use crate::app::{Baboon, LoadedSourceData, model_preview::state::ModelPreviewState, TagDocument};
 use crate::core::format::TagNameIndex;
@@ -1471,19 +1471,4 @@ fn loose_weapons_are_found_in_any_letter_case_as_tag_paths() {
         found,
         ["objects\\weapons\\rifle\\Rifle", "objects\\weapons\\rifle\\smg"]
     );
-}
-
-#[test]
-fn a_particle_model_stem_drops_only_its_last_extension() {
-    let entry = |display_path: &str| TagEntry {
-        key: "k".to_owned(),
-        display_path: display_path.to_owned(),
-        group_tag: u32::from_be_bytes(*b"pmdf"),
-        group_name: Some("particle_model".into()),
-        location: TagEntryLocation::LooseFile(PathBuf::from("k")),
-    };
-    let stem = |path: &str| super::render_model::preview_tag_stem(&entry(path));
-    assert_eq!(stem("fx\\spark.v2.particle_model"), "spark.v2");
-    assert_eq!(stem("fx\\spark.particle_model"), "spark");
-    assert_eq!(stem(""), "particle_model");
 }

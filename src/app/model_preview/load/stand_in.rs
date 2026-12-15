@@ -2,7 +2,6 @@
 //! engine's (`models::model_definitions`); its kit tests read through the
 //! preview's load.
 
-pub(super) use blam_sim::models::model_definitions::append_lod_model;
 
 #[cfg(test)]
 mod tests {
