@@ -13,10 +13,8 @@ use crate::app::editor::cached_render_method_definition;
 use crate::app::editor::cached_render_method_option;
 #[cfg(test)]
 use blam_tags::bitmap::level::decode_thumbnail;
-use super::binding::{cached_bitmap, slot_binding};
 #[cfg(test)]
 use super::slots::MAX_TEXTURE_EDGE;
-use super::slots::SLOT_PARAMETERS;
 #[cfg(test)]
 use super::{Image, SamplerKind};
 use super::{prepare_gen3_material, reference_shader, shader_version_update};
@@ -269,12 +267,6 @@ fn resolve_one_material(
         })
     });
 
-    let shield_only = render_method
-        .flags
-        .contains(blam_tags::render_method::GlobalRenderMethodFlags::OnlyRenderForShields);
-    let never_shield = render_method
-        .flags
-        .contains(blam_tags::render_method::GlobalRenderMethodFlags::NeverRenderForShields);
     let values = Values {
         resolved: resolved.as_ref(),
         method: &render_method,
@@ -283,26 +275,12 @@ fn resolve_one_material(
             .descend("render_method")
             .map_or(blam_sim::render::render_quads::GlobalSortLayer::Normal, blam_sim::effects::particles::gen3_sort_layer),
     };
-    let mut textures = ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
-        used_shader_parameters_only: resolved.is_none(),
-        shield_only,
-        never_shield,
-        ..Default::default()
-    });
-    for (slot, parameter) in SLOT_PARAMETERS {
-        let Some(binding) = slot_binding(&values, parameter) else {
-            continue;
-        };
-        textures.set(slot, cached_bitmap(reader, &binding, &mut caches.bitmaps));
-    }
-    // Foliage is the one family whose base alpha IS coverage: leaves are
-    // authored as cutouts in the base map and the shader often names no
-    // `alpha_test_map` at all. Everywhere else a base map's alpha carries a
-    // mask (usually specular), which is why this stays scoped to `rmfl`
-    // instead of becoming a general fallback.
-    if material.shader_group.to_be_bytes() == *b"rmfl" {
-        textures.alpha_test_from_base();
-    }
+    let mut textures = ResolvedMaterial::from(blam_sim::render_methods::material_resolve::resolve::render_method_slots(
+        reader,
+        &values,
+        material.shader_group.to_be_bytes(),
+        &mut caches.bitmaps,
+    ));
     // `Game::of` calls every tag after Halo 2 `Halo3`, Reach's included.
     if reader.game_shaders() && blam_tags::game::Game::of(&shader) == blam_tags::game::Game::Halo3
     {
