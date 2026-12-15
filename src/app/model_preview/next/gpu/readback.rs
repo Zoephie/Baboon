@@ -90,30 +90,3 @@ pub fn read_back_depth(gpu: &Gpu, tex: &GpuTexture) -> Vec<f32> {
     let bytes = read_back(gpu, &tex.texture, wgpu::TextureAspect::DepthOnly, 0, 0);
     bytes.as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]])).collect()
 }
-
-/// An `f32` from half-float bits.
-pub fn half_to_f32(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let mantissa = f32::from(bits & 0x3ff);
-    sign * match exponent {
-        0 => mantissa * 2_f32.powi(-24),
-        31 if mantissa == 0.0 => f32::INFINITY,
-        31 => f32::NAN,
-        _ => (1.0 + mantissa / 1024.0) * 2_f32.powi(exponent - 15),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn half_floats_decode() {
-        assert_eq!(half_to_f32(0x3c00), 1.0);
-        assert_eq!(half_to_f32(0xc000), -2.0);
-        assert_eq!(half_to_f32(0x3800), 0.5);
-        assert_eq!(half_to_f32(0x0001), 2_f32.powi(-24));
-        assert!(half_to_f32(0x7c00).is_infinite());
-    }
-}

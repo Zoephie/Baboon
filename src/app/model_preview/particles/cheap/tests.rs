@@ -1305,19 +1305,7 @@ fn kit_space_junk_emits_from_its_up_vector() {
     );
 }
 
-/// IEEE half to single, for the kit's `abgrfp16` type texture.
-fn half_to_f32(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let mantissa = f32::from(bits & 0x3ff);
-    sign * match exponent {
-        0 => mantissa / 1024.0 * 2f32.powi(-14),
-        // All ones is infinity with no mantissa, and NaN with one.
-        31 if mantissa == 0.0 => f32::INFINITY,
-        31 => f32::NAN,
-        _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
-    }
-}
+use blam_tags::math::half_to_f32;
 
 #[test]
 fn a_half_reads_its_infinities_and_nans_apart() {

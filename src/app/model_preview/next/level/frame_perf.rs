@@ -364,7 +364,7 @@ mod tests {
             FRAME_CACHES_OFF.set(false);
             // The HDR's non-finite pixels (what the composite clamps).
             let hdr = crate::app::model_preview::next::gpu::readback::read_back_rgba16f(gpu, &targets.hdr);
-            let non_finite = hdr.chunks(4).filter(|p| p[..3].iter().any(|&h| !crate::app::model_preview::next::gpu::readback::half_to_f32(h).is_finite())).count();
+            let non_finite = hdr.chunks(4).filter(|p| p[..3].iter().any(|&h| !blam_tags::math::half_to_f32(h).is_finite())).count();
             println!("frame caches: part {part:?} all off {all_off}: {non_finite} HDR pixels not finite");
             (first, second, pixels, frame, caches)
         };

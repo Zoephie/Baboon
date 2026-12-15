@@ -2021,7 +2021,7 @@ mod tests {
         let on_screen = (0.0..view.size[0] as f32).contains(&pixel[0]) && (0.0..view.size[1] as f32).contains(&pixel[1]);
         assert!(on_screen, "{p:?} lands at {pixel:?}, off the {:?} screen", view.size);
         let (x, y) = (pixel[0] as usize, pixel[1] as usize);
-        crate::app::model_preview::next::gpu::readback::half_to_f32(shot.hdr[(y * view.size[0] as usize + x) * 4])
+        blam_tags::math::half_to_f32(shot.hdr[(y * view.size[0] as usize + x) * 4])
     }
 
     /// `harness::shot::shoot`, redrawn until a frame drew with no pipeline

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::level_frame::EXPOSURE_TARGET_NAME;
 use crate::app::model_preview::next::cache::ResourceCaches;
-use crate::app::model_preview::next::gpu::readback::half_to_f32;
+use blam_tags::math::half_to_f32;
 #[cfg(test)]
 use crate::app::model_preview::next::gpu::readback::read_back_rgba16f;
 use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};

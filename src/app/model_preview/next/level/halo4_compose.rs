@@ -3204,18 +3204,7 @@ mod tests {
         bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
     }
 
-    /// An IEEE half's value.
-    fn half(bits: u16) -> f32 {
-        let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
-        let exponent = i32::from((bits >> 10) & 0x1f);
-        let mantissa = f32::from(bits & 0x3ff);
-        match exponent {
-            0 => sign * mantissa * 2f32.powi(-24),
-            31 if mantissa == 0.0 => sign * f32::INFINITY,
-            31 => f32::NAN,
-            _ => sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
-        }
-    }
+    use blam_tags::math::half_to_f32 as half;
 
     /// One frame of `loaded` from `camera` (edited by `edit`), its frame
     /// target `target` (an `Rg16Float` one) read back after the last stage

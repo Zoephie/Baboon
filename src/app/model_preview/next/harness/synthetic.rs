@@ -19,7 +19,8 @@ use super::device::gpu_for;
 use super::gates::{Golden, check_golden, compare, compare_f32, sha256_hex};
 use super::shot::shoot_into;
 use crate::app::model_preview::next::gpu::pipeline::{ShaderStageDesc, VertexBufferDesc};
-use crate::app::model_preview::next::gpu::readback::{half_to_f32, read_back, read_back_depth};
+use blam_tags::math::half_to_f32;
+use crate::app::model_preview::next::gpu::readback::{read_back, read_back_depth};
 use crate::app::model_preview::next::gpu::targets::depth_format;
 use crate::app::model_preview::next::gpu::texture::upload_raw;
 use crate::app::model_preview::next::gpu::{

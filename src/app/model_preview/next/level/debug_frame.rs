@@ -1149,7 +1149,8 @@ mod level_shot {
         game: GameId,
     ) {
         use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
-        use crate::app::model_preview::next::gpu::readback::{half_to_f32, read_back};
+        use blam_tags::math::half_to_f32;
+        use crate::app::model_preview::next::gpu::readback::{read_back};
         use crate::app::model_preview::next::scene::{DrawContext, InstanceLighting};
         use crate::app::model_preview::next::stages::executor::vertex_kind;
         let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
@@ -1666,7 +1667,8 @@ mod level_shot {
         // each pixel's texel in the HDR and LDR targets and in every frame
         // target of the frame's size (rows as the targets store them).
         if let Ok(spec) = std::env::var("BABOON_LEVEL_TEXELS") {
-            use crate::app::model_preview::next::gpu::readback::{half_to_f32, read_back};
+            use blam_tags::math::half_to_f32;
+            use crate::app::model_preview::next::gpu::readback::{read_back};
             let pixels: Vec<[u32; 2]> = spec
                 .split(';')
                 .map(|p| {
@@ -1710,7 +1712,8 @@ mod level_shot {
         // target and the frame's float targets for non-finite texels (a
         // NaN or infinity the bloom spreads into a block-edged rectangle).
         if std::env::var("BABOON_LEVEL_NONFINITE").is_ok_and(|v| v == "1") {
-            use crate::app::model_preview::next::gpu::readback::{half_to_f32, read_back, read_back_rgba16f};
+            use blam_tags::math::half_to_f32;
+            use crate::app::model_preview::next::gpu::readback::{read_back, read_back_rgba16f};
             let scan = |name: &str, texels: &[f32], width: u32| {
                 let mut count = 0usize;
                 let mut bbox = [u32::MAX, u32::MAX, 0, 0];

@@ -1241,7 +1241,7 @@ fn reach_of(draws: &[Arc<H4EmitterDraw>], model_extent: f32, rest: [f32; 3]) -> 
             let local = [f32::from_bits(state[0]), f32::from_bits(state[1]), f32::from_bits(state[2])];
             points.push(std::array::from_fn(|k| position[k] + forward[k] * local[0] + left[k] * local[1] + up[k] * local[2]));
             let size = f32::from_bits(state[3]).abs();
-            let aspect = half(state[5] >> 16).abs().max(1.0);
+            let aspect = blam_tags::math::half_to_f32((state[5] >> 16) as u16).abs().max(1.0);
             grow = grow.max(size * aspect * model_extent.max(2.0));
         }
     }
@@ -1250,17 +1250,6 @@ fn reach_of(draws: &[Arc<H4EmitterDraw>], model_extent: f32, rest: [f32; 3]) -> 
     }
     let boxed = Aabb::from_points(points);
     Aabb { min: boxed.min.map(|v| v - grow), max: boxed.max.map(|v| v + grow) }
-}
-
-/// A half's value (the shader's `f16tof32`).
-fn half(bits: u32) -> f32 {
-    let (sign, exponent, mantissa) = ((bits >> 15) & 1, (bits >> 10) & 0x1F, bits & 0x3FF);
-    let magnitude = match exponent {
-        0 => mantissa as f32 * 2f32.powi(-24),
-        0x1F => f32::INFINITY,
-        _ => (1.0 + mantissa as f32 / 1024.0) * 2f32.powi(exponent as i32 - 15),
-    };
-    if sign == 1 { -magnitude } else { magnitude }
 }
 
 /// What [`H4ParticleParts`] attached.
@@ -1832,10 +1821,10 @@ mod tests {
     /// aspect); the control: a sign bit flips the value.
     #[test]
     fn halves_read_as_the_shader_reads_them() {
-        assert_eq!(half(0x3C00), 1.0);
-        assert_eq!(half(0x3800), 0.5);
-        assert_eq!(half(1), 2f32.powi(-24), "the smallest subnormal");
-        assert_eq!(half(0xC000), -2.0);
+        assert_eq!(blam_tags::math::half_to_f32((0x3C00) as u16), 1.0);
+        assert_eq!(blam_tags::math::half_to_f32((0x3800) as u16), 0.5);
+        assert_eq!(blam_tags::math::half_to_f32((1) as u16), 2f32.powi(-24), "the smallest subnormal");
+        assert_eq!(blam_tags::math::half_to_f32((0xC000) as u16), -2.0);
     }
 
     /// With `BLAM_TEST_H4EK`: the kit's particle material shaders' `particle`
@@ -2042,7 +2031,7 @@ mod gate {
     /// brighter): one layer right and N layers off by N·δ is a per-layer
     /// blend difference. The worst pixels print with our HDR accumulation.
     fn layer_report(model: &str, gl: &[u8], ours: &[u8], hdr: &[u16], alones: &[Vec<u8>], background: [u8; 3]) {
-        use crate::app::model_preview::next::gpu::readback::half_to_f32;
+        use blam_tags::math::half_to_f32;
         let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
         let tolerance = (TOLERANCE * 255.0).floor() as u8;
         let pixels = gl.len() / 4;

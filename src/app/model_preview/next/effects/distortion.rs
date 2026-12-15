@@ -284,7 +284,7 @@ mod tests {
     use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
     use crate::app::model_preview::next::effects::shader::{DISTORTION_PC_RANGE, pack_corners, screen_constants};
     use crate::app::model_preview::next::effects::systems::view_frame_of;
-    use crate::app::model_preview::next::gpu::readback::half_to_f32;
+    use blam_tags::math::half_to_f32;
     use blam_sim::math::bounds::Aabb;
     use crate::app::model_preview::next::scene::material::StorageData;
     use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene, VertexKind};

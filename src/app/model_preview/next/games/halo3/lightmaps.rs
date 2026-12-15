@@ -29,7 +29,7 @@
 
 use blam_sim::geometry::geometry_sampling::Sh9Light;
 use blam_sim::render::render_objects_static_lighting::ravi_constants;
-use blam_sim::geometry::lightprobe_definitions::half_to_f32;
+use blam_tags::math::half_to_f32;
 use blam_sim::scenario::scenario_lightmap::{LightmapBsp, LightmapKind, LightmapRecordKind, PerVertexBlock, PerVertexEncoding};
 
 /// How a part is lit, which picks its static lighting entry.
