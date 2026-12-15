@@ -6,7 +6,6 @@
 use crate::app::model_preview::load::TagReader;
 use blam_shade::hlsl::parse::Program;
 use blam_shade::shader_compiler::material_shader_halo4::{ExplicitStage, h4_parsed};
-use blam_sim::tag_files::tag_fields::elements;
 
 /// `rasterizer_globals`' explicit shader `index`: the path its `stage`
 /// names, or why there is none.
@@ -15,17 +14,7 @@ pub(crate) fn h4_explicit_path(
     index: usize,
     stage: ExplicitStage,
 ) -> Result<String, String> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
-        .map_err(|error| error.to_string())?;
-    let explicit = elements(globals.root(), "explicit shaders");
-    let entry = explicit
-        .get(index)
-        .ok_or_else(|| format!("no explicit shader {index}"))?;
-    entry
-        .read_tag_ref_path(stage.field())
-        .filter(|path| !path.is_empty())
-        .ok_or_else(|| format!("no {}", stage.field()))
+    blam_sim::render_methods::material_halo4::explicit_shader_path(reader, index, stage.field())
 }
 
 /// The `material_shader` at `path`, parsed with Halo 4's defines: once a
