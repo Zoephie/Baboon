@@ -39,7 +39,7 @@ use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::screen_effect::Gen3ScreenEffectAt;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::effects::screen_effect::gen3_screen_settings;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
 
 /// One placed object's screen effects, in the world.
@@ -114,7 +114,7 @@ impl Halo3LevelScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::free::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
     use blam_sim::game::game_time::STILL_TIME;
     use crate::core::game::GameId;
@@ -123,7 +123,7 @@ mod tests {
     use blam_tags::math::RealPoint3d;
 
     fn camera_at(place: [f32; 3]) -> View {
-        FreeCamera { position: RealPoint3d { x: place[0], y: place[1], z: place[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([64, 64])
+        FlyingCamera { position: RealPoint3d { x: place[0], y: place[1], z: place[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([64, 64])
     }
 
     /// Descent's gravlifts (effect scenery attaching `fx\gravlift\gravlift`,

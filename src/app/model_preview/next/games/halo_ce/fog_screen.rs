@@ -53,8 +53,8 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::Mat4;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::Mat4;
 use crate::app::model_preview::next::games::reach::screen_fog::{invert, screen_quad_layout, screen_quad_mesh};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
@@ -509,7 +509,7 @@ fn put_floats(bytes: &mut Vec<u8>, values: &[f32]) {
 /// The block after the header: the inverse, forward, gradient, the four
 /// transforms, the weights and the colour.
 pub fn fog_screen_block(view: &View, frame: &FogScreenFrame) -> Vec<u8> {
-    let inverse: Mat4 = invert(&view.view_projection()).unwrap_or(crate::app::model_preview::next::camera::projection::MAT4_IDENTITY);
+    let inverse: Mat4 = invert(&view.view_projection()).unwrap_or(blam_sim::render::render_view::MAT4_IDENTITY);
     let mut bytes = Vec::with_capacity(304);
     for column in inverse {
         put_floats(&mut bytes, &column);
@@ -643,7 +643,7 @@ pub fn ce_fog_screen_stage(view: View, instance: u32) -> StageDesc {
 mod tests {
     use super::*;
     use blam_sim::render::render_fog_halo1::Halo1ViewFog;
-    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
     use blam_sim::render::render_fog_halo1::PlanarFogState;
 
     fn screen() -> FogScreen {

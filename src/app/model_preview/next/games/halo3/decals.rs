@@ -503,7 +503,7 @@ pub fn halo3_decals(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::math::bounds::BoundingSphere;
     use crate::app::model_preview::next::scene::material::MaterialTexture;
     use crate::app::model_preview::next::scene::{MaterialPasses, PassRef, VertexKind};
@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn the_distance_fade_is_the_engines() {
         let system = DecalSystemDefinition { distance_fade_range: (10.0, 15.0), ..Default::default() };
-        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([100, 100]);
+        let view = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([100, 100]);
         // Measured from the system's collision point, wherever the drawn
         // mesh's sphere is (`c_decal_system::get_distance_fade`): the old
         // rule took the sphere's centre, 1 here, and drew every case whole.
@@ -1006,7 +1006,7 @@ mod tests {
         assert!(clusters.contains(&(0, 6)) && clusters.contains(&(0, 9)), "its sphere reaches clusters 6 and 9: {clusters:?}");
         let size = [1230, 784];
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::Halo3), None, size);
-        let camera = FreeCamera { position: engine_point([43.19, 28.06, 2.59]), yaw: -0.16, pitch: 0.05, fov_y, speed: 1.0 };
+        let camera = FlyingCamera { position: engine_point([43.19, 28.06, 2.59]), yaw: -0.16, pitch: 0.05, fov_y, speed: 1.0 };
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, false, &mut CameraClusterState::default());
         let reached = |c: u16| visible.clusters.iter().any(|r| r.bsp == 0 && r.cluster == c);
         assert!(reached(6) && !reached(9), "the control: the walk reaches cluster 6, not 9");

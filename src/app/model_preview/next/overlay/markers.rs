@@ -506,7 +506,7 @@ mod tests {
     /// what each level holds.
     #[test]
     fn each_kind_draws_on_a_level_that_has_it_and_not_on_one_that_lacks_it() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::editor::selection::project_to_screen;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
@@ -548,7 +548,7 @@ mod tests {
         const SIZE: [u32; 2] = [320, 240];
         let targets = SceneTargets::new(gpu, SIZE);
         let renderer = OverlayRenderer::new(gpu, targets.depth.format);
-        let shoot = |view: &crate::app::model_preview::next::camera::View, out: &OverlayOut| -> Vec<u8> {
+        let shoot = |view: &blam_sim::render::render_view::View, out: &OverlayOut| -> Vec<u8> {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("markers test") });
             {
                 let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -600,7 +600,7 @@ mod tests {
             assert!(!out.lines.is_empty(), "{marker:?} on {with_name}: lines");
             // Three units back along +x from the element, looking at it.
             let p = point(first.position);
-            let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: p[0] - 3.0, y: p[1], z: p[2] }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+            let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: p[0] - 3.0, y: p[1], z: p[2] }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
             let view = camera.view(SIZE);
             let at = project_to_screen(&view, p).expect("ahead");
             let shown = shoot(&view, &out);

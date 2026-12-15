@@ -41,7 +41,7 @@ use crate::app::model_preview::dx9::shadow_light::shadow_matrix;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::h3::shadow::{H3_SHADOW_APPLY_BIAS, H3_SHADOW_DEPTH_BIAS, H3_SHADOW_MAP_SIZE, H3_SHADOW_SLOPE_BIAS, h3_shadow_light};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, VertexLayoutId};
 #[cfg(test)]

@@ -66,8 +66,8 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
 
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::decorators::{decorator_models_load, decorator_sun, halo3_decorators_layer};
 use crate::app::model_preview::next::games::halo3::decals::{halo3_decals_layer, place_decal_clusters};
 use crate::app::model_preview::next::games::halo3::level_frame::{
@@ -496,8 +496,8 @@ impl Halo3Frame {
 /// 2460 × 1568).
 ///
 /// [`PATCHY_FOG_WINDOW_BOUNDS`]: crate::app::model_preview::next::games::halo3::transparents::PATCHY_FOG_WINDOW_BOUNDS
-pub fn patchy_fog_view_projection(built: &View, view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
-    crate::app::model_preview::next::camera::projection::mat_mul(&halo3_view_projection(view), &patchy_fog_world_transform(built, view))
+pub fn patchy_fog_view_projection(built: &View, view: &View) -> blam_sim::render::render_view::Mat4 {
+    blam_sim::render::render_view::mat_mul(&halo3_view_projection(view), &patchy_fog_world_transform(built, view))
 }
 
 /// Patchy fog's eye terms for a quad built at `built` and drawn from `view`.
@@ -1085,7 +1085,7 @@ mod tests {
     /// first and the fog over the beam.
     #[test]
     fn effects_sort_with_patchy_fog_in_the_shared_transparent_sort() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::effects::layer::particle_stage;
         use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
         use crate::app::model_preview::next::games::halo3::level_frame::{SCENE_DRAWABLES, TRANSPARENTS_STAGE, halo3_frame};
@@ -1095,7 +1095,7 @@ mod tests {
         use crate::app::model_preview::next::stages::executor::plan_frame;
         use crate::app::model_preview::next::stages::{FrameDesc, TargetRef};
         use blam_tags::math::RealPoint3d;
-        let view = FreeCamera { position: RealPoint3d { x: -0.14, y: 0.19, z: 17.29 }, yaw: 3.15, pitch: -0.32, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
+        let view = FlyingCamera { position: RealPoint3d { x: -0.14, y: 0.19, z: 17.29 }, yaw: 3.15, pitch: -0.32, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
         let ahead = |d: f32| -> [f32; 3] { std::array::from_fn(|k| view.position[k] + view.forward[k] * d) };
         let mut scene = Scene::default();
         scene.materials.push(MaterialEntry { passes: Arc::new(Answers(TRANSPARENT)) });
@@ -1143,12 +1143,12 @@ mod tests {
     /// which it then covered wherever the scene behind was far.
     #[test]
     fn patchy_fog_sorts_its_distance_ahead_of_each_view() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
         use crate::app::model_preview::next::stages::sort::{SortKey, back_to_front};
         use blam_tags::math::RealPoint3d;
-        let built = FreeCamera { position: RealPoint3d { x: -40.0, y: -6.0, z: 2.0 }, yaw: 0.2, pitch: 0.1, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
-        let view = FreeCamera { position: RealPoint3d { x: -0.18, y: 0.45, z: 17.29 }, yaw: 3.30, pitch: -0.25, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
+        let built = FlyingCamera { position: RealPoint3d { x: -40.0, y: -6.0, z: 2.0 }, yaw: 0.2, pitch: 0.1, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
+        let view = FlyingCamera { position: RealPoint3d { x: -0.18, y: 0.45, z: 17.29 }, yaw: 3.30, pitch: -0.25, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
         let distance = 100.0;
         let quad = patchy_fog_quad(&built, distance);
         let point = quad.parts[0].sort.expect("the quad has a sort point").position;
@@ -1179,13 +1179,13 @@ mod tests {
     /// tens of pixels at the edges.
     #[test]
     fn patchy_fog_texcoords_land_on_their_own_pixels_at_any_view_size() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::projection::mat_vec;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::render::render_view::mat_vec;
         use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
         use blam_tags::math::RealPoint3d;
-        let built = FreeCamera { position: RealPoint3d { x: -61.0, y: -74.0, z: 40.0 }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
+        let built = FlyingCamera { position: RealPoint3d { x: -61.0, y: -74.0, z: 40.0 }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
         let size = [2460u32, 1568];
-        let view = FreeCamera { position: RealPoint3d { x: 7.62, y: -3.20, z: 19.14 }, yaw: 2.1, pitch: 0.2, fov_y: 0.9, speed: 1.0 }.view(size);
+        let view = FlyingCamera { position: RealPoint3d { x: 7.62, y: -3.20, z: 19.14 }, yaw: 2.1, pitch: 0.2, fov_y: 0.9, speed: 1.0 }.view(size);
         let quad = patchy_fog_quad(&built, 100.0);
         let corner = |i: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[i * 24 + k * 4..i * 24 + k * 4 + 4].try_into().expect("four bytes"))) };
         let texcoord = |i: usize| -> [f32; 2] { std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[i * 24 + 16 + k * 4..i * 24 + 20 + k * 4].try_into().expect("four bytes"))) };
@@ -1201,7 +1201,7 @@ mod tests {
         let [w, h] = size.map(|n| n as f32);
         // The pixel a point draws at (stored clip, y turned: row 0 at clip
         // y +1) against the pixel whose depth it reads.
-        let miss = |m: &crate::app::model_preview::next::camera::projection::Mat4, (p, t): ([f32; 3], [f32; 2])| -> f32 {
+        let miss = |m: &blam_sim::render::render_view::Mat4, (p, t): ([f32; 3], [f32; 2])| -> f32 {
             let clip = mat_vec(m, [p[0], p[1], p[2], 1.0]);
             let drawn = [(clip[0] / clip[3] + 1.0) / 2.0 * w, (1.0 - clip[1] / clip[3]) / 2.0 * h];
             let read = [(0.5 + 0.5 * t[0]) * w, (0.5 + 0.5 * t[1]) * h];
@@ -1219,7 +1219,7 @@ mod tests {
         assert!(old_worst > 40.0, "the control misses at the edges: {old_worst} px");
         // Drawn from the built camera itself, the transform is the identity.
         let unmoved = patchy_fog_world_transform(&built, &built);
-        let identity = crate::app::model_preview::next::camera::projection::MAT4_IDENTITY;
+        let identity = blam_sim::render::render_view::MAT4_IDENTITY;
         assert!((0..4).all(|c| (0..4).all(|r| (unmoved[c][r] - identity[c][r]).abs() < 1e-4)), "{unmoved:?}");
     }
 
@@ -1233,12 +1233,12 @@ mod tests {
     /// point from the built eye (the old terms), turns away by degrees.
     #[test]
     fn patchy_fog_view_rays_are_the_views_own() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::projection::mat_vec;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::render::render_view::mat_vec;
         use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
         use blam_tags::math::RealPoint3d;
-        let built = FreeCamera { position: RealPoint3d { x: -61.0, y: -74.0, z: 40.0 }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
-        let view = FreeCamera { position: RealPoint3d { x: 7.62, y: -3.20, z: 19.14 }, yaw: 2.1, pitch: 0.2, fov_y: 0.9, speed: 1.0 }.view([2460, 1568]);
+        let built = FlyingCamera { position: RealPoint3d { x: -61.0, y: -74.0, z: 40.0 }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
+        let view = FlyingCamera { position: RealPoint3d { x: 7.62, y: -3.20, z: 19.14 }, yaw: 2.1, pitch: 0.2, fov_y: 0.9, speed: 1.0 }.view([2460, 1568]);
         let point = |quad: &crate::app::model_preview::next::scene::MeshDesc, t: [f32; 2]| -> [f32; 3] {
             let corner = |i: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[i * 24 + k * 4..i * 24 + k * 4 + 4].try_into().expect("four bytes"))) };
             let (u, v) = ((t[0] + 1.0) / 2.0, (t[1] + 1.0) / 2.0);
@@ -1279,10 +1279,10 @@ mod tests {
     /// height, reads a ray toward the far quad and another fade.
     #[test]
     fn patchy_fog_eye_terms_follow_a_moved_camera() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
         use blam_tags::math::RealPoint3d;
-        let camera = |x: f32, y: f32, z: f32| FreeCamera { position: RealPoint3d { x, y, z }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([480, 270]);
+        let camera = |x: f32, y: f32, z: f32| FlyingCamera { position: RealPoint3d { x, y, z }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([480, 270]);
         let (built, view) = (camera(-61.0, -74.0, 40.0), camera(8.0, -10.0, 17.0));
         let quad = patchy_fog_quad(&built, 100.0);
         // The bottom-left corner (vertex 1, 24 bytes each): its ray looks
@@ -1331,7 +1331,7 @@ mod tests {
     #[test]
     fn spacecamp_particles_change_the_level_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -1367,7 +1367,7 @@ mod tests {
         // The frame drawn from `camera`, the particles as `keep` says: 0 out
         // of the visible set, 1 drawn, 2 visible but not selected by the
         // shared transparent sort that draws them.
-        let mut draw = |camera: FreeCamera, keep: u8| -> Vec<u8> {
+        let mut draw = |camera: FlyingCamera, keep: u8| -> Vec<u8> {
             use crate::app::model_preview::next::games::halo3::level_frame::{SCENE_DRAWABLES, TRANSPARENTS_SELECT, TRANSPARENTS_STAGE};
             let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
             let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
@@ -1400,7 +1400,7 @@ mod tests {
         let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x != y).count();
         let mut best = 0;
         for (place, _) in effects.scenery.iter().filter(|(_, list)| !list.is_empty()).take(6) {
-            let camera = FreeCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
             let with = draw(camera, 1);
             let without = draw(camera, 0);
             let empty = draw(camera, 2);
@@ -1421,8 +1421,8 @@ mod tests {
         use super::*;
         use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::View;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::render::render_view::View;
         use crate::app::model_preview::next::effects::flocks::flock_instances_read;
         use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxValues, ColorGrading, camera_fx_values};
         use crate::app::model_preview::next::level::halo3_compose::LayerCounts;
@@ -1468,7 +1468,7 @@ mod tests {
             loaded: &LoadedLevel,
             gpu: &'static Gpu,
             caches: &mut ResourceCaches,
-            camera: FreeCamera,
+            camera: FlyingCamera,
             frame_of: Option<&dyn Fn(&View) -> FrameDesc>,
             keep: &dyn Fn(u32) -> bool,
         ) -> Vec<u8> {
@@ -1480,7 +1480,7 @@ mod tests {
             loaded: &LoadedLevel,
             gpu: &'static Gpu,
             caches: &mut ResourceCaches,
-            camera: FreeCamera,
+            camera: FlyingCamera,
             frame_of: Option<&dyn Fn(&View) -> FrameDesc>,
             keep: &dyn Fn(u32) -> bool,
         ) -> (Vec<u8>, crate::app::model_preview::next::stages::executor::FrameStats) {
@@ -1520,9 +1520,9 @@ mod tests {
         }
 
         /// A camera `back` units behind `at` (along −x), `up` above, looking at it.
-        fn camera_at(at: [f32; 3], back: f32, up: f32) -> FreeCamera {
+        fn camera_at(at: [f32; 3], back: f32, up: f32) -> FlyingCamera {
             let pitch = -(up / back).atan();
-            FreeCamera { position: engine_point([at[0] - back, at[1], at[2] + up]), yaw: 0.0, pitch, fov_y: 1.2, speed: 1.0 }
+            FlyingCamera { position: engine_point([at[0] - back, at[1], at[2] + up]), yaw: 0.0, pitch, fov_y: 1.2, speed: 1.0 }
         }
 
         /// Up to `n` scene instances tagged `tags`, and where each stands:
@@ -1545,14 +1545,14 @@ mod tests {
 
         /// A camera `back` units off `at` along `side` (a unit vector in the
         /// ground plane), `up` above, aimed at it.
-        fn camera_toward(at: [f32; 3], side: [f32; 2], back: f32, up: f32) -> FreeCamera {
+        fn camera_toward(at: [f32; 3], side: [f32; 2], back: f32, up: f32) -> FlyingCamera {
             let yaw = (-side[1]).atan2(-side[0]);
             let pitch = -(up / back).atan();
-            FreeCamera { position: engine_point([at[0] + side[0] * back, at[1] + side[1] * back, at[2] + up]), yaw, pitch, fov_y: 1.2, speed: 1.0 }
+            FlyingCamera { position: engine_point([at[0] + side[0] * back, at[1] + side[1] * back, at[2] + up]), yaw, pitch, fov_y: 1.2, speed: 1.0 }
         }
 
         /// No cameras beyond the layer's own.
-        fn no_cameras(_: &LoadedLevel) -> Vec<FreeCamera> {
+        fn no_cameras(_: &LoadedLevel) -> Vec<FlyingCamera> {
             Vec::new()
         }
 
@@ -1564,7 +1564,7 @@ mod tests {
         /// three of them and a floor decal at a grazing 32°; guardian's
         /// stains are 0.4 to 1.2 units across. Prints each decal's size and
         /// pass.
-        fn decal_cameras(loaded: &LoadedLevel) -> Vec<FreeCamera> {
+        fn decal_cameras(loaded: &LoadedLevel) -> Vec<FlyingCamera> {
             let scene = &loaded.scene.scene;
             let tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
             let mut decals: Vec<(f32, u32)> = scene
@@ -1592,7 +1592,7 @@ mod tests {
                 let centre = desc.bounds.transformed(&instance.transform).center();
                 let position: [f32; 3] = std::array::from_fn(|k| centre[k] - look[k] * 2.5);
                 println!("  decal {index}: radius {radius}, tags {:?}, at {centre:?}, normal {normal:?}", instance.tags);
-                cameras.push(FreeCamera { position: engine_point(position), yaw, pitch, fov_y: 1.2, speed: 1.0 });
+                cameras.push(FlyingCamera { position: engine_point(position), yaw, pitch, fov_y: 1.2, speed: 1.0 });
             }
             cameras
         }
@@ -1609,7 +1609,7 @@ mod tests {
         /// height`: the height fade halves every `half − full` above it, so
         /// a camera far above sees nothing), then at the middle. The lowest
         /// over the fog come first, at most 10.
-        fn patchy_fog_cameras(loaded: &LoadedLevel) -> Vec<FreeCamera> {
+        fn patchy_fog_cameras(loaded: &LoadedLevel) -> Vec<FlyingCamera> {
             let Some(halo3) = loaded.scene.halo3.as_ref() else { return Vec::new() };
             let Some(settings) = halo3.frame.patchy_fog.as_ref().and_then(|fog| fog.lock().ok().map(|fog| fog.settings.clone())) else { return Vec::new() };
             // The pass reads the scene depth and the fog bitmap: a missing
@@ -1626,7 +1626,7 @@ mod tests {
             let fogged =|setting: u16| settings.get(usize::from(setting)).filter(|s| s.enabled && s.patchy && s.sheet_density > 0.001);
             let start = crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene);
             let scene = &loaded.scene.scene;
-            let mut cameras: Vec<(f32, FreeCamera)> = Vec::new();
+            let mut cameras: Vec<(f32, FlyingCamera)> = Vec::new();
             for (bsp, selections) in &halo3.state.clusters {
                 for (cluster, setting) in selections.atmosphere.iter().enumerate() {
                     let Some(fog) = setting.and_then(fogged) else { continue };
@@ -1645,7 +1645,7 @@ mod tests {
                         fog.sheet_density, bounds.min[2], bounds.max[2]
                     );
                     for z in [low, centre[2]] {
-                        let camera = FreeCamera { position: engine_point([centre[0], centre[1], z]), ..start };
+                        let camera = FlyingCamera { position: engine_point([centre[0], centre[1], z]), ..start };
                         if !cameras.iter().any(|(_, c)| *c == camera) {
                             cameras.push(((z - top).max(0.0), camera));
                         }
@@ -1661,7 +1661,7 @@ mod tests {
         /// layer's instances drawn changes at least `bar` pixels against the
         /// frame without them; the control, the same frame drawn twice,
         /// changes at most 4. Prints what it saw.
-        fn layer_changes_the_picture(levels: &[&str], tags: DrawableTags, what: &str, bar: usize, test: &str, extra: &dyn Fn(&LoadedLevel) -> Vec<FreeCamera>) {
+        fn layer_changes_the_picture(levels: &[&str], tags: DrawableTags, what: &str, bar: usize, test: &str, extra: &dyn Fn(&LoadedLevel) -> Vec<FlyingCamera>) {
             let mut seen = None::<usize>;
             for scenario in levels {
                 let Some((loaded, gpu)) = kit_level(scenario, test) else { return };
@@ -1676,7 +1676,7 @@ mod tests {
                 // then each instance's bounds from four sides, the starting
                 // camera and the layer's own.
                 let placed: Vec<(u32, [f32; 3])> = tagged(&loaded, tags, 4);
-                let mut cameras: Vec<FreeCamera> = Vec::new();
+                let mut cameras: Vec<FlyingCamera> = Vec::new();
                 for (i, _) in &placed {
                     let t = loaded.scene.scene.instances[*i as usize].transform;
                     let camera = camera_at([t[9], t[10], t[11]], 6.0, 1.5);
@@ -1833,7 +1833,7 @@ mod tests {
             let base = rig.base;
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let casters: Vec<[f32; 3]> = rig.objects.objects.iter().filter(|o| o.casts_shadow).map(|o| o.sphere.center).step_by(5).take(5).collect();
-            let mut cameras: Vec<FreeCamera> = casters.iter().map(|at| camera_at(*at, 5.0, 3.0)).collect();
+            let mut cameras: Vec<FlyingCamera> = casters.iter().map(|at| camera_at(*at, 5.0, 3.0)).collect();
             cameras.push(crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene));
             let mut best = 0;
             for camera in cameras {
@@ -2019,7 +2019,7 @@ mod tests {
             let Some((loaded, gpu)) = kit_level("levels\\multi\\riverworld\\riverworld", "riverworld_antennae_mast_casts_its_shadow") else { return };
             let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
             let rig = halo3.rig.as_ref().expect("riverworld composes its rig");
-            let camera = FreeCamera { position: engine_point([56.72, -88.14, 8.78]), yaw: -1.5, pitch: -0.7, fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point([56.72, -88.14, 8.78]), yaw: -1.5, pitch: -0.7, fov_y: 1.2, speed: 1.0 };
             let view = camera.view(SIZE);
             let objects = &rig.objects;
             const MAST: [f32; 2] = [55.22, -93.37];
@@ -2136,7 +2136,7 @@ mod tests {
             println!("stand: object {} {tag} sphere {:?}", stand.0, stand.1);
             // Per rule (the walk's collection, then the frustum alone): whether
             // the stand casts, and the settled fade scale.
-            let casts_from = |camera: FreeCamera| -> [(bool, f32); 2] {
+            let casts_from = |camera: FlyingCamera| -> [(bool, f32); 2] {
                 let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
                 let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk);
                 let collected = halo3.state.shadow_collection();
@@ -2151,8 +2151,8 @@ mod tests {
                     (casts, frame.fade_scale)
                 })
             };
-            let below = FreeCamera { position: engine_point([-15.17, 7.43, 12.54]), yaw: 0.35, pitch: -0.45, fov_y: 1.2, speed: 1.0 };
-            let above = FreeCamera { position: engine_point([-15.5, 7.5, 14.9]), yaw: 0.0, pitch: -0.6, fov_y: 1.2, speed: 1.0 };
+            let below = FlyingCamera { position: engine_point([-15.17, 7.43, 12.54]), yaw: 0.35, pitch: -0.45, fov_y: 1.2, speed: 1.0 };
+            let above = FlyingCamera { position: engine_point([-15.5, 7.5, 14.9]), yaw: 0.0, pitch: -0.6, fov_y: 1.2, speed: 1.0 };
             let [walked, frustum] = casts_from(below);
             assert!(!walked.0, "from the room below the walk does not collect the stand");
             assert!(frustum.0, "the control: the frustum rule alone casts it from below");
@@ -2174,7 +2174,7 @@ mod tests {
             let Some((loaded, gpu)) = kit_level("levels\\multi\\isolation\\isolation", "isolation_ghost_shadow_keeps_the_fog_colour") else { return };
             let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
             let rig = halo3.rig.as_ref().expect("isolation composes its rig");
-            let camera = FreeCamera { position: engine_point([4.74, -7.44, -9.80]), yaw: 3.27, pitch: -0.3, fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point([4.74, -7.44, -9.80]), yaw: 3.27, pitch: -0.3, fov_y: 1.2, speed: 1.0 };
             let view = camera.view(SIZE);
             let ghost = rig
                 .objects
@@ -2238,7 +2238,7 @@ mod tests {
     /// (the control, the order before the split).
     #[test]
     fn jungle_waterfall_pool_sorts_under_its_splash() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo3::level_frame::TRANSPARENTS_STAGE;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
@@ -2276,7 +2276,7 @@ mod tests {
         let waterfall = |material: u32| {
             halo3.material_origin.get(material as usize).and_then(|&(bsp, local)| loaded.level.bsps.iter().find(|b| b.index == bsp)?.structure.materials.get(usize::from(local))).is_some_and(|m| m.path.to_string().ends_with("waterfall_030"))
         };
-        let camera = FreeCamera { position: engine_point([-6.42, 4.74, -7.85]), yaw: 2.3, pitch: -0.7, ..loaded.start_camera() };
+        let camera = FlyingCamera { position: engine_point([-6.42, 4.74, -7.85]), yaw: 2.3, pitch: -0.7, ..loaded.start_camera() };
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk);
         advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(3.0));

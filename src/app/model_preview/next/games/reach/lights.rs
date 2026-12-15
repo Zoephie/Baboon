@@ -58,8 +58,8 @@ use blam_sim::structures::structure_lighting_info_reach::{BungieLightType, Gener
 use super::level_frame::ReachSlot;
 use super::shadows::{DRAW_HEADER_WGSL, RECORDS_WGSL, WORLD_AT_WGSL, block, mat4_floats, wgsl_stage};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::MAT4_IDENTITY;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::MAT4_IDENTITY;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, PassState, SamplerState, ShaderId, VertexLayoutId};
 use blam_sim::math::bounds::Aabb;
@@ -380,7 +380,7 @@ pub const FULL_SCREEN_RECT: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
 /// The light adds nothing past its far end (`distance_falloff` is 0 there),
 /// so a pixel outside the rectangle took nothing: the picture is the same.
 pub fn light_rect(view: &View, position: [f32; 3], end: f32) -> [f32; 4] {
-    use crate::app::model_preview::next::camera::projection::mat_vec;
+    use blam_sim::render::render_view::mat_vec;
     let vp = view.view_projection();
     let r = end.max(0.0);
     let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
@@ -448,7 +448,7 @@ pub struct ReachLightMaterial {
 impl ReachLightMaterial {
     /// The block after the header for a view whose view-projection inverts
     /// to `inverse` from `eye`.
-    pub fn values(&self, inverse: &crate::app::model_preview::next::camera::projection::Mat4, eye: [f32; 3]) -> Vec<f32> {
+    pub fn values(&self, inverse: &blam_sim::render::render_view::Mat4, eye: [f32; 3]) -> Vec<f32> {
         let l = &self.light;
         let mut values: Vec<f32> = mat4_floats(inverse).collect();
         let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
@@ -825,7 +825,7 @@ pub struct RerenderLightConstants {
     /// depth, before the divide), column major as every `Mat4` here: the
     /// HLSL's `mul(float4(p, 1), Shadow_Projection)` takes HLSL row `i` =
     /// column `i` of `S` (the translator stores HLSL rows as columns).
-    pub shadow_projection: crate::app::model_preview::next::camera::projection::Mat4,
+    pub shadow_projection: blam_sim::render::render_view::Mat4,
     /// `p_vmf_lighting_constant_1`: forward, half a map texel.
     pub shadow_forward: [f32; 4],
     /// `dynamic_light_shadowing`.
@@ -834,7 +834,7 @@ pub struct RerenderLightConstants {
 
 /// A standard-depth (near 0, far 1) perspective for a map of `side`,
 /// `Direct` convention: `depth = f/(f−n) − f·n / ((f−n)·distance)`.
-pub fn standard_perspective(fov: f32, near: f32, far: f32) -> crate::app::model_preview::next::camera::projection::Mat4 {
+pub fn standard_perspective(fov: f32, near: f32, far: f32) -> blam_sim::render::render_view::Mat4 {
     let f = 1.0 / (fov * 0.5).tan();
     let span = (far - near).max(1e-4);
     [[f, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, -far / span, -1.0], [0.0, 0.0, -far * near / span, 0.0]]
@@ -845,7 +845,7 @@ pub fn rerender_shadow_view(light: &ReachSimpleLight) -> Option<View> {
     if !light.spot {
         return None;
     }
-    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along};
+    use blam_sim::render::render_view::{DepthConvention, look_along};
     let cutoff = light.cone[0].clamp(-1.0, 1.0).acos() * 2.0;
     let fov = cutoff.clamp(0.01, 3.1);
     let far = if light.far[1] > 0.0 { light.far[1] } else { DEFAULT_SIMPLE_LIGHT_RANGE };
@@ -862,8 +862,8 @@ pub fn rerender_shadow_view(light: &ReachSimpleLight) -> Option<View> {
 /// `Shadow_Projection` for `view`: clip x, y to texture `0.5·x + 0.5` (the
 /// renderer's `y = −y` puts clip y up at map row `(1 + y)/2`, so v needs no
 /// flip), depth kept.
-pub fn shadow_projection(view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
-    use crate::app::model_preview::next::camera::projection::mat_mul;
+pub fn shadow_projection(view: &View) -> blam_sim::render::render_view::Mat4 {
+    use blam_sim::render::render_view::mat_mul;
     let texture = [[0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.5, 0.5, 0.0, 1.0]];
     mat_mul(&texture, &view.view_projection())
 }
@@ -1025,7 +1025,7 @@ mod tests {
     /// off takes a small part of the screen.
     #[test]
     fn a_light_rectangle_holds_everything_the_light_reaches() {
-        let camera = crate::app::model_preview::next::camera::FreeCamera {
+        let camera = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
             yaw: 0.0,
             pitch: 0.0,
@@ -1050,7 +1050,7 @@ mod tests {
             if d >= end {
                 continue;
             }
-            let clip = crate::app::model_preview::next::camera::projection::mat_vec(&vp, [p[0], p[1], p[2], 1.0]);
+            let clip = blam_sim::render::render_view::mat_vec(&vp, [p[0], p[1], p[2], 1.0]);
             let (x, y) = (clip[0] / clip[3], clip[1] / clip[3]);
             if x.abs() <= 1.0 && y.abs() <= 1.0 {
                 inside += 1;
@@ -1170,10 +1170,10 @@ mod tests {
         let light = simple([0.0, 0.0, 3.0]);
         let c = rerender_constants(&light, 1.0, true);
         assert!(c.shadowing && c.simple.count == 1);
-        let p = crate::app::model_preview::next::camera::projection::mat_vec(&c.shadow_projection, [0.0, 0.0, 1.0, 1.0]);
+        let p = blam_sim::render::render_view::mat_vec(&c.shadow_projection, [0.0, 0.0, 1.0, 1.0]);
         let (u, v, z) = (p[0] / p[3], p[1] / p[3], p[2] / p[3]);
         assert!((u - 0.5).abs() < 1e-4 && (v - 0.5).abs() < 1e-4 && z > 0.0 && z < 1.0, "{u} {v} {z}");
-        let near = crate::app::model_preview::next::camera::projection::mat_vec(&c.shadow_projection, [0.0, 0.0, 2.0, 1.0]);
+        let near = blam_sim::render::render_view::mat_vec(&c.shadow_projection, [0.0, 0.0, 2.0, 1.0]);
         assert!(near[2] / near[3] < z, "standard depth grows away from the light");
         let omni = ReachSimpleLight { spot: false, cone: inline_cone(None, 1.0), ..light };
         assert!(!rerender_constants(&omni, 1.0, true).shadowing, "omni: the control");

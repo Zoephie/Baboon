@@ -81,8 +81,8 @@ use crate::app::model_preview::materials::{ResolveCaches, decode_game_image};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 #[cfg(test)]
 use crate::app::model_preview::next::cache::shaders::ShaderCache;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::mat_row;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::mat_row;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId};

@@ -220,7 +220,7 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
 mod tests {
     use super::*;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::SceneTargets;
     use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at, visible_level};
@@ -262,16 +262,16 @@ mod tests {
 
     /// Above the collision's top by half its width, looking almost straight
     /// down at its middle.
-    fn above(level: &Level, start: FreeCamera) -> FreeCamera {
+    fn above(level: &Level, start: FlyingCamera) -> FlyingCamera {
         let b = collision_box(level);
         let width = (b.max[0] - b.min[0]).max(b.max[1] - b.min[1]);
         let centre = [(b.min[0] + b.max[0]) * 0.5, (b.min[1] + b.max[1]) * 0.5, b.max[2] + width * 0.5];
-        FreeCamera { position: RealPoint3d { x: centre[0], y: centre[1], z: centre[2] }, yaw: 0.0, pitch: -1.45, ..start }
+        FlyingCamera { position: RealPoint3d { x: centre[0], y: centre[1], z: centre[2] }, yaw: 0.0, pitch: -1.45, ..start }
     }
 
     /// The level drawn from `camera` (the walk keeping `walk`, as the app's
     /// does), then `overlay` over it; the LDR pixels, rows as read back.
-    fn shoot(loaded: &LoadedLevel, caches: &mut ResourceCaches, camera: &FreeCamera, walk: &mut CameraClusterState, overlay: Option<&OverlayOut>) -> Vec<u8> {
+    fn shoot(loaded: &LoadedLevel, caches: &mut ResourceCaches, camera: &FlyingCamera, walk: &mut CameraClusterState, overlay: Option<&OverlayOut>) -> Vec<u8> {
         let gpu = crate::app::model_preview::next::harness::device::gpu_for("outside_bsp").expect("a GPU");
         let visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, false, walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
@@ -308,7 +308,7 @@ mod tests {
     }
 
     /// The screen rectangle (columns, rows as read back) `b` projects to.
-    fn screen_rect(camera: &FreeCamera, b: &Aabb) -> ([f32; 2], [f32; 2]) {
+    fn screen_rect(camera: &FlyingCamera, b: &Aabb) -> ([f32; 2], [f32; 2]) {
         let view = camera.view(SIZE);
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for k in 0..8usize {
@@ -332,10 +332,10 @@ mod tests {
         let level = &loaded.level;
         let inside = loaded.start_camera();
         let outside = above(level, inside);
-        let eye = |c: &FreeCamera| [c.position.x, c.position.y, c.position.z];
-        let at = |c: &FreeCamera| RealPoint3d { x: c.position.x, y: c.position.y, z: c.position.z };
-        let cluster = |c: &FreeCamera| level.collision.cluster_at(level.active, at(c));
-        let leaf = |c: &FreeCamera| level.collision.leaf_at(level.active, at(c));
+        let eye = |c: &FlyingCamera| [c.position.x, c.position.y, c.position.z];
+        let at = |c: &FlyingCamera| RealPoint3d { x: c.position.x, y: c.position.y, z: c.position.z };
+        let cluster = |c: &FlyingCamera| level.collision.cluster_at(level.active, at(c));
+        let leaf = |c: &FlyingCamera| level.collision.leaf_at(level.active, at(c));
         assert!(cluster(&inside).is_some() && leaf(&inside).is_some(), "{scenario}: the spawn is in a leaf and a cluster");
         assert!(cluster(&outside).is_none() && leaf(&outside).is_none(), "{scenario}: above the collision is in no leaf or cluster");
         assert!(!camera_lost(level, eye(&inside)) && camera_lost(level, eye(&outside)), "{scenario}: lost follows the camera's leaf / cluster");

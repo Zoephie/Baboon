@@ -36,7 +36,7 @@ use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
@@ -381,7 +381,7 @@ mod tests {
             projection: identity,
             size,
             forward: [1.0, 0.0, 0.0],
-            depth: crate::app::model_preview::next::camera::projection::DepthConvention::Direct,
+            depth: blam_sim::render::render_view::DepthConvention::Direct,
         }
     }
 

@@ -126,8 +126,8 @@ use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
 use crate::app::model_preview::next::games::reach::decorators::{decorator_layout, expand_block, DECORATOR_STRIDE};
@@ -1505,14 +1505,14 @@ mod tests {
         use blam_sim::models::models::LoadedRenderModel;
         use crate::app::model_preview::frame::build_frame;
         use crate::app::model_preview::state::ModelPreviewState;
-        let free = crate::app::model_preview::next::camera::FreeCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([1280, 720]);
+        let free = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([1280, 720]);
         assert!((decorator_tan_half_fov(None, &free) - 39f32.to_radians().tan()).abs() < 1e-4, "control: a level's view");
         let lens = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();
         assert_eq!(decorator_tan_half_fov(Some(lens), &free), lens);
         let data = model_preview_data("a.model".to_owned(), "a".to_owned(), LoadedRenderModel::default(), Vec::new());
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(64.0, 64.0));
         let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
-        let object = View::from_model_camera(&frame.camera, [64, 64]);
+        let object = View::of_orbit(&frame.camera, [64, 64]);
         assert!(decorator_tan_half_fov(None, &object) > 1000.0, "the preview's view read as a lens: {}", decorator_tan_half_fov(None, &object));
         assert_eq!(decorator_tan_half_fov(Some(lens), &object), lens);
         assert_eq!(H4DecoratorWind::default().with_lens(lens).lens, Some(lens));
@@ -1520,7 +1520,7 @@ mod tests {
 
     #[test]
     fn the_fov_scale_divides_as_integers() {
-        let view = |w, h| crate::app::model_preview::next::camera::FreeCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([w, h]);
+        let view = |w, h| blam_sim::camera::flying_camera::FlyingCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([w, h]);
         let t = 39f32.to_radians().tan();
         assert!((fov_pixel_linear_scale(&view(1920, 1080)) - t).abs() < 1e-4);
         assert!((fov_pixel_linear_scale(&view(1280, 720)) - t).abs() < 1e-4);

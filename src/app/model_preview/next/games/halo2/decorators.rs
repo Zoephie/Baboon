@@ -67,7 +67,7 @@ use blam_sim::decorators::decorators_halo2::DecoratorSlot;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelUse;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
@@ -915,7 +915,7 @@ mod tests {
     /// the flat, crisp mirror fogged to black at the horizon.
     #[test]
     fn kit_water_named_constants_reach_the_block() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo2::water::{water_pass, water_pixel_constants};
         use blam_tags::math::RealPoint3d;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo2) else {
@@ -931,7 +931,7 @@ mod tests {
         let built = water_pass(&reader, &water.shader.as_ref().expect("a shader").path).unwrap_or_else(|why| panic!("{why}"));
         assert!(built.named.iter().any(|(name, register)| name == "bumpenv1" && *register == 0), "{:?}", built.named);
         assert_eq!(built.signed, vec![0], "the bump map is v8u8");
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 2.0 }, yaw: 0.6, pitch: -0.1, ..FreeCamera::default() }.view([64, 64]);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 2.0 }, yaw: 0.6, pitch: -0.1, ..FlyingCamera::default() }.view([64, 64]);
         let read = |named: Vec<(String, u32)>| {
             let usage = TranslatedUse::Water { water: Box::new(water.clone()), z_far: 1000.0, cull: built.cull, named, flipbook: None };
             let material = H2TranslatedMaterial::new(&built.pass, EntryName("h2 water"), 1, usage, &built.replaced_textures()).unwrap_or_else(|why| panic!("{why}"));
@@ -1048,8 +1048,8 @@ mod tests {
     /// and up with their w; a model's rows at c203–c207.
     #[test]
     fn the_bank_shifts_the_view_by_the_corner() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { yaw: 0.4, pitch: -0.1, ..FreeCamera::default() }.view([64, 64]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { yaw: 0.4, pitch: -0.1, ..FlyingCamera::default() }.view([64, 64]);
         let rows = [[0.0; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS];
         let corner = [100.0, -50.0, 8.0];
         let transform = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, corner[0], corner[1], corner[2]];

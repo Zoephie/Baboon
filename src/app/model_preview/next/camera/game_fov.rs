@@ -164,20 +164,20 @@ mod tests {
     /// replaced) puts it hundreds of pixels off.
     #[test]
     fn reach_sapien_464_frames_both_rocks() {
-        use crate::app::model_preview::next::camera::free::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_tags::math::RealPoint3d;
         const SIZE: [u32; 2] = [2249, 1068];
         let near = ([50.43, -120.76, 14.34], [1583.0, 500.0]);
         let far = ([284.75, -64.04, 16.75], [370.0, 450.0]);
-        let pixel = |camera: &FreeCamera, p: [f32; 3]| -> [f32; 2] {
+        let pixel = |camera: &FlyingCamera, p: [f32; 3]| -> [f32; 2] {
             let c = camera.view(SIZE).clip(p);
             [(c[0] / c[3] + 1.0) * 0.5 * SIZE[0] as f32, (1.0 - c[1] / c[3]) * 0.5 * SIZE[1] as f32]
         };
         let miss = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
         // Yaw and pitch putting `near` on its pixel, by a coarse search then
         // finer ones about the best.
-        let fitted = |fov_y: f32| -> FreeCamera {
-            let mut camera = FreeCamera { position: RealPoint3d { x: 22.18, y: 72.50, z: 39.54 }, fov_y, ..Default::default() };
+        let fitted = |fov_y: f32| -> FlyingCamera {
+            let mut camera = FlyingCamera { position: RealPoint3d { x: 22.18, y: 72.50, z: 39.54 }, fov_y, ..Default::default() };
             let (mut yaw, mut pitch, mut step) = (-1.0f32, -0.1f32, 0.02f32);
             for _ in 0..6 {
                 let mut best = (f32::MAX, yaw, pitch);

@@ -78,8 +78,8 @@ use std::sync::Arc;
 use blam_sim::render::camera_fx_settings::{CameraFxSettings, parameter_flag};
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, mat_vec};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, mat_vec};
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::stages::StageKind;
 
@@ -2683,7 +2683,7 @@ mod tests {
     /// as they were, each frame was that many new shaders.
     #[test]
     fn a_turning_live_view_with_a_moving_exposure_keeps_its_post_shaders() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use std::collections::HashSet;
         const FRAMES: usize = 12;
         let base = CameraFxValues {
@@ -2699,7 +2699,7 @@ mod tests {
         };
         let chains: Vec<PostChain> = (0..FRAMES)
             .map(|k| {
-                let camera = FreeCamera { yaw: 0.3 * k as f32, pitch: 0.4 - 0.05 * k as f32, ..FreeCamera::default() };
+                let camera = FlyingCamera { yaw: 0.3 * k as f32, pitch: 0.4 - 0.05 * k as f32, ..FlyingCamera::default() };
                 let values = CameraFxValues { metered: Some(3.0 - 0.013 * k as f32), ..base };
                 values.with_view(&camera.view([1280, 720])).post_chain()
             })
@@ -2863,7 +2863,7 @@ mod tests {
 
     /// A free camera at the origin looking along +x, 640×360.
     fn view_along_x() -> View {
-        let camera = crate::app::model_preview::next::camera::FreeCamera {
+        let camera = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
             yaw: 0.0,
             pitch: 0.0,

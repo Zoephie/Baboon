@@ -55,7 +55,7 @@ use blam_sim::effects::particles::particle_exposure;
 use crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt;
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use crate::app::model_preview::next::effects::scenery::{ce_world_corners, local_frame};

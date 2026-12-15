@@ -36,7 +36,7 @@ use crate::app::model_preview::next::gpu::{
     DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT, Gpu, GpuTexture, SceneTargets, with_error_scope,
 };
 use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-use crate::app::model_preview::next::camera::FreeCamera;
+use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::level::debug_frame::scene_at;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
@@ -100,7 +100,7 @@ pub struct LevelFrame {
     pub scene: Arc<LevelScene>,
     pub frame: FrameDesc,
     pub visible: VisibleSet,
-    pub camera: FreeCamera,
+    pub camera: FlyingCamera,
     /// The level's time, seconds (the live view's clock,
     /// `debug_frame::LevelClock`; a still's fixed moment): the scene's view
     /// time the executor draws with ([`timed_scene`]).
@@ -1273,7 +1273,7 @@ mod tests {
             scene: Arc::clone(scene),
             frame: crate::app::model_preview::next::level::debug_frame::debug_frame(Default::default()),
             visible: VisibleSet::default(),
-            camera: FreeCamera::default(),
+            camera: FlyingCamera::default(),
             time,
             overlay: Default::default(),
             scene_override: None,
@@ -1337,7 +1337,7 @@ mod panel_clock {
     use eframe::egui_wgpu;
 
     use super::ViewportResources;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
     use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
     use crate::app::model_preview::next::host::panel::{LevelView, LevelViewInner, PanelTag, draw_panel};
@@ -1524,13 +1524,13 @@ mod panel_clock {
         let water: Vec<usize> = (0..scene.instances.len()).filter(|&i| scene.instances[i].tags.intersects(DrawableTags::WATER)).collect();
         println!("riverworld: {} water instances of {}", water.len(), scene.instances.len());
         assert!(!water.is_empty(), "riverworld has water");
-        let cameras: Vec<FreeCamera> = water
+        let cameras: Vec<FlyingCamera> = water
             .iter()
             .take(3)
             .map(|&i| {
                 let instance = &scene.instances[i];
                 let at = scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform).center();
-                FreeCamera { position: engine_point([at[0] - 6.0, at[1], at[2] + 1.5]), yaw: 0.0, pitch: -0.24, fov_y: 1.2, speed: 1.0 }
+                FlyingCamera { position: engine_point([at[0] - 6.0, at[1], at[2] + 1.5]), yaw: 0.0, pitch: -0.24, fov_y: 1.2, speed: 1.0 }
             })
             .collect();
 
@@ -1878,7 +1878,7 @@ mod draw_panics {
     use super::ViewportResources;
     use crate::app::model_preview::frame::ModelGpuFrame;
     use crate::app::model_preview::next::cache::shaders::ShaderCache;
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::gpu::with_error_scope;
     use crate::app::model_preview::next::host::object_view::{FrameReport, ObjectDraw, ObjectFrame, bake_draws};
     use crate::app::model_preview::next::scene::{Scene, VisibleSet};

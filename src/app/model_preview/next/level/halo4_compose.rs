@@ -115,7 +115,7 @@ use crate::app::model_preview::h4::lighting::read_h4_color_grading;
 use crate::app::model_preview::h4::materials::{resolve_h4_material, resolve_h4_water_material};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::resolve_caches;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, LevelSource};
 use crate::app::model_preview::next::games::halo4::level_frame::{
@@ -266,7 +266,7 @@ pub struct Halo4Part {
     pub gobos: Vec<crate::app::model_preview::next::games::halo4::lights::H4Gobo>,
     /// The last view ([`Self::set_frame_view`]): the lights' stage draws
     /// from it (their constants rebuild the world from the pixel).
-    pub view: std::sync::Mutex<Option<crate::app::model_preview::next::camera::View>>,
+    pub view: std::sync::Mutex<Option<blam_sim::render::render_view::View>>,
     /// The screen fog (stage 15), when the level has an atmosphere and its
     /// passes built.
     pub fog: Option<H4FogLayer>,
@@ -1690,7 +1690,7 @@ impl Halo4Part {
 
     /// The view the next frame draws from (the lead calls it where the
     /// level's visible set is made each frame).
-    pub fn set_frame_view(&self, view: crate::app::model_preview::next::camera::View) {
+    pub fn set_frame_view(&self, view: blam_sim::render::render_view::View) {
         if let Ok(mut held) = self.view.lock() {
             *held = Some(view);
         }
@@ -2265,7 +2265,7 @@ impl H4FogLayer {
     /// view's constants (`Halo4Atmosphere::sample` at the eye, with the
     /// camera cluster's atmosphere index: `compute_atmosphere_values_from_
     /// camera`, X 0x82990CE8). None without fog.
-    pub fn stages(&self, view: crate::app::model_preview::next::camera::View, cluster: Option<(u8, u16)>) -> Vec<crate::app::model_preview::next::stages::StageDesc> {
+    pub fn stages(&self, view: blam_sim::render::render_view::View, cluster: Option<(u8, u16)>) -> Vec<crate::app::model_preview::next::stages::StageDesc> {
         use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
         let eye = blam_tags::math::RealPoint3d { x: view.position[0], y: view.position[1], z: view.position[2] };
         let (weights, blend, constants) = self.atmosphere.sample(self.palette_entry(cluster), eye, self.sun);
@@ -2305,7 +2305,7 @@ impl H4FogLayer {
 }
 
 /// Stage 13: the lights' quad, additive into the light, from `view`.
-pub fn lights_stage(quad: u32, view: crate::app::model_preview::next::camera::View) -> crate::app::model_preview::next::stages::StageDesc {
+pub fn lights_stage(quad: u32, view: blam_sim::render::render_view::View) -> crate::app::model_preview::next::stages::StageDesc {
     use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
     let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
     StageDesc {
@@ -3039,8 +3039,8 @@ mod tests {
     /// settle.
     fn level_shot(
         loaded: &super::super::load::LoadedLevel,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
-        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
         keep: &dyn Fn(u32) -> bool,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
         size: [u32; 2],
@@ -3060,8 +3060,8 @@ mod tests {
     /// [`level_shot`] with the last frame's counts.
     fn level_shot_with_stats(
         loaded: &super::super::load::LoadedLevel,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
-        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
         keep: &dyn Fn(u32) -> bool,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
         size: [u32; 2],
@@ -3111,8 +3111,8 @@ mod tests {
     /// instances it drew. Redrawn until the pipelines settle.
     fn level_depth_stencil(
         loaded: &super::super::load::LoadedLevel,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
-        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
         size: [u32; 2],
     ) -> (Vec<f32>, Vec<u8>, Vec<u32>) {
@@ -3145,8 +3145,8 @@ mod tests {
     /// the tone map). Redrawn until the pipelines settle.
     fn level_hdr(
         loaded: &super::super::load::LoadedLevel,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
-        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
         size: [u32; 2],
     ) -> Vec<[f32; 4]> {
@@ -3176,7 +3176,7 @@ mod tests {
     /// [`level_hdr`] with only the visible instances `keep` passes.
     fn level_hdr_kept(
         loaded: &super::super::load::LoadedLevel,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
         keep: &dyn Fn(u32) -> bool,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
         size: [u32; 2],
@@ -3213,8 +3213,8 @@ mod tests {
     /// the frame has no such target.
     fn level_frame_target_rg(
         loaded: &super::super::load::LoadedLevel,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
-        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
         size: [u32; 2],
         target: u32,
@@ -3269,7 +3269,7 @@ mod tests {
     #[test]
     fn ca_relic_near_shore_water_covers_the_shore() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
@@ -3302,7 +3302,7 @@ mod tests {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         const SIZE: [u32; 2] = [738, 473];
         let all = |_: u32| true;
-        let dry = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "transparents");
+        let dry = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != "transparents");
         let shots = std::env::var("BABOON_WATER_SHOTS").ok();
         // The user's cameras (377 and 378); their yaw and pitch were not
         // given, so each looks round, level and down.
@@ -3310,7 +3310,7 @@ mod tests {
             let mut best = (0, 0.0, 0.0);
             for k in 0..16 {
                 let (yaw, pitch) = ((k % 8) as f32 * std::f32::consts::FRAC_PI_4, if k < 8 { -0.35 } else { 0.0 });
-                let camera = FreeCamera { position: engine_point(position), yaw, pitch, fov_y: 1.0, speed: 1.0 };
+                let camera = FlyingCamera { position: engine_point(position), yaw, pitch, fov_y: 1.0, speed: 1.0 };
                 let wet = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
                 let bare = level_shot(&loaded, camera, &dry, &all, &mut caches, SIZE);
                 let changed = differing(&wet, &bare);
@@ -3335,7 +3335,7 @@ mod tests {
         // it was an opaque near-black sheet while the sky (which carries
         // it) read the cleared sample. Over the pixels the water changes:
         // few near black, the seabed's texture kept, some foam.
-        let camera = FreeCamera { position: engine_point([-8.28, -25.45, 1.47]), yaw: 0.0, pitch: -0.45, fov_y: 1.0, speed: 1.0 };
+        let camera = FlyingCamera { position: engine_point([-8.28, -25.45, 1.47]), yaw: 0.0, pitch: -0.45, fov_y: 1.0, speed: 1.0 };
         let wet = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
         let bare = level_shot(&loaded, camera, &dry, &all, &mut caches, SIZE);
         if let Some(dir) = &shots {
@@ -3398,7 +3398,7 @@ mod tests {
     #[test]
     fn ca_relic_underwater_fogs_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::h2a_water::{UNDERWATER_COPY_STAGE, UNDERWATER_STAGE, camera_volume};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
@@ -3407,11 +3407,11 @@ mod tests {
         let under = part.underwater.as_ref().expect("ca_relic has water volumes and its underwater pass builds");
         println!("ca_relic: {} water volumes", under.volumes.len());
         const SIZE: [u32; 2] = [738, 473];
-        let below = FreeCamera { position: engine_point([-14.70, -37.29, -8.0]), yaw: 0.6, pitch: 0.0, fov_y: 1.0, speed: 1.0 };
-        let above = FreeCamera { position: engine_point([-14.70, -37.29, -2.72]), ..below };
+        let below = FlyingCamera { position: engine_point([-14.70, -37.29, -8.0]), yaw: 0.6, pitch: 0.0, fov_y: 1.0, speed: 1.0 };
+        let above = FlyingCamera { position: engine_point([-14.70, -37.29, -2.72]), ..below };
         assert!(camera_volume(&under.volumes, [-14.70, -37.29, -8.0]).is_some(), "the camera below is in a volume");
         assert!(camera_volume(&under.volumes, [-14.70, -37.29, -2.72]).is_none(), "control: the camera above is in none");
-        let names = |camera: FreeCamera| {
+        let names = |camera: FlyingCamera| {
             let mut frame = part.frame.clone();
             under.apply(&mut frame, &camera.view(SIZE));
             frame.stages.iter().map(|s| s.name).collect::<Vec<_>>()
@@ -3422,7 +3422,7 @@ mod tests {
         let gpu = device::gpu().expect("a windowless adapter");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != UNDERWATER_STAGE && s.name != UNDERWATER_COPY_STAGE);
+        let without = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != UNDERWATER_STAGE && s.name != UNDERWATER_COPY_STAGE);
         let shots = std::env::var("BABOON_WATER_SHOTS").ok();
         let mut changed = Vec::new();
         for (name, camera) in [("below", below), ("above", above)] {
@@ -3595,7 +3595,7 @@ mod tests {
     #[test]
     fn gore_valley_decorators_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::scene::VisibleSet;
@@ -3620,9 +3620,9 @@ mod tests {
         // Stage 12 also moves what the instance imposters stamped (mode 9)
         // into the light, and gore valley has imposters: every shot drops
         // their stage, so the composite carries the decorators' stamps alone.
-        let with = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "instance imposters");
-        let neither = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "decorators" && s.name != "single-pass composite" && s.name != "instance imposters" && s.name != "object imposters");
-        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let with = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != "instance imposters");
+        let neither = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != "decorators" && s.name != "single-pass composite" && s.name != "instance imposters" && s.name != "object imposters");
+        let empty = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             frame.stages.retain(|s| s.name != "instance imposters" && s.name != "object imposters");
             for stage in frame.stages.iter_mut().filter(|s| s.name == "decorators") {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
@@ -3634,7 +3634,7 @@ mod tests {
             // 1280×720: the game's fov scale divides its 1920×1080 by the
             // window in whole numbers, so a small window shortens every LOD.
             const SIZE: [u32; 2] = [1280, 720];
-            let camera = FreeCamera { position: engine_point([place[0] - 3.0, place[1], place[2] + 1.0]), yaw: 0.0, pitch: -0.32, fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point([place[0] - 3.0, place[1], place[2] + 1.0]), yaw: 0.0, pitch: -0.32, fov_y: 1.2, speed: 1.0 };
             let shown = level_shot(&loaded, camera, &with, &all, &mut caches, SIZE);
             // The shot set this camera's view: the frame now holds its stages.
             let imposter_stages = {
@@ -3698,7 +3698,7 @@ mod tests {
             })
             .expect("z11_valhalla places light cones");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
+        let none = |_: &mut FrameDesc, _: &blam_sim::render::render_view::View| {};
         let all = |_: u32| true;
         let without = |i: u32| i != cone;
         // The cone points down (its quaternion turns forward to −z), 3 wide
@@ -3752,7 +3752,7 @@ mod tests {
     #[test]
     fn warhouse_light_cones_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::light_cones::LIGHT_CONE_PICK_KIND;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
@@ -3775,7 +3775,7 @@ mod tests {
             .collect();
         assert!(halo4.stats.light_cones > 0 && !cones.is_empty(), "no light cone placed in ca_warhouse");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
+        let none = |_: &mut FrameDesc, _: &blam_sim::render::render_view::View| {};
         let all = |_: u32| true;
         let mut best = 0;
         let step = (cones.len() / 6).max(1);
@@ -3785,10 +3785,10 @@ mod tests {
             let no_cones = |i: u32| i != *target;
             for (offset, yaw) in [([-5.0, 0.0], 0.0f32), ([0.0, -5.0], std::f32::consts::FRAC_PI_2)] {
                 let position = engine_point([place[0] + offset[0], place[1] + offset[1], place[2]]);
-                let camera = FreeCamera { position, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+                let camera = FlyingCamera { position, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
                 const SIZE: [u32; 2] = [640, 360];
                 let changed = differing(&level_shot(&loaded, camera, &none, &all, &mut caches, SIZE), &level_shot(&loaded, camera, &none, &no_cones, &mut caches, SIZE));
-                let behind = FreeCamera { yaw: yaw + std::f32::consts::PI, ..camera };
+                let behind = FlyingCamera { yaw: yaw + std::f32::consts::PI, ..camera };
                 let control = differing(&level_shot(&loaded, behind, &none, &all, &mut caches, SIZE), &level_shot(&loaded, behind, &none, &no_cones, &mut caches, SIZE));
                 println!("  cone {target} at {place:?} from {offset:?}: changes {changed} px; turned round {control} px");
                 assert!(control <= 4, "a cone behind the camera changed the picture ({control} px)");
@@ -3807,7 +3807,7 @@ mod tests {
     #[test]
     fn warhouse_gobos_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use std::sync::atomic::Ordering;
@@ -3820,7 +3820,7 @@ mod tests {
         }
         assert!(!halo4.gobos.is_empty() && halo4.stats.gobos == halo4.gobos.len(), "ca_warhouse's six gobo spots drew no gobo");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
+        let none = |_: &mut FrameDesc, _: &blam_sim::render::render_view::View| {};
         let all = |_: u32| true;
         const SIZE: [u32; 2] = [640, 360];
         let mut best = 0;
@@ -3828,9 +3828,9 @@ mod tests {
             let (p, d) = (gobo.position, gobo.forward);
             let eye = [p[0] - d[0] * 0.5, p[1] - d[1] * 0.5, p[2] - d[2] * 0.5];
             let pitch = d[2].clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5);
-            let camera = FreeCamera { position: engine_point(eye), yaw: d[1].atan2(d[0]), pitch, fov_y: 1.2, speed: 1.0 };
-            let turned = FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -pitch, ..camera };
-            let mut pair = |camera: FreeCamera| {
+            let camera = FlyingCamera { position: engine_point(eye), yaw: d[1].atan2(d[0]), pitch, fov_y: 1.2, speed: 1.0 };
+            let turned = FlyingCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -pitch, ..camera };
+            let mut pair = |camera: FlyingCamera| {
                 gobo.shown.store(true, Ordering::Relaxed);
                 let with = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
                 gobo.shown.store(false, Ordering::Relaxed);
@@ -3968,7 +3968,7 @@ mod tests {
         assert!(part.stats.analytic_lights > 0, "no instance resolved its analytic light");
         let lit = part.lighting.analytic.iter().position(Option::is_some).expect("one analytic instance");
         let instance = &scene.scene.instances[lit];
-        let view = crate::app::model_preview::next::camera::View::default();
+        let view = blam_sim::render::render_view::View::default();
         assert_eq!(part.lighting.global("ps_boolean_using_analytic_light", &view, Some(instance)), Some(blam_sim::render_methods::render_method_types::Gen3Value::Integer(1)));
         assembly.lighting_info.clear();
         let mut bare = super::super::scene_build::build_level_scene(&level);
@@ -4037,7 +4037,7 @@ mod tests {
     #[test]
     fn gore_valley_bloom_changes_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::bloom::h4_bloom_chain;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::stages::{ClearValues, StageKind, TargetSet};
@@ -4048,11 +4048,11 @@ mod tests {
         println!("ca_gore_valley: {:?}", halo4.stats);
         let none = h4_bloom_chain(&H4BloomSettings::NONE, bloom.base);
         let result = bloom_result(bloom.base);
-        let dark = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+        let dark = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
             swap_bloom(&mut frame.stages, &none);
             frame.shaders.extend(none.shaders.iter().cloned());
         };
-        let cleared = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+        let cleared = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
             frame.stages.retain(|s| !is_bloom_stage(s.name));
             let at = frame.stages.iter().position(|s| s.name == "composite").unwrap_or(frame.stages.len());
             frame.stages.insert(
@@ -4072,7 +4072,7 @@ mod tests {
         let mut best = 0;
         for (k, yaw) in [0.0f32, 1.6, 3.2, 4.8].into_iter().enumerate() {
             const SIZE: [u32; 2] = [640, 360];
-            let camera = FreeCamera { yaw: start.yaw + yaw, ..start };
+            let camera = FlyingCamera { yaw: start.yaw + yaw, ..start };
             let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
             let without = level_shot(&loaded, camera, &dark, &all, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &cleared, &all, &mut caches, SIZE);
@@ -4101,7 +4101,7 @@ mod tests {
         use crate::app::model_preview::next::stages::executor::vertex_kind;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_per_vertex_passes_read_their_probe") else { return };
         let scene = &loaded.scene.scene;
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         // The lightmap textures some BSP's Lbsp names (`z11_valhalla`'s has
         // no hybrid overlay or refinement: `Disable Hybrid Refinement`); a
         // slot no BSP names binds the stand-in, as the game binds its
@@ -4214,7 +4214,7 @@ mod tests {
     #[test]
     fn valhalla_water_changes_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::scene::VisibleSet;
@@ -4235,8 +4235,8 @@ mod tests {
             .collect();
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| !s.name.starts_with("halo4 water"));
-        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let without = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| !s.name.starts_with("halo4 water"));
+        let empty = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             for stage in frame.stages.iter_mut().filter(|s| s.name.starts_with("halo4 water") && matches!(s.kind, StageKind::Draw)) {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
@@ -4245,7 +4245,7 @@ mod tests {
         let step = (places.len() / 6).max(1);
         for place in places.iter().step_by(step).take(6) {
             const SIZE: [u32; 2] = [640, 360];
-            let camera = FreeCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 4.0]), yaw: 0.0, pitch: -0.5, fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 4.0]), yaw: 0.0, pitch: -0.5, fov_y: 1.2, speed: 1.0 };
             let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
             let dry = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
@@ -4303,7 +4303,7 @@ mod tests {
             [("314", [166.97, 79.71, 6.42], -0.3754, 0.1074, [910, 599]), ("317", [137.74, 73.58, 6.64], 0.4565, -0.5401, [558, 660])];
         let scene = &loaded.scene.scene;
         for (shot, eye, yaw, pitch, boulders) in cameras {
-            let camera = crate::app::model_preview::next::camera::FreeCamera { position: engine_point(eye), yaw, pitch, ..loaded.start_camera() };
+            let camera = blam_sim::camera::flying_camera::FlyingCamera { position: engine_point(eye), yaw, pitch, ..loaded.start_camera() };
             for boulder in boulders {
                 assert!(matches!(scene.instances[boulder as usize].lighting, InstanceLighting::PerVertex { .. }), "{shot}: instance {boulder} is not the per-vertex boulder");
                 let ratio = |caches: &mut ResourceCaches| -> (f32, usize) {
@@ -4372,13 +4372,13 @@ mod tests {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         const SIZE: [u32; 2] = [738, 473];
         let luminance = |t: &[f32; 4]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
-        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "decals");
+        let without = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != "decals");
         // (shot, eye, yaw, pitch): yaw and pitch aim at the status bar's
         // pointer.
         let cameras: [(&str, [f32; 3], f32, f32); 3] =
             [("313", [166.18, 80.01, 5.91], -2.6195, -0.5537), ("315", [147.92, 70.04, 4.78], -2.5179, 0.9190), ("316", [149.04, 68.63, 5.30], -2.3360, 0.4032)];
         for (shot, eye, yaw, pitch) in cameras {
-            let camera = crate::app::model_preview::next::camera::FreeCamera { position: engine_point(eye), yaw, pitch, ..loaded.start_camera() };
+            let camera = blam_sim::camera::flying_camera::FlyingCamera { position: engine_point(eye), yaw, pitch, ..loaded.start_camera() };
             let bare = level_hdr(&loaded, camera, &without, &mut caches, SIZE);
             let lit = level_hdr(&loaded, camera, &|_, _| {}, &mut caches, SIZE);
             zero_model_world(true);
@@ -4419,10 +4419,10 @@ mod tests {
     #[test]
     fn warhouse_decals_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::camera::View;
+        use blam_sim::render::render_view::View;
         use crate::app::model_preview::next::scene::VisibleSet;
         use crate::app::model_preview::next::stages::desc::TargetRef;
         use blam_sim::render::render_blend::Gen3Blend;
@@ -4466,8 +4466,8 @@ mod tests {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
         let is_decal = |name: &str| name == "decals" || name == "decals post lighting";
-        let neither = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| !is_decal(s.name));
-        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let neither = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| !is_decal(s.name));
+        let empty = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             for stage in frame.stages.iter_mut().filter(|s| is_decal(s.name)) {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
@@ -4553,7 +4553,7 @@ mod tests {
             };
             println!("    probe: decal {index} centre {centre:?}, {} vertices, stride {stride}; first triangle (position, w, uv): {:?}", desc.vertices.len() / stride.max(1), (0..3).map(&corner).collect::<Vec<_>>());
             let eye = [centre[0] + 2.5 * n[0], centre[1] + 2.5 * n[1], centre[2] + 2.5 * n[2]];
-            let camera = FreeCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
             let view = camera.view(SIZE);
             let material = &scene.materials[desc.parts[0].material.0 as usize].passes;
             if let Some(pass) = material.pass(H4_DECAL_ALBEDO, VertexKind::World) {
@@ -4619,7 +4619,7 @@ mod tests {
         for &(index, centre, n) in decals.iter().step_by(step).take(6) {
             const SIZE: [u32; 2] = [640, 360];
             let eye = [centre[0] + 2.5 * n[0], centre[1] + 2.5 * n[1], centre[2] + 2.5 * n[2]];
-            let camera = FreeCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
             let (with, with_stats) = level_shot_with_stats(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
             let (without, without_stats) = level_shot_with_stats(&loaded, camera, &neither, &all, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
@@ -4883,7 +4883,7 @@ mod tests {
     #[test]
     fn warhouse_static_lighting_reads_the_albedo_target() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::{FreeCamera, View};
+        use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, TargetSet};
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_static_lighting_reads_the_albedo_target") else { return };
@@ -4922,7 +4922,7 @@ mod tests {
         let step = (decals.len() / 3).max(1);
         for (centre, n) in decals.iter().step_by(step).take(3) {
             let eye = [centre[0] + 2.5 * n[0], centre[1] + 2.5 * n[1], centre[2] + 2.5 * n[2]];
-            let camera = FreeCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
             let plain = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
             let early = differing(&level_shot(&loaded, camera, &before, &all, &mut caches, SIZE), &plain);
             let late = differing(&level_shot(&loaded, camera, &after, &all, &mut caches, SIZE), &plain);
@@ -4941,7 +4941,7 @@ mod tests {
     #[test]
     fn gore_valley_patchy_fog_changes_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::{FreeCamera, View};
+        use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::stages::StageDesc;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_changes_the_picture") else { return };
@@ -4974,12 +4974,12 @@ mod tests {
         let scenario = blam_tags::TagFile::read(tags.join("levels/multi/ca_gore_valley/ca_gore_valley.scenario")).expect("ca_gore_valley's scenario reads");
         let spawn = scenario.root().field("player starting locations").and_then(|f| f.as_block()).and_then(|b| b.iter().next()).map(|e| e.read_point3d("position")).expect("a player start");
         let start = super::super::scene_build::starting_camera(&loaded.scene.scene);
-        let start = FreeCamera { position: crate::app::model_preview::next::level::debug_frame::engine_point([spawn.x, spawn.y, spawn.z + 0.6]), pitch: -0.05, ..start };
+        let start = FlyingCamera { position: crate::app::model_preview::next::level::debug_frame::engine_point([spawn.x, spawn.y, spawn.z + 0.6]), pitch: -0.05, ..start };
         println!("  player start {spawn:?}");
         let mut best = 0;
         for (k, yaw) in [0.0f32, 1.6, 3.2, 4.8].into_iter().enumerate() {
             const SIZE: [u32; 2] = [640, 360];
-            let camera = FreeCamera { yaw: start.yaw + yaw, ..start };
+            let camera = FlyingCamera { yaw: start.yaw + yaw, ..start };
             let on = level_shot(&loaded, camera, &with, &all, &mut caches, SIZE);
             let off = level_shot(&loaded, camera, &without, &unfogged, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &with, &unfogged, &mut caches, SIZE);
@@ -5015,12 +5015,12 @@ mod tests {
     /// sweep's pitch.
     #[test]
     fn gore_valley_patchy_fog_keeps_its_basis_as_the_camera_looks_up() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::patchy_fog::patchy_view;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_keeps_its_basis_as_the_camera_looks_up") else { return };
         let patchy = loaded.scene.halo4.as_ref().and_then(|h| h.patchy_fog.as_ref()).expect("ca_gore_valley's fog has patchy sheets");
-        let camera = |yaw: f32, pitch: f32| FreeCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() }.view([640, 360]);
+        let camera = |yaw: f32, pitch: f32| FlyingCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() }.view([640, 360]);
         let angle = |b: [f32; 4]| b[1].atan2(b[0]);
         let mut sweeps = Vec::new();
         for &(yaw, pitch) in &GORE_VALLEY_USER_AIMS {
@@ -5058,14 +5058,14 @@ mod tests {
     #[test]
     fn gore_valley_patchy_fog_scrolls_on_the_live_clock() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::{FreeCamera, View};
+        use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_scrolls_on_the_live_clock") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let patchy = loaded.scene.halo4.as_ref().and_then(|h| h.patchy_fog.as_ref()).expect("ca_gore_valley's fog has patchy sheets");
         let (yaw, pitch) = GORE_VALLEY_USER_AIMS[2];
-        let camera = FreeCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() };
+        let camera = FlyingCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() };
         const SIZE: [u32; 2] = [640, 360];
         // The state after a first frame at this view, which each shot
         // starts from.
@@ -5112,7 +5112,7 @@ mod tests {
     #[test]
     fn gore_valley_screen_fog_has_no_band_at_the_top() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::{FreeCamera, View};
+        use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         const SIZE: [u32; 2] = [640, 360];
@@ -5124,7 +5124,7 @@ mod tests {
         let with = |frame: &mut FrameDesc, _: &View| frame.stages.retain(|s| !s.name.starts_with("patchy fog"));
         let without = |frame: &mut FrameDesc, _: &View| frame.stages.retain(|s| !s.name.starts_with("patchy fog") && s.name != "screen fog");
         let (yaw, pitch) = test_aim().unwrap_or(GORE_VALLEY_USER_AIMS[0]);
-        let camera = FreeCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() };
+        let camera = FlyingCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() };
         // The largest step between neighbouring rows' mean fog share (the
         // middle half of the columns) in the view's top third, by view row
         // (0 at the top).
@@ -5183,7 +5183,7 @@ mod tests {
     #[test]
     fn gore_valley_sky_mist_fades_at_its_rim() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_forced;
         use crate::app::model_preview::next::games::halo4::materials::H4_SKINNED_STRIDE;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
@@ -5277,12 +5277,12 @@ mod tests {
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let fogless = loaded.scene.halo4.as_ref().and_then(|h| h.patchy_fog.as_ref()).map(|p| p.sorted);
             let keep = |i: u32| Some(i) != fogless;
-            let no_patchy = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| !s.name.starts_with("patchy fog"));
+            let no_patchy = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| !s.name.starts_with("patchy fog"));
             let mut out = Vec::new();
             let aims: Vec<(f32, f32)> = test_aim().map_or(GORE_VALLEY_USER_AIMS.to_vec(), |aim| vec![aim]);
             let dump = std::env::var("BABOON_TEST_DUMP").is_ok();
             for &(yaw, pitch) in &aims {
-                let camera = FreeCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() };
+                let camera = FlyingCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() };
                 let picture = level_shot(loaded, camera, &no_patchy, &keep, &mut caches, SIZE);
                 let view = camera.view(SIZE);
                 // The shot's rows are the target's: the top of the view on the
@@ -5355,7 +5355,7 @@ mod tests {
     #[test]
     fn redoubt_light_shafts_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::{FreeCamera, View};
+        use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::games::halo4::light_shafts::{bloom_settings_of, shaft_result, shafted_add_shaders, shafted_small_add};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, TargetSet};
@@ -5407,7 +5407,7 @@ mod tests {
         let d = source.direction;
         let mut best = 0;
         for (k, (turn, lift)) in [(0.0f32, 0.2f32), (0.3, 0.2), (-0.3, 0.2), (0.0, 0.45)].into_iter().enumerate() {
-            let camera = FreeCamera { yaw: d[1].atan2(d[0]) + turn, pitch: (d[2].clamp(-1.0, 1.0).asin() - lift).max(-1.2), ..start };
+            let camera = FlyingCamera { yaw: d[1].atan2(d[0]) + turn, pitch: (d[2].clamp(-1.0, 1.0).asin() - lift).max(-1.2), ..start };
             let on = level_shot(&loaded, camera, &with, &all, &mut caches, SIZE);
             let off = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &cleared, &all, &mut caches, SIZE);
@@ -5480,13 +5480,13 @@ mod tests {
         let shadows = halo4.object_shadows.as_ref().expect("ca_gore_valley has object shadows");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| !s.name.starts_with("halo4 shadow"));
-        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let without = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| !s.name.starts_with("halo4 shadow"));
+        let empty = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             for stage in frame.stages.iter_mut().filter(|s| s.name == "halo4 shadow apply") {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
         };
-        let dark_mask = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let dark_mask = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             without(frame, view);
             // R (the floating sun's) kept at its clear, 1 here: only G and B,
             // what the applies write, are zeroed.
@@ -5495,12 +5495,12 @@ mod tests {
             }
         };
         // The frame cut after the mask's clear: the depth the applies read.
-        let cut_at_mask = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+        let cut_at_mask = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
             if let Some(at) = frame.stages.iter().position(|s| s.name == "shadow mask") {
                 frame.stages.truncate(at + 1);
             }
         };
-        let applies_lit = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+        let applies_lit = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
             let applies: Vec<_> = frame
                 .stages
                 .iter()
@@ -5521,7 +5521,7 @@ mod tests {
         // and the apply darkens it fully. A change here with none from the
         // real moments puts the fault in the generate or the blurs; none
         // here puts it in the apply or the mask's readers.
-        let zero_moments = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+        let zero_moments = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
             let mut k = 0;
             while k < frame.stages.len() {
                 if frame.stages[k].name == "halo4 shadow variance down" {
@@ -5585,7 +5585,7 @@ mod tests {
             // light camera.
             let (depth, _, _) = level_depth_stencil(&loaded, camera, &cut_at_mask, &mut caches, SIZE);
             let view = camera.view(SIZE);
-            let mv = |m: &crate::app::model_preview::next::camera::projection::Mat4, v: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|c| m[c][r] * v[c]).sum()) };
+            let mv = |m: &blam_sim::render::render_view::Mat4, v: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|c| m[c][r] * v[c]).sum()) };
             let inverse = crate::app::model_preview::next::games::halo3::shadows::invert4(&view.view_projection()).expect("an invertible view");
             for seen in shadows.visible(&view) {
                 let light = seen.view.view_projection();
@@ -5631,11 +5631,11 @@ mod tests {
     }
 
     /// A camera at `at` looking at `target`.
-    fn camera_at(at: [f32; 3], target: [f32; 3]) -> crate::app::model_preview::next::camera::FreeCamera {
+    fn camera_at(at: [f32; 3], target: [f32; 3]) -> blam_sim::camera::flying_camera::FlyingCamera {
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let d: [f32; 3] = std::array::from_fn(|k| target[k] - at[k]);
         let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
-        crate::app::model_preview::next::camera::FreeCamera { position: engine_point(at), yaw: d[1].atan2(d[0]), pitch: (d[2] / length).clamp(-0.99, 0.99).asin(), fov_y: 1.2, speed: 1.0 }
+        blam_sim::camera::flying_camera::FlyingCamera { position: engine_point(at), yaw: d[1].atan2(d[0]), pitch: (d[2] / length).clamp(-0.99, 0.99).asin(), fov_y: 1.2, speed: 1.0 }
     }
 
     /// With the Halo 4 kit: `ca_warhouse` dresses W8's instance imposters
@@ -5704,8 +5704,8 @@ mod tests {
         let farthest = entries.iter().map(|e| e.imposter.transition_distance).fold(0.0f32, f32::max);
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "instance imposters");
-        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let without = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != "instance imposters");
+        let empty = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             for stage in frame.stages.iter_mut().filter(|s| s.name == "instance imposters") {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
@@ -5797,8 +5797,8 @@ mod tests {
         let forward = halo4.forward.as_ref().expect("ca_rattler has a forward spot");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "forward lights");
-        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let without = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != "forward lights");
+        let empty = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             for stage in frame.stages.iter_mut().filter(|s| s.name == "forward lights") {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
@@ -5836,7 +5836,7 @@ mod tests {
 
     /// A camera outside `part`'s sphere looking at its centre, and one at
     /// the same place turned away.
-    fn volume_fog_cameras(part: &crate::app::model_preview::next::games::halo4::volume_fog::H4VolumeFogPart) -> [crate::app::model_preview::next::camera::FreeCamera; 2] {
+    fn volume_fog_cameras(part: &crate::app::model_preview::next::games::halo4::volume_fog::H4VolumeFogPart) -> [blam_sim::camera::flying_camera::FlyingCamera; 2] {
         let c = part.sphere.center;
         let back = part.sphere.radius.max(1.0) * 1.6;
         let at = [c[0] - back * 0.8, c[1] - back * 0.6, c[2] + back * 0.15];
@@ -5921,7 +5921,7 @@ mod tests {
     #[test]
     fn rattler_volume_fog_changes_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::View;
+        use blam_sim::render::render_view::View;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::stages::StageDesc;
         let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "rattler_volume_fog_changes_the_picture") else { return };
@@ -6030,7 +6030,7 @@ mod tests {
         let shadows = halo4.light_shadows.as_ref().expect("ca_canyon has shadowed spots");
         assert!(shadows.lights.iter().any(|l| !l.mirrors.is_empty()), "no shadowed spot reaches a caster");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
+        let none = |_: &mut FrameDesc, _: &blam_sim::render::render_view::View| {};
         let all = |_: u32| true;
         const SIZE: [u32; 2] = [640, 360];
         let mut best = 0;
@@ -6050,7 +6050,7 @@ mod tests {
             // lighting what the camera turned from x ≈ 10.4 looks at) does
             // not count that spot's shadow against this one.
             let own = light.quad;
-            let only_this = move |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+            let only_this = move |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
                 // A generate stage's light is the stage after it
                 // (`H4LightShadows::stages`).
                 let others: Vec<usize> = frame
@@ -6065,7 +6065,7 @@ mod tests {
                     frame.stages[i].view = cleared;
                 }
             };
-            let mut pair = |camera: crate::app::model_preview::next::camera::FreeCamera| {
+            let mut pair = |camera: blam_sim::camera::flying_camera::FlyingCamera| {
                 shadows.casters_shown.store(true, Ordering::Relaxed);
                 let with = level_shot(&loaded, camera, &only_this, &all, &mut caches, SIZE);
                 shadows.casters_shown.store(false, Ordering::Relaxed);
@@ -6111,8 +6111,8 @@ mod tests {
         let imposters = halo4.object_imposters.as_ref().expect("ca_gore_valley has object imposters");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != OBJECT_IMPOSTER_STAGE);
-        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+        let without = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != OBJECT_IMPOSTER_STAGE);
+        let empty = |frame: &mut FrameDesc, view: &blam_sim::render::render_view::View| {
             for stage in frame.stages.iter_mut().filter(|s| s.name == OBJECT_IMPOSTER_STAGE) {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
@@ -6172,7 +6172,7 @@ mod tests {
     #[test]
     fn valhalla_entrance_spot_leaves_what_is_behind_it_unlit() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use std::sync::atomic::Ordering;
@@ -6182,14 +6182,14 @@ mod tests {
         let shadows = halo4.light_shadows.as_ref().expect("z11_valhalla has shadowed spots");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
-        let unlit = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "halo4 shadowed light");
+        let none = |_: &mut FrameDesc, _: &blam_sim::render::render_view::View| {};
+        let unlit = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| frame.stages.retain(|s| s.name != "halo4 shadowed light");
         // The user's viewport's aspect (2460 × 1568); the status bar gives
         // the positions, the angles are matched to the screenshots.
         const SIZE: [u32; 2] = [640, 408];
         let luminance = |p: &[u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
         for (name, at, yaw, pitch) in [("322", [83.23f32, 98.92, 4.46], -2.15f32, -0.4f32), ("325", [83.22, 98.97, 4.46], -2.0, -0.5)] {
-            let camera = FreeCamera { position: engine_point(at), yaw, pitch, fov_y: 0.0, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(at), yaw, pitch, fov_y: 0.0, speed: 1.0 };
             let bare = level_shot(&loaded, camera, &unlit, &all, &mut caches, SIZE);
             shadows.unturned.store(true, Ordering::Relaxed);
             let control = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
@@ -6223,7 +6223,7 @@ mod tests {
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_warthog_metal_draws_its_full_size_maps") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         const SIZE: [u32; 2] = [1280, 816];
-        let camera = crate::app::model_preview::next::camera::FreeCamera { position: crate::app::model_preview::next::level::debug_frame::engine_point([74.19, 101.09, 4.58]), yaw: -1.9, pitch: -0.9, ..loaded.start_camera() };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { position: crate::app::model_preview::next::level::debug_frame::engine_point([74.19, 101.09, 4.58]), yaw: -1.9, pitch: -0.9, ..loaded.start_camera() };
         // The control also bypasses FRAME-PERF's per-material `bound` memo:
         // kept, it hands the control the blocks the first shot bound (build
         // 02:01: the pillar 11.275 in both; with `BABOON_FRAME_OFF=bound`,
@@ -6284,7 +6284,7 @@ mod tests {
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_keeps_no_capped_copies_of_its_maps") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let camera = crate::app::model_preview::next::camera::FreeCamera {
+        let camera = blam_sim::camera::flying_camera::FlyingCamera {
             position: crate::app::model_preview::next::level::debug_frame::engine_point([74.19, 101.09, 4.58]),
             yaw: -1.9,
             pitch: -0.9,
@@ -6333,7 +6333,7 @@ mod tests {
         let coverage = |loaded: &super::super::load::LoadedLevel| -> Vec<f32> {
             let gpu = device::gpu().expect("a windowless adapter");
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-            let camera = crate::app::model_preview::next::camera::FreeCamera { position: engine_point([aim[0], aim[1], aim[2]]), yaw: aim[3], pitch: aim[4], ..loaded.start_camera() };
+            let camera = blam_sim::camera::flying_camera::FlyingCamera { position: engine_point([aim[0], aim[1], aim[2]]), yaw: aim[3], pitch: aim[4], ..loaded.start_camera() };
             let view = camera.view(SIZE);
             // The falls' instances and their rim triangles in the world, each
             // corner with its raw vertex alpha.
@@ -6512,7 +6512,7 @@ mod tests {
         assert!(!ids.is_empty(), "z11_valhalla places no waterfall instance");
         let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let camera = crate::app::model_preview::next::camera::FreeCamera { position: engine_point([142.05, 89.55, 11.11]), yaw: 0.6, pitch: -0.05, ..loaded.start_camera() };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { position: engine_point([142.05, 89.55, 11.11]), yaw: 0.6, pitch: -0.05, ..loaded.start_camera() };
         // Per path: the column's pixels and its mean luminance with and
         // without the falls.
         let exposure = loaded.scene.halo4.as_ref().expect("a Halo 4 level").lighting.exposure.clone();
@@ -6597,7 +6597,7 @@ mod tests {
         let cut_changes = |loaded: &super::super::load::LoadedLevel| -> (usize, Vec<f32>) {
             let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-            let camera = crate::app::model_preview::next::camera::FreeCamera { position: engine_point([50.96, -11.55, 28.91]), yaw: -0.93, pitch: -0.5, ..loaded.start_camera() };
+            let camera = blam_sim::camera::flying_camera::FlyingCamera { position: engine_point([50.96, -11.55, 28.91]), yaw: -0.93, pitch: -0.5, ..loaded.start_camera() };
             let found = overlays(loaded);
             assert!(!found.is_empty(), "m020 places no rock blend overlay");
             let ids: Vec<u32> = found.iter().map(|(i, _)| *i).collect();
@@ -6686,7 +6686,7 @@ mod tests {
     /// settle_exposure` over drawn frames and their exposure surface), with
     /// the shot at the fixed hold and the settled one written to
     /// `BABOON_H4_EXPOSURE_OUT` when set. The settled stops.
-    fn settle_at(loaded: &super::super::load::LoadedLevel, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, name: &str, camera: crate::app::model_preview::next::camera::FreeCamera) -> f32 {
+    fn settle_at(loaded: &super::super::load::LoadedLevel, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, name: &str, camera: blam_sim::camera::flying_camera::FlyingCamera) -> f32 {
         use crate::app::model_preview::next::games::halo3::exposure::read_exposure;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
@@ -6732,7 +6732,7 @@ mod tests {
     #[test]
     fn gore_valley_auto_exposure_settles_by_the_light() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_auto_exposure_settles_by_the_light") else { return };
@@ -6748,8 +6748,8 @@ mod tests {
         let (lo, hi) = (values.exposure.min, values.exposure.max);
         let fixed = values.stops();
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let dark = settle_at(&loaded, &mut caches, "gore_valley_interior", FreeCamera { position: engine_point([-20.0, 19.0, -1.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
-        let bright = settle_at(&loaded, &mut caches, "gore_valley_snow", FreeCamera { position: engine_point([-29.86, -2.83, -2.1]), yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
+        let dark = settle_at(&loaded, &mut caches, "gore_valley_interior", FlyingCamera { position: engine_point([-20.0, 19.0, -1.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
+        let bright = settle_at(&loaded, &mut caches, "gore_valley_snow", FlyingCamera { position: engine_point([-29.86, -2.83, -2.1]), yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
         assert!(dark > fixed + 0.1 && dark <= hi + 1e-4, "the interior settles brighter than the fixed {fixed} and inside [{lo}, {hi}]: {dark}");
         assert!((bright - lo).abs() < 1e-3, "control: the sunlit snow holds the minimum {lo}: {bright}");
     }
@@ -6764,7 +6764,7 @@ mod tests {
     fn zanzibar_auto_exposure_settles_by_the_light() {
         use super::super::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use blam_tags::game::GameId;
@@ -6793,7 +6793,7 @@ mod tests {
         let (lo, hi) = (values.exposure.min, values.exposure.max);
         let fixed = values.stops();
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        let dark = settle_at(&loaded, &mut caches, "zanzibar_interior", FreeCamera { position: engine_point([25.0, 0.0, 2.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
+        let dark = settle_at(&loaded, &mut caches, "zanzibar_interior", FlyingCamera { position: engine_point([25.0, 0.0, 2.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
         let start = loaded.start_camera();
         let bright = settle_at(&loaded, &mut caches, "zanzibar_beach", start);
         assert!(dark > fixed + 0.1 && dark <= hi + 1e-4, "the interior settles brighter than the fixed {fixed} and inside [{lo}, {hi}]: {dark}");

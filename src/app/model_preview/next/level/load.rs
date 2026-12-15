@@ -327,12 +327,12 @@ impl LoadedLevel {
     /// Where the view starts: at the first player spawn, at a standing
     /// eye's height and facing its way, else above and off the structure
     /// ([`starting_camera`](super::scene_build::starting_camera)).
-    pub fn start_camera(&self) -> crate::app::model_preview::next::camera::FreeCamera {
+    pub fn start_camera(&self) -> blam_sim::camera::flying_camera::FlyingCamera {
         let overview = super::scene_build::starting_camera(&self.scene.scene);
         let Some((position, yaw)) = self.spawn else { return overview };
         /// A standing biped's eye above its feet, in world units.
         const EYE_HEIGHT: f32 = 0.62;
-        crate::app::model_preview::next::camera::FreeCamera {
+        blam_sim::camera::flying_camera::FlyingCamera {
             position: super::scene_build::point3d([position[0], position[1], position[2] + EYE_HEIGHT]),
             yaw,
             pitch: 0.0,
@@ -484,7 +484,7 @@ mod tests {
         gpu: &crate::app::model_preview::next::gpu::Gpu,
         resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
         loaded: &Arc<LoadedLevel>,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
         all_clusters: bool,
         frame_nr: u64,
     ) -> (Vec<u8>, crate::app::model_preview::next::level::debug_frame::VisibleLevel) {
@@ -497,7 +497,7 @@ mod tests {
         gpu: &crate::app::model_preview::next::gpu::Gpu,
         resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
         loaded: &Arc<LoadedLevel>,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
         all_clusters: bool,
         frame_nr: u64,
         colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
@@ -515,7 +515,7 @@ mod tests {
         gpu: &crate::app::model_preview::next::gpu::Gpu,
         resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
         loaded: &Arc<LoadedLevel>,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
         visible: &crate::app::model_preview::next::scene::VisibleSet,
         frame_nr: u64,
         colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
@@ -584,7 +584,7 @@ mod tests {
     /// cluster: a picture with many colours, which a moved camera changes;
     /// the portal walk from the same point is printed beside the total.
     fn level_gate(game: GameId, scenario: &str, var: &str, pick_zone_set: Option<&str>, single_bsp: bool) {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::level::scene_build::starting_camera;
         let tags = crate::core::test_kits::kit_tags(game);
@@ -622,7 +622,7 @@ mod tests {
         // Nearer and turned a little: the level still fills part of the view.
         let f = camera.forward();
         let step = camera.speed;
-        let moved_camera = FreeCamera {
+        let moved_camera = FlyingCamera {
             yaw: camera.yaw + 0.35,
             position: engine_point([at[0] + f[0] * step, at[1] + f[1] * step, at[2] + f[2] * step]),
             ..camera
@@ -691,7 +691,7 @@ mod tests {
     #[test]
     #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn two_games_in_one_frame_draw_as_each_alone() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::gpu::with_error_scope;
         use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback, ViewportResources};
         use crate::app::model_preview::next::host::viewport::OrbitCamera;
@@ -725,12 +725,12 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         // Each view's parts: its level's game frame from its starting
         // camera, with a label (so the label read-back runs, as in the app).
-        type Parts = (Arc<LoadedLevel>, FreeCamera, crate::app::model_preview::next::scene::VisibleSet, Option<Arc<occlusion::ProbeRequest>>, crate::app::model_preview::next::stages::FrameDesc);
+        type Parts = (Arc<LoadedLevel>, FlyingCamera, crate::app::model_preview::next::scene::VisibleSet, Option<Arc<occlusion::ProbeRequest>>, crate::app::model_preview::next::stages::FrameDesc);
         let parts: Vec<Parts> = levels
             .iter()
             .enumerate()
             .map(|(i, loaded)| {
-                let camera: FreeCamera = starting_camera(&loaded.scene.scene);
+                let camera: FlyingCamera = starting_camera(&loaded.scene.scene);
                 let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
                 let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut state).visible;
                 let f = camera.forward();
@@ -1126,7 +1126,7 @@ mod tests {
         loaded: &LoadedLevel,
         frame: &crate::app::model_preview::next::stages::FrameDesc,
         visible: &crate::app::model_preview::next::scene::VisibleSet,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
     ) -> super::super::halo3_compose::LayerCounts {
         use crate::app::model_preview::next::stages::desc::TargetFormats;
         use crate::app::model_preview::next::stages::executor::plan_frame;
@@ -1143,7 +1143,7 @@ mod tests {
     }
 
     /// A camera a few units from scene instance `index`, looking at it.
-    fn camera_at_instance(loaded: &LoadedLevel, index: usize) -> crate::app::model_preview::next::camera::FreeCamera {
+    fn camera_at_instance(loaded: &LoadedLevel, index: usize) -> blam_sim::camera::flying_camera::FlyingCamera {
         use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
         use blam_sim::math::bounds::Aabb;
         let scene = &loaded.scene.scene;

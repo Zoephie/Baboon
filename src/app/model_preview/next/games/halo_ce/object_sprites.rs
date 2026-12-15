@@ -64,7 +64,7 @@ use crate::app::model_preview::common::camera::clip_position;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_quads::AntennaQuad;
 use blam_sim::render::render_view::ViewFrame;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
@@ -773,7 +773,7 @@ fn kind_of(look: RunLook) -> [f32; 4] {
 /// The material's part of a sprite draw's block: `kind`, then how far clip
 /// z and w move per unit away from the eye (the zsprite's
 /// `C_ZSPRITE_PARAMS` rates), from the view the stage draws.
-fn sprite_block(look: RunLook, view: &crate::app::model_preview::next::camera::View) -> Vec<u8> {
+fn sprite_block(look: RunLook, view: &blam_sim::render::render_view::View) -> Vec<u8> {
     let eye = view.clip(view.position);
     let ahead = view.clip(std::array::from_fn(|axis| view.position[axis] + view.forward[axis]));
     let values = kind_of(look).into_iter().chain([0.0, ahead[2] - eye[2], ahead[3] - eye[3], 0.0]);
@@ -870,7 +870,7 @@ impl MaterialPasses for CeFedSprites {
     /// nearer, `_rasterizer_dynamic_unlit_geometry_draw`): the mean of this
     /// part's strip corners in the view, moved by the offset toward the eye
     /// (a point, no plane). None while it has no sprite: its part's point.
-    fn view_sort(&self, view: &crate::app::model_preview::next::camera::View) -> Option<([f32; 3], crate::app::model_preview::next::scene::mesh::SortPlane)> {
+    fn view_sort(&self, view: &blam_sim::render::render_view::View) -> Option<([f32; 3], crate::app::model_preview::next::scene::mesh::SortPlane)> {
         let centroid = match self.feed.sort_point(self.part, view) {
             Some(point) => point,
             None => records_centroid(&self.feed.corners(self.part, view).bytes)?,
@@ -1034,7 +1034,7 @@ mod tests {
     struct FixedRecords(StorageData);
 
     impl crate::app::model_preview::next::effects::material::CornerFeed for FixedRecords {
-        fn corners(&self, _part: usize, _view: &crate::app::model_preview::next::camera::View) -> StorageData {
+        fn corners(&self, _part: usize, _view: &blam_sim::render::render_view::View) -> StorageData {
             self.0.clone()
         }
     }
@@ -1049,8 +1049,8 @@ mod tests {
     /// build-22:07 failure: a 4-byte buffer where `array<Record>` needs 96).
     #[test]
     fn a_fed_zsprite_stands_nearer_by_its_radius() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::render::render_view::DepthConvention;
         use crate::app::model_preview::next::effects::layer::{PARTICLES, add_part, particle_stage, placeholder_mesh};
         use crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY;
         use crate::app::model_preview::next::harness::{device, shot::shoot};
@@ -1058,7 +1058,7 @@ mod tests {
         use blam_tags::math::RealPoint3d;
         const SIZE: [u32; 2] = [160, 120];
         let Some(_gpu) = device::gpu_for("a_fed_zsprite_stands_nearer_by_its_radius") else { return };
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view(SIZE);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view(SIZE);
         let wall: [f32; 3] = std::array::from_fn(|k| view.forward[k] * 10.0);
         let clip = view.clip(wall);
         let depth = clip[2] / clip[3];
@@ -1120,7 +1120,7 @@ mod tests {
     /// eye. Control: a part with no sprites keeps its part's point (none).
     #[test]
     fn a_fed_part_sorts_from_its_sprites_centroid() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY;
         use blam_tags::math::RealPoint3d;
         let mut floats = Vec::new();
@@ -1130,7 +1130,7 @@ mod tests {
         }
         let bytes: Vec<u8> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
         assert_eq!(records_centroid(&bytes), Some([4.0, 0.0, 1.0]));
-        let view = FreeCamera { position: RealPoint3d { x: -5.0, y: 0.0, z: 1.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([64, 64]);
+        let view = FlyingCamera { position: RealPoint3d { x: -5.0, y: 0.0, z: 1.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([64, 64]);
         let fed = |data: Vec<u8>, offset: f32| CeFedSprites::new(PARTICLE_ENTRY, OVER, image(), None, Arc::new(FixedRecords(StorageData::new(Arc::from(data)))), 0, offset);
         let (plain, _) = fed(bytes.clone(), 0.0).view_sort(&view).expect("sprites sort from their centroid");
         let (biased, _) = fed(bytes, -0.25).view_sort(&view).expect("sprites sort from their centroid");
@@ -1140,7 +1140,7 @@ mod tests {
         assert!(fed(Vec::new(), 0.0).view_sort(&view).is_none(), "control: no sprites, the part's own point");
     }
 
-    fn view_frame_of_view(view: &crate::app::model_preview::next::camera::View) -> ViewFrame {
+    fn view_frame_of_view(view: &blam_sim::render::render_view::View) -> ViewFrame {
         crate::app::model_preview::next::effects::systems::view_frame_of(view)
     }
 

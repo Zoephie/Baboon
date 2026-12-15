@@ -63,7 +63,7 @@ const _: () = assert!(OBJECT_BONES * 3 == 192);
 /// (`renderer/shaders/model.vert`'s `skinned_pose`, verbatim), then the
 /// instance's placement and the view's matrix. The orbit camera's loose
 /// uniforms are gone: the view's matrix stands for `clip_position`'s
-/// arithmetic (B-2's `View::from_model_camera` is that matrix).
+/// arithmetic (B-2's `View::of_orbit` is that matrix).
 pub const OBJECT_PRELUDE: &str = "#version 330
 in vec3 a_position;
 in vec3 a_normal;
@@ -170,7 +170,7 @@ pub const PIXEL_VARYINGS: [(&str, &str); 7] = [
 
 /// What closes every object stage: the GL text's `main`, then the depth
 /// fix-up of a GL-form view (`DepthConvention::GlFixup`: `z = (z + w) / 2`
-/// of `View::from_model_camera`'s negated depth) and the y turn.
+/// of `View::of_orbit`'s negated depth) and the y turn.
 const OBJECT_MAIN: &str = "void main() {
     ce_stage_main();
     if (u_depth_fixup > 0.5) {
@@ -393,7 +393,7 @@ pub fn link(vertex: &str, pixel: &str, textures: &WgpuInterface) -> Result<Linke
 /// translated stages, drawn from a [`DepthConvention::Direct`] view, whose
 /// matrix writes wgpu's depth itself.
 ///
-/// [`DepthConvention::Direct`]: crate::app::model_preview::next::camera::projection::DepthConvention::Direct
+/// [`DepthConvention::Direct`]: blam_sim::render::render_view::DepthConvention::Direct
 pub fn turn_positions(text: &str) -> Result<String, String> {
     let mut out = String::with_capacity(text.len() + 64);
     let mut writes = 0;

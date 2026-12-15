@@ -34,7 +34,7 @@ use blam_sim::math::bounds::Plane;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
 use super::instance::DrawableTags;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 
 /// One volume of a visible cluster: a convex pyramid from the eye through a
 /// portal, its planes facing out.
@@ -216,7 +216,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::math::bounds::Aabb;
     use blam_sim::math::bounds::translation;
     use crate::app::model_preview::next::scene::instance::{FadeRange, Instance, InstanceLighting, PickId};
@@ -269,7 +269,7 @@ mod tests {
 
     /// From the origin looking down +x, 90° vertical, 16:9.
     fn view() -> View {
-        FreeCamera { position: RealPoint3d::default(), fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0, ..FreeCamera::default() }
+        FlyingCamera { position: RealPoint3d::default(), fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0, ..FlyingCamera::default() }
             .view([1280, 720])
     }
 

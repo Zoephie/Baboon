@@ -55,8 +55,8 @@ use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{
     ALBEDO, BoundTexture, Halo3LevelObjectState, MemberValue, camera_matrices, clamp_prt_ravi, direct_depth_decode, level_global, material_texture, node_rows, pass_state, patch_stage, prt_stream, sampler_groups, write_member,
 };
@@ -2162,8 +2162,8 @@ mod tests {
     /// infinite distance, and an orbit view (GL form) gets none.
     #[test]
     fn the_depth_constants_decode_the_levels_depth() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { yaw: 0.4, pitch: 0.2, ..FreeCamera::default() }.view([64, 32]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { yaw: 0.4, pitch: 0.2, ..FlyingCamera::default() }.view([64, 32]);
         let k = reach_depth_constants(&view).expect("the free camera's depth decodes");
         let forward = match reach_level_global(REACH_CAMERA_FORWARD, &view, None) {
             Some(Gen3Value::Floats(f)) => [f[0], f[1], f[2]],

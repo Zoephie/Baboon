@@ -5,7 +5,7 @@ use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::length;
 use blam_sim::math::bounds::sub;
 use super::mesh::MeshId;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 
 /// What picking names: the kind in the top four bits, the index below.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -439,7 +439,7 @@ pub(crate) fn straight_path(from: [f32; 3], to: [f32; 3], steps: usize, fov_y: f
         .map(|k| {
             let t = k as f32 / steps.max(1) as f32;
             let p = [from[0] + d[0] * t, from[1] + d[1] * t, from[2] + d[2] * t];
-            crate::app::model_preview::next::camera::FreeCamera {
+            blam_sim::camera::flying_camera::FlyingCamera {
                 position: blam_tags::math::RealPoint3d { x: p[0], y: p[1], z: p[2] },
                 yaw,
                 pitch: 0.0,
@@ -454,7 +454,7 @@ pub(crate) fn straight_path(from: [f32; 3], to: [f32; 3], steps: usize, fov_y: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     /// Every named tag is one bit and no two share it (the decal bump bit
@@ -498,7 +498,7 @@ mod tests {
 
     /// A 720-pixel-high view at the origin looking down +x, 90° vertical.
     fn view() -> View {
-        let camera = FreeCamera {
+        let camera = FlyingCamera {
             position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
             yaw: 0.0,
             pitch: 0.0,
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(scaled.alpha(&view, &at(100.0 * s + 0.01)), 0.0);
         assert_eq!(reach.alpha(&view, &at(160.0)), 0.0, "control: unscaled");
         // A 1.0 modifier at a narrower view (60°) reaches farther: LOD below 1.
-        let narrow = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_3, speed: 1.0 }.view([1280, 720]);
+        let narrow = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_3, speed: 1.0 }.view([1280, 720]);
         assert!((collection_lod_scale(&narrow) - std::f32::consts::FRAC_PI_3 / 0.86).abs() < 1e-4);
         // Halo 3 object: warthog 120 / 130.
         let warthog = FadeRange::halo3_object(120.0, 130.0);

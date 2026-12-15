@@ -41,7 +41,7 @@ use blam_sim::render::render_weather_halo2::{PlateCamera, PlateFrame, PlateLive,
 use super::level::bitmap_texture;
 use super::level_frame::{Z_TARGET, fog_blend};
 use super::screen::{H2_SCREEN, H2ScreenMaterial, ScreenCoord, ScreenVertex, screen_stage, screen_state};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -224,7 +224,7 @@ pub fn plates_stage_at(frame: &mut FrameDesc, view: View, instances: Vec<u32>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
 
     fn still() -> PlateFrame {
         PlateFrame { depth: [20.48, 0.0, -0.2], uv_scale: [2.0, 3.0, 4.0], uv_offset: [[0.5, 0.25], [0.0; 2], [0.0; 2]], ..PlateFrame::default() }
@@ -248,7 +248,7 @@ mod tests {
     /// The camera's frustum height is `2/P₁₁` and its eye the view's.
     #[test]
     fn the_plate_camera_is_the_views() {
-        let view = FreeCamera::default().view([640, 480]);
+        let view = FlyingCamera::default().view([640, 480]);
         let camera = plate_camera(&view, 1024.0);
         assert!((camera.frustum_height * view.projection[1][1] - 2.0).abs() < 1e-5);
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -262,7 +262,7 @@ mod tests {
     fn the_plates_stage_sits_before_the_particles() {
         use super::super::level_frame::{H2LevelOptions, h2_level_frame, z_target_stage};
         use super::super::weather::weather_stage_at;
-        let view = FreeCamera::default().view([640, 480]);
+        let view = FlyingCamera::default().view([640, 480]);
         let mut frame = h2_level_frame(&view, 0, [0.0; 3], H2LevelOptions::default(), z_target_stage(0.01, 1024.0, 0.01));
         assert!(plates_stage_at(&mut frame, view, vec![3]));
         let names: Vec<&str> = frame.stages.iter().map(|stage| stage.name).collect();
@@ -305,7 +305,7 @@ mod tests {
             ..WeatherBackgroundPlate::default()
         };
         let built = H2WeatherPlate::new(&library, &source, 0, plate.clone(), Arc::default()).expect("plate material");
-        let view = FreeCamera::default().view([640, 480]);
+        let view = FlyingCamera::default().view([640, 480]);
         built.update(&view, 1024.0).expect("constants by name");
         let block = built.material.block_bytes();
         let float = |at: usize| f32::from_le_bytes(block[at..at + 4].try_into().unwrap());
@@ -317,7 +317,7 @@ mod tests {
         // turned camera scrolls nothing).
         let still = blam_sim::render::render_weather_halo2::plate_still(&plate, &plate_camera(&view, 1024.0), WEATHER_INTENSITY_AT_LOAD);
         assert_eq!(built.material.frame(&view, Some(1.0)), still);
-        let mut camera = FreeCamera::default();
+        let mut camera = FlyingCamera::default();
         camera.yaw += 0.2;
         let turned = camera.view([640, 480]);
         let after = built.material.frame(&turned, Some(1.0));

@@ -98,7 +98,7 @@ use blam_sim::tag_files::BackendTags;
 use blam_tags::TagStruct;
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
 use blam_sim::math::bounds::Aabb;
@@ -2682,7 +2682,7 @@ mod tests {
     #[test]
     fn water_constants_overlay_only_their_members() {
         use super::super::transparents::gpu_test::ahead;
-        use crate::app::model_preview::next::camera::projection::{Mat4, mat_mul};
+        use blam_sim::render::render_view::{Mat4, mat_mul};
         let interface = interface_with(
             vec![
                 member("k_is_water_tessellated", ValueType::Int, 0),
@@ -3225,7 +3225,7 @@ mod tests {
         use super::super::level_frame::Halo3LayerMaterials;
         use super::super::transparents::gpu_test::{SIZE, clear_stage, encode_stage, gpu, setup};
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::gpu::{read_back_rgba8, with_error_scope};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::scene::cull::cull;
@@ -3339,7 +3339,7 @@ mod tests {
             let (sp, cp) = pitch.sin_cos();
             let look = [cp, 0.0, sp];
             let position: [f32; 3] = std::array::from_fn(|k| centre[k] - look[k] * reach);
-            let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: position[0], y: position[1], z: position[2] }, yaw: 0.0, pitch, fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: position[0], y: position[1], z: position[2] }, yaw: 0.0, pitch, fov_y: 1.2, speed: 1.0 };
             let view = camera.view(SIZE);
             let (with_water, stats) = draw(&instanced, &frame(true), &view);
             let (without, _) = draw(&instanced, &frame(false), &view);
@@ -3482,7 +3482,7 @@ mod tests {
 pub(crate) mod level_tests {
     use super::*;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, scene_at, visible_level};
@@ -3521,13 +3521,13 @@ pub(crate) mod level_tests {
         Some(load_level(request).expect("the level loads"))
     }
 
-    fn camera(loaded: &LoadedLevel, p: [f32; 3], yaw: f32, pitch: f32) -> FreeCamera {
-        FreeCamera { position: engine_point(p), yaw, pitch, ..loaded.start_camera() }
+    fn camera(loaded: &LoadedLevel, p: [f32; 3], yaw: f32, pitch: f32) -> FlyingCamera {
+        FlyingCamera { position: engine_point(p), yaw, pitch, ..loaded.start_camera() }
     }
 
     /// `scene` drawn by `frame` from `camera` as the level view culls (the
     /// camera's PVS), upright RGBA rows.
-    fn shoot(loaded: &LoadedLevel, frame: &FrameDesc, scene: &Scene, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, time: f32) -> Vec<[u8; 4]> {
+    fn shoot(loaded: &LoadedLevel, frame: &FrameDesc, scene: &Scene, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, time: f32) -> Vec<[u8; 4]> {
         let mut walk = CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, false, &mut walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));

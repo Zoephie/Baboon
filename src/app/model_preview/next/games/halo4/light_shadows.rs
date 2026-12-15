@@ -77,8 +77,8 @@ use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Hal
 
 use super::lights::{H4ScreenLight, LIGHT};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, Mat4};
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, DepthBiasKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};

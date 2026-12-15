@@ -60,7 +60,7 @@ use super::materials::{HOLOGRAM_BLEND, HOLOGRAM_OPAQUE, HOLOGRAM_POST_BLOOM, LIT
 use super::object_bloom::h4_object_bloom_chain;
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::camera::clip_position;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::holograms::{HologramCamera, HologramScreen, IDENTITY_CURVE, draws_as_hologram, hologram_screen, hologram_sphere};
@@ -70,7 +70,7 @@ use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, H4HologramPost, H4ScreenMaterial};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::halo4_material::{bound_texture, sampler_groups};
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
@@ -696,7 +696,7 @@ impl H4ObjectHolograms {
         // The quad's sort point is the origin; the offset moves it to the
         // sphere's centre along the executor's view (`SortKey::new`).
         let (center, _) = hologram_sphere(frame);
-        let forward = View::from_model_camera(&frame.camera, pixels).forward;
+        let forward = View::of_orbit(&frame.camera, pixels).forward;
         let offset: f32 = (0..3).map(|axis| forward[axis] * center[axis]).sum();
         self.combine.set_shown(true, 0.0);
         self.composite.set_shown(true, offset);

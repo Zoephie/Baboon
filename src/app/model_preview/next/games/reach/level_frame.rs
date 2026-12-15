@@ -1082,8 +1082,8 @@ mod tests {
     #[test]
     fn a_bright_square_blooms_past_itself() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::View;
-        use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
+        use blam_sim::render::render_view::View;
+        use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
         use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
         use crate::app::model_preview::next::harness::shot::shoot_into;
         use crate::app::model_preview::next::scene::{Scene, VisibleSet};
@@ -1229,7 +1229,7 @@ mod tests {
         let vis = VisibleSet { instances: (0..6).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
         let frame = reach_level_frame(ShaderId(3), Vec::new());
         let formats = TargetFormats::scene(&frame);
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         let lit = frame.stages.iter().find(|stage| stage.name == "static lighting").unwrap().clone();
         let drawn = |stage: StageDesc, vis: &VisibleSet| -> Vec<u32> {
             let plan = plan_frame(&FrameDesc { stages: vec![stage], ..FrameDesc::default() }, &scene, vis, &view, &formats);

@@ -58,8 +58,8 @@ use super::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
 use crate::app::model_preview::next::games::halo3::objects::cluster_at;
@@ -702,7 +702,7 @@ mod tests {
     /// draws full screen. The control: a level with no fog makes no stage.
     #[test]
     fn the_stages_follow_the_camera() {
-        use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+        use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
         let view_at = |p: [f32; 3]| View {
             position: p,
             view: look_along(p, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),

@@ -51,13 +51,13 @@ use crate::app::model_preview::common::camera::{PERSPECTIVE_NEAR_FRACTION, sprit
 use blam_sim::models::model_features::paths::GEN3_FLARES;
 use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::render::render_view::ViewFrame;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::lens_flares_gen3::Gen3FlareAt;
 use blam_sim::effects::lens_flares_gen3::Gen3FlareFrame;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, flare_counts_wgsl, result_target};
 use crate::app::model_preview::next::effects::material::map_texture;
 use crate::app::model_preview::next::effects::shader::particle_layout;
@@ -491,7 +491,7 @@ impl Halo3ObjectFlares {
     /// sprite and table.
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         let view = camera_view_frame(&frame.camera);
-        let gpu_view = View::from_model_camera(&frame.camera, size);
+        let gpu_view = View::of_orbit(&frame.camera, size);
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
         let viewport = [size[0] as i32, size[1] as i32];
         let pixels = |center: [f32; 3], half: [f32; 2]| sprite_pixels(&frame.camera, viewport, center, half);

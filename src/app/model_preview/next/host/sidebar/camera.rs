@@ -22,8 +22,8 @@ use blam_tags::math::RealPoint3d;
 use eframe::egui;
 
 use super::{CardCx, CardDef, CardId, GameSet, LogLevel, ToolbarMenu};
-use crate::app::model_preview::next::camera::FreeCamera;
-use crate::app::model_preview::next::camera::free::pitch_limit;
+use blam_sim::camera::flying_camera::FlyingCamera;
+use blam_sim::camera::flying_camera::pitch_limit;
 use crate::app::model_preview::next::editor::selection::EditorTabState;
 use crate::app::model_preview::next::host::input::bindings::{SPEED_MAX, SPEED_MIN, speed_steps};
 use crate::app::model_preview::next::host::input::gestures::ScrollMeaning;
@@ -98,7 +98,7 @@ fn facing(x: f32, y: f32, z: f32) -> (f32, f32) {
 }
 
 /// The camera as the view holds it, if the level is shown.
-fn camera_of(cx: &CardCx<'_, '_>) -> Option<(u64, FreeCamera)> {
+fn camera_of(cx: &CardCx<'_, '_>) -> Option<(u64, FlyingCamera)> {
     let loaded = cx.loaded.as_ref()?;
     match cx.view.camera {
         Some((id, camera)) if id == loaded.id => Some((id, camera)),

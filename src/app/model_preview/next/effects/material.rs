@@ -40,7 +40,7 @@ use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey,
 use crate::app::model_preview::next::games::halo3::materials::{next_level, pass_state};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;

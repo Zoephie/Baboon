@@ -55,7 +55,7 @@ use blam_sim::tag_files::{BackendTags, TagRef};
 
 use super::placement_index::PlacementIndex;
 use super::subjects::SubjectRef;
-use crate::app::model_preview::next::camera::{FreeCamera, View};
+use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
 use crate::app::model_preview::next::host::layers::{LayerFilter, LevelLayers};
 use crate::app::model_preview::next::level::debug_frame::{LevelClock, VisibleLevel};
 use crate::app::model_preview::next::level::load::LoadedLevel;
@@ -377,7 +377,7 @@ struct Reloading {
 
 /// What a fallback reload carries to the level it brings.
 struct Carry {
-    camera: Option<FreeCamera>,
+    camera: Option<FlyingCamera>,
     clock: LevelClock,
 }
 
@@ -428,7 +428,7 @@ impl LiveSync {
 
     /// A fallback reload from `from_level` of the document at `stamp`
     /// started: the view's `camera` and `clock` carry over to it.
-    pub fn begin_reload(&mut self, from_level: u64, stamp: DocumentStamp, camera: Option<FreeCamera>, clock: LevelClock) {
+    pub fn begin_reload(&mut self, from_level: u64, stamp: DocumentStamp, camera: Option<FlyingCamera>, clock: LevelClock) {
         self.reloading = Some(Reloading { from_level });
         self.loading = Some(stamp);
         self.carry = Some(Carry { camera, clock });
@@ -437,7 +437,7 @@ impl LiveSync {
     /// A load finished with level `level`: it reflects the stamp its load
     /// started from, and every patch and override of the old one goes. The
     /// camera and clock a fallback reload carries, if it was one.
-    pub fn adopt(&mut self, level: u64) -> Option<(Option<FreeCamera>, LevelClock)> {
+    pub fn adopt(&mut self, level: u64) -> Option<(Option<FlyingCamera>, LevelClock)> {
         self.reloading = None;
         self.patch = None;
         self.base = None;
@@ -771,7 +771,7 @@ mod tests {
         live.load_started(Some((1, 0)));
         assert_eq!(live.adopt(10), None, "a first load carries nothing");
         assert_eq!(live.reflected, Some((10, (1, 0))));
-        let camera = FreeCamera { position: RealPoint3d { x: 5.0, y: 6.0, z: 7.0 }, yaw: 1.0, pitch: -0.2, fov_y: 1.0, speed: 3.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 5.0, y: 6.0, z: 7.0 }, yaw: 1.0, pitch: -0.2, fov_y: 1.0, speed: 3.0 };
         let clock = LevelClock::default();
         live.begin_reload(10, (1, 4), Some(camera), clock);
         assert!(live.reloading.is_some());

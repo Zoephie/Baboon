@@ -94,7 +94,7 @@ use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_sim::render_methods::render_method_types::SCENE_LDR_TEXTURE;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::reach::materials::reach_read_method;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 #[cfg(test)]
@@ -1010,7 +1010,7 @@ mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::games::halo3::materials::Halo3MaterialExtras;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
@@ -1067,7 +1067,7 @@ mod gate {
         built.register(&mut caches.shaders);
         let mut visible: VisibleSet = built.visible();
         visible.instances.extend(screen.shader_instances());
-        let view = View::from_model_camera(&shown.camera, SHOT_SIZE);
+        let view = View::of_orbit(&shown.camera, SHOT_SIZE);
         let targets = SceneTargets::new(gpu, SHOT_SIZE);
         let mut last = None;
         for _ in 0..8 {

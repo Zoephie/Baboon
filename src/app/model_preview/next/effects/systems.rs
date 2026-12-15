@@ -17,7 +17,7 @@ use std::sync::Arc;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::effects::effects::EffectOnsets;
 use blam_sim::objects::object_functions::FunctionValues;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::cross;
 use blam_sim::math::bounds::dot;
@@ -948,7 +948,7 @@ mod tests {
         fog_corner(&DISABLED, eye, 0.75, &mut clear);
         assert_eq!((clear.color, clear.add), (start.color, [0.0; 3]), "control: no atmosphere, no fog");
     }
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::math::bounds::scale_translation;
     use blam_tags::math::RealPoint3d;
 
@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn a_views_frame_is_square_and_right_handed() {
         for (yaw, pitch) in [(0.0, 0.0), (0.9, -0.3), (-2.0, 0.6)] {
-            let view = FreeCamera { position: RealPoint3d { x: 3.0, y: -1.0, z: 7.0 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
+            let view = FlyingCamera { position: RealPoint3d { x: 3.0, y: -1.0, z: 7.0 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
             let frame = view_frame_of(&view);
             let right = normalize(cross(frame.forward, [0.0, 0.0, 1.0]));
             assert!(close(frame.right, right), "{yaw} {pitch}: {:?} for {right:?}", frame.right);

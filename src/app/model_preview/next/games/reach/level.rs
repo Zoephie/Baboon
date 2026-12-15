@@ -45,7 +45,7 @@ use super::shaders::ReachShaders;
 use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
@@ -849,7 +849,7 @@ mod tests {
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, std::slice::from_ref(&preview));
             let Some(gen3) = resolved.first().and_then(|r| r.gen3.clone()) else { continue };
             let Ok(read) = super::super::materials::reach_read_method(&reader, path, extension, *group) else { continue };
-            let Ok(made) = super::super::materials::ReachMaterial::new(&mut shaders, &read, gen3, crate::app::model_preview::next::camera::projection::DepthConvention::Direct, false) else { continue };
+            let Ok(made) = super::super::materials::ReachMaterial::new(&mut shaders, &read, gen3, blam_sim::render::render_view::DepthConvention::Direct, false) else { continue };
             materials.push((format!("{path} (object)"), Arc::new(made), Arc::new(read)));
         }
         println!("{level}: {} structure methods, {} object methods, {} materials", structure.len(), objects.len(), materials.len());
@@ -934,7 +934,7 @@ mod tests {
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, std::slice::from_ref(&preview));
             let gen3 = resolved.first().and_then(|r| r.gen3.clone()).unwrap_or_else(|| panic!("{path}: no gen3 material"));
             let method = super::super::materials::reach_read_method(&reader, path, extension, group).unwrap();
-            super::super::materials::ReachMaterial::new(&mut shaders, &method, gen3, crate::app::model_preview::next::camera::projection::DepthConvention::Direct, false).unwrap()
+            super::super::materials::ReachMaterial::new(&mut shaders, &method, gen3, blam_sim::render::render_view::DepthConvention::Direct, false).unwrap()
         };
         let opacity = "UserParameterTexture_opacity_texture";
         for halogram in ["levels\\shared\\shaders\\lights\\fx_lightvolume_comb_dusty_red", "levels\\solo\\m10\\shaders\\m10_computer_screen_holo"] {

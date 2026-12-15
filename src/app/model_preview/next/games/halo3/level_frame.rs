@@ -74,8 +74,8 @@ use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, Mat4};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId, StencilKey, TextureKind};
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
@@ -2948,7 +2948,7 @@ mod tests {
     #[test]
     fn the_view_globals_carry_the_simple_lights() {
         use super::super::lights::SimpleLightRows;
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         let state = Halo3LevelState::default();
         assert_eq!(halo3_global("simple_light_count", &view, &state.view()), Some(BlockValue::Int(0)), "control: none set");
         let mut rows = SimpleLightRows { count: 1, ..SimpleLightRows::default() };
@@ -3218,9 +3218,9 @@ mod tests {
     /// depth; in the GL form z becomes `(z + w)/2`.
     #[test]
     fn the_view_projection_turns_y_and_fixes_z_only_for_gl() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::projection::mat_vec;
-        let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.4, pitch: -0.2, fov_y: 1.0, speed: 1.0 };
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::render::render_view::mat_vec;
+        let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.4, pitch: -0.2, fov_y: 1.0, speed: 1.0 };
         let view = camera.view([320, 200]);
         assert_eq!(view.depth, DepthConvention::Direct);
         let p = [20.0, 9.0, -1.0, 1.0];
@@ -3235,8 +3235,8 @@ mod tests {
 
     #[test]
     fn globals_answer_by_name() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { position: blam_tags::math::RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { position: blam_tags::math::RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
         let g = Halo3ViewGlobals::default();
         assert_eq!(halo3_global("Camera_Position", &view, &g), Some(BlockValue::vec4([1.0, 2.0, 3.0, 0.0])));
         // Yaw 0 looks down +x; left is +y.
@@ -3256,8 +3256,8 @@ mod tests {
     fn reachs_layer_state_answers_reachs_exposure() {
         use blam_sim::render::render_exposure::stops_alt_exposure;
         use blam_sim::render::render_exposure::stops_exposure;
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
         let state = Halo3LevelState::default();
         let halo3 = halo3_global("g_exposure", &view, &state.view());
         state.set_reach_exposure();
@@ -3525,7 +3525,7 @@ mod tests {
     #[test]
     fn ssao_and_lightshafts_take_their_places_in_the_frame() {
         use super::super::camera_fx::{Lightshafts, SsaoConsole};
-        let camera = crate::app::model_preview::next::camera::FreeCamera {
+        let camera = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
             yaw: 0.0,
             pitch: 0.0,

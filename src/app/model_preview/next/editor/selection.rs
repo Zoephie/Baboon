@@ -16,7 +16,7 @@
 
 use super::history::NavigationHistory;
 use super::subjects::SubjectRef;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use blam_sim::math::bounds::Aabb;
 
 /// What a click or a band does to the selection.
@@ -329,7 +329,7 @@ impl EditorTabState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::objects::object_placement::ObjectType;
     use crate::app::model_preview::next::editor::subjects::SubjectSource;
     use blam_tags::math::RealPoint3d;
@@ -392,7 +392,7 @@ mod tests {
 
     /// A camera at the origin looking along +x; unit boxes ahead of it.
     fn view() -> View {
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
         camera.view([800, 600])
     }
 

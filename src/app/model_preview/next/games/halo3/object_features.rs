@@ -86,7 +86,7 @@ use super::materials::{ACTIVE_CAMO, DECAL, DYNAMIC_LIGHTS, Halo3PassLight, LIT_B
 use super::object_frame::{CompositeSettings, Halo3ObjectScene, composite_stage_bloomed, halo3_object_frame};
 use super::self_shadow::{SELF_SHADOW_MAP, self_shadow_apply_stage, self_shadow_generate_stage, self_shadow_map_target};
 use blam_sim::models::model_features::paths::H3_LIGHTS;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -839,8 +839,8 @@ pub(in crate::app::model_preview) mod gate {
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
-    use crate::app::model_preview::next::camera::projection::DepthConvention;
+    use blam_sim::render::render_view::View;
+    use blam_sim::render::render_view::DepthConvention;
     use crate::app::model_preview::next::games::halo3::materials::Halo3MaterialExtras;
     use crate::app::model_preview::next::games::halo3::object_frame::halo3_object_scene_with;
     use crate::app::model_preview::next::games::halo3::self_shadow::Halo3SelfShadow;
@@ -1071,7 +1071,7 @@ pub(in crate::app::model_preview) mod gate {
         let background_bytes = background.map(|channel| (channel * 255.0).round() as u8);
         let settings = CompositeSettings::default();
         let desc = halo3_featured_object_frame(&features, &settings, background, SHOT_SIZE);
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
         let gl = golden_pixels("halo3_object_features", &shot, &options, &ours);
         let (union, drawn) = drawn_match(&gl, &ours, background_bytes);
@@ -1109,7 +1109,7 @@ pub(in crate::app::model_preview) mod gate {
         let mut turned = frame.clone();
         turned.camera.yaw += 0.3;
         built.bake_lit(&turned, SHOT_SIZE, &halo3_frame_lights(&turned));
-        let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+        let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::of_orbit(&turned.camera, SHOT_SIZE));
         built.bake_lit(frame, SHOT_SIZE, &lights);
         let (_, turned) = drawn_match(&gl, &control, background_bytes);
         Ok(Outcome { union, drawn, turned, off, features, stats, notes })

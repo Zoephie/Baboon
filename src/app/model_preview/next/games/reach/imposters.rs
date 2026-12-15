@@ -81,8 +81,8 @@ use super::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
 use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId};
@@ -725,7 +725,7 @@ pub fn reach_imposters_layer(scene: &mut Scene, found: &LevelInstanceImposters, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     /// The exposure reaches the imposters through `k_ps_wetness_coefficients.y`
@@ -840,7 +840,7 @@ mod tests {
             lod: None,
             group_unscaled_by_view: false,
         };
-        let view = FreeCamera { position: RealPoint3d { x: 200.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        let view = FlyingCamera { position: RealPoint3d { x: 200.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
         assert!(selection.drawn_in(&view, Some(&[(0, 1)])).is_empty(), "the walk misses the instance's cluster");
         assert_eq!(selection.drawn_in(&view, Some(&[(0, 1), (2, 5)])).len(), 1, "control: the cluster reached");
         assert_eq!(selection.drawn_in(&view, None).len(), 1, "control: every cluster");
@@ -865,7 +865,7 @@ mod tests {
             group_unscaled_by_view: false,
         };
         let at = |x: f32, yaw: f32| {
-            FreeCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
+            FlyingCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
         };
         // Yaw π looks down −x, back at the origin.
         assert_eq!(selection.visible(&at(200.0, std::f32::consts::PI)), vec![(7, 1.0)]);
@@ -888,7 +888,7 @@ mod tests {
         let entry = |instance| ImposterEntry { scene: 7, bsp: 0, imposter: imposter.clone(), sphere, instance, cluster: None };
         let linked = ReachImposters { selection: ImposterSelection { entries: vec![entry(Some((fade, sphere)))], groups: Vec::new(), lod: None, group_unscaled_by_view: false }, ..ReachImposters::default() };
         let unlinked = ReachImposters { selection: ImposterSelection { entries: vec![entry(None)], groups: Vec::new(), lod: None, group_unscaled_by_view: false }, ..ReachImposters::default() };
-        let at = |x: f32| FreeCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        let at = |x: f32| FlyingCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
         // 98.6 wu: the instance's alpha (100 − 98.6) / 3 ≈ 0.47, level 2.
         let view = at(98.6);
         let instance_alpha = fade.alpha(&view, &sphere);
@@ -958,7 +958,7 @@ mod tests {
         let off = (2.0 * radius).max(farthest + 1.5 * radius);
         let at = [centre[0] + off * 0.8, centre[1] + off * 0.4, centre[2] + off * 0.45];
         let d: [f32; 3] = std::array::from_fn(|k| centre[k] - at[k]);
-        let camera = FreeCamera {
+        let camera = FlyingCamera {
             position: RealPoint3d { x: at[0], y: at[1], z: at[2] },
             yaw: d[1].atan2(d[0]),
             pitch: (d[2] / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()).asin(),
@@ -1082,7 +1082,7 @@ mod tests {
             lod: Some(3.0),
             group_unscaled_by_view: false,
         };
-        let view = FreeCamera { position: RealPoint3d { x: 200.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_3, speed: 1.0 }.view([640, 360]);
+        let view = FlyingCamera { position: RealPoint3d { x: 200.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_3, speed: 1.0 }.view([640, 360]);
         assert!(selection.visible(&view).is_empty(), "MCC's scale keeps the instance at 200 wu");
         selection.lod = None;
         assert_eq!(selection.visible(&view), vec![(7, 1.0)], "control: unscaled, the group draws whole");

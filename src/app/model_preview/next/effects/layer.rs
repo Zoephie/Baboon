@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::material::{CornerFeed, MaterialFeed, ParticleMaterial, distorts, left_out};
 use super::shader::{PARTICLE_ENTRY, pack_corners, particle_layout};
 use super::systems::{ParticleSet, SystemQuads, view_frame_of};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
@@ -425,7 +425,7 @@ impl EffectsLayer {
 mod tests {
     use super::*;
     use blam_sim::render::render_blend::Gen3Blend;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::scene::VisibleSet;
     use crate::app::model_preview::next::scene::material::MaterialPasses;
     use crate::app::model_preview::next::stages::FrameDesc;
@@ -473,10 +473,10 @@ mod tests {
     /// view moved or turned is not (the control).
     #[test]
     fn a_view_at_another_size_keeps_the_quads() {
-        let camera = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.4, pitch: 0.1, fov_y: 1.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.4, pitch: 0.1, fov_y: 1.0, speed: 1.0 };
         let view = camera.view([640, 360]);
         assert!(same_frame(&view, &View { size: [320, 180], ..view }));
-        assert!(!same_frame(&view, &FreeCamera { yaw: 0.5, ..camera }.view([640, 360])));
+        assert!(!same_frame(&view, &FlyingCamera { yaw: 0.5, ..camera }.view([640, 360])));
         let mut moved = view;
         moved.position[0] += 1.0;
         assert!(!same_frame(&view, &moved));
@@ -498,7 +498,7 @@ mod tests {
     /// by none.
     #[test]
     fn the_stage_draws_particles_far_to_near_by_their_sort_points() {
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([320, 240]);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([320, 240]);
         let frame = view_frame_of(&view);
         let ahead = |d: f32| std::array::from_fn::<f32, 3, _>(|k| frame.eye[k] + frame.forward[k] * d);
         let plan = |parts: [(f32, f32); 2]| {

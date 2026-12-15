@@ -20,8 +20,8 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1LevelAssembly, halo
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
+use blam_sim::render::render_view::View;
+use blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR;
 
 /// The far distance the view's fog clamps from. The player camera's own
 /// `z_far` was not read in the research (`render_player_frame` only pulls
@@ -105,7 +105,7 @@ impl CeLevelView {
     /// The fog of `view` from the camera's cluster (`None` before the
     /// first update: outside every cluster, the indoor fog of `skies[0]`).
     pub fn fog(&self, view: &View) -> Halo1ViewFog {
-        self.assembly.view_fog(self.cluster(), view.position, view.forward, FREE_CAMERA_NEAR, CE_Z_FAR)
+        self.assembly.view_fog(self.cluster(), view.position, view.forward, FLYING_CAMERA_NEAR, CE_Z_FAR)
     }
 
     /// The clear colour: the atmospheric fog colour of the last view

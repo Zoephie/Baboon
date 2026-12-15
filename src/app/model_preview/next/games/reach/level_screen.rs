@@ -32,7 +32,7 @@ use std::sync::{Mutex, PoisonError};
 
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen;
 
 use super::object_frame::{ReachCompositeSettings, reach_composite_constants, reach_screen_composite_stage};

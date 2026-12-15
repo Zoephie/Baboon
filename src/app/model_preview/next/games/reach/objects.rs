@@ -27,7 +27,7 @@ use super::shaders::ReachShaders;
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial, RenderModelVertex};
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
 use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint};

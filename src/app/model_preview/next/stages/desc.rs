@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, TargetSetId};
 #[cfg(test)]
 use crate::app::model_preview::next::gpu::DEPTH_FORMAT;

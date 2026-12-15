@@ -35,7 +35,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::visibility::visibility_collection::CameraClusterState;
 use eframe::egui;
 
-use crate::app::model_preview::next::camera::FreeCamera;
+use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::games::halo4::light_cones::LIGHT_CONE_PICK_KIND;
 use crate::app::model_preview::next::level::debug_frame::{DebugColour, VisibleLevel, visible_level};
 use crate::app::model_preview::next::level::halo2_compose::H2FrameToggles;
@@ -591,7 +591,7 @@ fn apply_after_walk(scene: &LevelScene, layers: LevelLayers) {
 pub fn visible_level_layered(
     level: &Level,
     scene: &LevelScene,
-    camera: &FreeCamera,
+    camera: &FlyingCamera,
     size: [u32; 2],
     all_clusters: bool,
     state: &mut CameraClusterState,
@@ -1067,7 +1067,7 @@ mod kit {
 
     /// `loaded` from `camera` with `layers` (every cluster, the still at
     /// time 0): the picture, the visible set and the frame.
-    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, layers: LevelLayers) -> (Vec<[u8; 4]>, VisibleLevel, FrameDesc) {
+    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, layers: LevelLayers) -> (Vec<[u8; 4]>, VisibleLevel, FrameDesc) {
         let mut walk = CameraClusterState::default();
         let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, SIZE, true, &mut walk, layers);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
@@ -1146,7 +1146,7 @@ mod kit {
         // The sky: looking up from the spawn.
         let mut best_sky = 0;
         for pitch in [0.5, 0.25, 0.0] {
-            let camera = FreeCamera { pitch, ..start };
+            let camera = FlyingCamera { pitch, ..start };
             let (on, on_visible, _) = shoot(&loaded, gpu, &mut caches, &camera, LevelLayers::ALL_ON);
             let (again, _, _) = shoot(&loaded, gpu, &mut caches, &camera, LevelLayers::ALL_ON);
             let (off, off_visible, off_frame) = shoot(&loaded, gpu, &mut caches, &camera, LevelLayers::ALL_ON.without(Layer::Sky));

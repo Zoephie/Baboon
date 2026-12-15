@@ -26,7 +26,7 @@ use blam_sim::structures::structure_instance_imposters_reach::LevelInstanceImpos
 use blam_sim::tag_files::BackendTags;
 use blam_sim::visibility::visibility_collection::VisibilityRegion;
 
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
 use crate::app::model_preview::next::scene::instance::instance_lod_scale;
 use crate::app::model_preview::next::scene::{DrawableTags, Scene, VisibleSet};

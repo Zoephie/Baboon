@@ -433,7 +433,7 @@ pub(in crate::app::model_preview) mod tests {
     /// own shield (its objects have none at rest).
     #[test]
     fn a_placed_drop_shield_draws_its_shield() {
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use blam_sim::render::render_view::DepthConvention;
         use blam_sim::objects::object_placement::ObjectType;
         let bubble = "objects\\equipment\\drop_shield\\drop_shield_shield\\drop_shield_shield";
         let Some((objects, source, added)) = kit_objects_placing(blam_tags::game::GameId::HaloReach, "levels\\multi\\35_island\\35_island", &[(ObjectType::Equipment, "equipment", bubble)]) else { return };
@@ -489,7 +489,7 @@ pub(in crate::app::model_preview) mod tests {
     /// shield's parts are fewer than the parts the object draws.
     #[test]
     fn kit_m52_club_hologram_starts_its_effect_shield() {
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use blam_sim::render::render_view::DepthConvention;
         // The hologram (scenery[5]) is `not automatically` created: m52's
         // script makes it with its folder (`object_create_folder
         // building_b_scenery`), so it stands only under Sapien's option.

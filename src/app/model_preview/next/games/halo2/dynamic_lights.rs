@@ -57,7 +57,7 @@ use super::materials::TEXACCUM_TARGET;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn the_light_stage_follows_self_illumination() {
         use super::super::level_frame::{H2LevelOptions, h2_level_frame, z_target_stage};
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         let options = H2LevelOptions { world: true, ..H2LevelOptions::default() };
         let mut frame = h2_level_frame(&view, 0, [0.0; 3], options, z_target_stage(0.01, 1024.0, 0.01));
         let selfillum = frame.stages.iter().position(|s| s.name == "h2 self-illumination").expect("self-illumination");
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn receivers_in_view_need_their_light_in_view() {
         // The default free camera looks along +x.
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         let at = |x: f32| BoundingSphere { center: [x, 0.0, 0.0], radius: 1.0 };
         let lights = [at(10.0), at(-10.0)];
         let receiver = |instance, light, x| H2LightReceiver { instance, light, sphere: at(x), fade: FadeRange::default() };

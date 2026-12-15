@@ -48,7 +48,7 @@ use blam_sim::models::model_features::paths;
 use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_quads::AntennaQuad;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::render::render_blend::Gen3Blend;

@@ -576,7 +576,7 @@ mod tests {
     /// clusters has no sky.
     #[test]
     fn riverworld_spawn_sees_its_sky_through_the_rebuilt_attached_cluster() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::walk_projection;
         use crate::app::model_preview::next::level::scene_build::point3d;
         use blam_sim::visibility::visibility_collection::{CameraClusterState, VisibilityRules, starting_cluster};
@@ -586,7 +586,7 @@ mod tests {
         let attached = level.portals.clusters_attached_to_sky(0);
         // The first `player starting locations` element, at eye height
         // (`LoadedLevel::start_camera`).
-        let camera = FreeCamera { position: point3d([78.09, -56.76, 2.18 + 0.62]), yaw: -1.32, pitch: 0.0, ..FreeCamera::default() };
+        let camera = FlyingCamera { position: point3d([78.09, -56.76, 2.18 + 0.62]), yaw: -1.32, pitch: 0.0, ..FlyingCamera::default() };
         let mut state = CameraClusterState::default();
         let start = starting_cluster(&level.collision, &level.portals, level.active, camera.position, &mut state).expect("the spawn is in a cluster");
         let rules = VisibilityRules::for_family(level.scenario.family);

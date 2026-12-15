@@ -24,7 +24,7 @@ use super::object_sprites::draws_object_sprites;
 use super::sprite_quads::{OcclusionFactor, QuadFlare, QuadPatch, QuadSprite, flare_quad};
 use blam_sim::objects::lights_halo1::CeLight;
 use blam_sim::effects::lens_flares::FlareSprite;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::scene::EntryName;
 

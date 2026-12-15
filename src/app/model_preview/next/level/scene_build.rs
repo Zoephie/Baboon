@@ -72,7 +72,7 @@ use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxLayer;
 use crate::app::model_preview::next::games::halo3::level_frame::BuiltMethod;
 use crate::app::model_preview::next::games::odst::visr::VisrOverlay;
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
-use crate::app::model_preview::next::camera::FreeCamera;
+use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
 
 /// Bytes per vertex: position (3), normal (3), lightmap texcoord (2).
@@ -909,11 +909,11 @@ fn name_layers(out: &mut LevelScene, spans: &[crate::app::model_preview::next::g
 /// The camera a level view starts with. Sapien's own initial camera is
 /// editor persistence (`map_editor_camera_point`, 5-h2-visibility-sapien,
 /// not read), so the view frames the drawn structure instead: B-2's
-/// `FreeCamera::framing` over the bounds of every non-sky structure
+/// `FlyingCamera::framing` over the bounds of every non-sky structure
 /// instance, else the scene's. Outside the level, Halo CE and Halo 2 walk
 /// no clusters until the camera enters one (the engine's rule); Halo 3 on
 /// start from the first active BSP's last or first cluster.
-pub fn starting_camera(scene: &Scene) -> FreeCamera {
+pub fn starting_camera(scene: &Scene) -> FlyingCamera {
     let structure = scene
         .instances
         .iter()
@@ -929,11 +929,11 @@ pub fn starting_camera(scene: &Scene) -> FreeCamera {
 /// fits the vertical field of view, aimed at their centre (yaw and pitch
 /// from its position to the centre), with a speed that crosses them in
 /// about eight seconds.
-pub fn aim_at_bounds(bounds: &Aabb) -> FreeCamera {
-    use crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y;
+pub fn aim_at_bounds(bounds: &Aabb) -> FlyingCamera {
+    use blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y;
     let centre = bounds.center();
     let radius = bounds.radius().max(1.0);
-    let distance = radius / (FREE_CAMERA_FOV_Y * 0.5).sin();
+    let distance = radius / (FLYING_CAMERA_FOV_Y * 0.5).sin();
     // From the south-west, a little above.
     let (yaw, pitch) = (std::f32::consts::FRAC_PI_4, -0.35_f32);
     let (sy, cy) = yaw.sin_cos();
@@ -941,11 +941,11 @@ pub fn aim_at_bounds(bounds: &Aabb) -> FreeCamera {
     let position = [centre[0] - cy * cp * distance, centre[1] - sy * cp * distance, centre[2] - sp * distance];
     let to = [centre[0] - position[0], centre[1] - position[1], centre[2] - position[2]];
     let length = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(f32::MIN_POSITIVE);
-    FreeCamera {
+    FlyingCamera {
         position: point3d(position),
         yaw: to[1].atan2(to[0]),
         pitch: (to[2] / length).clamp(-1.0, 1.0).asin(),
-        fov_y: FREE_CAMERA_FOV_Y,
+        fov_y: FLYING_CAMERA_FOV_Y,
         speed: radius / 4.0,
     }
 }
@@ -1112,7 +1112,7 @@ mod tests {
             blam_sim::math::bounds::SphereTest::Inside
         );
         // A camera turned away must not see it: the check can disagree.
-        let away = FreeCamera { yaw: camera.yaw + std::f32::consts::PI, ..camera };
+        let away = FlyingCamera { yaw: camera.yaw + std::f32::consts::PI, ..camera };
         assert_eq!(
             blam_sim::math::bounds::sphere_test(&away.view([320, 200]).frustum(), &centre),
             blam_sim::math::bounds::SphereTest::Outside
@@ -1220,7 +1220,7 @@ mod tests {
             .expect("the door is in the scene");
         let pick = scene.instances[original].pick;
         let drawn = |yaw: f32| {
-            let camera = FreeCamera { position: engine_point([-592.0, -626.3, 2.6]), yaw, pitch: 0.0, ..loaded.start_camera() };
+            let camera = FlyingCamera { position: engine_point([-592.0, -626.3, 2.6]), yaw, pitch: 0.0, ..loaded.start_camera() };
             let mut walk = CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, &camera, [1280, 720], false, &mut walk);
             visible.visible.instances.iter().any(|&(i, _)| scene.instances[i as usize].pick == pick)

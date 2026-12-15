@@ -64,8 +64,8 @@ use crate::app::model_preview::next::scene::PartKind;
 use super::shadows::{DRAW_HEADER_WGSL, WORLD_AT_WGSL, block, mat4_floats, wgsl_stage};
 use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{MAT4_IDENTITY, Mat4};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
@@ -1039,8 +1039,8 @@ mod tests {
     /// own motion on the screen.
     #[test]
     fn turning_the_level_view_keeps_the_patchy_fog_on_the_world() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let camera = |yaw: f32, pitch: f32| FreeCamera { position: RealPoint3d { x: -8.82, y: 18.21, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let camera = |yaw: f32, pitch: f32| FlyingCamera { position: RealPoint3d { x: -8.82, y: 18.21, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946]);
         let inputs = PatchyInputs { full: -100.0, half: 100.0, ..inputs() };
         let uv = |c: &PatchyConstants, j: usize, ndc: [f32; 2]| -> [f32; 2] {
             let t = [c.optical_depth_scale[2], c.optical_depth_scale[3]];
@@ -1132,7 +1132,7 @@ mod tests {
         use crate::app::model_preview::next::gpu::TextureKind;
         use blam_tags::bitmap::SubresourceOrder;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
         use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
 
@@ -1197,7 +1197,7 @@ mod tests {
             return;
         };
         const SIZE: [u32; 2] = [32, 16];
-        let view = FreeCamera { fov_y: 1.0, speed: 1.0, ..FreeCamera::default() }.view(SIZE);
+        let view = FlyingCamera { fov_y: 1.0, speed: 1.0, ..FlyingCamera::default() }.view(SIZE);
         let top_row = |source: String| -> Vec<u8> {
             let mut scene = Scene::default();
             let mesh = super::super::lights::screen_triangle(MaterialId(0));

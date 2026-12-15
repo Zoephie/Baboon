@@ -86,7 +86,7 @@ use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, write_member};
 use crate::app::model_preview::next::games::reach::imposters::{IMPOSTER_SELECT, IMPOSTER_STENCIL_REFERENCE, IMPOSTER_TAGS};
@@ -878,7 +878,7 @@ mod tests {
 
     /// A view at `eye` looking down +x.
     fn view_at(eye: [f32; 3]) -> View {
-        crate::app::model_preview::next::camera::FreeCamera { position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
+        blam_sim::camera::flying_camera::FlyingCamera { position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
     }
 
     /// The records lie as the attributes say (position, node in `w`, then

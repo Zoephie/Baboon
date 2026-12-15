@@ -320,7 +320,7 @@ pub(in crate::app::model_preview) fn face_under_cached(
         }
         hasher.finish()
     };
-    let rect = camera.rect;
+    let rect = camera.rect();
     let key = PickKey {
         mesh,
         batches: list_hash(&|_| true),
@@ -581,8 +581,8 @@ mod tests {
     }
 
     fn camera(perspective: bool) -> PreviewCamera {
-        PreviewCamera {
-            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0)),
+        PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
+            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,
@@ -590,7 +590,7 @@ mod tests {
             pitch: 0.0,
             scale: 1.0,
             perspective,
-        }
+        })
     }
 
     #[test]

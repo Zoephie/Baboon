@@ -72,7 +72,7 @@ use blam_sim::objects::antennas::spring::AntennaSprings;
 use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::AntennaQuad;
 use blam_sim::render::render_quads::GlobalSortLayer;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::objects::object_functions::FunctionValues;
@@ -87,7 +87,7 @@ use blam_sim::effects::particles::ParticleField;
 use blam_sim::effects::particles::SimFrame;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial, map_texture};
 use crate::app::model_preview::next::effects::shader::{depth_terms, pack_corners, particle_layout};
@@ -1142,7 +1142,7 @@ pub(super) mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::projection::DepthConvention;
+    use blam_sim::render::render_view::DepthConvention;
     use crate::app::model_preview::next::effects::flare_resolve::FlareResolver;
     use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
     use crate::app::model_preview::next::games::reach::object_flares::ReachObjectFlares;
@@ -1324,7 +1324,7 @@ pub(super) mod gate {
             notes.push(format!("frame-end screen shaders not drawn: {}", post.frame_end_shaders()));
         }
         let extra = visible.instances.len() - before;
-        let view = View::from_model_camera(&shown.camera, SHOT_SIZE);
+        let view = View::of_orbit(&shown.camera, SHOT_SIZE);
         let resolve = flares.as_ref().zip(flare_cut).map(|(flares, cut)| (flares.patches(), flares.result_target(), cut));
         let (pixels, stats) = draw(gpu, &mut caches, &desc, &built.scene, &visible, &view, resolve.as_ref());
         Ok((pixels, stats, extra, notes))

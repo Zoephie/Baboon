@@ -43,7 +43,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::models::model_features::paths::GEN3_STRIPS;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::objects::object_functions::FunctionValues;
@@ -52,7 +52,7 @@ use blam_sim::effects::strips::Gen3StripField;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use blam_sim::effects::leaves_halo3::H3LeafField;
 use blam_sim::effects::leaves_halo3::H3LeavesAt;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use crate::app::model_preview::next::effects::shader::pack_corners;
@@ -302,7 +302,7 @@ mod tests {
                 cache: Vec::new(),
             }),
         };
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         assert!(feed.corners(0, &view).bytes.is_empty());
         assert!(feed.drawn().is_empty());
     }

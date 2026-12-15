@@ -78,8 +78,8 @@ use blam_sim::render::render_objects_static_lighting_halo4::Halo4ObjectLight;
 use super::level_frame::{NORMAL_TARGET, SHADOW_MASK_TARGET};
 use super::materials::normal_axis;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, MAT4_IDENTITY, Mat4, look_along};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4, look_along};
 use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, LightmapShadowMode};
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
@@ -1102,7 +1102,7 @@ mod tests {
         assert!(MIRROR_TAGS.intersects(DrawableTags::RIG) && VOLUME_TAGS.intersects(DrawableTags::RIG));
         assert_eq!(DrawableTags::NAMED.iter().filter(|t| t.intersects(MIRROR_SELECT.union(VOLUME_SELECT))).count(), 2);
         shadows.set_base(4);
-        let eye = crate::app::model_preview::next::camera::FreeCamera {
+        let eye = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: -6.0, y: 0.0, z: 2.0 },
             yaw: 0.0,
             pitch: -0.3,
@@ -1113,7 +1113,7 @@ mod tests {
         let names: Vec<&str> = shadows.stages(&eye).iter().map(|s| s.name).collect();
         assert_eq!(names, ["halo4 shadow generate", "halo4 shadow variance across", "halo4 shadow variance down", "halo4 shadow apply"]);
         assert_eq!(shadows.target(2), TargetRef::Frame(6));
-        let away = crate::app::model_preview::next::camera::FreeCamera {
+        let away = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: -6.0, y: 0.0, z: 2.0 },
             yaw: std::f32::consts::PI,
             pitch: 0.0,

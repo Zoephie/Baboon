@@ -66,8 +66,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_sim::render::render_lens_flares_halo2::{FlareCamera, SkyLensFlare, sky_lens_flares};
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::reach::screen_fog::{screen_quad_layout, screen_quad_mesh};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
@@ -693,7 +693,7 @@ pub fn sun_glow_stages_at(frame: &mut FrameDesc, view: &View, source: &H2SunSour
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
 
     fn view(forward: [f32; 3], size: [u32; 2]) -> View {
         View {

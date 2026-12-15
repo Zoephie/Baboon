@@ -71,8 +71,8 @@ use blam_sim::objects::object_lights_halo4::H4LitLight;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::screen_layout;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, write_member};
@@ -720,7 +720,7 @@ mod tests {
     /// the point mirrored, off by metres, and put row 0 above the axis.
     #[test]
     fn the_pixel_matrix_inverts_the_turned_picture() {
-        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() };
         let view = camera.view([200, 100]);
         let vp = view.view_projection();
         let origin = [view.position[0] + 0.5, view.position[1] - 0.25, view.position[2] + 1.0];

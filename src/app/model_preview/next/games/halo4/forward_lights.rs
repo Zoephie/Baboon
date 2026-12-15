@@ -75,7 +75,7 @@ use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Hal
 
 use super::materials::{H4LevelGlobals, SPOTLIGHT};
 use blam_sim::render_methods::render_method_types::Gen3Value;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;

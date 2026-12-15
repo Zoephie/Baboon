@@ -31,8 +31,8 @@ use wgpu::util::DeviceExt as _;
 
 use super::FrameOverlay;
 use super::labels::{MAX_LABELS, place_labels};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
 
 /// How far (world units) an anchor is moved toward the eye before its depth
@@ -424,7 +424,7 @@ mod tests {
     use super::super::labels::shown_labels;
     use super::super::{LabelRole, OverlayOut, WorldLabel};
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::harness::device;
     use blam_tags::math::RealPoint3d;
 
@@ -463,7 +463,7 @@ mod tests {
     fn a_label_behind_a_wall_hides_unless_overlays_are_see_through() {
         let Some(gpu) = device::gpu_for("label occlusion") else { return };
         let targets = SceneTargets::new(gpu, SIZE);
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
         let view = camera.view(SIZE);
         let clip = view.clip([5.0, 0.0, 0.0]);
         let mut wall = clip[2] / clip[3];
@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn two_views_on_one_encoder_never_submit_a_mapped_read_back() {
         let Some(gpu) = device::gpu_for("label occlusion, two views") else { return };
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
         let view = camera.view(SIZE);
         let clip = view.clip([5.0, 0.0, 0.0]);
         let mut wall = clip[2] / clip[3];

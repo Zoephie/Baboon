@@ -46,7 +46,7 @@ use blam_tags::math::{RealEulerAngles3d, RealPoint3d};
 use super::debug_frame::{MAXIMUM_CLUSTERS_PER_OBJECT, ObjectLocationRetry, VisibleLevel, engine_point, scene_at};
 use super::load::LoadedLevel;
 use super::scene_build::{LevelScene, ReplacedInstances, SceneParts, replace_instances};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::placement_index::{PlacementIndex, halo3_list_placements, object_pick_placements};
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::effects::scenery::placement_transform_of;
@@ -397,7 +397,7 @@ impl ObjectBuilder for H3Adapter<'_> {
     /// object entries. Its lighting is the load's sample of the object:
     /// blam-sim's sampler reads the placement from the loaded `Level`.
     fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String> {
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use blam_sim::render::render_view::DepthConvention;
         use crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses;
         use crate::app::model_preview::next::games::halo3::materials::Halo3LevelObjectState;
         use crate::app::model_preview::next::games::halo3::object_frame::Halo3ObjectMeshes;

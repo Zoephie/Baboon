@@ -54,8 +54,8 @@ use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_sim::render_methods::render_method_types::Gen3Values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant_in_view, object_parameters};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{BoundTexture, Halo3LevelObjectState, MemberValue, camera_matrices, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member};
 use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
@@ -1616,9 +1616,9 @@ mod tests {
     /// Invert` gives 0, the surface gone), and an orbit view gets none.
     #[test]
     fn the_depth_fade_constants_decode_the_levels_depth() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
-        let view = FreeCamera { yaw: 1.1, pitch: -0.3, ..FreeCamera::default() }.view([64, 32]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::render::render_view::DepthConvention;
+        let view = FlyingCamera { yaw: 1.1, pitch: -0.3, ..FlyingCamera::default() }.view([64, 32]);
         let k = h4_depth_constants(&view).expect("the free camera's depth decodes");
         assert_eq!(k, super::super::light_cones::depth_constants(&view));
         for distance in [0.5f32, 30.0, 900.0] {

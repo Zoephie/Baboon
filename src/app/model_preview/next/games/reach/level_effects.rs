@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_sim::effects::strips::Gen3StripField;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial, map_texture};

@@ -8,7 +8,7 @@ use super::Scene;
 use super::mesh::MeshId;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use blam_shade::interface::WgpuInterface;

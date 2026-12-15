@@ -90,7 +90,7 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::cloth::ClothPatch;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
 use crate::app::model_preview::next::games::halo3::object_frame::{composite_state, halo3_object_frame};
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
@@ -1393,7 +1393,7 @@ mod gate {
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::gates::compare;
@@ -1544,7 +1544,7 @@ mod gate {
             eprintln!("NOTE {model}: {} materials, {} parts, grading {grading:?}", built.materials.len(), built.scene.meshes[0].desc.parts.len());
             built.bake(frame, SHOT_SIZE);
             let background = frame.background;
-            let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+            let view = View::of_orbit(&frame.camera, SHOT_SIZE);
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             built.register(&mut caches.shaders);
             let desc = h4_object_frame(background);
@@ -1569,7 +1569,7 @@ mod gate {
             let mut turned = frame.clone();
             turned.camera.yaw += 0.3;
             built.bake(&turned, SHOT_SIZE);
-            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &View::of_orbit(&turned.camera, SHOT_SIZE));
             built.bake(frame, SHOT_SIZE);
             let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
             let control_drawn = control_matched as f64 / control_union.max(1) as f64;
@@ -1690,7 +1690,7 @@ mod gate {
             desc.stages.splice(0..0, [clear_stage(frame.background), grid_stage()]);
         }
         desc.stages.retain(|stage| !without.contains(&stage.name));
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let (pixels, stats) = draw_scene(gpu, caches, &desc, &scene, &visible, &view);
         let mut notes = built.notes.clone();
         if let Some(lights) = &built.lights {

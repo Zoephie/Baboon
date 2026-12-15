@@ -80,7 +80,7 @@ use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, StencilKey};
@@ -693,7 +693,7 @@ mod tests {
     use blam_shade::hlsl::naga_check::naga_check;
 
     fn level_view() -> View {
-        crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view([640, 360])
+        blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() }.view([640, 360])
     }
 
     /// `1 / (z + d·w)` with the constants gives the view depth back from the

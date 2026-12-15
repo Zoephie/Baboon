@@ -549,7 +549,7 @@ mod tests {
     fn the_x10_sky_moves_on_the_gpu() {
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SceneTargets};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -596,7 +596,7 @@ mod tests {
         let mut draw = |scene: &mut Scene, time: f32, yaw: f32, pitch: f32| {
             scene.constants.view.time = time;
             let scene: &Scene = scene;
-            let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw, pitch, fov_y: 1.4, speed: 1.0 };
+            let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw, pitch, fov_y: 1.4, speed: 1.0 };
             let view = camera.view(SIZE);
             let clear = StageDesc {
                 name: "clear",

@@ -17,7 +17,7 @@ use super::camera_fx::odst_camera_fx_values;
 use super::stipple::{StippleSets, insert_stipple_stages};
 use super::visr::{VisrOverlay, insert_visr};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PostChain};
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LevelState, Halo3Slot, halo3_frame};
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
@@ -94,7 +94,7 @@ pub fn odst_view_camera_fx(state: &Halo3LevelState, camera: Option<ClusterRefere
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
     use crate::app::model_preview::next::games::halo3::camera_fx::{Exposure, PaletteOverride, Param};
     use crate::app::model_preview::next::games::halo3::level_frame::ClusterSelections;
     use crate::app::model_preview::next::scene::VisibleSet;
@@ -194,7 +194,7 @@ mod tests {
     /// the still view's by over a tenth of a stop by the end.
     #[test]
     fn kit_odst_sc110_moving_and_still_views_build_the_same_exposure_and_bloom() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
@@ -212,7 +212,7 @@ mod tests {
         const SIZE: [u32; 2] = [1280, 720];
         // Odd: the last frame is at the base camera in both runs.
         const FRAMES: usize = 121;
-        let base = FreeCamera { position: RealPoint3d { x: -227.48, y: -623.49, z: 17.99 }, yaw: 0.6, pitch: 0.0, fov_y: 1.2, speed: 14.0 };
+        let base = FlyingCamera { position: RealPoint3d { x: -227.48, y: -623.49, z: 17.99 }, yaw: 0.6, pitch: 0.0, fov_y: 1.2, speed: 14.0 };
         // Per frame: the stops the frame was built at, its threshold
         // constants, and the stops without the meter's value.
         let run = |moving: bool| -> Vec<(f32, Vec<[f32; 4]>, f32)> {
@@ -231,7 +231,7 @@ mod tests {
             let mut target = None;
             let mut out = Vec::with_capacity(FRAMES);
             for k in 0..FRAMES {
-                let camera = if moving && k % 2 == 1 { FreeCamera { yaw: base.yaw + 0.002, ..base } } else { base };
+                let camera = if moving && k % 2 == 1 { FlyingCamera { yaw: base.yaw + 0.002, ..base } } else { base };
                 // The panel walks when its key (the camera) changes.
                 if moving || k == 0 {
                     visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut clusters, LevelLayers::ALL_ON);

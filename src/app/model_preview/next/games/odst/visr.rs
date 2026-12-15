@@ -51,8 +51,8 @@ use blam_tags::TagStruct;
 use blam_tags::tag_function::TagFunction;
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::{BlendKey, PassState};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName};
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
@@ -402,7 +402,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
     use crate::app::model_preview::load::TagReader;
-    use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
     use crate::core::game::GameId;
 
     fn settings(radius: f32, width: f32, speed: f32, delay: f32) -> VisionMode {

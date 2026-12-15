@@ -42,7 +42,7 @@ use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
@@ -394,7 +394,7 @@ mod tests {
     use blam_shade::hlsl::naga_check::naga_check;
 
     fn level_view() -> View {
-        crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view([640, 360])
+        blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() }.view([640, 360])
     }
 
     /// The level view's depth is `near / distance`: the inverse transform
@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn the_prepass_world_is_its_own_row() {
         use super::super::fog::view_transform_inverse;
-        let view = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view([200, 100]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() }.view([200, 100]);
         let m = proj_to_world_relative(&view).expect("an invertible view");
         let mut turned = view_transform_inverse(&view.view_projection()).expect("an invertible view");
         for row in 0..3 {
@@ -484,7 +484,7 @@ mod tests {
             wind_strength: None,
         };
         let camera = |yaw: f32, pitch: f32| {
-            crate::app::model_preview::next::camera::FreeCamera { position: RealPoint3d { x: -8.82, y: 18.21, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946])
+            blam_sim::camera::flying_camera::FlyingCamera { position: RealPoint3d { x: -8.82, y: 18.21, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946])
         };
         let uv = |c: &Halo4PatchyFogConstants, j: usize, ndc: [f32; 2]| -> [f32; 2] {
             let t = [c.optical_depth_scale[2], c.optical_depth_scale[3]];
@@ -572,7 +572,7 @@ mod tests {
             return;
         };
         const SIZE: [u32; 2] = [64, 36];
-        let view = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view(SIZE);
+        let view = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() }.view(SIZE);
         // A rectangle across x = `x`, y in ±`half_y`, z in `z`, both windings.
         let rect = |material: u32, x: f32, half_y: f32, z: [f32; 2]| -> MeshEntry {
             let corners = [[x, -half_y, z[0]], [x, half_y, z[0]], [x, half_y, z[1]], [x, -half_y, z[1]]];
@@ -742,7 +742,7 @@ mod tests {
             return;
         };
         const SIZE: [u32; 2] = [32, 16];
-        let view = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view(SIZE);
+        let view = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() }.view(SIZE);
         let mut shaders = H4Shaders::new(&source);
         let top_row = |rows: [u8; 2], y_scale: [[f32; 4]; 4], shaders: &mut H4Shaders| -> Vec<u8> {
             let noise = MaterialTexture { key: TextureKey::new(&format!("test\\rows {rows:?}"), 0), sampler: SamplerState::point_clamp(), source: Arc::new(Rows(rows)) };

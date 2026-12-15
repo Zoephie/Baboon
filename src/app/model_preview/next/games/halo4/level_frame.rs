@@ -48,7 +48,7 @@ use super::object_frame::COMPOSITE;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_DEFAULT_VMF, H4_PREVIEW_STOPS, h4_exposure, h4_frame_value, h4_illum_scale};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
 use crate::app::model_preview::next::scene::material::MaterialTexture;

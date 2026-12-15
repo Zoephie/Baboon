@@ -96,8 +96,8 @@ use super::level::{ReachPartLighting, cluster_part_lighting, reach_level_binding
 use super::materials::{ReachCubemapTable, ReachLevelBindings, level_texture};
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{Mat4, mat_mul};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{Mat4, mat_mul};
 use crate::app::model_preview::next::games::halo3::level_frame::{BlockValue, blend_key, halo3_view_projection};
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
@@ -899,7 +899,7 @@ pub fn reach_water_layer_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, mat_vec, reversed_infinite_projection};
+    use blam_sim::render::render_view::{DepthConvention, look_along, mat_vec, reversed_infinite_projection};
 
     /// A triangle record with corners `a`, `b`, `c` (the rest zero but the
     /// vertex indices 1, 2, 3) and base texcoords 0.1…0.6.
@@ -1167,7 +1167,7 @@ mod tests {
     const USER_SIZE: [u32; 2] = [1476, 946];
 
     /// forge_halo loaded and the user's camera, or `None` without the kit.
-    fn forge_halo_at_the_pool() -> Option<(std::sync::Arc<crate::app::model_preview::next::level::load::LoadedLevel>, crate::app::model_preview::next::camera::FreeCamera)> {
+    fn forge_halo_at_the_pool() -> Option<(std::sync::Arc<crate::app::model_preview::next::level::load::LoadedLevel>, blam_sim::camera::flying_camera::FlyingCamera)> {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
@@ -1195,7 +1195,7 @@ mod tests {
     /// `loaded` from `camera` with `layers`, upright RGBA rows.
     fn shoot_pool(
         loaded: &crate::app::model_preview::next::level::load::LoadedLevel,
-        camera: &crate::app::model_preview::next::camera::FreeCamera,
+        camera: &blam_sim::camera::flying_camera::FlyingCamera,
         layers: crate::app::model_preview::next::host::layers::LevelLayers,
         gpu: &crate::app::model_preview::next::gpu::Gpu,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,

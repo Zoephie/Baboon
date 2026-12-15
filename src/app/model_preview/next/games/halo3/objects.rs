@@ -3726,7 +3726,7 @@ mod single_object_tests {
 #[cfg(test)]
 mod mcc_fade_tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     /// The default video setting makes the tag's 1 a 3, and a warthog's
@@ -3738,7 +3738,7 @@ mod mcc_fade_tests {
     fn mcc_triples_the_object_fade_distances() {
         assert_eq!(mcc_object_fade_modifier(1.0, 2), OBJECT_FADE_MODIFIER);
         assert_eq!((mcc_object_fade_modifier(1.0, 0), mcc_object_fade_modifier(1.0, 1), mcc_object_fade_modifier(4.0, 2)), (0.5, 1.0, 3.0));
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let view = camera.view([1280, 720]);
         let at = |d: f32| BoundingSphere { center: [d, 0.0, 0.0], radius: 1.0 };
         let warthog = mcc_object_fade(120.0, 130.0, OBJECT_FADE_MODIFIER);
@@ -3768,7 +3768,7 @@ mod mcc_fade_tests {
         near(reach_model_lod_postprocess(60.0, 50.0, 1.0), (60.0, 60.0));
         assert_eq!(reach_object_fade_modifier(1.0, 2), REACH_OBJECT_FADE_MODIFIER);
         assert_eq!(reach_object_fade_modifier(4.0, 2), 8.0, "Reach clamps to 8, not 3");
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let view = camera.view([1280, 720]);
         // The object at the eye's +x, radius 1: its LOD distance is
         // (x − 1)·s, s the collection's LOD of a 90° view, (π/2)/0.86.

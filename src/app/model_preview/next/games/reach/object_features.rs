@@ -100,8 +100,8 @@ use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::gen3::frame_values::view_projection;
 use crate::app::model_preview::gen3::screen_lights::screen_to_relative_world;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, Mat4};
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
 use crate::app::model_preview::next::games::halo3::object_features::halo3_object_particles;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
@@ -1033,7 +1033,7 @@ impl ObjectParticles {
     pub(in crate::app::model_preview) fn build(built: &mut ReachObjectScene, frame: &ModelGpuFrame) -> Option<Self> {
         let mut set = halo3_object_particles(frame)?;
         set.set_shown(frame.shown.list(PARTICLES));
-        let view = View::from_model_camera(&frame.camera, PARTICLE_VIEW_SIZE);
+        let view = View::of_orbit(&frame.camera, PARTICLE_VIEW_SIZE);
         let layer = EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth));
         built.notes.extend(layer.notes.iter().cloned());
         Some(Self { layer })
@@ -1530,7 +1530,7 @@ mod gate {
         features.bake(&built, &shown, SHOT_SIZE, &screen);
         let visible = features.visible();
         let extra = visible.instances.len() - 1;
-        let (pixels, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &View::from_model_camera(&shown.camera, SHOT_SIZE));
+        let (pixels, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &View::of_orbit(&shown.camera, SHOT_SIZE));
         Ok((pixels, stats, extra))
     }
 

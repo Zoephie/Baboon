@@ -50,7 +50,7 @@ use blam_tags::{TagBlock, TagField, TagFieldData, TagStruct, TagStructDefinition
 use eframe::egui;
 
 use super::{CardCx, CardDef, CardId, GameSet, LogLevel, REGISTRY, ToolbarMenu, palettes};
-use crate::app::model_preview::next::camera::free::STAND_OFF_DISTANCE;
+use blam_sim::camera::flying_camera::STAND_OFF_DISTANCE;
 use crate::app::model_preview::next::editor::catalog::{self, CatalogRow, ElementPath, NodeKind};
 use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::selection::{ClickModifier, EditorTabState, Selection};

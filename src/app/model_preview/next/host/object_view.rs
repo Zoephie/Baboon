@@ -49,7 +49,7 @@ use super::viewport::size_px;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::ResourceCaches;
 use crate::app::model_preview::next::cache::shaders::ShaderCache;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, TargetRef, run_frame};
@@ -193,7 +193,7 @@ pub(in crate::app::model_preview) fn draw_with_frame(
     for draw in draws {
         draw.bake(frame, targets.size);
     }
-    let view = View::from_model_camera(&frame.camera, targets.size);
+    let view = View::of_orbit(&frame.camera, targets.size);
     run_draws(gpu, draws, frame, &view, caches, encoder, targets)
 }
 
@@ -634,7 +634,7 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
                 draws,
                 draws_id,
                 frame: Arc::clone(frame),
-                view: View::from_model_camera(&frame.camera, size),
+                view: View::of_orbit(&frame.camera, size),
                 report: Arc::clone(&inner.report),
                 snapshot: input.snapshot,
             },

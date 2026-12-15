@@ -35,8 +35,8 @@
 //! depth is at least the scene's (the games' `GREATEREQUAL` on their own
 //! reversed buffers, `LESSEQUAL` on a forward one).
 
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 
 /// Taps a side the gen3 games and Halo 2 take (Halo 3's resolve, proven in
 /// 3-wgpu-proof §3a).
@@ -233,9 +233,9 @@ mod tests {
     /// projection's extent; behind the eye or of no radius there is none.
     #[test]
     fn a_square_ahead_projects_to_the_centre() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_tags::math::RealPoint3d;
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let view = camera.view([200, 100]);
         let p = camera_facing_patch(&view, [10.0, 0.0, 0.0], 1.0).expect("ahead");
         assert!((p.center[0] - 100.0).abs() < 1e-3 && (p.center[1] - 50.0).abs() < 1e-3, "{p:?}");
@@ -247,7 +247,7 @@ mod tests {
         assert!(camera_facing_patch(&view, [10.0, 0.0, 0.0], 0.0).is_none());
     }
 
-    /// Under the object view (`View::from_model_camera`, whose depth sits in
+    /// Under the object view (`View::of_orbit`, whose depth sits in
     /// eye y) the patch spans what the sphere's edge projects to: one radius
     /// up from the centre, along the camera's up, lands `half[1]` pixels
     /// away. The control: the standard reading `P₁₁ / w` gives nothing for a
@@ -267,7 +267,7 @@ mod tests {
             depth_map: [0.9, -0.1],
             perspective: 0.08,
         };
-        let view = View::from_model_camera(&camera, SIZE);
+        let view = View::of_orbit(&camera, SIZE);
         let frame = super::super::systems::view_frame_of(&view);
         let center = camera.center;
         let radius = 0.05;

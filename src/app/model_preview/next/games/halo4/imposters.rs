@@ -44,7 +44,7 @@ use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::games::reach::imposters::{
@@ -292,7 +292,7 @@ mod tests {
     /// view at an imposter's own instance does not show it (the control).
     #[test]
     fn warhouse_imposters_place_and_show_from_afar() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_sim::structures::structure_instance_imposters_reach::instance_imposters_load;
@@ -317,7 +317,7 @@ mod tests {
         let camera = |at: [f32; 3]| {
             let d: [f32; 3] = std::array::from_fn(|k| centre[k] - at[k]);
             let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
-            FreeCamera { position: RealPoint3d { x: at[0], y: at[1], z: at[2] }, yaw: d[1].atan2(d[0]), pitch: (d[2] / length).asin(), fov_y: 1.2, speed: 1.0 }.view([640, 360])
+            FlyingCamera { position: RealPoint3d { x: at[0], y: at[1], z: at[2] }, yaw: d[1].atan2(d[0]), pitch: (d[2] / length).asin(), fov_y: 1.2, speed: 1.0 }.view([640, 360])
         };
         // Past every transition distance from anywhere in the level.
         let farthest = imposters.selection.entries.iter().map(|e| e.imposter.transition_distance).fold(0.0f32, f32::max);
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn ca_sanctuary_imposters_draw_their_own_colours() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::object_imposters::{ObjectImposterPacking, object_imposter_layout_for};
         use crate::app::model_preview::next::gpu::{SceneTargets, read_back_rgba8};
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
@@ -400,7 +400,7 @@ mod tests {
             selection: None,
         };
         let mut loaded: LoadedLevel = Arc::into_inner(load_level(request).expect("ca_sanctuary loads")).expect("the test holds the only reference to the level");
-        let camera = |p: [f32; 3], yaw: f32, pitch: f32| FreeCamera {
+        let camera = |p: [f32; 3], yaw: f32, pitch: f32| FlyingCamera {
             position: RealPoint3d { x: p[0], y: p[1], z: p[2] },
             yaw,
             pitch,
@@ -408,7 +408,7 @@ mod tests {
             speed: 1.0,
         };
         // The still from `camera`, without the stage `drop` when named.
-        let shoot = |loaded: &LoadedLevel, camera: &FreeCamera, drop: Option<&str>| -> Vec<[u8; 4]> {
+        let shoot = |loaded: &LoadedLevel, camera: &FlyingCamera, drop: Option<&str>| -> Vec<[u8; 4]> {
             let mut walk = CameraClusterState::default();
             let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, SIZE, false, &mut walk, LevelLayers::ALL_ON);
             advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
@@ -427,7 +427,7 @@ mod tests {
         };
         // The pixels `stage` changes (its draws and their bloom: they differ
         // when it is dropped), and how many of those it makes `wrong`.
-        let count = |loaded: &LoadedLevel, camera: &FreeCamera, stage: &str, wrong: &dyn Fn([u8; 4]) -> bool| {
+        let count = |loaded: &LoadedLevel, camera: &FlyingCamera, stage: &str, wrong: &dyn Fn([u8; 4]) -> bool| {
             let whole = shoot(loaded, camera, None);
             let without = shoot(loaded, camera, Some(stage));
             let drawn: Vec<([u8; 4], [u8; 4])> = whole.iter().zip(&without).filter(|(a, b)| a != b).map(|(a, b)| (*a, *b)).collect();

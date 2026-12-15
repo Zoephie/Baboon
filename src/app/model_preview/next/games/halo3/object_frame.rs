@@ -41,7 +41,7 @@ use super::shaders::Halo3Shaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_quads::layered_distance;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::render::render_view::posed_on;
 use blam_sim::models::models::{BatchSortPosition, RenderModelMaterial, RenderModelVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
@@ -50,7 +50,7 @@ use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, 
 use crate::app::model_preview::gen3::shield_quantities::{gen3_bound_sphere, gen3_shield_quantities, gen3_shield_showing, object_shield_of};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, ShaderId};
 use blam_sim::math::bounds::Aabb;
@@ -1428,7 +1428,7 @@ mod gate {
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::gates::compare;
@@ -1609,7 +1609,7 @@ mod gate {
             eprintln!("NOTE {model}: {} materials, {} parts, {} object lights in the preview", built.materials.len(), built.scene.meshes[0].desc.parts.len(), frame.preview.h3.lights.len());
             built.bake(frame, SHOT_SIZE);
             let background = frame.background;
-            let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+            let view = View::of_orbit(&frame.camera, SHOT_SIZE);
             let (mut caches, desc) = caches_for(gpu, &built, background);
             let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
             let gl = golden_pixels("halo3_objects", &shot, &options, &ours);
@@ -1633,7 +1633,7 @@ mod gate {
             let mut turned = frame.clone();
             turned.camera.yaw += 0.3;
             built.bake(&turned, SHOT_SIZE);
-            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::of_orbit(&turned.camera, SHOT_SIZE));
             built.bake(frame, SHOT_SIZE);
             let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
             let control_drawn = control_matched as f64 / control_union.max(1) as f64;

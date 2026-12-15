@@ -44,7 +44,7 @@ use std::sync::Arc;
 use super::materials::{FRAME_COPY_TARGET, H2_TARGET_FORMAT, TEXACCUM_TARGET};
 use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenCoord, ScreenVertex, gradient_texture, screen_state, screen_stage};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::BlendKey;
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -682,10 +682,10 @@ pub fn transparent_entry() -> EntryName {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
 
     fn frame(options: H2LevelOptions) -> FrameDesc {
-        let view = FreeCamera::default().view([1280, 720]);
+        let view = FlyingCamera::default().view([1280, 720]);
         h2_level_frame(&view, 7, [0.1, 0.2, 0.3], options, z_target_stage(0.01, 1024.0, 0.01))
     }
 
@@ -736,7 +736,7 @@ mod tests {
         let (at, clear) = clears[0];
         assert!(at == 0 && matches!(desc.stages[at].kind, StageKind::Clear), "{at}");
         assert_eq!(clear, ClearValues { color: Some([25.0 / 255.0, 51.0 / 255.0, 76.0 / 255.0, 0.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) });
-        let view = FreeCamera::default().view([1280, 720]);
+        let view = FlyingCamera::default().view([1280, 720]);
         let other = h2_level_frame(&view, 7, [0.6, 0.0, 1.0], H2LevelOptions::default(), z_target_stage(0.01, 1024.0, 0.01));
         assert_eq!(other.stages[0].clear.and_then(|clear| clear.color), Some([153.0 / 255.0, 0.0, 1.0, 0.0]));
         assert_eq!(h2_clear_color([0.999; 3]), [254.0 / 255.0, 254.0 / 255.0, 254.0 / 255.0, 0.0]);
@@ -931,7 +931,7 @@ mod tests {
             materials: vec![MaterialEntry { passes: gamma.clone() }],
             ..Scene::default()
         };
-        let view = FreeCamera::default().view(size);
+        let view = FlyingCamera::default().view(size);
         let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false, sky_instance: None, particles: false, holograms: false };
         let grey = 0.5f32;
         let desc = h2_level_frame(&view, 0, [grey; 3], options, z_target_stage(0.01, 1024.0, 0.01));

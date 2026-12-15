@@ -75,7 +75,7 @@ use super::materials::{H4ObjectValues, LIT, normal_axis, write_mat3};
 use super::shaders::H4Shaders;
 use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::GlobalSortLayer;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use blam_sim::render_methods::render_method_types::{Gen3Value, Gen3Values};
@@ -83,7 +83,7 @@ use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::h4::materials::H4EffectMaterial;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{
     ParticlePass, billboard_indices, model_indices, object_effect_value, particle_state, pass_textures, sampler_groups, translate_effect_pass, write_floats,
 };

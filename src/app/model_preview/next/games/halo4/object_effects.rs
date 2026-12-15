@@ -33,15 +33,15 @@
 use std::collections::HashMap;
 
 use super::shaders::H4Shaders;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::next::cache::shaders::ShaderCache;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::H4ParticleParts;
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
 use crate::app::model_preview::next::effects::systems::ParticleSet;
@@ -93,7 +93,7 @@ impl H4ObjectParticles {
         let set = h4_object_particle_set(frame)?;
         // The view sizes and sorts the slots from the load's eye; its pixel
         // size plays no part (a set's quads follow the view's frame alone).
-        let view = View::from_model_camera(&frame.camera, [1, 1]);
+        let view = View::of_orbit(&frame.camera, [1, 1]);
         let layer = EffectsLayer::attach(vec![set], scene, &view, Some(TargetRef::Depth));
         let parts = H4ParticleParts::attach(&layer, scene, shaders, &view, Some(TargetRef::Depth), depth);
         notes.extend(layer.notes.iter().cloned());

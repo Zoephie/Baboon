@@ -317,7 +317,7 @@ mod tests {
         use blam_tags::game::GameId;
 
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::{FreeCamera, View};
+        use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::games::halo2::lens_flares::LENS_FLARE_STAGE;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
@@ -398,7 +398,7 @@ mod tests {
             };
             let flares_off = H2FrameToggles { lens_flares: false, ..H2FrameToggles::default() };
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-            let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FreeCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
+            let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FlyingCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
             let mut chosen = None;
             let mut tried = 0usize;
             // Eyes rejected before drawing: outside the active clusters, the

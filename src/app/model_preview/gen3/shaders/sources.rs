@@ -202,7 +202,7 @@ mod include_patch_tests {
     use super::*;
     use blam_shade::shader_compiler::shader_include_gen3::{INCLUDE_PATCHES, include_tag, patch_include};
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
+    use blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR;
     use crate::core::game::GameId;
 
     /// `common.fx`'s `z_to_w` with the planes `zf` and `zn`, as it reads `z`.
@@ -224,9 +224,9 @@ mod include_patch_tests {
     fn the_patched_planes_recover_distance_from_the_levels_depth() {
         let [(_, _, game_zf, zf), (_, _, game_zn, zn)] = INCLUDE_PATCHES;
         let (zf, zn, game_zf, game_zn) = (plane(zf), plane(zn), plane(game_zf), plane(game_zn));
-        assert_eq!(zf, FREE_CAMERA_NEAR);
+        assert_eq!(zf, FLYING_CAMERA_NEAR);
         for distance in [1.0f32, 50.0, 1262.0, 3654.0, 9000.0] {
-            let depth = FREE_CAMERA_NEAR / distance;
+            let depth = FLYING_CAMERA_NEAR / distance;
             let w = z_to_w(zf, zn, depth);
             assert!((w - distance).abs() <= distance * 1e-4, "{distance}: {w}");
             let game = z_to_w(game_zf, game_zn, depth);

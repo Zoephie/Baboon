@@ -171,7 +171,7 @@ mod tests {
 /// changed 0 pixels. The cause was the particle block's
 /// `screen_constants.z` (the pixels a unit spans a unit ahead), read off
 /// `projection[1][1]`, which in the object view's matrix
-/// (`View::from_model_camera`) is the clip offset's share: 0 for this
+/// (`View::of_orbit`) is the clip offset's share: 0 for this
 /// centred shot, so every shimmer fragment leaned by nothing and was
 /// clipped. It is now measured through the view's matrix (`effects::shader`,
 /// `screen_constants_hold_for_the_object_view`). The "8 without pass" is
@@ -207,9 +207,9 @@ mod gate {
     use super::super::object_volumes::sprite_gate::{Attached, SpriteCase, run_sprite_cases_split, with_particle_stage};
     use super::*;
     use crate::app::model_preview::common::camera::eye_position;
-    use crate::app::model_preview::common::view::camera_view_frame;
+    use blam_sim::render::render_view::camera_view_frame;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::effects::layer::EffectsLayer;
     use crate::app::model_preview::next::effects::material::distorts;
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
@@ -221,7 +221,7 @@ mod gate {
 
     fn attach(built: &mut super::super::object_frame::Halo3ObjectScene, frame: &ModelGpuFrame) -> Result<Attached, String> {
         let set = halo3_object_particles(frame).ok_or_else(|| "the object has no particle systems".to_owned())?;
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let layer = Arc::new(EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth)));
         let mut notes = layer.notes.clone();
         notes.push(format!("{:?}; the GL's rule says it distorts: {}", layer.counts, halo3_object_distorts(frame)));

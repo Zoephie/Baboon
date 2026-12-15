@@ -43,8 +43,8 @@ use crate::app::model_preview::next::cache::ResourceCaches;
 use crate::app::model_preview::next::cache::textures::Refusal;
 use crate::app::model_preview::next::cache::meshes::{GpuMesh, TextureGroups};
 use crate::app::model_preview::next::cache::shaders::{FullScreenSlot, ShaderStage, StageSource, StandardLayout};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{
     Filter, Gpu, GpuTexture, PassState, PipelineDesc, PipelineKey, PipelineState, SamplerState, SceneTargets, TargetSetId,
@@ -1690,7 +1690,7 @@ pub fn run_frame(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
     use crate::app::model_preview::next::gpu::ShaderId;
     use blam_sim::math::bounds::Aabb;
@@ -1757,7 +1757,7 @@ pub(crate) mod tests {
     }
 
     fn view_down_x(x: f32) -> View {
-        FreeCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([256, 144])
+        FlyingCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([256, 144])
     }
 
     fn all_visible(scene: &Scene) -> VisibleSet {
@@ -2157,7 +2157,7 @@ pub(crate) mod tests {
         };
         assert_eq!(order(transparent_stage()), vec![2, 1, 0], "the frame's view, at 0 looking +x: far to near");
         // From x = 40 looking back (-x) the order turns over.
-        let back = FreeCamera { position: RealPoint3d { x: 40.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([256, 144]);
+        let back = FlyingCamera { position: RealPoint3d { x: 40.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([256, 144]);
         let own = |visible| StageDesc { view: Some(Arc::new(StageView { view: back, visible, viewport: None })), ..transparent_stage() };
         assert_eq!(order(own(None)), vec![0, 1, 2], "the stage's view: far to near from x = 40");
         let only = VisibleSet { instances: vec![(1, 1.0)], objects: Vec::new() };
@@ -2235,7 +2235,7 @@ mod gpu_gates {
     use super::*;
     use crate::app::model_preview::next::cache::Budget;
     use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
     use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, TextureKind, read_back_rgba8, with_error_scope};
     use blam_sim::math::bounds::Aabb;
@@ -2358,7 +2358,7 @@ mod gpu_gates {
     }
 
     fn grid_view() -> View {
-        FreeCamera { position: RealPoint3d { x: -30.0, y: 0.0, z: 12.0 }, yaw: 0.0, pitch: -0.3, fov_y: 1.1, speed: 1.0 }.view(SIZE)
+        FlyingCamera { position: RealPoint3d { x: -30.0, y: 0.0, z: 12.0 }, yaw: 0.0, pitch: -0.3, fov_y: 1.1, speed: 1.0 }.view(SIZE)
     }
 
     #[test]
@@ -2386,7 +2386,7 @@ mod gpu_gates {
         let drawn = differing(&picture, &clear.repeat(picture.len() / 4), 2);
         assert!(drawn > picture.len() / 4 / 5, "the grid covers much of the picture ({drawn} pixels)");
         // A moved camera must disagree with this picture.
-        let moved = FreeCamera { position: RealPoint3d { x: -30.0, y: 20.0, z: 12.0 }, yaw: 0.2, pitch: -0.3, fov_y: 1.1, speed: 1.0 }.view(SIZE);
+        let moved = FlyingCamera { position: RealPoint3d { x: -30.0, y: 20.0, z: 12.0 }, yaw: 0.2, pitch: -0.3, fov_y: 1.1, speed: 1.0 }.view(SIZE);
         let (moved_picture, moved_stats) = render(&gpu, &mut caches, &scene, &frame, &moved, &out);
         assert_eq!(moved_stats.mesh_uploads, 0, "each mesh definition was uploaded once");
         assert!(differing(&picture, &moved_picture, 8) > 1_000, "a moved camera changes the picture");
@@ -2472,8 +2472,8 @@ mod gpu_gates {
         let out = targets(&gpu);
         let scene = textured_scene();
         let frame = plain_frame(PlainColour::Material, false);
-        let ahead = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE);
-        let behind = FreeCamera { yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE);
+        let ahead = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view(SIZE);
+        let behind = FlyingCamera { yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view(SIZE);
         assert_eq!(cull(&scene, &ahead, None).instances.len(), 32);
         assert_eq!(cull(&scene, &behind, None).instances.len(), 32);
         let texture_bytes = 64 * 64 * 4 * 64u64;
@@ -2610,7 +2610,7 @@ mod gpu_gates {
     }
 
     fn ahead() -> View {
-        FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE)
+        FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view(SIZE)
     }
 
     fn sampling(target: TargetRef) -> MaterialEntry {
@@ -2809,10 +2809,10 @@ mod gpu_gates {
             ..Scene::default()
         };
         scene.instances[1].tags = DrawableTags::OBJECT;
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 3.0 }, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 3.0 }, fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view(SIZE);
         let vis = cull(&scene, &view, None);
         assert_eq!(vis.instances.iter().map(|v| v.0).collect::<Vec<_>>(), vec![0], "the frame's camera sees only the box ahead");
-        let light = FreeCamera { yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([32, 32]);
+        let light = FlyingCamera { yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([32, 32]);
         let only_behind = VisibleSet { instances: vec![(1, 1.0)], objects: Vec::new() };
         let own = Arc::new(StageView { view: light, visible: Some(only_behind), viewport: Some([0, 0, 32, 32]) });
         let frame = |stage_view: Option<Arc<StageView>>| FrameDesc {

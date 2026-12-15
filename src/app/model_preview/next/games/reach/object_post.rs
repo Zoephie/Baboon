@@ -44,7 +44,7 @@ use super::lights::screen_triangle;
 use super::object_frame::ReachObjectScene;
 use super::object_screen_shaders::ReachScreenShaders;
 use super::object_sprites::{position, put_target};
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::gen3_screen_settings;
@@ -535,8 +535,8 @@ mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
-    use crate::app::model_preview::next::camera::projection::DepthConvention;
+    use blam_sim::render::render_view::View;
+    use blam_sim::render::render_view::DepthConvention;
     use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
     use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, reach_object_scene};
     use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
@@ -594,7 +594,7 @@ mod gate {
             notes.push(format!("frame-end screen shaders undrawn: {}", own.frame_end_shaders()));
         }
         let visible = features.visible();
-        let view = View::from_model_camera(&shown.camera, SHOT_SIZE);
+        let view = View::of_orbit(&shown.camera, SHOT_SIZE);
         let (pixels, stats) = draw(gpu, &mut caches, &desc, &built.scene, &visible, &view, None);
         Ok((pixels, stats, notes))
     }

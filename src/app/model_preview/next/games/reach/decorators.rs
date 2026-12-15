@@ -105,8 +105,8 @@ use super::stipple::{FadeDraw, MODE_FADE, MODE_FADE_INVERTED, SINGLE_PASS_BITS, 
 use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, write_member};
 use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
@@ -1145,7 +1145,7 @@ mod tests {
         use super::*;
         use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
         use blam_sim::visibility::visibility_collection::CameraClusterState;
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::visible_level;
         use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
         use crate::core::game::GameId;
@@ -1186,7 +1186,7 @@ mod tests {
         }
 
         /// The user's camera, at the game's field of view.
-        fn user_camera(loaded: &LoadedLevel) -> FreeCamera {
+        fn user_camera(loaded: &LoadedLevel) -> FlyingCamera {
             let mut camera = loaded.start_camera();
             (camera.position.x, camera.position.y, camera.position.z) = (-79.71, -206.64, 42.76);
             (camera.yaw, camera.pitch) = (USER_YAW, USER_PITCH);
@@ -1211,7 +1211,7 @@ mod tests {
 
         /// The LDR picture from `camera` (time 0), all clusters or the
         /// camera's walk, with `hidden` left out of the visible set.
-        fn shoot(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, camera: &FreeCamera, all: bool, hidden: &[u32]) -> (Vec<u8>, Vec<u32>) {
+        fn shoot(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, camera: &FlyingCamera, all: bool, hidden: &[u32]) -> (Vec<u8>, Vec<u32>) {
             use crate::app::model_preview::next::gpu::SceneTargets;
             use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
             use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};

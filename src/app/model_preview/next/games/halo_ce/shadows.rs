@@ -52,7 +52,7 @@ use super::sky_animation::CeSkyAnimation;
 use super::structure::{CeLinkedPass, CeStructureBuilder, SHADOW_BLUR, SHADOW_MAP, STRUCTURE_CULL, by_slot, put_view, structure_layout};
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};

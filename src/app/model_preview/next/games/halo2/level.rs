@@ -50,7 +50,7 @@ use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelPass;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
@@ -1125,8 +1125,8 @@ mod tests {
     /// control: an empty bank puts every point at the origin).
     #[test]
     fn the_engine_bank_projects_as_the_view() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { yaw: 0.3, pitch: -0.2, ..FreeCamera::default() }.view([64, 64]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { yaw: 0.3, pitch: -0.2, ..FlyingCamera::default() }.view([64, 64]);
         let bones = bone_rows(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 6.0, 7.0]);
         let mut rows = [[0.0; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS];
         rows[2] = [9.0; 4];
@@ -1149,8 +1149,8 @@ mod tests {
     /// The back axis faces the viewer; right is forward × up.
     #[test]
     fn view_axes_face_the_viewer() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { yaw: 0.0, pitch: 0.0, ..FreeCamera::default() }.view([64, 64]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { yaw: 0.0, pitch: 0.0, ..FlyingCamera::default() }.view([64, 64]);
         let (right, up, back) = view_axes(&view);
         let f = view.forward;
         assert!((back[0] + f[0]).abs() < 1e-6);

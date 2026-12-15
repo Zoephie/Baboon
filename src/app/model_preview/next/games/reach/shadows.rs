@@ -90,8 +90,8 @@ use blam_sim::tag_files::BackendTags;
 
 use super::level_frame::ReachSlot;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, MAT4_IDENTITY, Mat4};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, LightmapShadowMode};
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, ShadowBox, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh, shadow_box, shadow_radii, shadow_view};
@@ -2154,7 +2154,7 @@ mod tests {
     /// as the GL convention it misses).
     #[test]
     fn local_depth_constants_recover_the_distance() {
-        use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+        use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
         let mut view = View {
             position: [0.0; 3],
             view: look_along([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
@@ -2307,7 +2307,7 @@ mod tests {
         use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::next::cache::shaders::StageSource;
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use blam_sim::render::render_view::DepthConvention;
         use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::stages::TargetRef;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloReach) else {
@@ -2400,7 +2400,7 @@ mod tests {
         use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::next::cache::shaders::StageSource;
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use blam_sim::render::render_view::DepthConvention;
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
         let stage = rerender_shadow_stage(TargetRef::Frame(0), View::default());
         assert_eq!(stage.entry, GENERATE);

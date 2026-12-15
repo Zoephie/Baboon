@@ -42,7 +42,7 @@ use super::level::bitmap_texture;
 use super::level_frame::{Z_TARGET, fog_blend};
 use super::screen::{H2ScreenStage, LINEAR_CLAMP, ScreenCoord, ScreenVertex, screen_layout, screen_stage, screen_state};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::BlendKey;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -335,7 +335,7 @@ pub fn patchy_materials(library: &Library, shared: &Arc<H2PatchyShared>, source:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
 
     /// Target 19 is half the picture and the layers draw its top-left
     /// quarter, which the composite's coordinate (half-texel UV × 0.5)
@@ -368,7 +368,7 @@ mod tests {
         // Level: a yaw about world up is then a turn about the view's y.
         // (Pitched, a yaw does tilt the right axis, by `atan(sin θ · sin p
         // / cos θ)`, in the game as here.)
-        let camera = FreeCamera { pitch: 0.0, ..FreeCamera::default() };
+        let camera = FlyingCamera { pitch: 0.0, ..FlyingCamera::default() };
         let view = camera.view([640, 480]);
         let frame = camera_frame(&view);
         let eye = frame.point(view.position);
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(input.forward_z, view.forward[2]);
         let definition = PatchyFogDefinition { rotation_multiplier: 1.0, noise_images: 1, ..PatchyFogDefinition::default() };
         let fog = PatchyFog { distance: (2.0, 40.0), ..PatchyFog::default() };
-        let turned = FreeCamera { yaw: camera.yaw + 0.4, ..camera }.view([640, 480]);
+        let turned = FlyingCamera { yaw: camera.yaw + 0.4, ..camera }.view([640, 480]);
         let angle_after = |old: bool| {
             let mut state = PatchyFogState::default();
             let at = |v: &View| {
@@ -417,7 +417,7 @@ mod tests {
             let mut state = PatchyFogState::default();
             let mut first = None;
             for i in 0..=steps {
-                let view = FreeCamera { pitch: 0.3 * i as f32 / steps as f32, ..FreeCamera::default() }.view([640, 480]);
+                let view = FlyingCamera { pitch: 0.3 * i as f32 / steps as f32, ..FlyingCamera::default() }.view([640, 480]);
                 let mut input = patchy_view(&view, 0.0, &fog);
                 if let Some(near) = z_near {
                     input.z_near = near;
@@ -432,7 +432,7 @@ mod tests {
         let at_30 = sweep(30, None);
         // The game's drag bound (a layer no deeper than far, 42): the
         // turn's steps move (0, 0, −d) by d·Σ sin(step) ≤ d·0.3 along y.
-        let view = FreeCamera::default().view([640, 480]);
+        let view = FlyingCamera::default().view([640, 480]);
         let tan = 1.0 / view.projection[0][0];
         let per_unit = 0.5 * H2_PLAYER_Z_NEAR / (42.0 * tan) * (2.0 * 0.5) * 35.0;
         let most = 42.0 * 0.3 * per_unit;
@@ -449,9 +449,9 @@ mod tests {
     fn the_animation_runs_once_per_view() {
         let definition = PatchyFogDefinition { noise_map_scale: 2.0, noise_images: 5, animation_period: 10.0, strafing_multiplier: 1.0, zoom_multiplier: 1.0, ..PatchyFogDefinition::default() };
         let shared = H2PatchyShared::default();
-        assert!(shared.layers(&FreeCamera::default().view([64, 64]), 0.0).is_none(), "no view, nothing draws");
+        assert!(shared.layers(&FlyingCamera::default().view([64, 64]), 0.0).is_none(), "no view, nothing draws");
         shared.set_view(Some(H2PatchyView { definition: Arc::new(definition), fog: PatchyFog { density: (0.1, 0.8), distance: (2.0, 40.0), ..PatchyFog::default() }, z_far: 1024.0 }));
-        let view = FreeCamera::default().view([64, 64]);
+        let view = FlyingCamera::default().view([64, 64]);
         let first = shared.layers(&view, 1.0).unwrap().1;
         assert_eq!(shared.layers(&view, 1.0).unwrap().1, first);
         let later = shared.layers(&view, 4.0).unwrap().1;

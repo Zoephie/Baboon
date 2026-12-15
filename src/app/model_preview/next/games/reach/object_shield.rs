@@ -61,7 +61,7 @@ use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render::render_shield_reach::{OSCILLATION, PLASMA, ShieldSettings, shield_glows};
 use crate::app::model_preview::next::scene::MeshPart;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{bound_texture, fade_constants};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, patch_stage, write_member};
 use crate::app::model_preview::next::games::halo4::object_shield::shield_parts;
@@ -426,7 +426,7 @@ impl ReachShieldMaterial {
 
 /// A level view's `View_Projection`, `View` and `Camera_To_World`, as the
 /// level's Reach materials make them (`ReachMaterial::draw_values`).
-fn level_view_matrices(view: &crate::app::model_preview::next::camera::projection::View) -> ([f32; 16], [f32; 16], [f32; 16]) {
+fn level_view_matrices(view: &blam_sim::render::render_view::View) -> ([f32; 16], [f32; 16], [f32; 16]) {
     use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
     let vp = view.view_projection();
     let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
@@ -615,8 +615,8 @@ mod tests {
     /// misses.
     #[test]
     fn a_level_shield_reads_the_levels_depth_back() {
-        use crate::app::model_preview::next::camera::free::FreeCamera;
-        let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: 10.0, y: -4.0, z: 2.0 }, yaw: 0.7, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: 10.0, y: -4.0, z: 2.0 }, yaw: 0.7, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([640, 360]);
         assert_eq!(view.depth, DepthConvention::Direct);
         let (view_projection, _, camera_to_world) = level_view_matrices(&view);

@@ -70,7 +70,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::constant_texture
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, pass_state, sampler_groups, write_member};
 use crate::app::model_preview::next::games::halo3::transparents::pick_kind;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn valhalla_crack_decal_writes_the_worldspace_normal_axis() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_tags::math::RealPoint3d;
         let Some(source) = kit_source(crate::core::game::GameId::Halo4) else {
             eprintln!("valhalla_crack_decal_writes_the_worldspace_normal_axis: kit skipped (no Halo 4 kit)");
@@ -592,7 +592,7 @@ mod tests {
         let material = H4DecalMaterial { definition: Arc::new(definition), exposure: Arc::new(H4Exposure::preview()) };
         let member = material.definition.interface.block.as_ref().and_then(|b| b.members.iter().find(|m| m.name == "ps_worldspace_normal_axis")).cloned().expect("the normal-output decal reads the normal axis");
         // The user's camera at the cracks (F18 shot 257).
-        let view = FreeCamera { position: RealPoint3d { x: 138.19, y: 93.0, z: 7.76 }, yaw: 2.727, pitch: -0.314, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        let view = FlyingCamera { position: RealPoint3d { x: 138.19, y: 93.0, z: 7.76 }, yaw: 2.727, pitch: -0.314, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
         let bytes = material.block_at(&view, 0.0);
         let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         let axis: [[f32; 3]; 3] = std::array::from_fn(|c| std::array::from_fn(|r| float(member.offset as usize + c * 16 + r * 4)));

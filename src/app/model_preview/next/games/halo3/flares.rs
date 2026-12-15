@@ -50,7 +50,7 @@ use std::sync::Arc;
 use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_definition, has_flag, normalize3, tag_ref};
 use blam_sim::effects::lens_flares::OcclusionOffset;
 use blam_sim::effects::lens_flares::occlusion_inner_scale;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 #[cfg(test)]
 use crate::app::model_preview::next::gpu::{Gpu, GpuTexture, with_error_scope};
@@ -321,7 +321,7 @@ impl EffectFlarePart {
     /// halo3.dll 0x18014D0B8; on world axes when world-oriented,
     /// `effect_get_node_matrix` 0x180154CE0; then its own offset and turn),
     /// then put in the world through the object's placement by the shared
-    /// rule ([`PartFollow::placed_by`](crate::app::model_preview::common::view::PartFollow::placed_by)).
+    /// rule ([`PartFollow::placed_by`](blam_sim::render::render_view::PartFollow::placed_by)).
     /// None when its location finds no marker.
     pub fn world_place(&self, objects: &Halo3LevelObjects, index: usize, attachment_marker: &str, rules: &blam_sim::game::game_rules::SimRules) -> Option<([f32; 3], [f32; 3])> {
         use blam_sim::effects::effects::{ObjectEffect, REPLACE, WORLD_AXES, part_frame, vector_axes};
@@ -1335,7 +1335,7 @@ pub(super) fn flare_stages(rig: &Halo3LightingRig, instance_base: u32, view: &Vi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::readback::read_back;
     use crate::app::model_preview::next::harness::device::gpu_for;
     use blam_tags::math::RealPoint3d;
@@ -1363,7 +1363,7 @@ mod tests {
 
     #[test]
     fn a_flare_projects_where_the_view_puts_it() {
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let view = camera.view([200, 100]);
         let (pixel, depth) = project(&view, [10.0, 0.0, 0.0]).expect("in front");
         assert!((pixel[0] - 100.0).abs() < 1e-3 && (pixel[1] - 50.0).abs() < 1e-3, "{pixel:?}");

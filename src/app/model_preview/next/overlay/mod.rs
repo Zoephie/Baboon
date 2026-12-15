@@ -42,7 +42,7 @@ use blam_tags::TagFile;
 use blam_tags::game::GameId;
 use eframe::egui;
 
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::catalog;
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection};

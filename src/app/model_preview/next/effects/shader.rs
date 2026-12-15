@@ -49,10 +49,10 @@ use std::sync::{Arc, LazyLock};
 use blam_sim::render::render_exposure::probe_of_lighting;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::mat_vec;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::mat_vec;
 #[cfg(test)]
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::EntryName;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
@@ -137,7 +137,7 @@ pub const DISTORTION_PC_RANGE: f32 = 1024.0 / 32767.0;
 /// The span is measured through the view's own matrix (a unit up, one
 /// unit ahead of the eye, after the divide), not read off
 /// `projection[1][1]`: that is `1 / tan(fov_y / 2)` only in a standard
-/// projection. The object view's (`View::from_model_camera`, the GL
+/// projection. The object view's (`View::of_orbit`, the GL
 /// preview's `clip_position`) keeps the depth in its second row, where
 /// `projection[1][1]` is the clip offset's share, 0 for a centred view:
 /// every distortion there leaned by nothing and was clipped (F6-DIST,
@@ -749,7 +749,7 @@ pub fn stage_ids() -> (ShaderId, ShaderId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     #[test]
@@ -800,7 +800,7 @@ mod tests {
     fn the_block_carries_each_maps_lod_bias() {
         use blam_sim::bitmaps::bitmap_images::LodBias;
         let lighting = [[0.0; 4]; 10];
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([1920, 1080]);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([1920, 1080]);
         let mut look = SpriteShader::plain(Gen3Blend::AlphaBlend);
         look.lod_bias = [LodBias { mode: 10, by_height: false }, LodBias { mode: 10, by_height: true }, LodBias { mode: 12, by_height: false }, LodBias::NONE];
         let block = particle_block(&look, &lighting, 0.0, false, &view);
@@ -819,7 +819,7 @@ mod tests {
         look.depth_fade = Some(0.25);
         let mut lighting = [[0.0; 4]; 10];
         lighting[9] = [9.0, 8.0, 7.0, 6.0];
-        let view = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
+        let view = FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
         let block = particle_block(&look, &lighting, 0.0, true, &view);
         assert_eq!(block.len(), BLOCK_BYTES);
         let float_at = |offset: usize| f32::from_le_bytes(block[offset..offset + 4].try_into().expect("four bytes"));
@@ -858,7 +858,7 @@ mod tests {
     /// and nothing else, whatever fog the draw has.
     #[test]
     fn reach_particle_fog_rides_the_block() {
-        let view = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
+        let view = FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
         let fog = ReachParticleFog { lut: [[1.0, 2.0, 3.0, 4.0], [5.0; 4], [6.0; 4], [7.0; 4]], light: [[8.0; 4], [9.0; 4], [10.0, 11.0, 12.0, 0.0]], exposure: 0.5 };
         let mut look = SpriteShader::plain(Gen3Blend::AlphaBlend);
         look.reach_fog = true;
@@ -879,7 +879,7 @@ mod tests {
     /// flag 0; a Reach-fogged look with both takes Reach's alone.
     #[test]
     fn h2_particle_fog_rides_the_block() {
-        let view = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
+        let view = FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
         let h2 = H2ParticleFog { rows: [[1.0, 2.0, 3.0, 4.0], [5.0; 4], [6.0; 4], [0.25, 0.0, 0.5, 1.0]] };
         let look = SpriteShader::plain(Gen3Blend::AlphaBlend);
         let float_at = |bytes: &[u8], offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four bytes"));
@@ -929,7 +929,7 @@ mod tests {
     /// a wider field of view spans fewer (the control).
     #[test]
     fn screen_constants_follow_the_extern() {
-        let camera = |fov_y: f32| FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y, speed: 1.0 }.view([640, 360]);
+        let camera = |fov_y: f32| FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y, speed: 1.0 }.view([640, 360]);
         let [w, h, k] = screen_constants(&camera(1.0));
         assert_eq!((w, h), (1.0 / 640.0, 1.0 / 360.0));
         let expected = 360.0 / (2.0 * 0.5f32.tan());
@@ -938,7 +938,7 @@ mod tests {
         assert!(wider < k * 0.8, "a wider view spans fewer pixels a unit ({wider} vs {k})");
     }
 
-    /// The object view (`View::from_model_camera`) spans what the GL
+    /// The object view (`View::of_orbit`) spans what the GL
     /// preview's own projection (`clip_position`) spans: a unit up, one
     /// unit ahead of its eye, is `height / 2 · clip_scale.y / perspective`
     /// pixels, centred or offset (a snapshot tile), at any zoom; and a
@@ -964,7 +964,7 @@ mod tests {
                 depth_map: [0.9, -0.1],
                 perspective: 0.08,
             };
-            let view = View::from_model_camera(&camera, SIZE);
+            let view = View::of_orbit(&camera, SIZE);
             // The GL preview's own measure, through its own projection.
             let eye = eye_position(&camera);
             let forward = unrotate_view_vector(camera.yaw, camera.pitch, [0.0, 1.0, 0.0]);
@@ -1019,7 +1019,7 @@ mod tests {
             depth_map: [0.9, -0.1],
             perspective: 0.08,
         };
-        let view = View::from_model_camera(&camera, SIZE);
+        let view = View::of_orbit(&camera, SIZE);
         let frame = super::super::systems::view_frame_of(&view);
         let [inverse_width, inverse_height, pixels] = screen_constants(&view);
         let size = [SIZE[0] as f32, SIZE[1] as f32];
@@ -1068,7 +1068,7 @@ mod tests {
     /// convention it does not.
     #[test]
     fn view_depth_inverts_the_depth_each_convention_writes() {
-        let direct = FreeCamera { position: RealPoint3d { x: 10.0, y: -4.0, z: 2.0 }, yaw: 0.7, pitch: 0.1, fov_y: 1.0, speed: 1.0 }.view([800, 600]);
+        let direct = FlyingCamera { position: RealPoint3d { x: 10.0, y: -4.0, z: 2.0 }, yaw: 0.7, pitch: 0.1, fov_y: 1.0, speed: 1.0 }.view([800, 600]);
         // A GL-form view: the same matrix with an OpenGL-style z row
         // (near 0.1, far 500, reversed) and the fix-up.
         let mut gl = direct;

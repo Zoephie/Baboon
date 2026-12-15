@@ -66,7 +66,7 @@ use blam_sim::effects::effects::ONE_TICK;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::effects::screen_effect::read_h4_screen_settings;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::systems::view_frame_of;
 use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
 use crate::core::source::TagSource;
@@ -469,11 +469,11 @@ pub(in crate::app::model_preview) fn h4_level_screen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::free::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     fn camera_at(place: [f32; 3]) -> View {
-        FreeCamera { position: RealPoint3d { x: place[0], y: place[1], z: place[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([64, 64])
+        FlyingCamera { position: RealPoint3d { x: place[0], y: place[1], z: place[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([64, 64])
     }
 
     fn definition() -> H4ScreenDefinition {

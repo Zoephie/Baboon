@@ -95,7 +95,7 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::pass_animation_dx9::animation_function;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -962,7 +962,7 @@ mod tests {
     #[test]
     #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn the_reflection_view_is_render_waters_edit_of_world_to_view() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_tags::math::RealPoint3d;
         let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -983,7 +983,7 @@ mod tests {
         };
         let h = -4.25;
         for (pitch, old_agrees) in [(0.0f32, true), (-0.3, false), (0.25, false)] {
-            let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 5.0 + h }, yaw: 0.7, pitch, ..FreeCamera::default() }.view([64, 64]);
+            let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 5.0 + h }, yaw: 0.7, pitch, ..FlyingCamera::default() }.view([64, 64]);
             let (e, f) = (view.position, view.forward);
             // `sub_8DA640`: the camera's forward and up (world up for a
             // camera without roll, its own up the cross of right and f).
@@ -1032,11 +1032,11 @@ mod tests {
     fn the_water_screen_reads_land_on_their_own_row() {
         use super::super::decorators::{decorator_bank, fade_row};
         use super::super::shaders::{BABOON_TRANSLATED_CLIP_TURNED_IN_BANK, turn_bank_clip};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_tags::math::RealPoint3d;
         assert!(!BABOON_TRANSLATED_CLIP_TURNED_IN_BANK.contains("clip.y = -clip.y"));
         let water = kit_like();
-        let view = FreeCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 9.0 }, yaw: 0.4, pitch: 0.0, ..FreeCamera::default() }.view([96, 64]);
+        let view = FlyingCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 9.0 }, yaw: 0.4, pitch: 0.0, ..FlyingCamera::default() }.view([96, 64]);
         let placed = water_transform(&water, &WaterCamera::of(&view));
         let rows = [[0.0; 4]; blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS];
         let plain = decorator_bank(&view, &placed, true, &rows, None, fade_row(None));
@@ -1153,12 +1153,12 @@ mod tests {
     /// agrees only for a level camera.
     #[test]
     fn the_reflection_shows_the_world_mirror_at_any_pitch() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_tags::math::RealPoint3d;
         let ndc = |c: [f32; 4]| [c[0] / c[3], c[1] / c[3]];
         let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
         for (yaw, pitch, turn_agrees) in [(0.2f32, 0.0f32, true), (0.2, -0.3, false), (-2.0, 0.35, false), (1.1, -0.1, false)] {
-            let view = FreeCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 1.0 }, yaw, pitch, ..FreeCamera::default() }.view([64, 64]);
+            let view = FlyingCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 1.0 }, yaw, pitch, ..FlyingCamera::default() }.view([64, 64]);
             let mirrored = mirrored_view(&view, -4.0);
             let up = [view.view[0][1], view.view[1][1], view.view[2][1]];
             let f = view.forward;

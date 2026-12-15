@@ -36,7 +36,7 @@ use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::next_level;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey, PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
@@ -546,7 +546,7 @@ pub(super) fn put_register(bytes: &mut [u8], block: &UniformBlock, register: u32
 /// row of the view matrix (scaled under the GL preview's camera), back the
 /// opposite of where it looks, up their cross product (both conventions'
 /// views give the GL preview's `unrotate_view_vector` axes).
-pub fn view_axes(view: &crate::app::model_preview::next::camera::View) -> [[f32; 3]; 3] {
+pub fn view_axes(view: &blam_sim::render::render_view::View) -> [[f32; 3]; 3] {
     let m = view.view;
     let right = normalize([m[0][0], m[1][0], m[2][0]]);
     let forward = normalize(view.forward);
@@ -1265,7 +1265,7 @@ mod tests {
     }
 
     /// Register `register` of `material`'s block for a draw from `view` at `time`.
-    fn ripple_register(material: &CePassMaterial, view: &crate::app::model_preview::next::camera::View, scene: &crate::app::model_preview::next::scene::Scene, register: u32) -> [f32; 4] {
+    fn ripple_register(material: &CePassMaterial, view: &blam_sim::render::render_view::View, scene: &crate::app::model_preview::next::scene::Scene, register: u32) -> [f32; 4] {
         let pass = material.pass(material.entry, VertexKind::World).expect("its pass");
         let instances = [0];
         let draw = DrawContext { stage: "transparent water", view, scene, instance: 0, instances: &instances, mesh: crate::app::model_preview::next::scene::MeshId(0), part: 0, pass: &pass };
@@ -1286,7 +1286,7 @@ mod tests {
     /// water with no frame reads its own.
     #[test]
     fn every_water_reads_the_first_waters_ripples() {
-        use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+        use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
         let frame = Arc::new(CeWaterFrame::default());
         let (Some(ocean), Some(swamp), Some(alone)) = (
             water_reflection("levels\\b30\\shaders\\water", Some(&frame)),
@@ -1297,7 +1297,7 @@ mod tests {
         };
         let mut scene = crate::app::model_preview::next::scene::Scene::default();
         scene.constants.view.time = 7.0;
-        let view = |forward: [f32; 3]| crate::app::model_preview::next::camera::View {
+        let view = |forward: [f32; 3]| blam_sim::render::render_view::View {
             position: [0.0; 3],
             view: look_along([0.0; 3], forward, [0.0, 0.0, 1.0]),
             projection: reversed_infinite_projection(1.2, 16.0 / 9.0, 0.05),

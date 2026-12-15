@@ -512,7 +512,7 @@ mod level_tests {
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at, visible_level};
@@ -527,7 +527,7 @@ mod level_tests {
 
     /// `loaded` at the still `time` from `camera`, every cluster walked, the
     /// instances `keep` keeps, the cloth written, drawn until whole.
-    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, time: f32, keep: &dyn Fn(u32) -> bool) -> Vec<u8> {
+    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, time: f32, keep: &dyn Fn(u32) -> bool) -> Vec<u8> {
         let mut walk = CameraClusterState::default();
         let mut visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, true, &mut walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));

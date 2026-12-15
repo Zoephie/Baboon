@@ -17,7 +17,7 @@ use blam_tags::game::GameId;
 use eframe::egui;
 
 use super::input::{ViewportState, with_viewport_state};
-use crate::app::model_preview::next::camera::FreeCamera;
+use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::host::input::bindings::{SPEED_MAX, SPEED_MIN};
 
 /// The speed slider's width in the strip.
@@ -33,7 +33,7 @@ pub fn pointer_text(game: Option<GameId>, point: [f32; 3]) -> String {
 }
 
 /// Sapien's camera readout.
-pub fn camera_text(camera: &FreeCamera) -> String {
+pub fn camera_text(camera: &FlyingCamera) -> String {
     let p = camera.position;
     format!("Camera - X : {:.2}  Y : {:.2}  Z : {:.2}", p.x, p.y, p.z)
 }
@@ -70,7 +70,7 @@ pub fn selected_text(count: usize) -> String {
 /// What the strip shows besides what the viewport state holds.
 pub struct StripValues<'a> {
     pub game: Option<GameId>,
-    pub camera: &'a FreeCamera,
+    pub camera: &'a FlyingCamera,
     /// The view's size in pixels.
     pub size: [u32; 2],
     /// The camera's BSP's name: `None` outside every BSP.
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(pointer_text(Some(GameId::Halo3), [1.0, -2.5, 3.25]), "Pointer - X : 1.00  Y : -2.50  Z : 3.2500");
         // CE writes Z to two places.
         assert_eq!(pointer_text(Some(GameId::HaloCe), [1.0, -2.5, 3.25]), "Pointer - X : 1.00  Y : -2.50  Z : 3.25");
-        let camera = FreeCamera { position: RealPoint3d { x: 10.0, y: 20.5, z: -3.126 }, ..FreeCamera::default() };
+        let camera = FlyingCamera { position: RealPoint3d { x: 10.0, y: 20.5, z: -3.126 }, ..FlyingCamera::default() };
         assert_eq!(camera_text(&camera), "Camera - X : 10.00  Y : 20.50  Z : -3.13");
         assert_eq!(size_text([1280, 720]), "1280x720");
         assert_eq!(speed_text(0.2), "Camera Speed: 0.2x");
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn the_pointer_readout_shows_only_after_a_hit() {
-        let camera = FreeCamera::default();
+        let camera = FlyingCamera::default();
         let values = StripValues { game: Some(GameId::Halo3), camera: &camera, size: [800, 600], camera_bsp: None, selected: Some(0), note: None, problem: None };
         let mut state = ViewportState::default();
         let texts = strip_texts(&state, &values);

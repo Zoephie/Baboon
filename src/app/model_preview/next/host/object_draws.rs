@@ -38,7 +38,7 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::effects::strips::Gen3StripAt;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo2::object_decorators::{h2_decorator_set_draw, halo2_set};
 use crate::app::model_preview::next::games::halo2::object_frame::{H2ObjectScene, h2_object_scene_with};
 use crate::app::model_preview::next::games::halo3::materials::{Halo3MaterialExtras, Halo3PassLight};
@@ -46,7 +46,7 @@ use crate::app::model_preview::next::effects::held_bloom::BloomSite;
 use crate::app::model_preview::next::games::halo3::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame, halo3_frame_lights, halo3_object_particles};
 use crate::app::model_preview::next::effects::cloth::ClothPatch;
 use crate::app::model_preview::next::effects::layer::EffectsLayer;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::stages::TargetRef;
 use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::next::games::halo3::object_decorators::halo3_decorator_set_draw;
@@ -309,7 +309,7 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
                     // Only the shown permutations' systems draw (the GL
                     // preview's `draw_system`), each bake again.
                     set.set_shown(frame.shown.list(PARTICLES_SHOWN));
-                    let view = View::from_model_camera(&frame.camera, PARTICLE_VIEW_SIZE);
+                    let view = View::of_orbit(&frame.camera, PARTICLE_VIEW_SIZE);
                     EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth))
                 });
                 if let Some(layer) = &particles {

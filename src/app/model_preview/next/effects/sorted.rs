@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, Scene, SortPlane, StorageData, VertexKind};
@@ -325,7 +325,7 @@ mod tests {
     /// (`plane` false) draws before the biased element.
     #[test]
     fn patchy_fog_queued_with_its_plane_takes_part_in_the_split() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::scene::PartKind;
         use blam_sim::math::bounds::scale_translation;
         use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
@@ -343,7 +343,7 @@ mod tests {
                 self.0
             }
         }
-        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([256, 144]);
+        let view = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([256, 144]);
         let order = |plane: bool| -> Vec<u32> {
             let mut fog = ViewSorted::new(Arc::new(PlainMaterial::new([1.0; 4])), [0.0; 3], 100.0);
             fog.plane = plane;
@@ -379,8 +379,8 @@ mod tests {
     /// element has no queued place and sorts from its part.
     #[test]
     fn the_queued_plane_follows_the_last_distance() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([256, 144]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([256, 144]);
         let mut fog = ViewSorted::new(Arc::new(PlainMaterial::new([1.0; 4])), [0.0; 3], 0.0);
         assert!(fog.view_sort(&view).is_none(), "the control: a point");
         fog.plane = true;

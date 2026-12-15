@@ -118,7 +118,7 @@ use super::object_sprites::{H2SpriteSlots, add_h2_sprite_slots, h2_sprite_stage,
 use super::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::common::camera::eye_position;
 use blam_sim::models::model_features::paths;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::models::render_models::VertexStreamKind;
 use crate::app::model_preview::dx9::sort::{posed_sort_point, sort_points};
@@ -133,7 +133,7 @@ use blam_sim::objects::lights_halo2::has_specular;
 use blam_sim::objects::lights_halo2::overbrighten;
 use crate::app::model_preview::load::has_vertex_stream;
 use crate::app::model_preview::materials::TextureSlot;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
 use crate::app::model_preview::next::effects::systems::ParticleSet;
 use crate::app::model_preview::next::gpu::DEPTH_CLEAR;
@@ -993,7 +993,7 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
     let particle_systems = h2_particle_systems(frame);
     let particles = h2_object_particles(frame, &particle_systems).map(|mut set| {
         set.set_shown(&h2_shown_systems(frame, &particle_systems));
-        let view = View::from_model_camera(&frame.camera, PARTICLE_VIEW_SIZE);
+        let view = View::of_orbit(&frame.camera, PARTICLE_VIEW_SIZE);
         EffectsLayer::attach(vec![set], &mut scene, &view, None)
     });
     if let Some(layer) = &particles {
@@ -1157,7 +1157,7 @@ impl H2ObjectScene {
                 self.lit_gel_lights(frame).into_iter().enumerate().filter_map(|(slot, lit)| lit.map(|(_, _, draws, specular)| H2GelOn { slot, draws, specular })).collect();
             (points, gels)
         };
-        let view = View::from_model_camera(&frame.camera, size.unwrap_or([1, 1]));
+        let view = View::of_orbit(&frame.camera, size.unwrap_or([1, 1]));
         let screen = self.screen.map(|instance| H2ScreenOn { instance, view });
         let bloom = size.filter(|_| self.bloom.is_some()).map(|size| H2BloomOn { size, hologram: Self::hologram_on(frame) });
         let shields = SHIELD_LAYERS.map(|(_, _, name)| value(name) > 0.0);
@@ -1684,7 +1684,7 @@ pub(super) mod tests {
             use crate::app::model_preview::harness::shot::shot_frame;
             use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
             use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-            use crate::app::model_preview::next::camera::View;
+            use blam_sim::render::render_view::View;
             use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
             use crate::app::model_preview::next::harness::device;
             use crate::app::model_preview::next::harness::gates::compare;
@@ -1924,7 +1924,7 @@ pub(super) mod tests {
                     }
                     eprintln!("NOTE {model}: {} pass materials, {} parts", built.materials.len(), built.scene.meshes[0].desc.parts.len());
                     built.bake(frame, SHOT_SIZE);
-                    let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+                    let view = View::of_orbit(&frame.camera, SHOT_SIZE);
                     let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
                     let desc = built.frame_desc(frame);
                     let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
@@ -1951,7 +1951,7 @@ pub(super) mod tests {
                     let mut turned = frame.clone();
                     turned.camera.yaw += 0.3;
                     built.bake(&turned, SHOT_SIZE);
-                    let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+                    let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::of_orbit(&turned.camera, SHOT_SIZE));
                     let (control_union, control_matched) = drawn_match(&gl, &control, background);
                     let control_drawn = control_matched as f64 / control_union.max(1) as f64;
                     eprintln!("NOTE {model}: control (turned 0.3 rad) drawn match {:.2}%", 100.0 * control_drawn);
@@ -2066,7 +2066,7 @@ pub(super) mod tests {
             fn gate_feature(gpu: &Gpu, name: &str, shot: &FeatureShot, off: Off) -> Vec<String> {
                 let mut failures = Vec::new();
                 let FeatureShot { shot: look, options, frame, built } = shot;
-                let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+                let view = View::of_orbit(&frame.camera, SHOT_SIZE);
                 let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
                 built.bake(frame, SHOT_SIZE);
                 let desc = built.frame_desc_sized(frame, SHOT_SIZE);
@@ -2091,7 +2091,7 @@ pub(super) mod tests {
                     Off::Scene(scene, off_frame) => {
                         scene.bake(&off_frame, SHOT_SIZE);
                         let off_desc = scene.frame_desc_sized(&off_frame, SHOT_SIZE);
-                        draw_feature(gpu, &mut caches, &off_desc, &scene, &off_frame, &View::from_model_camera(&off_frame.camera, SHOT_SIZE))
+                        draw_feature(gpu, &mut caches, &off_desc, &scene, &off_frame, &View::of_orbit(&off_frame.camera, SHOT_SIZE))
                     }
                     Off::Desc(off_desc) => draw_feature(gpu, &mut caches, &off_desc, built, frame, &view),
                 };
@@ -2106,7 +2106,7 @@ pub(super) mod tests {
                 let mut turned = frame.clone();
                 turned.camera.yaw += 0.3;
                 built.bake(&turned, SHOT_SIZE);
-                let (control, _) = draw_feature(gpu, &mut caches, &built.frame_desc_sized(&turned, SHOT_SIZE), built, &turned, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+                let (control, _) = draw_feature(gpu, &mut caches, &built.frame_desc_sized(&turned, SHOT_SIZE), built, &turned, &View::of_orbit(&turned.camera, SHOT_SIZE));
                 built.bake(frame, SHOT_SIZE);
                 let (control_union, control_matched) = drawn_match(gl, &control, background);
                 let control_drawn = control_matched as f64 / control_union.max(1) as f64;
@@ -2902,7 +2902,7 @@ pub(super) mod tests {
                 if hologram && !(bloom.hologram && built.bloom_parts.1) {
                     failures.push(format!("{model}: the hologram bloom does not draw (control up, parts {:?})", built.bloom_parts));
                 }
-                let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+                let view = View::of_orbit(&frame.camera, SHOT_SIZE);
                 let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
                 built.bake(&frame, SHOT_SIZE);
                 if let Some(why) = built.bloom_error() {
@@ -2973,7 +2973,7 @@ pub(super) mod tests {
                 turned.camera.yaw += 0.3;
                 built.bake(&turned, SHOT_SIZE);
                 let turned_desc = h2_object_frame_with(turned.background, built.options, &H2FrameFeatures { bloom: None, ..built.features_sized(&turned, SHOT_SIZE) });
-                let (turned_off, _) = draw_scene(gpu, &mut caches, &turned_desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+                let (turned_off, _) = draw_scene(gpu, &mut caches, &turned_desc, &built, &View::of_orbit(&turned.camera, SHOT_SIZE));
                 built.bake(&frame, SHOT_SIZE);
                 let (turned_union, turned_matched) = drawn_match(&gl_off, &turned_off, background);
                 let turned_drawn = turned_matched as f64 / turned_union.max(1) as f64;

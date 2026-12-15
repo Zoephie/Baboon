@@ -401,7 +401,7 @@ impl CeLightReceiverMaterial {
     }
 
     /// The block one draw writes at scene time `time` for `view`.
-    fn block_at(&self, view: &crate::app::model_preview::next::camera::View, time: f32) -> Vec<u8> {
+    fn block_at(&self, view: &blam_sim::render::render_view::View, time: f32) -> Vec<u8> {
         let mut bytes = self.block.clone();
         let block = &self.linked.block;
         put_view(&mut bytes, block, view);

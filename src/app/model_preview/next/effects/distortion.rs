@@ -67,7 +67,7 @@ use std::sync::{Arc, LazyLock};
 
 use super::layer::PARTICLES;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState};
 use crate::app::model_preview::next::scene::{EntryName, VisibleSet};
 use crate::app::model_preview::next::stages::{
@@ -279,7 +279,7 @@ mod tests {
     use blam_sim::bitmaps::bitmap_images::ImageTexels;
     use blam_sim::render::render_blend::Gen3Blend;
     use blam_sim::bitmaps::bitmap_texels::TextureImage;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::effects::layer::{add_part, particle_stage, placeholder_mesh};
     use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
     use crate::app::model_preview::next::effects::shader::{DISTORTION_PC_RANGE, pack_corners, screen_constants};
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(stage.clear.and_then(|c| c.color), Some([rest, rest, 0.0, 0.0]));
         assert_eq!((stage.select.tags, stage.select.pass, stage.entry), (PARTICLES, PassFilter::Transparent, DISTORTION_ENTRY));
         assert!(stage.view.is_none());
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([641, 361]);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([641, 361]);
         let half = half_distortion_stage(target, &view, None);
         let own = half.view.as_ref().expect("its own view");
         assert_eq!(own.viewport, Some([0, 0, 320, 180]));
@@ -414,7 +414,7 @@ mod tests {
     /// does not; a colour part the other way about.
     #[test]
     fn the_distortion_stage_draws_only_distortions() {
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([320, 240]);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([320, 240]);
         let corners = facing_square(&view, 4.0);
         let desc = FrameDesc { targets: vec![distortion_target()], stages: vec![distortion_stage(TargetRef::Frame(0)), particle_stage(TargetRef::Hdr, TargetRef::Depth)], shaders: Vec::new() };
         let vis = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
@@ -455,7 +455,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("a_distortion_bends_a_synthetic_picture") else {
             return;
         };
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view(SIZE);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view(SIZE);
         let ramp = ShaderStage {
             label: "test ramp",
             source: StageSource::Wgsl(Arc::from(
@@ -615,7 +615,7 @@ mod tests {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         // 0: without the distortion stages; 1: with them; 2: with them and
         // nothing to accumulate.
-        let mut draw = |camera: FreeCamera, with: u8| -> Vec<u8> {
+        let mut draw = |camera: FlyingCamera, with: u8| -> Vec<u8> {
             let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
             let view = camera.view(SIZE);
@@ -664,7 +664,7 @@ mod tests {
                 let eye = [place[0] + offset[0], place[1] + offset[1], place[2] + offset[2]];
                 let yaw = (-offset[1]).atan2(-offset[0]);
                 let pitch = (-offset[2]).atan2(offset[0].hypot(offset[1]));
-                let camera = FreeCamera { position: engine_point(eye), yaw, pitch, fov_y: 1.2, speed: 1.0 };
+                let camera = FlyingCamera { position: engine_point(eye), yaw, pitch, fov_y: 1.2, speed: 1.0 };
                 let without = draw(camera, 0);
                 let with = draw(camera, 1);
                 let empty = draw(camera, 2);

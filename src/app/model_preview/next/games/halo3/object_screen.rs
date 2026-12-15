@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::object_frame::CompositeSettings;
 use super::object_screen_shaders::{Halo3ScreenShaders, is_screen_shader_stage};
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;

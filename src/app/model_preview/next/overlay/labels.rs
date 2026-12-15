@@ -13,7 +13,7 @@ use eframe::egui;
 
 use super::occlusion::LabelOcclusion;
 use super::{FrameOverlay, LabelRole, WorldLabel};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::selection::project_to_screen;
 
 /// The most labels drawn in one view.
@@ -105,7 +105,7 @@ pub fn draw_labels(ui: &egui::Ui, rect: egui::Rect, view: &View, frame: &FrameOv
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     fn label(at: [f32; 3], text: &str) -> WorldLabel {
@@ -114,7 +114,7 @@ mod tests {
 
     fn view() -> View {
         // At the origin, looking along +x.
-        FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 }.view([640, 360])
+        FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 }.view([640, 360])
     }
 
     /// A label ahead is placed at its projection; one behind the eye is not

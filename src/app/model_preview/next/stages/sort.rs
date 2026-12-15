@@ -17,8 +17,8 @@
 //! carry planes here (patchy fog's sheet, which the engine also queues with
 //! a plane, sorts as a point); a list with no planes keeps the point order.
 
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::mat_row;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::mat_row;
 use crate::app::model_preview::next::scene::SortPlane;
 use blam_sim::math::bounds::Plane;
 use blam_sim::math::bounds::cross;
@@ -98,7 +98,7 @@ impl PlaneElement {
     }
 }
 
-fn row3(m: &crate::app::model_preview::next::camera::projection::Mat4, r: usize) -> [f32; 3] {
+fn row3(m: &blam_sim::render::render_view::Mat4, r: usize) -> [f32; 3] {
     let row = mat_row(m, r);
     [row[0], row[1], row[2]]
 }
@@ -219,12 +219,12 @@ pub fn front_to_back(depths: &[f32]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
 
     #[test]
     fn transparents_sort_by_layer_then_far_to_near() {
         // Looking down +x from the origin.
-        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([100, 100]);
+        let view = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([100, 100]);
         let key = |layer, x: f32, offset| SortKey::new(&view, layer, [x, 3.0, -2.0], offset);
         let keys = [
             key(SortLayer::NORMAL, 10.0, 0.0), // 0
@@ -249,7 +249,7 @@ mod tests {
     /// false), and the distance order stands.
     #[test]
     fn a_plane_orders_its_layer_by_side_not_distance() {
-        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([100, 100]);
+        let view = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([100, 100]);
         let wall = |radius| Some(SortPlane { plane: [-1.0, 0.0, 0.0, -10.0], radius });
         let centroids = [[10.0, 0.0, 0.0], [12.0, 0.0, 0.0], [11.0, 0.0, 0.0]];
         let keys = [
@@ -274,7 +274,7 @@ mod tests {
     /// anchors in front) draws after it whatever their distances.
     #[test]
     fn the_most_important_plane_splits_the_other_planes() {
-        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([100, 100]);
+        let view = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([100, 100]);
         // 0: a wall facing the eye at 10. 1: a floor (z = -1) from 2 to 6
         // ahead, nearer by distance but sorted far by a bias of 20; wholly
         // on the eye's side of the wall.

@@ -51,8 +51,8 @@ use blam_tags::game::GameId;
 use blam_tags::math::{RealPoint3d, RealVector3d};
 
 use super::scene_build::LevelScene;
-use crate::app::model_preview::next::camera::FreeCamera;
-use crate::app::model_preview::next::camera::free::{FREE_CAMERA_FOV_Y, FREE_CAMERA_NEAR};
+use blam_sim::camera::flying_camera::FlyingCamera;
+use blam_sim::camera::flying_camera::{FLYING_CAMERA_FOV_Y, FLYING_CAMERA_NEAR};
 use blam_sim::math::bounds::BoundingSphere;
 use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster, instance_sphere};
 use crate::app::model_preview::next::scene::instance::Picked as PickedKind;
@@ -271,33 +271,33 @@ pub fn material_colour(key: u32) -> [f32; 4] {
 }
 
 /// The camera's vertical field of view (B-2's default when unset).
-fn fov_y(camera: &FreeCamera) -> f32 {
-    if camera.fov_y > 0.0 { camera.fov_y } else { FREE_CAMERA_FOV_Y }
+fn fov_y(camera: &FlyingCamera) -> f32 {
+    if camera.fov_y > 0.0 { camera.fov_y } else { FLYING_CAMERA_FOV_Y }
 }
 
 /// Tangents of the camera's half angles for a `size` pixel view.
-pub fn tan_half(camera: &FreeCamera, size: [u32; 2]) -> [f32; 2] {
+pub fn tan_half(camera: &FlyingCamera, size: [u32; 2]) -> [f32; 2] {
     let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
     let v = (fov_y(camera) * 0.5).tan();
     [v * aspect, v]
 }
 
 /// The camera as the portal walk sees it: no far plane.
-pub fn walk_projection(camera: &FreeCamera, size: [u32; 2]) -> VisibilityProjection {
+pub fn walk_projection(camera: &FlyingCamera, size: [u32; 2]) -> VisibilityProjection {
     let [f, u] = [camera.forward(), camera.up()];
     VisibilityProjection {
         position: camera.position,
         forward: RealVector3d { i: f[0], j: f[1], k: f[2] },
         up: RealVector3d { i: u[0], j: u[1], k: u[2] },
         tan_half: tan_half(camera, size),
-        z_near: FREE_CAMERA_NEAR,
+        z_near: FLYING_CAMERA_NEAR,
         z_far: None,
     }
 }
 
 /// The ray through the viewport point `ndc` (−1..1, y up) of a `size` pixel
 /// view: its origin and unit direction.
-pub fn camera_ray(camera: &FreeCamera, size: [u32; 2], ndc: [f32; 2]) -> ([f32; 3], [f32; 3]) {
+pub fn camera_ray(camera: &FlyingCamera, size: [u32; 2], ndc: [f32; 2]) -> ([f32; 3], [f32; 3]) {
     let [tx, ty] = tan_half(camera, size);
     let [f, u, r] = [camera.forward(), camera.up(), camera.right()];
     let d: [f32; 3] = std::array::from_fn(|i| f[i] + r[i] * ndc[0] * tx + u[i] * ndc[1] * ty);
@@ -336,7 +336,7 @@ impl VisibleLevel {
 pub fn visible_level(
     level: &Level,
     scene: &LevelScene,
-    camera: &FreeCamera,
+    camera: &FlyingCamera,
     size: [u32; 2],
     all_clusters: bool,
     state: &mut CameraClusterState,
@@ -506,7 +506,7 @@ pub fn level_animates(scene: &LevelScene, colour: DebugColour) -> bool {
 /// scenery, Halo 3's weather) run to `STILL_TIME` + time, so time 0 is the
 /// still's moment and changes nothing. A still ([`LevelMoment::still`])
 /// steps nothing that is not a function of its time.
-pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], moment: LevelMoment) {
+pub fn advance_level(scene: &LevelScene, camera: &FlyingCamera, size: [u32; 2], moment: LevelMoment) {
     let eye = [camera.position.x, camera.position.y, camera.position.z];
     // The placed cloth on the level's clock (`effects::cloth`): a time that
     // stands (Animate off, a still) steps nothing.
@@ -648,14 +648,14 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
 /// view's shape (`camera::game_fov::observer_fov_scale`). It had been taken
 /// at the window's aspect, about 1.13 at the app's usual 1.57 for Halo 3's
 /// 70°, where the game has 1.
-fn observer_lod_scale(camera: &FreeCamera, reference: f32) -> f32 {
+fn observer_lod_scale(camera: &FlyingCamera, reference: f32) -> f32 {
     crate::app::model_preview::next::camera::game_fov::observer_fov_scale(fov_y(camera), reference)
 }
 
 fn walk_level(
     level: &Level,
     scene: &LevelScene,
-    camera: &FreeCamera,
+    camera: &FlyingCamera,
     size: [u32; 2],
     all_clusters: bool,
     state: &mut CameraClusterState,
@@ -740,7 +740,7 @@ fn halo3_shadow_collection_of(level: &Level, scene: &LevelScene, region: Option<
 
 /// The portal walk's region from `camera` in a `size` pixel view, starting
 /// in `start`, across the portals the level's doors leave open.
-pub(crate) fn walk_region(level: &Level, scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], start: ClusterReference) -> VisibilityRegion {
+pub(crate) fn walk_region(level: &Level, scene: &LevelScene, camera: &FlyingCamera, size: [u32; 2], start: ClusterReference) -> VisibilityRegion {
     let rules = VisibilityRules::for_family(level.scenario.family);
     let activity = scene.walk.activity(&level.portals);
     visibility_build_region(&level.portals, &rules, &walk_projection(camera, size), start, &activity)
@@ -1014,7 +1014,7 @@ pub fn draw_until_ready(
     scene: &Scene,
     visible: &VisibleSet,
     caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
-    view: &crate::app::model_preview::next::camera::View,
+    view: &blam_sim::render::render_view::View,
     targets: &crate::app::model_preview::next::gpu::SceneTargets,
 ) -> crate::app::model_preview::next::stages::FrameStats {
     let mut stats = Default::default();
@@ -1082,7 +1082,7 @@ mod level_shot {
     /// draws them.
     fn pick_lit_pass(
         scene: &crate::app::model_preview::next::scene::Scene,
-        view: &crate::app::model_preview::next::camera::View,
+        view: &blam_sim::render::render_view::View,
         instance: u32,
         part: u32,
         entries: &[(crate::app::model_preview::next::scene::EntryName, &'static str)],
@@ -1143,8 +1143,8 @@ mod level_shot {
         size: [u32; 2],
         spec: &str,
         loaded: &crate::app::model_preview::next::level::load::LoadedLevel,
-        view: &crate::app::model_preview::next::camera::View,
-        camera: &FreeCamera,
+        view: &blam_sim::render::render_view::View,
+        camera: &FlyingCamera,
         picked: Option<(u32, u32, [u32; 3])>,
         game: GameId,
     ) {
@@ -2103,7 +2103,7 @@ mod level_time {
 
     /// `loaded` from `camera` at the still `time`, the visible instances
     /// `keep` keeps, drawn until every pipeline is built.
-    fn shoot_at(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, time: f32, keep: &dyn Fn(u32) -> bool) -> Vec<u8> {
+    fn shoot_at(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, time: f32, keep: &dyn Fn(u32) -> bool) -> Vec<u8> {
         let mut walk = CameraClusterState::default();
         let mut visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, true, &mut walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));
@@ -2154,7 +2154,7 @@ mod level_time {
         assert!(level_animates(&loaded.scene, DebugColour::Game) && !level_animates(&loaded.scene, DebugColour::Cluster));
         // Cameras over the first water instances: their transform's place
         // and their bounds' centre, 6 units back along −x and 1.5 up.
-        let camera_at = |at: [f32; 3]| FreeCamera { position: engine_point([at[0] - 6.0, at[1], at[2] + 1.5]), yaw: 0.0, pitch: -0.24, fov_y: 1.2, speed: 1.0 };
+        let camera_at = |at: [f32; 3]| FlyingCamera { position: engine_point([at[0] - 6.0, at[1], at[2] + 1.5]), yaw: 0.0, pitch: -0.24, fov_y: 1.2, speed: 1.0 };
         let mut cameras = Vec::new();
         for &i in water.iter().take(3) {
             let instance = &scene.instances[i as usize];
@@ -2509,7 +2509,7 @@ mod tests {
 
     #[test]
     fn the_centre_ray_is_forward_and_the_edge_leans_by_the_half_angle() {
-        let camera = FreeCamera { position: engine_point([1.0, 2.0, 3.0]), yaw: 0.8, pitch: -0.3, fov_y: 1.0, speed: 1.0 };
+        let camera = FlyingCamera { position: engine_point([1.0, 2.0, 3.0]), yaw: 0.8, pitch: -0.3, fov_y: 1.0, speed: 1.0 };
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let size = [300, 200];
         let (origin, dir) = camera_ray(&camera, size, [0.0, 0.0]);
@@ -2739,7 +2739,7 @@ mod tests {
         let locate = |p: [f32; 3]| (p[0] >= 0.0 && p[0] < 6.0).then(|| ClusterReference { bsp: 0, cluster: p[0].floor() as u16 });
         let partition = partition_objects(&scene.scene, ObjectLocationRetry::SoftSurfaceSink, None, &locate, &|start, c, r, max| structure_clusters_in_sphere(&g, start, engine_point(c), r, max));
         assert!(!listed(&partition, 5).is_empty() && listed(&partition, 2).is_empty(), "{:?}", partition.clusters);
-        let camera = FreeCamera { position: engine_point([0.5, 0.0, 0.0]), yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let camera = FlyingCamera { position: engine_point([0.5, 0.0, 0.0]), yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let size = [1280, 720];
         let machine = |position: f32| LevelMachine {
             created: 0,
@@ -2813,7 +2813,7 @@ mod glass_floor {
 
     /// `scene` (a moment of `loaded`'s) from `camera`, every cluster
     /// visible, drawn until every pipeline is built.
-    fn shoot(loaded: &LoadedLevel, scene: &Scene, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, camera: &FreeCamera) -> Vec<[u8; 4]> {
+    fn shoot(loaded: &LoadedLevel, scene: &Scene, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera) -> Vec<[u8; 4]> {
         let mut walk = CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, true, &mut walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
@@ -2960,8 +2960,8 @@ mod glass_floor {
         assert!(parts > 0);
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_glass_draws_only_the_side_facing_the_eye") else { return };
         let cameras = [
-            FreeCamera { position: engine_point([80.0, -146.7, 3.2]), yaw: 0.0, pitch: -1.45, fov_y: 1.2, speed: 1.0 },
-            FreeCamera { position: engine_point([80.0, -146.7, 1.7]), yaw: 0.0, pitch: 1.45, fov_y: 1.2, speed: 1.0 },
+            FlyingCamera { position: engine_point([80.0, -146.7, 3.2]), yaw: 0.0, pitch: -1.45, fov_y: 1.2, speed: 1.0 },
+            FlyingCamera { position: engine_point([80.0, -146.7, 1.7]), yaw: 0.0, pitch: 1.45, fov_y: 1.2, speed: 1.0 },
         ];
         for camera in &cameras {
             let eye = [camera.position.x, camera.position.y, camera.position.z];
@@ -3085,8 +3085,8 @@ mod glass_floor {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         // The user's cameras: above the glass looking down, below it looking up.
         let cameras = [
-            FreeCamera { position: engine_point([80.0, -146.7, 3.2]), yaw: 0.0, pitch: -1.45, fov_y: 1.2, speed: 1.0 },
-            FreeCamera { position: engine_point([80.0, -146.7, 1.7]), yaw: 0.0, pitch: 1.45, fov_y: 1.2, speed: 1.0 },
+            FlyingCamera { position: engine_point([80.0, -146.7, 3.2]), yaw: 0.0, pitch: -1.45, fov_y: 1.2, speed: 1.0 },
+            FlyingCamera { position: engine_point([80.0, -146.7, 1.7]), yaw: 0.0, pitch: 1.45, fov_y: 1.2, speed: 1.0 },
         ];
         for camera in &cameras {
             let a = shoot(&loaded, &with, gpu, &mut caches, camera);
@@ -3169,7 +3169,7 @@ mod sky_transparents {
         // every sky part drawn, and orders a region's parts behind the
         // regions before it.
         for (position, yaw) in [([117.25, 347.97, 32.44], 1.57), ([143.51, 351.72, 31.95], 1.57)] {
-            let camera = FreeCamera { position: engine_point(position), yaw, pitch: 0.0, fov_y: FREE_CAMERA_FOV_Y, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(position), yaw, pitch: 0.0, fov_y: FLYING_CAMERA_FOV_Y, speed: 1.0 };
             let mut walk = CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk);
             advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
@@ -3231,7 +3231,7 @@ mod zz_docks_probe {
         let cam: Vec<f32> = std::env::var("ZZ_CAM").unwrap_or("-20.74,-1.00,0.10,0.6,0.1".into()).split(',').map(|s| s.parse().unwrap()).collect();
         let px: Vec<f32> = std::env::var("ZZ_PX").unwrap_or("530,480".into()).split(',').map(|s| s.parse().unwrap()).collect();
         let start = loaded.start_camera();
-        let camera = FreeCamera { position: engine_point([cam[0], cam[1], cam[2]]), yaw: cam[3], pitch: cam[4], ..start };
+        let camera = FlyingCamera { position: engine_point([cam[0], cam[1], cam[2]]), yaw: cam[3], pitch: cam[4], ..start };
         let size = [1280u32, 720];
         let mut walk = CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, false, &mut walk);
@@ -3327,7 +3327,7 @@ mod auto_exposure {
         };
         let loaded = load_level(request).expect("construct loads");
         let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level");
-        let camera = FreeCamera { position: engine_point([0.54, -20.54, 7.33]), yaw: 4.71, pitch: -0.1, fov_y: 1.2, speed: 1.0 };
+        let camera = FlyingCamera { position: engine_point([0.54, -20.54, 7.33]), yaw: 4.71, pitch: -0.1, fov_y: 1.2, speed: 1.0 };
         let mut walk = CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk);
         advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
@@ -3500,8 +3500,8 @@ mod halo2_object_location {
         let partition = loaded.scene.walk.objects(&loaded.level, scene);
         assert!(partition.location.contains_key(&elevator), "located from its origin");
         let size = [2460, 1568];
-        let camera = |yaw: f32, pitch: f32| FreeCamera { position: engine_point([0.91, 14.61, 4.95]), yaw, pitch, fov_y: FREE_CAMERA_FOV_Y, speed: 1.0 };
-        let drawn = |camera: &FreeCamera| {
+        let camera = |yaw: f32, pitch: f32| FlyingCamera { position: engine_point([0.91, 14.61, 4.95]), yaw, pitch, fov_y: FLYING_CAMERA_FOV_Y, speed: 1.0 };
+        let drawn = |camera: &FlyingCamera| {
             let mut state = CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, camera, size, false, &mut state);
             let on_screen = sphere_test(&camera.view(size).frustum(), &sphere) != SphereTest::Outside;
@@ -3536,7 +3536,7 @@ mod live_post {
     const SIZE: [u32; 2] = [640, 360];
 
     /// The camera at the user's place, looking along `yaw` and `pitch`.
-    fn at(loaded: &super::super::load::LoadedLevel, yaw: f32, pitch: f32) -> FreeCamera {
+    fn at(loaded: &super::super::load::LoadedLevel, yaw: f32, pitch: f32) -> FlyingCamera {
         let mut camera = loaded.start_camera();
         camera.position = RealPoint3d { x: 23.15, y: -97.16, z: -0.73 };
         camera.yaw = yaw;
@@ -3577,7 +3577,7 @@ mod live_post {
         let mut walk = CameraClusterState::default();
         // One frame from `camera`: drawn once (a live frame), or until every
         // pipeline is built; its picture.
-        let mut draw = |caches: &mut ResourceCaches, camera: &FreeCamera, settle: bool| {
+        let mut draw = |caches: &mut ResourceCaches, camera: &FlyingCamera, settle: bool| {
             let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, SIZE, false, &mut walk, LevelLayers::ALL_ON);
             advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
             let timed = scene_at(&loaded.scene.scene, 0.0);

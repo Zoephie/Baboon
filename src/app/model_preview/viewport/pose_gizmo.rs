@@ -372,8 +372,8 @@ mod tests {
     /// any pointer orthographically, picks a point.
     #[test]
     fn a_plane_lock_past_the_horizon_picks_nothing_behind_the_eye() {
-        let camera = |perspective: bool| PreviewCamera {
-            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0)),
+        let camera = |perspective: bool| PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
+            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,
@@ -381,7 +381,7 @@ mod tests {
             pitch: 0.1,
             scale: 1.0,
             perspective,
-        };
+        });
         let axes = crate::app::model_preview::pose::GLOBAL_AXES;
         let pick = |perspective: bool, y: f32| {
             locked_target(&camera(perspective), Lock::Plane(2), [0.0; 3], Pos2::new(100.0, y), &axes)
@@ -431,8 +431,8 @@ mod tests {
     /// `area` walk. Orthographic, so the projection keeps those shares.
     #[test]
     fn each_plane_square_lies_between_its_two_axes_tips_at_the_squares_shares() {
-        let camera = PreviewCamera {
-            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0)),
+        let camera = PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
+            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,
@@ -440,7 +440,7 @@ mod tests {
             pitch: 0.2,
             scale: 1.0,
             perspective: false,
-        };
+        });
         let gizmo = PoseGizmo::at(&camera, [0.0; 3], &crate::app::model_preview::pose::GLOBAL_AXES)
             .expect("the joint is in view");
         let [near, far] = SQUARE;
@@ -461,8 +461,8 @@ mod tests {
     /// from the side an axis points to, its ring runs anticlockwise.
     #[test]
     fn each_ring_has_one_near_half_and_turns_right_handed_about_its_axis() {
-        let camera = PreviewCamera {
-            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0)),
+        let camera = PreviewCamera(blam_sim::camera::orbiting_camera::OrbitingCamera {
+            viewport: crate::app::model_preview::common::camera::viewport_of(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0))),
             center: [0.0; 3],
             radius: 3.0,
             depth_radius: 4.0,
@@ -470,7 +470,7 @@ mod tests {
             pitch: 0.4,
             scale: 1.0,
             perspective: false,
-        };
+        });
         let axes = crate::app::model_preview::pose::GLOBAL_AXES;
         let rings = PoseRings::at(&camera, [0.0; 3], &axes).expect("the joint is in view");
         let eye = camera.ray(camera.project([0.0; 3]).pos).1;

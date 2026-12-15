@@ -33,8 +33,8 @@ use blam_tags::math::RealVector3d;
 
 use super::objects::{Halo3LevelObjects, dot3, elements, has_flag, length3, normalize3, tag_ref};
 use blam_sim::math::function_definitions::NamedFunction;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4, look_along};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, Mat4, look_along};
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
@@ -1175,7 +1175,7 @@ pub fn light_apply_state() -> PassState {
 /// camera's matrix.
 pub struct LightApplyMaterial {
     rows: [[f32; 4]; 5],
-    shadow_view_proj: crate::app::model_preview::next::camera::projection::Mat4,
+    shadow_view_proj: blam_sim::render::render_view::Mat4,
     shadow_casting: bool,
     targets: RigTargets,
     vertex: ShaderStage,
@@ -1212,7 +1212,7 @@ impl MaterialPasses for LightApplyMaterial {
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let _ = entry;
-        let inverse = invert4(&draw.view.view_projection()).unwrap_or(crate::app::model_preview::next::camera::projection::MAT4_IDENTITY);
+        let inverse = invert4(&draw.view.view_projection()).unwrap_or(blam_sim::render::render_view::MAT4_IDENTITY);
         let mut values: Vec<f32> = mat4_floats(&inverse).chain(mat4_floats(&self.shadow_view_proj)).collect();
         values.extend(self.rows.iter().flatten());
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
@@ -1437,7 +1437,7 @@ mod tests {
         // `allow shadows and gels`), lighting the ground under it; once
         // `destroy light after` is past it is not. Control: the rows with it gone light the ground
         // only as much as the rest of the pick does.
-        let camera = FreeCamera { position: RealPoint3d { x: 12.5, y: -2.0, z: 3.0 }, yaw: -2.24, pitch: -0.75, fov_y: 1.2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 12.5, y: -2.0, z: 3.0 }, yaw: -2.24, pitch: -0.75, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([1280, 720]);
         let has_hangar = |rows: &SimpleLightRows| (0..rows.count as usize).any(|slot| {
             let p = rows.rows[slot * 5];
@@ -1515,7 +1515,7 @@ mod tests {
         assert!(lit_at(&on, ceiling) > 4.0 * lit(&on), "and the concrete by the crack far more than the floor");
         assert_eq!(lit_at(&off, ceiling), 0.0, "control: nothing once it is out");
     }
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     fn tag(frustum: bool) -> Halo3LightTag {
@@ -1611,7 +1611,7 @@ mod tests {
     /// fade through the 60 paused frames, and only the 61st fades it in by 1.
     #[test]
     fn light_fades_tick_as_the_game_does() {
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([640, 360]);
         let mut small = tag(false);
         small.maximum_distance = 1.0;
@@ -1669,7 +1669,7 @@ mod tests {
 
     #[test]
     fn a_view_splits_simple_and_expensive_lights_under_the_caps() {
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([640, 360]);
         let mut expensive = tag(true);
         expensive.allow_shadows_and_gels = true;

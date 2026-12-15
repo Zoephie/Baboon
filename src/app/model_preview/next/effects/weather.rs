@@ -63,7 +63,7 @@ use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::effects::{WeatherEffect, weather_effects};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::translation;
@@ -801,7 +801,7 @@ mod tests {
                 state: Mutex::new(CeWeatherState { simulation, view: None, parts: Vec::new() }),
             }
         };
-        let camera = crate::app::model_preview::next::camera::FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.1, y: 0.1, z: 0.1 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { position: blam_tags::math::RealPoint3d { x: 0.1, y: 0.1, z: 0.1 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([640, 360]);
         let places = |feed: &CeWeatherFeed| -> Vec<u8> { feed.corners(0, &view).bytes.to_vec() };
         let positions = |feed: &CeWeatherFeed| -> Vec<[f32; 3]> { feed.state.lock().unwrap().simulation.populations[0].particles.iter().map(|p| p.position).collect() };
@@ -906,7 +906,7 @@ mod tests {
     /// old reading), draws a small part of that.
     #[test]
     fn s3d_turf_snow_fills_the_view_tile() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::game::game_time::STILL_TIME;
         use blam_tags::math::RealPoint3d;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -919,7 +919,7 @@ mod tests {
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let reader = TagReader::new(&source);
         let effect = "fx\\scenery_fx\\weather\\snow\\snow_turf\\snow_turf";
-        let camera = FreeCamera { position: RealPoint3d { x: 10.82, y: -2.60, z: 2.64 }, yaw: 1.57, pitch: 0.3, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 10.82, y: -2.60, z: 2.64 }, yaw: 1.57, pitch: 0.3, fov_y: 0.0, speed: 1.0 };
         let view = camera.view([1280, 720]);
         let eye = view.position;
         let mut set = weather_set(&reader, &definitions, GameId::Halo3, effect, eye).expect("the snow reads");
@@ -968,7 +968,7 @@ mod tests {
         assert!(drawn[0] > 2 * old[0].max(1), "the tile brings the flakes in front of the view: {drawn:?} against {old:?}");
         // The flakes stay in the world: a small turn moves only those the
         // box leaves.
-        let turned = FreeCamera { yaw: 1.60, ..camera }.view([1280, 720]);
+        let turned = FlyingCamera { yaw: 1.60, ..camera }.view([1280, 720]);
         set.follow_camera(&turned);
         let again = set.quads(&view_frame_of(&turned));
         // Each flake by its quad's centre (its place: a corner turns with the
@@ -982,7 +982,7 @@ mod tests {
         println!("snow_turf: {kept} of {} flakes where they were after a small turn", before.len());
         assert!(kept * 2 > before.len(), "most flakes stay put in the world");
         // The control: a turn of half a circle puts most flakes elsewhere.
-        let behind = FreeCamera { yaw: 1.57 + std::f32::consts::PI, ..camera }.view([1280, 720]);
+        let behind = FlyingCamera { yaw: 1.57 + std::f32::consts::PI, ..camera }.view([1280, 720]);
         set.follow_camera(&behind);
         let away = centres(&set.quads(&view_frame_of(&behind))[0].corners);
         let stayed = away.iter().filter(|a| before.iter().any(|b| near(a, b))).count();
@@ -1033,7 +1033,7 @@ mod tests {
     /// so it never reads one.
     #[test]
     fn sidewinder_snow_hides_under_a_roof() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::game::game_time::STILL_TIME;
         use blam_tags::math::RealPoint3d;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -1048,7 +1048,7 @@ mod tests {
         let turf = weather_set(&reader, &definitions, GameId::Halo3, "fx\\scenery_fx\\weather\\snow\\snow_turf\\snow_turf", [0.0; 3]).expect("turf's snow reads");
         assert!(!turf.systems().iter().any(|s| s.weather_occluded()), "s3d_turf's snow is not occluded in the game either");
         let effect = "levels\\dlc\\sidewinder\\sky\\snow_sidewinder";
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.4, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.4, fov_y: 0.0, speed: 1.0 };
         let view = camera.view([1280, 720]);
         let frame = view_frame_of(&view);
         let roof_z = 1.0;
@@ -1124,7 +1124,7 @@ mod tests {
     fn snowbound_weather_starts_and_follows_the_camera() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::shader::CORNER_BYTES;
         use blam_sim::game::game_time::STILL_TIME;
@@ -1175,7 +1175,7 @@ mod tests {
         let mut set = weather_set(&reader, &definitions, GameId::Halo3, &snow.effect.path, camera).expect("the snow reads");
         set.advance_still(STILL_TIME);
         println!("snowbound: {} has {} systems", snow.effect.path, set.len());
-        let looking = |eye: [f32; 3]| FreeCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        let looking = |eye: [f32; 3]| FlyingCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
         let mut scene = Scene::default();
         let layer = EffectsLayer::attach(vec![set], &mut scene, &looking(camera), Some(TargetRef::Depth));
         println!("snowbound: {:?}, notes {:?}", layer.counts, layer.notes);

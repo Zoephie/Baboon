@@ -48,7 +48,7 @@ use crate::app::model_preview::materials::SLOT_COUNT;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey, PolygonKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId, TextureKind};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -790,7 +790,7 @@ impl PlainObjectMaterial {
     }
 }
 
-/// `rotate_view`'s matrix, from the view [`View::from_model_camera`] made:
+/// `rotate_view`'s matrix, from the view [`View::of_orbit`] made:
 /// its columns are the turned axes times the camera's scale.
 fn normal_rotation(view: &View) -> [[f32; 4]; 3] {
     std::array::from_fn(|c| {
@@ -1356,7 +1356,7 @@ mod tests {
             projection: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             size: [8, 8],
             forward: [0.0, 1.0, 0.0],
-            depth: crate::app::model_preview::next::camera::projection::DepthConvention::GlFixup,
+            depth: blam_sim::render::render_view::DepthConvention::GlFixup,
         };
         let m = material(Role::Model, BatchOutline::Triangles, false, CullKey::BACK);
         let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().unwrap());
@@ -1526,7 +1526,7 @@ mod plain_object_gate {
     fn draw(gpu: &Gpu, caches: &mut ResourceCaches, frame: &ModelGpuFrame, built: &PlainObjectScene) -> (Vec<u8>, FrameStats) {
         let targets = SceneTargets::new(gpu, SHOT_SIZE);
         let desc = plain_object_frame(frame);
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let visible = built.visible();
         built.bake(frame);
         let mut last = None;

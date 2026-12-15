@@ -38,7 +38,7 @@ use blam_sim::structures::structure_runtime_decals_halo2::Halo2DecalMesh;
 use super::level_frame::entries;
 use super::screen::{H2ScreenStage, screen_stage};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use blam_sim::math::bounds::Aabb;

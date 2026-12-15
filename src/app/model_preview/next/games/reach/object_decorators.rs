@@ -37,7 +37,7 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::object_decorators::{ClockedDecorator, DecoratorClock, SUN, draw_from_direct_view, gen3_set, shown_types};
 use crate::app::model_preview::next::games::halo3::object_frame::composite_state;
@@ -244,7 +244,7 @@ impl ObjectDraw for ReachDecoratorSetDraw {
     /// stipple, and the blocks in view.
     fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         self.clock.set_time(frame.time);
-        let view = View::from_model_camera(&frame.camera, size);
+        let view = View::of_orbit(&frame.camera, size);
         self.built.set_view(&view);
         *self.visible.lock().unwrap_or_else(PoisonError::into_inner) = cull(&self.scene, &view, None);
     }

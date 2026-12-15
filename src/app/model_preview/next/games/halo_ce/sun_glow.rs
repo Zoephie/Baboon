@@ -62,8 +62,8 @@ use super::materials::image_texture;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::reach::screen_fog::{screen_quad_layout, screen_quad_mesh};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
@@ -748,7 +748,7 @@ pub fn ce_sun_glow_stages(entry: &SunGlowEntry, view: &View) -> Vec<StageDesc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
     use crate::app::model_preview::next::games::halo_ce::flares::{CeCoronaRotation, CeOcclusionOffset, FlarePlace};
 
     fn view(forward: [f32; 3]) -> View {

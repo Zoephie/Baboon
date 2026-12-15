@@ -50,7 +50,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::models::model_features::paths::GEN3_LIGHT_VOLUMES;
 use blam_sim::render::render_quads::GlobalSortLayer;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::render::render_blend::Gen3Blend;
@@ -338,8 +338,8 @@ pub(in crate::app::model_preview) mod sprite_gate {
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
-    use crate::app::model_preview::next::camera::projection::DepthConvention;
+    use blam_sim::render::render_view::View;
+    use blam_sim::render::render_view::DepthConvention;
     use crate::app::model_preview::next::games::halo3::materials::Halo3MaterialExtras;
     use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -538,7 +538,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
             built.bake_lit(at, SHOT_SIZE, &halo3_frame_lights(at));
             (attached.bake)(at);
         };
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         bake(frame);
         if let Some(between) = &attached.between {
             let (_, _, targets) = draw_visible(gpu, &mut caches, &plain, &built.scene, &built.visible(), &view);
@@ -566,7 +566,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         }
         let mut turned = frame.clone();
         turned.camera.yaw += 0.3;
-        let turned_view = View::from_model_camera(&turned.camera, SHOT_SIZE);
+        let turned_view = View::of_orbit(&turned.camera, SHOT_SIZE);
         bake(&turned);
         if let Some(between) = &attached.between {
             let (_, _, targets) = draw_visible(gpu, &mut caches, &plain, &built.scene, &built.visible(), &turned_view);

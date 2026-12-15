@@ -37,7 +37,7 @@ use super::materials::H2_TARGET_FORMAT;
 use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenVertex, screen_layout, screen_stage, screen_state};
 use super::shaders::{H2Stages, link_translated};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;

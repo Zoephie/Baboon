@@ -97,7 +97,7 @@ use blam_sim::render::render_view::ViewFrame;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::effects::projectiles::ProjectilePartAt;
 use blam_sim::models::models::LoadedRenderModel;
-use crate::app::model_preview::next::camera::{FreeCamera, View};
+use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
 use crate::app::model_preview::next::games::halo3::objects::placement_transform;
 use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, MeshOrigin};
 use blam_sim::math::bounds::Aabb;
@@ -187,7 +187,7 @@ pub fn placement_transform_of(game: GameId, placement: &Placement) -> [f32; 12] 
 
 /// `parts` on an object placed with `turn`: each that kept the world's axes
 /// when its effect was made taken back through the turn by `place` (the
-/// part's `placed_by`, [`PartFollow::placed_by`](crate::app::model_preview::common::view::PartFollow::placed_by)), so `to_world` lands it
+/// part's `placed_by`, [`PartFollow::placed_by`](blam_sim::render::render_view::PartFollow::placed_by)), so `to_world` lands it
 /// where the game makes it; the rest shared as they are.
 fn placed_by<T>(parts: &[Arc<T>], turn: &PlacementTurn, place: impl Fn(&T, &PlacementTurn) -> Option<T>) -> Vec<Arc<T>> {
     parts.iter().map(|part| place(part, turn).map_or_else(|| Arc::clone(part), Arc::new)).collect()
@@ -2025,7 +2025,7 @@ fn probe_views(origin: [f32; 3]) -> Vec<View> {
     turns
         .iter()
         .map(|&(yaw, pitch)| {
-            let camera = |p: [f32; 3]| FreeCamera { position: RealPoint3d { x: p[0], y: p[1], z: p[2] }, yaw, pitch, fov_y: 1.2, speed: 1.0 };
+            let camera = |p: [f32; 3]| FlyingCamera { position: RealPoint3d { x: p[0], y: p[1], z: p[2] }, yaw, pitch, fov_y: 1.2, speed: 1.0 };
             let forward = camera(origin).view(SIZE).forward;
             camera(std::array::from_fn(|k| origin[k] - forward[k] * 6.0)).view(SIZE)
         })
@@ -2207,7 +2207,7 @@ mod tests {
     /// counts as drawn ([`BEHIND_EYE`]); a bigger sphere covers more.
     #[test]
     fn screen_diameter_follows_distance() {
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
+        let view = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
         let frame = view_frame_of(&view);
         let ahead = |d: f32| std::array::from_fn::<f32, 3, _>(|k| frame.forward[k] * d);
         let near = screen_diameter(&view, ahead(10.0), frame.right, 1.0, 320.0);
@@ -2239,8 +2239,8 @@ mod tests {
     }
 
     /// A camera six units behind `origin` along x, a little up, looking at it.
-    fn behind(origin: [f32; 3]) -> FreeCamera {
-        FreeCamera { position: RealPoint3d { x: origin[0] - 6.0, y: origin[1], z: origin[2] + 1.0 }, yaw: 0.0, pitch: -0.15, fov_y: 1.2, speed: 1.0 }
+    fn behind(origin: [f32; 3]) -> FlyingCamera {
+        FlyingCamera { position: RealPoint3d { x: origin[0] - 6.0, y: origin[1], z: origin[2] + 1.0 }, yaw: 0.0, pitch: -0.15, fov_y: 1.2, speed: 1.0 }
     }
 
     /// A gen3 or Halo 2 level's sets load as the object preview loads each
@@ -2395,7 +2395,7 @@ mod tests {
         let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
         let mut sets = loader.ce_sets(&level, STILL_TIME, Some(&assembly));
         let spray = sets.iter().position(|set| set.name.contains("spray_emitter_medium")).expect("a30 places the waterfall spray");
-        let view = FreeCamera { position: RealPoint3d { x: 56.41, y: -58.18, z: 63.96 }, yaw: 1.75, pitch: -0.3, fov_y: 1.2, speed: 1.0 }.view([1280, 800]);
+        let view = FlyingCamera { position: RealPoint3d { x: 56.41, y: -58.18, z: 63.96 }, yaw: 1.75, pitch: -0.3, fov_y: 1.2, speed: 1.0 }.view([1280, 800]);
         let quads = sets[spray].quads(&view);
         println!("a30 spray: {} sprites", quads.len());
         assert!(!quads.is_empty(), "the spray is in flight at the still");
@@ -3018,7 +3018,7 @@ mod tests {
         feed.advance_to(STILL_TIME + 5.0);
         let mut total = 0usize;
         for (k, origin) in origins.iter().enumerate().take(8) {
-            for view in [behind(*origin).view([1280, 720]), FreeCamera { yaw: 2.0, ..behind(*origin) }.view([1280, 720])] {
+            for view in [behind(*origin).view([1280, 720]), FlyingCamera { yaw: 2.0, ..behind(*origin) }.view([1280, 720])] {
                 let mut state = feed.state.lock().unwrap();
                 let parts = state.parts.clone();
                 let (drawn, dropped, fed) = check(&parts, &mut state, &view);
@@ -3590,7 +3590,7 @@ mod tests {
         // the definitions' reach and timing, for a failure to say which
         // falloff (distance or lifetime) left the view as it was.
         for (&at, reach) in places.iter().zip(&reaches) {
-            let inside = screen.settings(&FreeCamera { position: RealPoint3d { x: at[0], y: at[1], z: at[2] }, ..behind(at) }.view([640, 360]));
+            let inside = screen.settings(&FlyingCamera { position: RealPoint3d { x: at[0], y: at[1], z: at[2] }, ..behind(at) }.view([640, 360]));
             println!("  effect at {at:?}: reach {reach}; behind {:?}; inside stops {} ({:?})", seen(at), inside.stops(), ReachCompositeSettings::from_screen(&inside));
         }
         println!("  far {far:?}");

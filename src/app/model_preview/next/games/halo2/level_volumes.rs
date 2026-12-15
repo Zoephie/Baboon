@@ -45,7 +45,7 @@ use blam_sim::effects::light_volumes_halo2::H2LightVolume;
 use blam_sim::objects::lights_halo2::AttachmentDraw;
 use blam_sim::effects::liquid_halo2::H2LiquidAt;
 use blam_sim::effects::liquid_halo2::LiquidScratch;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use crate::app::model_preview::next::effects::scenery::{ce_world_corners, local_frame};
@@ -280,7 +280,7 @@ impl Halo2LevelSprites {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::level::halo2_compose::build_halo2_level_scene;
 
     /// H2-FX-AUDIT (kit): the warthog's antenna, placed 100 units east,
@@ -305,7 +305,7 @@ mod tests {
         let mut scene = Scene::default();
         let placed = Halo2LevelSprites::attach(vec![(source(to_world), Vec::new(), Vec::new(), antennas.clone())], &mut scene).expect("the antenna draws");
         assert_eq!(placed.antennas, antennas.len());
-        let camera = |x: f32| FreeCamera { position: blam_tags::math::RealPoint3d { x, y: -6.0, z: 1.5 }, yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+        let camera = |x: f32| FlyingCamera { position: blam_tags::math::RealPoint3d { x, y: -6.0, z: 1.5 }, yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let moved = placed.feed.corners_from(&camera(100.0).view([640, 360]));
         let mut own_scene = Scene::default();
         let own = Halo2LevelSprites::attach(vec![(source(blam_sim::math::bounds::IDENTITY_TRANSFORM), Vec::new(), Vec::new(), antennas)], &mut own_scene).expect("the antenna draws");
@@ -388,7 +388,7 @@ mod tests {
         // along -x, level with it.
         let conduit = [-422.3052, 95.10681, 15.25];
         let at = origins.iter().position(|&o| near(o, conduit)).expect("the conduit's volume is a part");
-        let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: conduit[0] - 12.0, y: conduit[1], z: conduit[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+        let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: conduit[0] - 12.0, y: conduit[1], z: conduit[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([640, 360]);
         let corners = sprites.feed.corners_from(&view);
         println!("conduit: {} corners", corners[at].len());

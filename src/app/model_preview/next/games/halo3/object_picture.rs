@@ -49,12 +49,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::render::render_hud_camera_view_odst::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3Vision, H3VisionConstants, inverted};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::held_bloom::hold_window;
 use crate::app::model_preview::next::games::odst::visr::visr_blend;
 use crate::app::model_preview::next::gpu::PassState;
@@ -380,7 +380,7 @@ impl Halo3PictureEffects {
     /// Decide what `frame` draws over its picture, at `size`, from the
     /// screen effects' sampled `screen`.
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, screen: &Gen3ScreenSettings, size: [u32; 2]) {
-        let view = View::from_model_camera(&frame.camera, size);
+        let view = View::of_orbit(&frame.camera, size);
         let window = hold_window();
         let h3 = &frame.preview.h3;
         let suck = h3.motion_blur.zip(screen.suck()).and_then(|(blur, moved)| suck_constants(&view, &blur, moved, window)).map(Arc::from);
@@ -459,7 +459,7 @@ pub(in crate::app::model_preview) fn picture_mask_pass(desc: &FrameDesc, plan: &
 mod tests {
     use super::*;
     use crate::app::model_preview::common::camera::ModelGpuCamera;
-    use crate::app::model_preview::next::camera::projection::mat_vec;
+    use blam_sim::render::render_view::mat_vec;
     use crate::app::model_preview::next::games::halo3::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame};
     use crate::app::model_preview::next::games::halo3::object_frame::CompositeSettings;
     use crate::app::model_preview::next::games::halo3::object_screen::{SCREEN_BLUR, add_screen_stages};
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn the_way_back_undoes_the_object_view() {
         let size = [320, 240];
-        let view = View::from_model_camera(&camera(), size);
+        let view = View::of_orbit(&camera(), size);
         let (_, to_world) = matrices(&view).expect("an invertible view");
         let to_world = columns(&to_world);
         let back = |pixel: [f32; 2], raw: f32| {
@@ -522,7 +522,7 @@ mod tests {
         let plain = halo3_featured_object_frame(&Halo3ObjectFeatures::default(), &CompositeSettings::default(), [0.0; 3], [64, 64]);
         let mut frame = plain.clone();
         add_screen_stages(&mut frame, Some(([0.5, 0.5], 1.0)));
-        let view = View::from_model_camera(&camera(), [64, 64]);
+        let view = View::of_orbit(&camera(), [64, 64]);
         let blur = H3MotionBlur { most_pixels: 4.0, step: 0.5, center_falloff: [7.0, 7.0] };
         let suck = suck_constants(&view, &blur, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]).unwrap();
         assert_eq!(suck.len(), SUCK_ROWS);

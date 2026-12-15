@@ -1,7 +1,7 @@
 //! One frame rendered windowless and read back. Owned by B-1.
 
 use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{Gpu, PipelineCache, SamplerCache, SceneTargets, read_back_rgba8, read_back_rgba16f};
 use crate::app::model_preview::next::scene::{Scene, cull};
 use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};

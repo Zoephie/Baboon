@@ -41,8 +41,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use crate::app::model_preview::common::camera::PERSPECTIVE_NEAR_FRACTION;
 use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::render::render_view::ViewFrame;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::{Gpu, with_error_scope};
 use crate::app::model_preview::next::host::object_view::{FramePass, FramePassCx};
 use crate::app::model_preview::next::stages::{TargetDesc, TargetRef};
@@ -83,7 +83,7 @@ impl FlarePatch {
     /// centre, turned by `rotation`; it keeps the centre's clip depth and w,
     /// its x and y brought to the centre's w (`corner_scale`: a corner at or
     /// behind the eye held at the near limit). `frame` is the camera's
-    /// (`common::view::camera_view_frame`).
+    /// (`blam_sim::render::render_view::camera_view_frame`).
     pub(in crate::app::model_preview) fn sprite(view: &View, frame: &ViewFrame, sprite: &FlareSprite) -> Self {
         let (sine, cosine) = sprite.rotation.sin_cos();
         let center = view.clip(sprite.center);
@@ -631,9 +631,9 @@ mod tests {
     /// tall. Halo 4's corners are each their own projection.
     #[test]
     fn sprite_patches_follow_sprite_quad() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_tags::math::RealPoint3d;
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let view = camera.view([200, 100]);
         let frame = ViewFrame { eye: [0.0; 3], forward: [1.0, 0.0, 0.0], right: camera.right(), up: camera.up() };
         let sprite = FlareSprite {

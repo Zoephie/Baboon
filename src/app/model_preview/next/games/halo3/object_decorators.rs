@@ -43,7 +43,7 @@ use crate::app::model_preview::decorators::{DecoratorSet, DecoratorShader, INSTA
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, SamplerState, ShaderId};
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
@@ -73,11 +73,11 @@ const WHOLE: f32 = 1.0e6;
 
 /// `view` in the level's depth form ([`DepthConvention::Direct`]): the
 /// object view's camera writes OpenGL's `-w..w` depth
-/// (`View::from_model_camera`), which the level layers' materials, written
+/// (`View::of_orbit`), which the level layers' materials, written
 /// for the level's free camera, take as it is; its fix-up `z = (z + w)/2`
 /// folded into the projection, as `halo3_view_projection` folds it.
 pub fn direct_view(view: &View) -> View {
-    use crate::app::model_preview::next::camera::projection::DepthConvention;
+    use blam_sim::render::render_view::DepthConvention;
     let mut projection = view.projection;
     if view.depth == DepthConvention::GlFixup {
         for column in &mut projection {
@@ -90,7 +90,7 @@ pub fn direct_view(view: &View) -> View {
 /// `stage` drawn from `frame`'s camera at `size` in the level's depth form
 /// ([`direct_view`]), the frame's visible set kept.
 pub(in crate::app::model_preview) fn draw_from_direct_view(stage: &mut StageDesc, frame: &ModelGpuFrame, size: [u32; 2]) {
-    let view = direct_view(&View::from_model_camera(&frame.camera, size));
+    let view = direct_view(&View::of_orbit(&frame.camera, size));
     stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view, visible: None, viewport: None }));
 }
 
@@ -495,7 +495,7 @@ impl ObjectDraw for Halo3DecoratorSetDraw {
     /// culled past its scaled end fade, as the level culls it).
     fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         self.clock.set_time(frame.time);
-        let view = View::from_model_camera(&frame.camera, size);
+        let view = View::of_orbit(&frame.camera, size);
         *self.visible.lock().unwrap_or_else(PoisonError::into_inner) = cull(&self.scene, &view, None);
     }
     fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
@@ -641,9 +641,9 @@ mod tests {
     #[test]
     fn the_direct_view_folds_the_gl_depth() {
         use crate::app::model_preview::common::camera::ModelGpuCamera;
-        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use blam_sim::render::render_view::DepthConvention;
         let camera = ModelGpuCamera { center: [1.0, -2.0, 0.5], scale: 1.7, yaw: 0.6, pitch: -0.3, clip_scale: [0.4, 0.7], clip_offset: [0.1, -0.05], depth_scale: 0.02, depth_map: [0.9, -0.1], perspective: 0.08 };
-        let gl = View::from_model_camera(&camera, [64, 64]);
+        let gl = View::of_orbit(&camera, [64, 64]);
         assert_eq!(gl.depth, DepthConvention::GlFixup);
         let direct = direct_view(&gl);
         let point = camera.center;

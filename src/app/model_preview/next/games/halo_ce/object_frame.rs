@@ -495,7 +495,7 @@ mod gate {
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::gates::compare;
@@ -580,7 +580,7 @@ mod gate {
             );
             built.bake(frame);
             let background = frame.background;
-            let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+            let view = View::of_orbit(&frame.camera, SHOT_SIZE);
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             built.register(&mut caches.shaders);
             let desc = ce_object_frame(background);
@@ -604,7 +604,7 @@ mod gate {
             let mut turned = frame.clone();
             turned.camera.yaw += 0.3;
             built.bake(&turned);
-            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::of_orbit(&turned.camera, SHOT_SIZE));
             built.bake(frame);
             let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
             let control_drawn = control_matched as f64 / control_union.max(1) as f64;
@@ -668,7 +668,7 @@ mod gate {
             eprintln!("NOTE {label}: {note}");
         }
         let background = frame.background;
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let desc = ce_object_frame(background);
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         built.register(&mut caches.shaders);
@@ -965,7 +965,7 @@ mod gate {
         if quads == 0 {
             // Where each light stops (SW-H2CE): no flare, dark or first
             // person (no occlusion patch), or no sprite with alpha.
-            let view = crate::app::model_preview::common::view::camera_view_frame(&frame.camera);
+            let view = blam_sim::render::render_view::camera_view_frame(&frame.camera);
             let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
             for (index, light) in frame.preview.ce.lights.iter().enumerate() {
                 let (outputs, colors) = frame.ce.state_of(light.object);
@@ -976,7 +976,7 @@ mod gate {
             eprintln!("NOTE {label}: no flare sprite at t={time}: not gated");
             return Ok(false);
         }
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let desc = ce_object_frame(frame.background);
         let mut off = desc.clone();
         off.stages.retain(|stage| stage.name != CE_OBJECT_FLARES_STAGE);
@@ -999,7 +999,7 @@ mod gate {
         // sprite on the same pixels: the turned control matched 99.49%).
         let turned = moved_camera(frame);
         built.bake_at(&turned, SHOT_SIZE);
-        let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+        let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::of_orbit(&turned.camera, SHOT_SIZE));
         built.bake_at(frame, SHOT_SIZE);
         let (control_union, control_matched) = drawn_match(&gl, &control, background);
         let control_drawn = control_matched as f64 / control_union.max(1) as f64;
@@ -1045,7 +1045,7 @@ mod gate {
     fn moved_camera(frame: &ModelGpuFrame) -> ModelGpuFrame {
         use crate::app::model_preview::common::camera::eye_position;
         let mut moved = frame.clone();
-        let right = crate::app::model_preview::common::view::camera_view_frame(&frame.camera).right;
+        let right = blam_sim::render::render_view::camera_view_frame(&frame.camera).right;
         let eye = eye_position(&frame.camera);
         let distance = eye.iter().zip(&frame.camera.center).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt();
         moved.camera.yaw += 0.3;

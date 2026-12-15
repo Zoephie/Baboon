@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use super::layer::{EffectsLayer, particle_stage};
 use super::systems::ParticleSet;
 use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
@@ -25,8 +25,8 @@ use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
 use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
 use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::object_frame::{CompositeSettings, composite_stage, halo3_object_frame, halo3_object_scene};
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -164,7 +164,7 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
     let mut desc = halo3_object_frame(composite, frame.background);
     let at = desc.stages.iter().position(|stage| stage.name == "composite").unwrap_or(desc.stages.len());
     desc.stages.insert(at, particle_stage(TargetRef::Hdr, TargetRef::Depth));
-    let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+    let view = View::of_orbit(&frame.camera, SHOT_SIZE);
     let layer = EffectsLayer::attach(vec![frame_set(frame)], &mut scene, &view, Some(TargetRef::Depth));
     notes.extend(layer.notes.iter().cloned());
     let triangles = layer.counts.triangles;
@@ -180,7 +180,7 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
     if let Ok(built) = &built {
         built.bake(&turned, SHOT_SIZE);
     }
-    let (control, _) = draw_scene(gpu, &mut caches, &desc, &scene, &visible, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+    let (control, _) = draw_scene(gpu, &mut caches, &desc, &scene, &visible, &View::of_orbit(&turned.camera, SHOT_SIZE));
     let (control_union, control_matched) = drawn_match(&gl, &control, background);
     Ok(Outcome {
         union,

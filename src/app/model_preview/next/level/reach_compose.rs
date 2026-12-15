@@ -85,7 +85,7 @@ use blam_tags::render_model::GeometryPartType;
 use super::debug_frame::material_colour;
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, starting_camera};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
 use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState, LevelSource};
@@ -105,7 +105,7 @@ use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO_TARGET, 
 use crate::app::model_preview::next::games::reach::lights::{LightTargets, ReachInlineLights, ReachLights, ReachRerenderLights, reach_screen_lights, reach_simple_lights};
 use crate::app::model_preview::next::games::reach::shadows::{ReachShadowSettings, ReachShadows, ReachSsao, ShadowTargets, SsaoTargets, reach_shadow_objects, single_pass_mask_apply_shader};
 use blam_sim::structures::structure_lighting_info_reach::MaxLightKind;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::Halo3Layer;
 use crate::app::model_preview::next::stages::{TargetDesc, TargetRef};
 use crate::app::model_preview::next::games::reach::materials::{ReachCubemapTable, ReachMaterial};
@@ -1976,7 +1976,7 @@ mod tests {
     use blam_sim::scenario::scenario_zone_state::level_load;
     use blam_tags::game::GameId;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::scene::VisibleSet;
@@ -2242,12 +2242,12 @@ mod tests {
     }
 
     /// A camera on `normal`'s side of `bounds`, looking back at its centre.
-    fn facing_camera(bounds: &Aabb, normal: [f32; 3]) -> crate::app::model_preview::next::camera::FreeCamera {
+    fn facing_camera(bounds: &Aabb, normal: [f32; 3]) -> blam_sim::camera::flying_camera::FlyingCamera {
         facing_camera_at(bounds, normal, 3.0)
     }
 
     /// [`facing_camera`] at `radii` times the bounds' radius (at least 1).
-    fn facing_camera_at(bounds: &Aabb, normal: [f32; 3], radii: f32) -> crate::app::model_preview::next::camera::FreeCamera {
+    fn facing_camera_at(bounds: &Aabb, normal: [f32; 3], radii: f32) -> blam_sim::camera::flying_camera::FlyingCamera {
         let mut camera = super::super::scene_build::aim_at_bounds(bounds);
         let centre = bounds.center();
         let distance = (bounds.radius() * radii).max(1.0);
@@ -2612,7 +2612,7 @@ mod tests {
 
     #[test]
     fn m52_towers_follow_the_games_walk_and_scale() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::visible_level;
         use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
         use crate::app::model_preview::next::games::reach::imposters::imposter_reached;
@@ -2635,7 +2635,7 @@ mod tests {
         let tower_entries: Vec<_> = imposters.selection.entries.iter().filter(|e| towers.contains(&(e.bsp, e.imposter.instance))).collect();
         assert!(!tower_entries.is_empty(), "the towers have imposters");
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloReach), None, SIZE);
-        let camera = |z: f32| FreeCamera { position: blam_tags::math::RealPoint3d { x: -250.4, y: 107.3, z }, yaw: 0.0, pitch: -0.3, fov_y, speed: 1.0 };
+        let camera = |z: f32| FlyingCamera { position: blam_tags::math::RealPoint3d { x: -250.4, y: 107.3, z }, yaw: 0.0, pitch: -0.3, fov_y, speed: 1.0 };
         // Lost: no leaf; the walk runs from the stored cluster.
         let lost = camera(189.9);
         let view = lost.view(SIZE);
@@ -2698,7 +2698,7 @@ mod tests {
     }
 
     /// A camera at `at` looking along `direction`.
-    fn looking(at: [f32; 3], direction: [f32; 3]) -> crate::app::model_preview::next::camera::FreeCamera {
+    fn looking(at: [f32; 3], direction: [f32; 3]) -> blam_sim::camera::flying_camera::FlyingCamera {
         let mut camera = super::super::scene_build::aim_at_bounds(&Aabb::from_points([at]));
         let l = (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt().max(1e-6);
         let d = direction.map(|c| c / l);
@@ -2710,7 +2710,7 @@ mod tests {
 
     /// The frame from `camera` (its per-view stages made for it), and its
     /// culled set and view.
-    fn framed(level: &Level, scene: &LevelScene, camera: &crate::app::model_preview::next::camera::FreeCamera) -> (FrameDesc, VisibleSet, View) {
+    fn framed(level: &Level, scene: &LevelScene, camera: &blam_sim::camera::flying_camera::FlyingCamera) -> (FrameDesc, VisibleSet, View) {
         let part = scene.reach.as_ref().expect("a Reach part");
         let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = super::super::debug_frame::visible_level(level, scene, camera, SIZE, true, &mut state).visible;
@@ -2939,7 +2939,7 @@ mod tests {
                 let c = view.clip(b.center);
                 let ndc = [c[0] / c[3], c[1] / c[3], c[2] / c[3], 1.0];
                 let inverse = crate::app::model_preview::next::games::halo3::shadows::invert4(&view.view_projection());
-                let back_out = inverse.map(|m| crate::app::model_preview::next::camera::projection::mat_vec(&m, ndc)).map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
+                let back_out = inverse.map(|m| blam_sim::render::render_view::mat_vec(&m, ndc)).map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
                 println!("    reconstruction: box centre {:?} at clip depth {} back to {back_out:?}; Distance probe: nearest receiver = darkest r × 10/255 wu", b.center, ndc[2]);
                 let o = &shadows.objects.objects[object as usize];
                 println!(

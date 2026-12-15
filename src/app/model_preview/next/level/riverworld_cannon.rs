@@ -11,7 +11,7 @@ mod tests {
     #[cfg_attr(not(target_os = "macos"), allow(unused_imports, reason = "used only by the macOS-only tests"))]
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use crate::core::game::GameId;
 
@@ -46,7 +46,7 @@ mod tests {
     /// The user's camera (shots 504 and 505) at `yaw` and `pitch`, at the
     /// app's field of view for Halo 3.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
-    fn camera(loaded: &LoadedLevel, yaw: f32, pitch: f32) -> FreeCamera {
+    fn camera(loaded: &LoadedLevel, yaw: f32, pitch: f32) -> FlyingCamera {
         let mut camera = loaded.start_camera();
         camera.position.x = EYE[0];
         camera.position.y = EYE[1];
@@ -64,7 +64,7 @@ mod tests {
         loaded: &LoadedLevel,
         gpu: &crate::app::model_preview::next::gpu::Gpu,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
-        camera: &FreeCamera,
+        camera: &FlyingCamera,
         particles: bool,
     ) -> Vec<u8> {
         use crate::app::model_preview::next::gpu::SceneTargets;
@@ -89,7 +89,7 @@ mod tests {
         loaded: &LoadedLevel,
         gpu: &crate::app::model_preview::next::gpu::Gpu,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
-        camera: &FreeCamera,
+        camera: &FlyingCamera,
     ) -> usize {
         let with = shoot(loaded, gpu, caches, camera, true);
         let without = shoot(loaded, gpu, caches, camera, false);

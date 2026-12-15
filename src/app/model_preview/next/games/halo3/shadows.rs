@@ -16,8 +16,8 @@
 use super::atmosphere::AtmosphereConstants;
 use super::objects::{Halo3LevelObjects, cross3, dot3, length3, normalize3};
 use super::shaders::ShadowApplyQuality;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4, look_along};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, Mat4, look_along};
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
@@ -1102,7 +1102,7 @@ impl MaterialPasses for ShadowApplyMaterial {
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let _ = entry;
-        let inverse = invert4(&draw.view.view_projection()).unwrap_or(crate::app::model_preview::next::camera::projection::MAT4_IDENTITY);
+        let inverse = invert4(&draw.view.view_projection()).unwrap_or(blam_sim::render::render_view::MAT4_IDENTITY);
         let b = &self.bounds;
         let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
         let mut values: Vec<f32> = mat4_floats(&inverse).chain(mat4_floats(&self.shadow_view_proj)).collect();
@@ -1825,7 +1825,7 @@ mod tests {
 
     #[test]
     fn matrices_invert_and_volumes_face_out() {
-        let camera = crate::app::model_preview::next::camera::FreeCamera {
+        let camera = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: 1.0, y: -4.0, z: 3.0 },
             yaw: 1.2,
             pitch: -0.5,
@@ -1834,7 +1834,7 @@ mod tests {
         };
         let vp = camera.view([320, 200]).view_projection();
         let inverse = invert4(&vp).expect("invertible");
-        let id = crate::app::model_preview::next::camera::projection::mat_mul(&vp, &inverse);
+        let id = blam_sim::render::render_view::mat_mul(&vp, &inverse);
         for (c, column) in id.iter().enumerate() {
             for (r, v) in column.iter().enumerate() {
                 assert!((v - if c == r { 1.0 } else { 0.0 }).abs() < 1e-3, "{id:?}");
@@ -1992,7 +1992,7 @@ mod tests {
 
     /// Looking at the cube from (0, −4, 3).
     fn gate_view() -> View {
-        let camera = crate::app::model_preview::next::camera::FreeCamera {
+        let camera = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: 0.0, y: -4.0, z: 3.0 },
             yaw: std::f32::consts::FRAC_PI_2,
             pitch: -0.6435,
@@ -2104,7 +2104,7 @@ mod tests {
         assert!(dark > 0.9 * light, "with nothing in the map nothing is darkened");
         // Past its fade range the caster has no stages.
         let far = cube_object(0.0);
-        let far_view = crate::app::model_preview::next::camera::FreeCamera {
+        let far_view = blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: 0.0, y: -12.0, z: 3.0 },
             yaw: std::f32::consts::FRAC_PI_2,
             pitch: -0.2,
@@ -2478,7 +2478,7 @@ mod tests {
 
         fn material_with(&mut self, path: &str, (group, extension): ([u8; 4], &str), extras: super::super::materials::Halo3MaterialExtras) -> Arc<super::super::materials::Halo3Material> {
             use blam_sim::models::models::RenderModelMaterial;
-            use crate::app::model_preview::next::camera::projection::DepthConvention;
+            use blam_sim::render::render_view::DepthConvention;
             use super::super::materials::Halo3Material;
             let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&self.reader, &mut self.caches, &[wanted]).remove(0);

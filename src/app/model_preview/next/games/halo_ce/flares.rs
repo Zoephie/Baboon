@@ -101,7 +101,7 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 #[cfg(test)]
 use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, project};
@@ -1027,7 +1027,7 @@ pub fn ce_flare_stage(view: View, instances: Vec<u32>) -> StageDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
 
     fn view(forward: [f32; 3]) -> View {
         View {

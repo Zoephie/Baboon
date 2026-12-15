@@ -15,8 +15,8 @@
 
 use wgpu::util::DeviceExt as _;
 
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::transform_point;
@@ -364,7 +364,7 @@ impl OverlayRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
     use crate::app::model_preview::next::harness::device;
     use blam_tags::math::RealPoint3d;
@@ -432,7 +432,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("overlay") else { return };
         let targets = SceneTargets::new(gpu, SIZE);
         let renderer = OverlayRenderer::new(gpu, targets.depth.format);
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
         let view = camera.view(SIZE);
         let world = Aabb { min: [10.0, -2.0, -1.5], max: [12.0, 2.0, 1.5] };
         let red = [255, 0, 0, 255];
@@ -472,7 +472,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("overlay on top") else { return };
         let targets = SceneTargets::new(gpu, SIZE);
         let renderer = OverlayRenderer::new(gpu, targets.depth.format);
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
         let view = camera.view(SIZE);
         let mut lines = OverlayLines::default();
         lines.aabb(&Aabb { min: [10.0, -2.0, -1.5], max: [12.0, 2.0, 1.5] }, [255, 0, 0, 255]);
@@ -501,7 +501,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("overlay") else { return };
         let targets = SceneTargets::new(gpu, SIZE);
         let renderer = OverlayRenderer::new(gpu, targets.depth.format);
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 };
         let view = camera.view(SIZE);
         let mut lines = OverlayLines::default();
         lines.line([10.0, -1.0, 0.0], [10.0, 1.0, 0.0], [0, 255, 0, 255]);

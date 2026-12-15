@@ -63,8 +63,8 @@ use blam_sim::objects::object_markers::MarkerFrame;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{H4Counts, H4ParticleParts};
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts};
 #[cfg(test)]
@@ -877,7 +877,7 @@ mod tests {
         reader: &mut FlagEffectReader<'_>,
         (index, pad): (usize, &Halo4AttachedAtFlag),
         throttle: ParticleThrottle,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
         frames: usize,
     ) -> usize {
         let mut set = reader.set(pad, index).expect("the launch pad reads");
@@ -912,7 +912,7 @@ mod tests {
     /// throttle reads as none.
     #[test]
     fn valhalla_launch_pad_streams_are_released_off_the_screen() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
@@ -923,7 +923,7 @@ mod tests {
         let at = pad.1.position;
         let mut reader = FlagEffectReader::new(&tag_source, &source.definitions_root, GameId::Halo4);
         let towards = (-3.0f32).atan2(-3.0);
-        let camera = |yaw: f32| FreeCamera { position: engine_point([at[0] + 3.0, at[1] + 3.0, at[2] + 2.0]), yaw, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
+        let camera = |yaw: f32| FlyingCamera { position: engine_point([at[0] + 3.0, at[1] + 3.0, at[2] + 2.0]), yaw, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
         assert_eq!(streams_after(&mut reader, pad, throttle, camera(towards), 2), 4, "the control: in view, the streams stay");
         assert_eq!(streams_after(&mut reader, pad, throttle, camera(towards + std::f32::consts::PI), 2), 0, "off the screen under the throttle, released");
         assert_eq!(streams_after(&mut reader, pad, ParticleThrottle::NONE, camera(towards + std::f32::consts::PI), 2), 4, "the control: no throttle, they continue off the screen");
@@ -936,7 +936,7 @@ mod tests {
     /// 60 units) the next pulse finds no LOD and releases them (the control).
     #[test]
     fn valhalla_launch_pad_lod_distance_takes_the_throttles_scale() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
@@ -944,7 +944,7 @@ mod tests {
         let at = pad.1.position;
         let mut reader = FlagEffectReader::new(&tag_source, &source.definitions_root, GameId::Halo4);
         // 30 units east, looking back at the pad.
-        let camera = FreeCamera { position: engine_point([at[0] + 30.0, at[1], at[2]]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: engine_point([at[0] + 30.0, at[1], at[2]]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
         assert_eq!(streams_after(&mut reader, pad, ParticleThrottle::NONE, camera, 2), 4, "no throttling: within the LOD at 30");
         assert_eq!(streams_after(&mut reader, pad, ParticleThrottle::of(0.5, false), camera, 2), 0, "the control: scale 2 reads 60, past 45");
     }
@@ -963,8 +963,8 @@ mod tests {
     #[test]
     fn valhalla_launch_pad_streaks_lie_along_the_launch_line() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -996,7 +996,7 @@ mod tests {
         assert_eq!(west.len(), 2, "the two west launch pads");
         let lines: Vec<([f32; 3], [f32; 3], [f32; 3])> = west.iter().map(|set| pad_at(set.place)).collect();
         let pads: Vec<u32> = west.iter().flat_map(|set| set.instances.iter().copied()).collect();
-        let camera = FreeCamera { position: engine_point([87.51, 93.62, 8.34]), yaw: 3.118, pitch: -0.904, fov_y: FREE_CAMERA_FOV_Y, speed: 1.0 };
+        let camera = FlyingCamera { position: engine_point([87.51, 93.62, 8.34]), yaw: 3.118, pitch: -0.904, fov_y: FLYING_CAMERA_FOV_Y, speed: 1.0 };
         let view = camera.view(SIZE);
         // The sets are composed from the overview camera, past the pads' LOD
         // (REACH-FX-AUDIT's lockstep): as in the app, 2 s of the live clock
@@ -1107,8 +1107,8 @@ mod tests {
     #[test]
     fn valhalla_east_pads_come_back_to_their_launch_lines_after_a_look_away() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -1124,8 +1124,8 @@ mod tests {
             return;
         }
         let Some(gpu) = device::gpu_for("valhalla_east_pads_come_back_to_their_launch_lines_after_a_look_away") else { return };
-        let camera = FreeCamera { position: engine_point([165.43, 84.81, 10.92]), yaw: 2.054, pitch: -0.42, fov_y: FREE_CAMERA_FOV_Y, speed: 1.0 };
-        let away = FreeCamera { yaw: 2.054 + std::f32::consts::PI, ..camera };
+        let camera = FlyingCamera { position: engine_point([165.43, 84.81, 10.92]), yaw: 2.054, pitch: -0.42, fov_y: FLYING_CAMERA_FOV_Y, speed: 1.0 };
+        let away = FlyingCamera { yaw: 2.054 + std::f32::consts::PI, ..camera };
         // Off the launch lines after `seconds` on the clock watching the
         // pads, with or without one frame looking away 2 s before the end.
         let stray = |look_away: bool| -> (usize, usize) {
@@ -1229,7 +1229,7 @@ mod tests {
     /// each phase print, to tell a set that never spawns from one released.
     #[test]
     fn valhalla_level_pads_spawn_on_the_live_clock() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::{LevelMoment, advance_level, engine_point};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         const FRAME: f32 = 1.0 / 30.0;
@@ -1244,9 +1244,9 @@ mod tests {
         }
         let pad = [83.016_685f32, 93.367_19, 5.081_350_3];
         let towards = (-3.0f32).atan2(-3.0);
-        let near = FreeCamera { position: engine_point([pad[0] + 3.0, pad[1] + 3.0, pad[2] + 2.0]), yaw: towards, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
-        let far = FreeCamera { position: engine_point([pad[0] + 80.0, pad[1], pad[2] + 2.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
-        let streams = |camera: FreeCamera| -> Vec<f32> {
+        let near = FlyingCamera { position: engine_point([pad[0] + 3.0, pad[1] + 3.0, pad[2] + 2.0]), yaw: towards, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
+        let far = FlyingCamera { position: engine_point([pad[0] + 80.0, pad[1], pad[2] + 2.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let streams = |camera: FlyingCamera| -> Vec<f32> {
             let request = LevelRequest {
                 tags_root: tags.clone(),
                 kit_root: None,
@@ -1295,7 +1295,7 @@ mod tests {
     /// streams stay; the control, 0.6 units past it, releases them.
     #[test]
     fn valhalla_pad_streams_stay_while_their_emitters_sphere_is_in_view() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
@@ -1303,7 +1303,7 @@ mod tests {
         let (index, pad) = launch_pads(&assembly).into_iter().enumerate().find(|(_, flag)| (flag.position[0] - 164.2566).abs() < 1e-3).expect("the south-east launch pad");
         let at = pad.position;
         let eye = [165.56, 90.32, 6.97];
-        let camera = |yaw: f32| FreeCamera { position: engine_point(eye), yaw, pitch: -0.1, fov_y: 0.0, speed: 1.0 };
+        let camera = |yaw: f32| FlyingCamera { position: engine_point(eye), yaw, pitch: -0.1, fov_y: 0.0, speed: 1.0 };
         // How far past the view's edges the pad stands, for a yaw.
         let outside = |yaw: f32| camera(yaw).view([640, 408]).frustum().iter().map(|p| p[0] * at[0] + p[1] * at[1] + p[2] * at[2] - p[3]).fold(f32::MIN, f32::max);
         let facing = (at[1] - eye[1]).atan2(at[0] - eye[0]);
@@ -1335,7 +1335,7 @@ mod tests {
     #[test]
     fn valhalla_falls_off_screen_freeze_unseen() {
         use blam_sim::render::render_view::ViewFrame;
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
@@ -1346,7 +1346,7 @@ mod tests {
         let foot = [169.137_8f32, 112.844_44, 4.060_683_7];
         let eye = [142.05f32, 89.55, 11.11];
         let yaw = (foot[1] - eye[1]).atan2(foot[0] - eye[0]);
-        let camera = |pitch: f32| FreeCamera { position: engine_point(eye), yaw, pitch, fov_y: 0.0, speed: 1.0 };
+        let camera = |pitch: f32| FlyingCamera { position: engine_point(eye), yaw, pitch, fov_y: 0.0, speed: 1.0 };
         let past = |pitch: f32, p: [f32; 3]| camera(pitch).view([640, 408]).frustum().iter().map(|q| q[0] * p[0] + q[1] * p[1] + q[2] * p[2] - q[3]).fold(f32::MIN, f32::max);
         let mut reader = FlagEffectReader::new(&tag_source, &source.definitions_root, GameId::Halo4);
         // The game's sphere for these emitters (ranged self-acceleration 0..1
@@ -1526,7 +1526,7 @@ mod tests {
     #[test]
     fn warhouse_particles_change_the_level_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -1579,7 +1579,7 @@ mod tests {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         // 0: the particles out of the visible set; 1: drawn; 2: visible
         // but not selected by the sorted transparents.
-        let mut draw = |camera: FreeCamera, keep: u8| -> Vec<u8> {
+        let mut draw = |camera: FlyingCamera, keep: u8| -> Vec<u8> {
             let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
             let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
             let view = camera.view(SIZE);
@@ -1610,7 +1610,7 @@ mod tests {
         let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x != y).count();
         let mut best = 0;
         for place in places.iter().take(6) {
-            let camera = FreeCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
             let with = draw(camera, 1);
             let without = draw(camera, 0);
             let empty = draw(camera, 2);

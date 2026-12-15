@@ -63,12 +63,12 @@ use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_sim::render_methods::render_method_types::SCENE_LDR_TEXTURE;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, StencilKey, TextureKind};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::mesh::{StreamKind, layout_id_with};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, StreamDesc, StreamStep, VertexKind};
@@ -947,18 +947,18 @@ const DEPTH_READ_ONLY_STAGES: [&str; 2] = [super::level_frame::SKY_TRANSPARENTS_
 
 /// Whether a draw in `stage` from `view` binds the scene depth for the soft
 /// fade: a transparent sort of the level, drawn by the free camera, whose
-/// depth (`near / distance`, no far plane, near [`FREE_CAMERA_NEAR`]) is the
+/// depth (`near / distance`, no far plane, near [`FLYING_CAMERA_NEAR`]) is the
 /// form `common.fx`'s patched `z_to_w` reads ([`INCLUDE_PATCHES`]).
 ///
-/// [`FREE_CAMERA_NEAR`]: crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR
+/// [`FLYING_CAMERA_NEAR`]: blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR
 /// [`INCLUDE_PATCHES`]: blam_shade::shader_compiler::shader_include_gen3::INCLUDE_PATCHES
 pub fn soft_fade_reads_depth(stage: &str, view: &View) -> bool {
-    use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
+    use blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR;
     let p = &view.projection;
     DEPTH_READ_ONLY_STAGES.contains(&stage)
         && direct_depth_decode(view).is_some()
         && p[2][2] == 0.0
-        && (p[3][2] - FREE_CAMERA_NEAR).abs() <= FREE_CAMERA_NEAR * 1e-5
+        && (p[3][2] - FLYING_CAMERA_NEAR).abs() <= FLYING_CAMERA_NEAR * 1e-5
 }
 
 /// How the frame's depth `d` turns back into the distance along the view
@@ -2820,14 +2820,14 @@ mod tests {
     #[test]
     fn the_soft_fade_reads_depth_in_the_level_transparents_only() {
         use super::super::level_frame::halo3_frame;
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
         let frame = halo3_frame(&CameraFxValues::default().post_chain(), &[], &[]);
         for name in DEPTH_READ_ONLY_STAGES {
             let stage = frame.stages.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
             assert!(stage.depth_read_only, "{name} must hold the depth read-only to sample it");
         }
-        let free = FreeCamera::default().view([64, 32]);
+        let free = FlyingCamera::default().view([64, 32]);
         assert!(soft_fade_reads_depth(DEPTH_READ_ONLY_STAGES[0], &free));
         assert!(soft_fade_reads_depth(DEPTH_READ_ONLY_STAGES[1], &free));
         assert!(!soft_fade_reads_depth("halo3 static lighting", &free), "control: a depth-writing stage");

@@ -79,8 +79,8 @@ use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant, blend_constant_in_view};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::materials::mip_below;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, sampler_state, write_member};
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4ObjectValues, normal_axis, write_mat3};
@@ -1440,7 +1440,7 @@ impl H4ParticleParts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_tags::math::RealPoint3d;
 
     /// With the Halo 4 kit: z11_valhalla's waterfall (`main_falls` at its
@@ -1480,7 +1480,7 @@ mod tests {
         let set_feed = Arc::new(SetFeed::new(set));
         let feed = H4Feed { set: Arc::clone(&set_feed), capacity: vec![vec![1 << 16; 8]; systems], state: Mutex::new(FeedState { view: None, time: f32::NAN, draws: Vec::new(), dropped: 0 }) };
         let eye = [165.93, 103.55, 15.37];
-        let camera = FreeCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 1.19, pitch: 0.05, fov_y: 1.2, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 1.19, pitch: 0.05, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([640, 360]);
         let (first, _) = feed.slot(system, 0, &view);
         let first = first.expect("a live emitter at the still");
@@ -1528,7 +1528,7 @@ mod tests {
     }
 
     fn free_view(depth: DepthConvention) -> View {
-        let mut view = FreeCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 1.5 }, yaw: 0.7, pitch: -0.2, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
+        let mut view = FlyingCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 1.5 }, yaw: 0.7, pitch: -0.2, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
         view.depth = depth;
         view
     }
@@ -1930,7 +1930,7 @@ mod tests {
 mod gate {
     use super::*;
     use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
-    use crate::app::model_preview::common::view::camera_view_frame;
+    use blam_sim::render::render_view::camera_view_frame;
     use crate::app::model_preview::frame::ModelGpuFrame;
     use blam_sim::objects::object_functions::FunctionValues;
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
@@ -2230,7 +2230,7 @@ mod gate {
         let mut desc = h4_object_frame(frame.background);
         let at = desc.stages.iter().position(|stage| stage.name == "composite").unwrap_or(desc.stages.len());
         desc.stages.insert(at, particle_stage(TargetRef::Hdr, TargetRef::Depth));
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let (base, base_visible) = (copy_scene(&scene), visible.clone());
         let layer = EffectsLayer::attach(vec![frame_set(frame)], &mut scene, &view, Some(TargetRef::Depth));
         let parts = H4ParticleParts::attach(&layer, &mut scene, &mut shaders, &view, Some(TargetRef::Depth), DepthConvention::GlFixup);
@@ -2309,7 +2309,7 @@ mod gate {
             built.bake(&turned, SHOT_SIZE);
         }
         bake(&parts, &turned);
-        let (control, _) = draw_scene(gpu, &mut caches, &desc, &scene, &visible, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+        let (control, _) = draw_scene(gpu, &mut caches, &desc, &scene, &visible, &View::of_orbit(&turned.camera, SHOT_SIZE));
         let (control_union, control_matched) = drawn_match(&gl, &control, background);
         Ok(Outcome {
             union,

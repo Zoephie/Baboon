@@ -52,7 +52,7 @@ use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, 
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::object_frame::halo3_object_frame;
 use crate::app::model_preview::next::gpu::ShaderId;
 use blam_sim::math::bounds::Aabb;
@@ -871,7 +871,7 @@ mod gate {
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::gates::compare;
@@ -988,7 +988,7 @@ mod gate {
             let screen = Gen3ScreenSettings::default();
             built.bake(frame, SHOT_SIZE, &screen);
             let background = frame.background;
-            let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+            let view = View::of_orbit(&frame.camera, SHOT_SIZE);
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             built.register(&mut caches.shaders);
             let composite = caches.shaders.register(reach_composite_stage(&ReachCompositeSettings::from_screen(&screen)));
@@ -1013,7 +1013,7 @@ mod gate {
             let mut turned = frame.clone();
             turned.camera.yaw += 0.3;
             built.bake(&turned, SHOT_SIZE, &screen);
-            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::of_orbit(&turned.camera, SHOT_SIZE));
             built.bake(frame, SHOT_SIZE, &screen);
             let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
             let control_drawn = control_matched as f64 / control_union.max(1) as f64;

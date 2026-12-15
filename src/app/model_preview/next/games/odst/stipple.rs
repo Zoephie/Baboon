@@ -30,7 +30,7 @@ use std::sync::Arc;
 use super::shaders::OdstShaders;
 use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{
     ALBEDO, BlockValue, BitmapSource, Halo3LevelState, STATIC_LIGHTING, constant_texture, halo3_global, node_rows, write_block,
 };
@@ -439,7 +439,7 @@ pub fn insert_stipple_stages(frame: &mut FrameDesc, view: &View, sets: &StippleS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
     use crate::app::model_preview::next::stages::{PassFilter, Select, StageKind};
 
     /// The modes as the decode reads them; 22 passes where the pre-pass

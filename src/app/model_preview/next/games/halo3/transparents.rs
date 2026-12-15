@@ -45,7 +45,7 @@ use blam_tags::TagStruct;
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::TextureKey;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
 use blam_sim::math::bounds::Aabb;
@@ -692,8 +692,8 @@ impl Default for PatchyFogState {
 }
 
 /// The view's near distance the sheets start at: the free camera's
-/// (`camera::free`), the engine's `near_z`.
-pub const PATCHY_FOG_NEAR: f32 = crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
+/// (`blam_sim::camera::flying_camera`), the engine's `near_z`.
+pub const PATCHY_FOG_NEAR: f32 = blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR;
 
 /// Halo 3's `quaternion_to_euler_angles` (Ares `math/real_math.cpp`, MCC
 /// `0x18018B1C0`) of `(i, j, k, w)`: `[yaw, pitch, roll]` in its own order,
@@ -902,7 +902,7 @@ pub fn patchy_fog_quad(view: &View, sort_distance: f32) -> MeshDesc {
 /// The frame a view's patchy fog quad lies in: local `(x, y, 1, 1)` to the
 /// quad's point at texcoord `(x, y)` (view depth 1, [`patchy_fog_quad`]'s
 /// construction): `eye + forward + right · x · tan_x + up · y · tan_y`.
-pub fn patchy_fog_frame(view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
+pub fn patchy_fog_frame(view: &View) -> blam_sim::render::render_view::Mat4 {
     let forward = view.forward;
     let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
     let up = cross(right, forward);
@@ -925,8 +925,8 @@ pub fn patchy_fog_frame(view: &View) -> crate::app::model_preview::next::camera:
 /// takes its `world_space` through this ([`PATCHY_FOG_WORLD`]) and its
 /// `View_Projection` is the view's times this: each pixel's view ray
 /// (height fade, sun) and its place on the screen are `view`'s own.
-pub fn patchy_fog_world_transform(built: &View, view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
-    use crate::app::model_preview::next::camera::projection::{MAT4_IDENTITY, mat_mul};
+pub fn patchy_fog_world_transform(built: &View, view: &View) -> blam_sim::render::render_view::Mat4 {
+    use blam_sim::render::render_view::{MAT4_IDENTITY, mat_mul};
     let inverse = super::shadows::invert4(&patchy_fog_frame(built)).unwrap_or(MAT4_IDENTITY);
     mat_mul(&patchy_fog_frame(view), &inverse)
 }
@@ -1104,8 +1104,8 @@ pub fn missing_texture(name: &str) -> MaterialTexture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::camera::projection::mat_vec;
+    use blam_sim::camera::flying_camera::FlyingCamera;
+    use blam_sim::render::render_view::mat_vec;
     use crate::app::model_preview::next::scene::VisibleSet;
     use crate::app::model_preview::next::stages::desc::TargetFormats;
     use crate::app::model_preview::next::stages::executor::plan_frame;
@@ -1115,7 +1115,7 @@ mod tests {
     use blam_tags::math::RealPoint3d;
 
     fn view() -> View {
-        FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360])
+        FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360])
     }
 
     fn targets() -> LayerTargets {
@@ -1164,7 +1164,7 @@ mod tests {
         let material = MaterialEntry { passes: Arc::new(PlainMaterial::new([1.0, 1.0, 1.0, 0.5])) };
         let mut scene = Scene { materials: vec![material], ..Scene::default() };
         // Looking down +x from the origin.
-        let v = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([100, 100]);
+        let v = FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view([100, 100]);
         scene.meshes.push(triangle(5.0, PartKind::Transparent, Some([50.0, 0.0, 0.0]), 0)); // 0: near, sorts far
         scene.meshes.push(triangle(20.0, PartKind::Transparent, None, 0)); // 1: by its centre, 20
         scene.meshes.push(triangle(10.0, PartKind::Opaque, None, 0)); // 2: opaque
@@ -1248,7 +1248,7 @@ mod tests {
             material.draw_block(EntryName("explicit"), &context).expect("a block")
         };
         let small = view();
-        let large = FreeCamera { position: RealPoint3d { x: 9.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([1920, 1080]);
+        let large = FlyingCamera { position: RealPoint3d { x: 9.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([1920, 1080]);
         let (a, b) = (draw(&small), draw(&large));
         assert_eq!([f32_at(&a, 64), f32_at(&a, 68), f32_at(&a, 72)], [1.0, 2.0, 3.0], "the layer's value");
         assert_eq!(&a[64..76], &b[64..76], "whatever the view");
@@ -1510,7 +1510,7 @@ mod tests {
             sort_layer: SortLayer::NORMAL,
         };
         let weighted = PatchyFogWeighted { reference_datum_plane: 0.0, density: 1.0, full_intensity_height: 0.0, half_intensity_height: 10.0, wind_direction: [0.0; 3] };
-        let camera = |yaw: f32, pitch: f32| FreeCamera { position: RealPoint3d { x: -8.8, y: 18.2, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946]);
+        let camera = |yaw: f32, pitch: f32| FlyingCamera { position: RealPoint3d { x: -8.8, y: 18.2, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946]);
         let uv = |c: &[(String, Vec<f32>)], i: usize, ndc: [f32; 2]| -> [f32; 2] {
             let get = |name: &str| c.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap();
             let (t, b) = (get(&format!("tex_coord_transform{i}")), get("texcoord_basis"));
@@ -1558,7 +1558,7 @@ pub(super) mod gpu_test {
 
     use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::{FreeCamera, View};
+    use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, ShaderId, read_back_rgba8, with_error_scope};
     use blam_sim::math::bounds::Aabb;
     use blam_sim::math::bounds::translation;
@@ -1590,7 +1590,7 @@ pub(super) mod gpu_test {
 
     /// Looking down +x from the origin.
     pub fn ahead() -> View {
-        FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE)
+        FlyingCamera { fov_y: 1.2, speed: 1.0, ..FlyingCamera::default() }.view(SIZE)
     }
 
     /// Run `frame` until every pipeline is built; the LDR picture and the

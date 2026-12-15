@@ -21,7 +21,7 @@ use super::shaders::ReachShaders;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenShader;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::sampler_groups;
 use crate::app::model_preview::next::games::halo3::object_screen_shaders::{SCREEN_COPY_FORMAT, SCREEN_LIGHT_FORMAT, ScreenShaderMaterial, ScreenShaderTargets, ScreenShaders};
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;

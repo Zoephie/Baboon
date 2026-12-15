@@ -44,7 +44,7 @@ use std::sync::Arc;
 use super::object_shield::{H4LevelShieldSource, H4ShieldMaterial, h4_shield_mesh};
 use super::objects::H4ObjectMeshes;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;

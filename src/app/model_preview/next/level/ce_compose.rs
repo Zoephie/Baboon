@@ -68,7 +68,7 @@ use blam_sim::scenario::scenario_level_assembly_halo1::Halo1LevelAssembly;
 use blam_sim::scenario::scenario_zone_state::Level;
 
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::games::halo_ce::decals::{PlacedDecals, ce_place_decals};
 use crate::app::model_preview::next::games::halo_ce::level_objects::{CeLevelObjects, CeObjectBuilder, ce_place_level_objects};
@@ -86,7 +86,7 @@ use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
 use crate::app::model_preview::next::stages::desc::{StageKind, StageView, TargetRef};
 use crate::app::model_preview::next::stages::StageDesc;
-use crate::app::model_preview::next::camera::projection::{Mat4, look_along};
+use blam_sim::render::render_view::{Mat4, look_along};
 use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::games::halo_ce::structure::{CeStructureMaterial, MIRROR_COLOR, MIRROR_DEPTH, ce_mirror_glass_stage, ce_mirror_reflection_stage, mirror_targets};
 use blam_sim::scenario::scenario_level_assembly_halo1::halo1_render_camera_mirror;
@@ -846,8 +846,8 @@ mod tests {
     /// and the plane); the plain projection, the control, keeps both.
     #[test]
     fn the_mirror_view_clips_at_the_mirror() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: -6.0, z: 5.0 }, yaw: std::f32::consts::FRAC_PI_2, pitch: -0.6, fov_y: 1.2, speed: 1.0 };
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: -6.0, z: 5.0 }, yaw: std::f32::consts::FRAC_PI_2, pitch: -0.6, fov_y: 1.2, speed: 1.0 };
         let view = camera.view([200, 200]);
         let floor = [0.0, 0.0, 1.0, 0.0];
         let mirrored = mirror_view(&view, floor);
@@ -920,7 +920,7 @@ mod tests {
             .find(|p| !p.flags.not_automatically && p.definition.as_ref().is_some_and(|d| d.path.eq_ignore_ascii_case("scenery\\emitters\\steam jets\\steam jets")))
             .expect("a10 places steam jets at load");
         let target = [steam.position.x, steam.position.y, steam.position.z];
-        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.2, ..camera_at(target, [0.0, 0.0, 1.0], 4.0) };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.2, ..camera_at(target, [0.0, 0.0, 1.0], 4.0) };
         let view = camera.view(SIZE);
         let corners = || -> Vec<Vec<u8>> { (0..feed.part_count()).map(|part| feed.corners(part, &view).bytes.to_vec()).collect() };
         let mut clock = LevelClock::default();
@@ -943,11 +943,11 @@ mod tests {
 
     /// A camera `back` units from `target` along `from` (a unit direction
     /// toward the camera), looking at it.
-    fn camera_at(target: [f32; 3], from: [f32; 3], back: f32) -> crate::app::model_preview::next::camera::FreeCamera {
+    fn camera_at(target: [f32; 3], from: [f32; 3], back: f32) -> blam_sim::camera::flying_camera::FlyingCamera {
         let position = [0, 1, 2].map(|k| target[k] + from[k] * back);
         let to = [0, 1, 2].map(|k| target[k] - position[k]);
         let flat = (to[0] * to[0] + to[1] * to[1]).sqrt();
-        crate::app::model_preview::next::camera::FreeCamera {
+        blam_sim::camera::flying_camera::FlyingCamera {
             position: blam_tags::math::RealPoint3d { x: position[0], y: position[1], z: position[2] },
             yaw: to[1].atan2(to[0]),
             pitch: to[2].atan2(flat.max(1e-6)),
@@ -2140,7 +2140,7 @@ mod tests {
             for source in order {
                 let Some((cluster, eye, toward)) = pick(source) else { continue };
                 let flat = (toward[0] * toward[0] + toward[1] * toward[1]).sqrt();
-                let camera = crate::app::model_preview::next::camera::FreeCamera {
+                let camera = blam_sim::camera::flying_camera::FlyingCamera {
                     position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] },
                     yaw: toward[1].atan2(toward[0]),
                     pitch: toward[2].atan2(flat.max(1e-6)),
@@ -2164,7 +2164,7 @@ mod tests {
                     continue;
                 }
                 // The control: turned round, the flare is behind the eye.
-                let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                let away = blam_sim::camera::flying_camera::FlyingCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
                 let away_view = away.view(SIZE);
                 ce.view.set(Some(cluster), &away_view);
                 let frame = ce.frame();
@@ -2262,7 +2262,7 @@ mod tests {
                 let cluster = halo1_camera_cluster(&level, eye)?;
                 let toward = normalize(sub(p, eye));
                 let flat = (toward[0] * toward[0] + toward[1] * toward[1]).sqrt();
-                let camera = crate::app::model_preview::next::camera::FreeCamera {
+                let camera = blam_sim::camera::flying_camera::FlyingCamera {
                     position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] },
                     yaw: toward[1].atan2(toward[0]),
                     pitch: toward[2].atan2(flat.max(1e-6)),
@@ -2393,7 +2393,7 @@ mod tests {
                     let centre = bounds.center();
                     let eye = [centre[0], centre[1], bounds.max[2] + 2.0];
                     let flat = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
-                    let camera = crate::app::model_preview::next::camera::FreeCamera {
+                    let camera = blam_sim::camera::flying_camera::FlyingCamera {
                         position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] },
                         yaw: direction[1].atan2(direction[0]),
                         pitch: direction[2].atan2(flat.max(1e-6)),
@@ -2434,7 +2434,7 @@ mod tests {
                     eprintln!("NOTE {name}: with no mask the glow changes {control} pixels");
                     assert_eq!(control, 0, "{name}: a sun nothing shows draws no glow");
                     // Turned away, no chain.
-                    let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                    let away = blam_sim::camera::flying_camera::FlyingCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
                     ce.view.set(Some(reference), &away.view(SIZE));
                     assert!(!ce.frame().stages.iter().any(|s| is_glow(s.name)), "{name}: a sun behind the eye draws no glow");
                     if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
@@ -2620,11 +2620,11 @@ mod tests {
     /// bloodgulch's warthog by the red base, seen from (22, −95, 4).
     #[test]
     fn a10_casts_no_shadow_of_an_object_it_does_not_render() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo_ce::shadows::casts_in;
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         /// From `camera`: the casters that cast by the walk, and by the frustum alone.
-        fn casting(level: &Level, scene: &LevelScene, camera: &FreeCamera) -> (Vec<usize>, Vec<usize>) {
+        fn casting(level: &Level, scene: &LevelScene, camera: &FlyingCamera) -> (Vec<usize>, Vec<usize>) {
             let ce = scene.ce.as_ref().expect("a CE part");
             let mut state = CameraClusterState::default();
             super::super::debug_frame::visible_level(level, scene, camera, SIZE, false, &mut state);
@@ -2635,7 +2635,7 @@ mod tests {
             (by_walk, by_frustum)
         }
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(crate::core::game::GameId::HaloCe), None, SIZE);
-        let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FreeCamera { position: blam_tags::math::RealPoint3d { x, y, z }, yaw, pitch, fov_y, speed: 1.0 };
+        let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FlyingCamera { position: blam_tags::math::RealPoint3d { x, y, z }, yaw, pitch, fov_y, speed: 1.0 };
         let Some((level, scene)) = compose("levels\\a10\\a10") else { return };
         let ce = scene.ce.as_ref().expect("a CE part");
         let (by_walk, _) = casting(&level, &scene, &at(-36.59, -12.40, 0.90, 4.71, -0.3));
@@ -2651,7 +2651,7 @@ mod tests {
                     return None;
                 }
                 // Just outside the first caster's sphere, looking at the other's.
-                let camera = FreeCamera { fov_y, ..camera_at(to, d.map(|c| c / length), (length - from_radius - 0.5).max(1.0)) };
+                let camera = FlyingCamera { fov_y, ..camera_at(to, d.map(|c| c / length), (length - from_radius - 0.5).max(1.0)) };
                 let (by_walk, by_frustum) = casting(&level, &scene, &camera);
                 (by_frustum.contains(&object) && !by_walk.contains(&object)).then_some((object, camera.position))
             })
@@ -2720,7 +2720,7 @@ mod tests {
                 }
                 assert!(sum(&with) > sum(&without), "{name}: a light adds");
                 // The control: only this receiver, the camera turned away.
-                let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                let away = blam_sim::camera::flying_camera::FlyingCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
                 let away_view = away.view(SIZE);
                 ce.view.set(blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye), &away_view);
                 let mut turned = ce.frame();
@@ -2832,7 +2832,7 @@ mod tests {
                     }
                     assert!(sum(&with) > sum(&without), "{name}: a highlight adds");
                     // The control: only this receiver, the camera turned away.
-                    let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                    let away = blam_sim::camera::flying_camera::FlyingCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
                     let away_view = away.view(SIZE);
                     ce.view.set(blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye), &away_view);
                     let mut turned = ce.frame();

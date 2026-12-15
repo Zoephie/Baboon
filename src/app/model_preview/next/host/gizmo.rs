@@ -55,7 +55,7 @@ use super::input::{Intent, SpaceClaim, click_modifier, with_viewport_state};
 use super::sidebar::{self, LogLevel, palettes};
 use super::state::with_tab_state;
 use super::toolbar::{self, ToolMode};
-use crate::app::model_preview::next::camera::{FreeCamera, View};
+use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
 use crate::app::model_preview::next::editor::edit::{self, EditAction, ResetZDirection, ResetZParams, ToolRequest};
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection, project_to_screen};
@@ -419,7 +419,7 @@ pub fn turned(family: LevelFamily, rotation: RealEulerAngles3d, axis: V3, angle:
 /// The camera and frame the gizmo is seen through.
 #[derive(Clone, Copy)]
 pub struct Eye<'a> {
-    pub camera: &'a FreeCamera,
+    pub camera: &'a FlyingCamera,
     /// The view's pixels.
     pub size: [u32; 2],
     pub pixels_per_point: f32,
@@ -1122,7 +1122,7 @@ pub struct GizmoCx<'a> {
     pub family: LevelFamily,
     /// The loaded level's id.
     pub level: u64,
-    pub camera: &'a FreeCamera,
+    pub camera: &'a FlyingCamera,
     /// The view's pixels and its rect (points).
     pub size: [u32; 2],
     pub rect: egui::Rect,
@@ -1685,7 +1685,7 @@ fn bold_line(lines: &mut OverlayLines, view: &View, a: V3, b: V3, colour: [u8; 4
     }
 }
 
-fn draw_handle(lines: &mut OverlayLines, view: &View, camera: &FreeCamera, frame: &HandleFrame, handle: Handle, colour: [u8; 4], px: f32) {
+fn draw_handle(lines: &mut OverlayLines, view: &View, camera: &FlyingCamera, frame: &HandleFrame, handle: Handle, colour: [u8; 4], px: f32) {
     let right = camera.right();
     let up = camera.up();
     let square = |lines: &mut OverlayLines, c: V3, half: f32| {
@@ -1750,15 +1750,15 @@ mod tests {
     /// A camera at (-12, -5, 9) looking at the origin from above and to
     /// one side, off every diagonal, so no handle hides another on screen
     /// (the nearest other handle to each test point is 10 px away or more).
-    fn camera() -> FreeCamera {
+    fn camera() -> FlyingCamera {
         let position = RealPoint3d { x: -12.0, y: -5.0, z: 9.0 };
         let to = [12.0f32, 5.0, -9.0];
         let yaw = to[1].atan2(to[0]);
         let pitch = (to[2] / length(to)).asin();
-        FreeCamera { position, yaw, pitch, fov_y: 0.0, speed: 1.0 }
+        FlyingCamera { position, yaw, pitch, fov_y: 0.0, speed: 1.0 }
     }
 
-    fn eye(camera: &FreeCamera) -> Eye<'_> {
+    fn eye(camera: &FlyingCamera) -> Eye<'_> {
         Eye { camera, size: [800, 600], pixels_per_point: 1.0 }
     }
 

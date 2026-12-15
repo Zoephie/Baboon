@@ -55,7 +55,7 @@ use super::object_strips::{ROWS_PER_STRIP, element_words, strip_state_bytes};
 use super::shaders::H4Shaders;
 use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::GlobalSortLayer;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
@@ -64,7 +64,7 @@ use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::h4::tracers::{H4TracerDraw, H4TracerField};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{
     ParticlePass, model_indices, object_effect_value, particle_state, pass_textures, sampler_groups, translate_effect_pass, write_floats,
 };
@@ -657,7 +657,7 @@ pub(super) mod picture {
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::scene::VisibleSet;
@@ -755,7 +755,7 @@ mod kit {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::camera::View;
+    use blam_sim::render::render_view::View;
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::scene::VisibleSet;
     use crate::core::game::GameId;
@@ -822,7 +822,7 @@ mod kit {
         moving.register(&mut caches.shaders);
         let mut desc = built.frame_desc(frame.background);
         insert_after(&mut desc.stages, "fringe", vec![object_particle_stage()]);
-        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let view = View::of_orbit(&frame.camera, SHOT_SIZE);
         let with = |extra: Vec<(u32, f32)>| {
             let mut visible: VisibleSet = built.visible();
             visible.instances.extend(extra);

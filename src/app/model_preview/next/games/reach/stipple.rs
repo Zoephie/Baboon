@@ -61,7 +61,7 @@ use std::sync::{Arc, LazyLock};
 
 use super::level_frame::reach_stencil_mode;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{CompareKey, CullKey, PassState, ShaderId, StencilKey};
 use crate::app::model_preview::next::scene::{EntryName, PassRef, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -371,7 +371,7 @@ pub fn insert_instance_stipple_stages(frame: &mut FrameDesc, view: &View, sets: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
 
     /// The value `set_fade_byte` sets, per the decompile: whole is level 4,
     /// 0 is 0, the steps at 85 and 170; the bits keep only 0xF8. Control:

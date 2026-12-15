@@ -18,7 +18,7 @@
 //! load) waits again.
 
 use crate::app::model_preview::next::cache::ResourceCaches;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};

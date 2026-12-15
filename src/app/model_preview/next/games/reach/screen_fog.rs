@@ -37,8 +37,8 @@ use super::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4};
+use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{DepthConvention, Mat4};
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState, ShaderId};
@@ -165,7 +165,7 @@ pub fn view_xform_inverse(view: &View) -> Option<[f32; 16]> {
     let [w, h] = view.size.map(|side| side.max(1) as f32);
     // Pixel to clip / w, column major.
     let pixel: Mat4 = [[2.0 / w, 0.0, 0.0, 0.0], [0.0, 2.0 / h, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-1.0, -1.0, 0.0, 1.0]];
-    let k = crate::app::model_preview::next::camera::projection::mat_mul(&inverse, &pixel);
+    let k = blam_sim::render::render_view::mat_mul(&inverse, &pixel);
     Some(std::array::from_fn(|i| k[i % 4][i / 4]))
 }
 
@@ -371,7 +371,7 @@ impl MaterialPasses for ReachScreenFog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+    use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
 
     fn view() -> View {
         let size = [640, 360];
@@ -409,8 +409,8 @@ mod tests {
         }
         let flipped = apply([px, h - py, d, 1.0]);
         assert!((flipped[2] - point[2]).abs() > 0.1, "the other way up must miss: {flipped:?}");
-        let identity = invert(&crate::app::model_preview::next::camera::projection::MAT4_IDENTITY).unwrap();
-        assert_eq!(identity, crate::app::model_preview::next::camera::projection::MAT4_IDENTITY);
+        let identity = invert(&blam_sim::render::render_view::MAT4_IDENTITY).unwrap();
+        assert_eq!(identity, blam_sim::render::render_view::MAT4_IDENTITY);
     }
 
     /// Members by their flattened names: the atmosphere's four vectors, the

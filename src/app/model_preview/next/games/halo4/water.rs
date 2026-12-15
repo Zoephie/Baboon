@@ -74,7 +74,7 @@ use crate::app::model_preview::h4::materials::resolve_h4_water_material;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, sampler_groups, write_member};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
@@ -646,8 +646,8 @@ mod tests {
     /// view's axis.
     #[test]
     fn the_water_inverse_rebuilds_the_world() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { position: blam_tags::math::RealPoint3d { x: 1.0, y: -2.0, z: 3.0 }, yaw: 0.4, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { position: blam_tags::math::RealPoint3d { x: 1.0, y: -2.0, z: 3.0 }, yaw: 0.4, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
         let world = [1.0 + 10.0 * 0.4f32.cos(), -2.0 + 10.0 * 0.4f32.sin(), 1.5];
         let vp = view.view_projection();
         let clip: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| vp[c][r] * if c < 3 { world[c] } else { 1.0 }).sum());

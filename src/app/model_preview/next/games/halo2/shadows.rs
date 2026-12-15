@@ -79,7 +79,7 @@ use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenVertex, scr
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, link};
 use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -682,7 +682,7 @@ pub fn shadow_stages_at(frame: &mut FrameDesc, view: &View, casters: &[H2ShadowC
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
 
     fn caster(center: [f32; 3]) -> H2ShadowCaster {
         H2ShadowCaster {
@@ -737,7 +737,7 @@ mod tests {
     /// does not (the control); only the four largest of six cast.
     #[test]
     fn casters_in_view_cast() {
-        let view = FreeCamera::default().view([640, 360]);
+        let view = FlyingCamera::default().view([640, 360]);
         let ahead: [f32; 3] = std::array::from_fn(|k| view.position[k] + view.forward[k] * 5.0);
         let behind: [f32; 3] = std::array::from_fn(|k| view.position[k] - view.forward[k] * 5.0);
         let alphas = caster_alphas(&[caster(ahead), caster(behind)], &view);
@@ -762,7 +762,7 @@ mod tests {
     /// drops it); a still (dt 0) settles at once.
     #[test]
     fn the_shadow_fades_at_distance_and_past_four_on_the_views_clock() {
-        let base = FreeCamera::default().view([640, 360]);
+        let base = FlyingCamera::default().view([640, 360]);
         let ahead = |d: f32| -> [f32; 3] { std::array::from_fn(|k| base.position[k] + base.forward[k] * d) };
         let mut walker = caster(ahead(1.0));
         walker.casting = Halo2ShadowCasting { shadow_fade_distance: 0, reduce: [0.0, 0.0, 0.0, 0.0, 2.0], ..Halo2ShadowCasting::default() };
@@ -825,7 +825,7 @@ mod tests {
     #[test]
     fn the_stages_sit_before_self_illumination() {
         use super::super::level_frame::{H2LevelOptions, h2_level_frame, z_target_stage};
-        let view = FreeCamera::default().view([640, 360]);
+        let view = FlyingCamera::default().view([640, 360]);
         let options = H2LevelOptions { world: true, ..H2LevelOptions::default() };
         let mut frame = h2_level_frame(&view, 0, [0.0; 3], options, z_target_stage(0.01, 1024.0, 0.01));
         let selfillum = frame.stages.iter().position(|s| s.name == "h2 self-illumination").expect("self-illumination");

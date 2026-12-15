@@ -66,7 +66,7 @@ use super::level::bitmap_texture;
 use super::screen::{H2ScreenStage, LINEAR_CLAMP, screen_stage};
 use super::weather::CORNER_FLOATS;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, TAPS, camera_facing_patch, flare_taps_wgsl};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
@@ -511,14 +511,14 @@ mod tests {
     /// differs.
     #[test]
     fn the_flare_camera_is_the_views() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera::default().view([640, 480]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera::default().view([640, 480]);
         let c = flare_camera(&view);
         assert!(dot(c.right, c.forward).abs() < 1e-5 && dot(c.up, c.forward).abs() < 1e-5 && dot(c.right, c.up).abs() < 1e-5);
         assert!((dot(c.right, c.right) - 1.0).abs() < 1e-4 && (dot(c.up, c.up) - 1.0).abs() < 1e-4);
         let cross = [c.right[1] * c.up[2] - c.right[2] * c.up[1], c.right[2] * c.up[0] - c.right[0] * c.up[2], c.right[0] * c.up[1] - c.right[1] * c.up[0]];
         assert!((dot(cross, c.forward) + 1.0).abs() < 1e-4, "right × up = −forward");
-        let turned = flare_camera(&FreeCamera { yaw: 1.0, ..FreeCamera::default() }.view([640, 480]));
+        let turned = flare_camera(&FlyingCamera { yaw: 1.0, ..FlyingCamera::default() }.view([640, 480]));
         assert!(dot(turned.right, c.right) < 0.99);
     }
 
@@ -554,8 +554,8 @@ mod tests {
     /// frame with no resolve, add nothing).
     #[test]
     fn the_stage_sits_before_the_postprocess() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera::default().view([64, 64]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera::default().view([64, 64]);
         let resolve = || StageDesc { name: "resolve", kind: StageKind::Copy { from: 0, to: 1 }, ..StageDesc::default() };
         let mut frame = FrameDesc { targets: Vec::new(), stages: vec![StageDesc { name: "h2 transparent", ..StageDesc::default() }, resolve(), resolve()], shaders: Vec::new() };
         assert!(lens_flare_stage_at(&mut frame, view, vec![4, 5]));
@@ -608,7 +608,7 @@ mod tests {
         validate(&occluded_fragment_source(translated).expect("the translation wraps"));
         validate_stage(&material.vertex);
         assert_eq!(material.textures(LENS_FLARE_ENTRY).len(), 2);
-        assert_eq!(material.block_for(&crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64])).len(), 18 * 16 + 64 + OCCLUSION_BYTES);
+        assert_eq!(material.block_for(&blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64])).len(), 18 * 16 + 64 + OCCLUSION_BYTES);
         // A reflection naming an image the bitmap lacks builds no material.
         let past = Arc::new(LensFlareDefinition { bitmap_images: 0, ..(*definition).clone() });
         assert!(H2LensFlareMaterial::new(&library, &source, flare, 0.0, past, 0).is_err());
@@ -679,8 +679,8 @@ mod tests {
     /// tested 0; a `sun` square is tested at the far plane (depth 0).
     #[test]
     fn occlusion_rows_carry_the_squares_and_flags() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        let view = FreeCamera { fov_y: std::f32::consts::FRAC_PI_2, ..FreeCamera::default() }.view([200, 100]);
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        let view = FlyingCamera { fov_y: std::f32::consts::FRAC_PI_2, ..FlyingCamera::default() }.view([200, 100]);
         let camera = flare_camera(&view);
         let at = |p: [f32; 3]| blam_sim::render::render_lens_flares_halo2::LensFlareSubmit { position: [view.position[0] + p[0], view.position[1] + p[1], view.position[2] + p[2]], ..light_ahead() };
         let d = definition(0, 2);
@@ -709,7 +709,7 @@ mod tests {
     /// draws (the control that must disagree).
     #[test]
     fn a_wall_hides_a_flare_and_the_open_view_shows_it() {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::math::bounds::Aabb;
         use crate::app::model_preview::next::scene::{
             DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, VertexLayout,
@@ -797,7 +797,7 @@ mod tests {
             last.expect("a frame was drawn")
         }
         let size = [128u32, 128];
-        let view = FreeCamera { fov_y: 1.0, ..FreeCamera::default() }.view(size);
+        let view = FlyingCamera { fov_y: 1.0, ..FlyingCamera::default() }.view(size);
         // What the CPU expects: the sprite's corners on screen (pixels; the
         // rows taken both ways up, so the box holds the sprite whichever way
         // the shot's rows run) and the occlusion rows.

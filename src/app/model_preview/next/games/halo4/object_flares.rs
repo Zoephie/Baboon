@@ -54,7 +54,7 @@ use blam_tags::tag_function::transition_function_evaluate;
 
 use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position};
 use blam_sim::models::model_features::paths;
-use crate::app::model_preview::common::view::camera_view_frame;
+use blam_sim::render::render_view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value};
 #[cfg(test)]
@@ -62,7 +62,7 @@ use blam_sim::effects::lens_flares_halo4::H4FlareDraw;
 use blam_sim::effects::lens_flares_halo4::{H4FlareView, H4OcclusionRule, H4ReflectionDraw};
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, flare_counts_wgsl};
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::gen3_texture;
@@ -637,7 +637,7 @@ impl H4ObjectFlares {
         let eyes = camera_view_frame(camera);
         let projector = |point: [f32; 3]| project(camera, eyes.eye, eyes.forward, point);
         let flare_view = H4FlareView { eye: eyes.eye, forward: eyes.forward, right: eyes.right, up: eyes.up, viewport: size.map(|side| side as f32), project: &projector };
-        let view = View::from_model_camera(camera, size);
+        let view = View::of_orbit(camera, size);
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
         let exposure = match h4_frame_values(frame, "ps_view_self_illum_exposure", size.map(|side| side as i32), 0.0) {
             Some(Gen3Value::Floats(value)) => value[1],

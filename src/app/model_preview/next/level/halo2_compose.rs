@@ -132,8 +132,8 @@ use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::h2::shader::level_resolve::{H2LevelResolver, H2LevelUse, H2LightmapMode};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
+use blam_sim::render::render_view::View;
+use blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR;
 use crate::app::model_preview::next::games::halo2::level::{
     DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2ObjectState, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
     structure_vertex_bytes,
@@ -310,7 +310,7 @@ pub fn h2_view_settings(fog: &Halo2RenderFog, world: bool, sky_instance: Option<
         secondary_distance: [fog.secondary.start, fog.secondary.opaque],
         sky_color: fog.sky_fog_color,
         sky_alpha: fog.sky_fog_alpha,
-        z_near: FREE_CAMERA_NEAR,
+        z_near: FLYING_CAMERA_NEAR,
         z_far: H2_Z_FAR,
     };
     let options = H2LevelOptions {
@@ -2852,7 +2852,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         fog_view,
         fog_materials,
         instances,
-        z_target: z_target_stage(FREE_CAMERA_NEAR, H2_Z_FAR, FREE_CAMERA_NEAR),
+        z_target: z_target_stage(FLYING_CAMERA_NEAR, H2_Z_FAR, FLYING_CAMERA_NEAR),
         inputs: Mutex::new(None),
         default_inputs,
         last: Mutex::new(None),
@@ -4419,12 +4419,12 @@ mod tests {
     #[test]
     fn the_gather_keeps_the_leaves_in_view() {
         use blam_sim::decorators::decorators_halo2::{DecoratorCell, Halo2Decorators};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         let mut root = DecoratorCell { children: [-1; 8], ..DecoratorCell::default() };
         root.children[7] = 1;
         let octree = Halo2Decorators { grid_origin: [0.0; 3], cell_count_per_dimension: 2, cells: vec![root, DecoratorCell::default()], ..Halo2Decorators::default() };
         let cells = HashMap::from([(1u16, vec![42u32])]);
-        let at = |x: f32, yaw: f32| FreeCamera { position: point3d([x, 4.0, 4.0]), yaw, pitch: 0.0, fov_y: 0.0, speed: 1.0 }.view([64, 64]);
+        let at = |x: f32, yaw: f32| FlyingCamera { position: point3d([x, 4.0, 4.0]), yaw, pitch: 0.0, fov_y: 0.0, speed: 1.0 }.view([64, 64]);
         assert_eq!(gather_decorators(&octree, &cells, &at(1.0, 0.0)), vec![42], "leaf (0..8)³ ahead");
         assert!(gather_decorators(&octree, &cells, &at(-100.0, 0.0)).is_empty(), "outside the 40 wu box");
         assert!(gather_decorators(&octree, &cells, &at(-10.0, std::f32::consts::PI)).is_empty(), "behind the camera");
@@ -4455,7 +4455,7 @@ mod tests {
     #[test]
     fn weather_stage_sits_before_the_transparents() {
         use crate::app::model_preview::next::games::halo2::weather::{WEATHER_ENTRY, weather_stage_at};
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         let mut frame = h2_level_frame(&view, 0, [0.0; 3], H2LevelOptions::default(), z_target_stage(0.01, 1024.0, 0.01));
         let transparent = frame.stages.iter().position(|s| s.name == "h2 transparent").expect("transparent");
         assert!(weather_stage_at(&mut frame, view, vec![7, 9]));
@@ -4479,7 +4479,7 @@ mod tests {
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         use blam_tags::game::GameId;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -4520,8 +4520,8 @@ mod tests {
         /// whose bounds' centre the collision puts in a cluster, the one
         /// whose portal walk (level, looking along +x) sees the most
         /// instances (a cluster centre can sit in a closet).
-        fn inside(level: &Level, scene: &LevelScene) -> Option<FreeCamera> {
-            let mut best: Option<(usize, FreeCamera)> = None;
+        fn inside(level: &Level, scene: &LevelScene) -> Option<FlyingCamera> {
+            let mut best: Option<(usize, FlyingCamera)> = None;
             let mut tried = 0;
             for (i, origin) in scene.origins.iter().enumerate() {
                 let InstanceOrigin::Cluster { bsp, .. } = origin else { continue };
@@ -4542,7 +4542,7 @@ mod tests {
                 if boxed {
                     continue;
                 }
-                let camera = FreeCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+                let camera = FlyingCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
                 let mut state = CameraClusterState::default();
                 // The structure's and objects' instances: decorators are the
                 // gather's, not the walk's.
@@ -4727,7 +4727,7 @@ mod tests {
                 let back = decal.radius.max(0.25) * 4.0 * side;
                 let position = point3d(std::array::from_fn(|k| decal.center[k] + normal[k] * back));
                 let look = normal.map(|c| -c * side);
-                let camera = FreeCamera { position, yaw: look[1].atan2(look[0]), pitch: look[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
+                let camera = FlyingCamera { position, yaw: look[1].atan2(look[0]), pitch: look[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
                 let mut state = CameraClusterState::default();
                 let seen = visible_level(&level, &scene, &camera, SIZE, true, &mut state);
                 let view = camera.view(SIZE);
@@ -4820,7 +4820,7 @@ mod tests {
                     continue;
                 }
                 tried += 1;
-                let camera = FreeCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+                let camera = FlyingCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
                 let mut state = CameraClusterState::default();
                 let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
                 part.set_frame_view(camera.view(SIZE), visible.start, false);
@@ -4903,7 +4903,7 @@ mod tests {
             let assembly = halo2_level_assembly_with(&level, &provider, &Halo2AssemblyOptions::default());
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let mut scene = build_halo2_level_scene(&level, &source, &assembly);
-            let camera = FreeCamera { position: point3d([413.66, -3.63, -189.63]), yaw: -1.527, pitch: -0.05, fov_y: 70f32.to_radians(), speed: 1.0 };
+            let camera = FlyingCamera { position: point3d([413.66, -3.63, -189.63]), yaw: -1.527, pitch: -0.05, fov_y: 70f32.to_radians(), speed: 1.0 };
             let mut state = CameraClusterState::default();
             let visible = visible_level(&level, &scene, &camera, SIZE, true, &mut state);
             let view = camera.view(SIZE);
@@ -5016,7 +5016,7 @@ mod tests {
                 if level.collision.cluster_at(BspMask::single(*bsp), point).is_none_or(|c| (c.bsp, c.cluster) != (*bsp, *cluster)) {
                     continue;
                 }
-                let camera = FreeCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+                let camera = FlyingCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
                 let mut state = CameraClusterState::default();
                 let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
                 part.set_frame_view(camera.view(SIZE), visible.start, false);
@@ -5154,7 +5154,7 @@ mod tests {
             };
             let flares_off = H2FrameToggles { lens_flares: false, ..H2FrameToggles::default() };
             let mut caches = caches_for(gpu);
-            let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FreeCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
+            let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FlyingCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
             let mut chosen = None;
             let mut wall = None;
             let mut tried = 0usize;
@@ -5366,7 +5366,7 @@ mod tests {
                 };
                 let flares_off = H2FrameToggles { lens_flares: false, ..H2FrameToggles::default() };
                 let mut caches = caches_for(gpu);
-                let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FreeCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
+                let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FlyingCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
                 let mut chosen = None;
                 let mut tried = 0usize;
                 'lights: for light in &lights {
@@ -5472,7 +5472,7 @@ mod tests {
             let mut chosen = None;
             'lights: for light in part.lights.iter().take(12) {
                 for yaw in [0.0f32, std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2] {
-                    let camera = FreeCamera { position: point3d(light.position), yaw, pitch: -0.5, fov_y: 0.0, speed: 1.0 };
+                    let camera = FlyingCamera { position: point3d(light.position), yaw, pitch: -0.5, fov_y: 0.0, speed: 1.0 };
                     let mut state = CameraClusterState::default();
                     let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
                     let view = camera.view(SIZE);
@@ -5629,7 +5629,7 @@ mod tests {
                 let c = caster.light.center;
                 for yaw in [0.0f32, std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2] {
                     let position = [c[0] - 5.0 * yaw.cos(), c[1] - 5.0 * yaw.sin(), c[2] + 3.0];
-                    let camera = FreeCamera { position: point3d(position), yaw, pitch: -(3.5f32 / 5.0).atan(), fov_y: 0.0, speed: 1.0 };
+                    let camera = FlyingCamera { position: point3d(position), yaw, pitch: -(3.5f32 / 5.0).atan(), fov_y: 0.0, speed: 1.0 };
                     let mut state = CameraClusterState::default();
                     let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
                     let view = camera.view(SIZE);
@@ -5760,7 +5760,7 @@ mod tests {
                 let at = [t[9], t[10], t[11] + 0.6];
                 for yaw in [0.0f32, std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2] {
                     let position = [at[0] - 2.5 * yaw.cos(), at[1] - 2.5 * yaw.sin(), at[2] + 0.3];
-                    let camera = FreeCamera { position: point3d(position), yaw, pitch: -(0.3f32 / 2.5).atan(), fov_y: 0.0, speed: 1.0 };
+                    let camera = FlyingCamera { position: point3d(position), yaw, pitch: -(0.3f32 / 2.5).atan(), fov_y: 0.0, speed: 1.0 };
                     let mut state = CameraClusterState::default();
                     let visible = visible_level(&level, &posed_scene, &camera, SIZE, false, &mut state);
                     if visible.start.is_none() || !visible.visible.instances.iter().any(|(i, _)| *i == instance) {
@@ -5849,7 +5849,7 @@ mod tests {
             let mut caches = caches_for(gpu);
             let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
             // Find the sun of the sky the rooftop's fog draws.
-            let probe = FreeCamera { position, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+            let probe = FlyingCamera { position, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
             let mut state = CameraClusterState::default();
             let visible = visible_level(&level, &scene, &probe, SIZE, false, &mut state);
             part.set_frame_view(probe.view(SIZE), visible.start, false);
@@ -5859,7 +5859,7 @@ mod tests {
             let d = sun.direction(&flare_camera(&probe.view(SIZE)));
             let flat = (d[0] * d[0] + d[1] * d[1]).sqrt();
             let (yaw, pitch) = (d[1].atan2(d[0]), d[2].atan2(flat));
-            let shoot = |camera: &FreeCamera, caches: &mut ResourceCaches| {
+            let shoot = |camera: &FlyingCamera, caches: &mut ResourceCaches| {
                 let view = camera.view(SIZE);
                 let mut state = CameraClusterState::default();
                 let visible = visible_level(&level, &scene, camera, SIZE, false, &mut state);
@@ -5871,7 +5871,7 @@ mod tests {
                 let (without, _) = draw_desc(gpu, caches, &bare, &scene.scene, &visible.visible, &view);
                 (frame, with, without, stats, visible, view)
             };
-            for (label, camera) in [("at the sun", FreeCamera { yaw, pitch, ..probe }), ("16° off", FreeCamera { yaw: yaw + 0.288, pitch: pitch - 0.155, ..probe })] {
+            for (label, camera) in [("at the sun", FlyingCamera { yaw, pitch, ..probe }), ("16° off", FlyingCamera { yaw: yaw + 0.288, pitch: pitch - 0.155, ..probe })] {
                 let (frame, with, without, stats, visible, view) = shoot(&camera, &mut caches);
                 let names: Vec<&str> = frame.stages.iter().map(|s| s.name).collect();
                 let first = names.iter().position(|n| is_glow(n)).unwrap_or_else(|| panic!("{label}: no sun glow stages: {names:?}"));
@@ -5909,7 +5909,7 @@ mod tests {
                 assert_eq!(differing(&hidden, &without), 0, "{label}: a sun nothing shows draws no glow");
             }
             // Turned away: no chain.
-            let away = FreeCamera { yaw: yaw + std::f32::consts::PI, pitch: -pitch, ..probe };
+            let away = FlyingCamera { yaw: yaw + std::f32::consts::PI, pitch: -pitch, ..probe };
             let mut state = CameraClusterState::default();
             let visible = visible_level(&level, &scene, &away, SIZE, false, &mut state);
             part.set_frame_view(away.view(SIZE), visible.start, false);
@@ -5953,7 +5953,7 @@ mod tests {
                 let centre = blam_sim::math::bounds::transform_point(&placed.transform, bounds.center());
                 let look = [3.0f32, 0.0, -1.5];
                 let length = (look[0] * look[0] + look[2] * look[2]).sqrt();
-                (centre, FreeCamera { position: point3d([centre[0] - 3.0, centre[1], centre[2] + 1.5]), yaw: 0.0, pitch: (look[2] / length).asin(), fov_y: 0.0, speed: 1.0 })
+                (centre, FlyingCamera { position: point3d([centre[0] - 3.0, centre[1], centre[2] + 1.5]), yaw: 0.0, pitch: (look[2] / length).asin(), fov_y: 0.0, speed: 1.0 })
             };
             // The first of up to 256 decorator instances whose leaf the
             // gather keeps from its framing camera; each miss's numbers
@@ -6050,7 +6050,7 @@ mod tests {
             });
             println!("  water camera: {tried} points tried, found {open:?}");
             let Some(position) = open else { panic!("{scenario}: no cluster column over open water") };
-            let camera = FreeCamera { position, yaw: 0.0, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
+            let camera = FlyingCamera { position, yaw: 0.0, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
             let mut state = CameraClusterState::default();
             let seen = visible_level(&level, &scene, &camera, SIZE, true, &mut state);
             let view = camera.view(SIZE);
@@ -6290,7 +6290,7 @@ mod object_builder_tests {
 #[cfg(test)]
 mod shadow_selection_tests {
     use super::*;
-    use crate::app::model_preview::next::camera::free::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::games::halo2::shadows::caster_alphas;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::render::render_lightmap_shadows_halo2::{halo2_casts_at_rest, halo2_shadow_castings_load};
@@ -6349,7 +6349,7 @@ mod shadow_selection_tests {
         // The control: alive, the same placement would cast.
         assert!(halo2_casts_at_rest(casting.mode, &definition.group, placement.parent.is_some(), false), "the control: the grunt alive casts");
         assert!(!casters.iter().any(|c| c.object == grunt), "the dead grunt is no caster");
-        let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FreeCamera { position: RealPoint3d { x, y, z }, yaw, pitch, ..FreeCamera::default() }.view([1230, 784]);
+        let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FlyingCamera { position: RealPoint3d { x, y, z }, yaw, pitch, ..FlyingCamera::default() }.view([1230, 784]);
         let on = |alphas: &[f32]| -> Vec<usize> { alphas.iter().enumerate().filter(|(_, a)| **a > 0.0).map(|(k, _)| k).collect() };
         for (yaw, pitch) in [(0.0f32, -0.12f32), (0.2, -0.24), (-0.1, -0.05)] {
             let first = caster_alphas(casters, &at(-462.54, 25.79, 56.02, yaw, pitch));

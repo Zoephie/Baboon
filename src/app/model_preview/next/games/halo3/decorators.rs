@@ -63,7 +63,7 @@ use blam_sim::decorators::decorator_bake::{BspDecorators, DecoratorBakeInputs, D
 use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState};
 use blam_sim::math::bounds::Aabb;
@@ -797,9 +797,9 @@ mod tests {
     /// The level view's camera at Halo 3's 70° on a `size` view, as the app
     /// builds it (`host::input::level_fov_y`).
     fn observer_70(size: [u32; 2]) -> View {
-        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(crate::core::game::GameId::Halo3), None, size);
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y, speed: 1.0 };
         camera.view(size)
     }
 

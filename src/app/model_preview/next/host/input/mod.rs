@@ -251,7 +251,7 @@ pub struct ViewportState {
 /// camera's own.
 pub fn level_fov_y(game: Option<crate::core::game::GameId>, fov_degrees: Option<f32>, size: [u32; 2]) -> f32 {
     use crate::app::model_preview::next::camera::game_fov::{default_horizontal_fov_degrees, game_vertical_fov};
-    let Some(game) = game else { return crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y };
+    let Some(game) = game else { return blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y };
     let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
     game_vertical_fov(game, fov_degrees.unwrap_or_else(|| default_horizontal_fov_degrees(game)), aspect)
 }
@@ -308,7 +308,7 @@ mod tests {
         let h4 = level_fov_y(Some(GameId::Halo4), None, [1920, 1080]).to_degrees();
         assert!((h4 - 49.10).abs() < 0.05, "{h4}");
         assert!(level_fov_y(Some(GameId::Halo4), Some(90.0), [1920, 1080]).to_degrees() > h4);
-        assert_eq!(level_fov_y(None, None, [1920, 1080]), crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y, "control");
+        assert_eq!(level_fov_y(None, None, [1920, 1080]), blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y, "control");
     }
 
     #[test]

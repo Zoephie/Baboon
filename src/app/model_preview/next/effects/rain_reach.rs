@@ -55,7 +55,7 @@ use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialEntry, MaterialTexture, SortLayer, StorageData};
@@ -532,7 +532,7 @@ mod tests {
             position.x += dx;
             position.y += dy;
             for (yaw, pitch) in [(0.0, start.pitch), (1.57, 0.0), (std::f32::consts::PI, 0.0), (-1.57, 0.0), (0.0, -0.5)] {
-                cameras.push(crate::app::model_preview::next::camera::FreeCamera { position, yaw: start.yaw + yaw, pitch, ..start });
+                cameras.push(blam_sim::camera::flying_camera::FlyingCamera { position, yaw: start.yaw + yaw, pitch, ..start });
             }
         }
         let mut changed_best = 0;

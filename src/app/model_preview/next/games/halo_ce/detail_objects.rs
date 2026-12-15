@@ -225,7 +225,7 @@ impl CeDetailObjects {
 
 /// The detail-object stage of a view: `instances` (the cell window) from
 /// `view`, blended over the frame, testing the depth.
-pub fn ce_detail_stage(view: crate::app::model_preview::next::camera::View, instances: Vec<(u32, f32)>) -> StageDesc {
+pub fn ce_detail_stage(view: blam_sim::render::render_view::View, instances: Vec<(u32, f32)>) -> StageDesc {
     StageDesc {
         name: "detail objects",
         kind: StageKind::Draw,

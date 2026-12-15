@@ -44,7 +44,7 @@ use blam_sim::math::real_math::rows4_inverse;
 use blam_sim::math::real_math::rows_product;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
@@ -453,7 +453,7 @@ mod tests {
     /// back to the point (the control: without the turn it lands elsewhere).
     #[test]
     fn the_view_inverse_folds_the_y_turn() {
-        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() };
         let view = camera.view([200, 100]);
         let vp = view.view_projection();
         let point = [view.position[0] + 3.0 * view.forward[0] + 0.5, view.position[1] + 3.0 * view.forward[1], view.position[2] + 3.0 * view.forward[2] + 0.4];
@@ -477,7 +477,7 @@ mod tests {
     /// control: the turned matrix rebuilds it at the mirrored row.
     #[test]
     fn the_apply_rebuilds_its_own_row() {
-        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() };
         let view = camera.view([200, 100]);
         let vp = view.view_projection();
         let quad = fog_quad(&[MaterialId(0)]);

@@ -49,7 +49,7 @@ use crate::app::model_preview::h4::materials::{h4_blend, resolve_h4_effect_mater
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, pass_state, sampler_groups, write_member};
 use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
@@ -467,7 +467,7 @@ mod tests {
     /// stored depth (the control: GL's 2z − 1 mapping does not).
     #[test]
     fn depth_constants_decode_the_level_depth() {
-        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { fov_y: 1.0, ..Default::default() };
         let view = camera.view([200, 100]);
         let p = [view.position[0] + 7.0 * view.forward[0], view.position[1] + 7.0 * view.forward[1], view.position[2] + 7.0 * view.forward[2]];
         let clip = view.clip(p);

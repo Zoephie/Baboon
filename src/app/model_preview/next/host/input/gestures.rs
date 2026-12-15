@@ -27,7 +27,7 @@ use super::bindings::{
     Action, DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_SECONDS, DRAG_THRESHOLD, HistoryStep, LOOK_HOLD, MOVE_BACK, MOVE_DOWN,
     MOVE_FORWARD, MOVE_KEYS, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, POINTS_PER_LINE, Platform, TAP_SECONDS, action_for,
 };
-use crate::app::model_preview::next::camera::free::FlyInput;
+use blam_sim::camera::flying_camera::FlyInput;
 use crate::app::model_preview::next::host::toolbar::ToolMode;
 
 /// A pointer button pressed or released this frame.

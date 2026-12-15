@@ -7,7 +7,7 @@ mod tests {
     use blam_sim::structures::structure_bsp_constants::ClusterReference;
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::level::debug_frame::visible_level;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use crate::app::model_preview::next::scene::cull::instance_sphere;
@@ -32,7 +32,7 @@ mod tests {
 
     /// The user's camera at height `z` facing the falls, at the app's
     /// field of view for Reach.
-    fn camera(loaded: &LoadedLevel, z: f32, yaw: f32) -> FreeCamera {
+    fn camera(loaded: &LoadedLevel, z: f32, yaw: f32) -> FlyingCamera {
         let mut camera = loaded.start_camera();
         camera.position.x = -1.2;
         camera.position.y = 53.56;
@@ -123,8 +123,8 @@ mod tests {
     /// rectangles intersected. Where the near card's cut-outs uncover the
     /// far pine's needles, the artefact shows.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
-    fn near_over_far_box(loaded: &LoadedLevel, mut camera: FreeCamera, near: &[u32]) -> (usize, usize, usize, usize) {
-        use crate::app::model_preview::next::camera::projection::mat_vec;
+    fn near_over_far_box(loaded: &LoadedLevel, mut camera: FlyingCamera, near: &[u32]) -> (usize, usize, usize, usize) {
+        use blam_sim::render::render_view::mat_vec;
         camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloReach), None, SHOT);
         let view = camera.view(SHOT);
         let vp = view.view_projection();
@@ -158,7 +158,7 @@ mod tests {
         loaded: &LoadedLevel,
         gpu: &crate::app::model_preview::next::gpu::Gpu,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
-        mut camera: FreeCamera,
+        mut camera: FlyingCamera,
         hidden: &[u32],
         transparent_fog: bool,
     ) -> Vec<u8> {
@@ -756,7 +756,7 @@ mod tests {
         let scene = &loaded.scene.scene;
         let instanced = |i: u32| scene.instances[i as usize].tags.intersects(DrawableTags::INSTANCE);
         // (instance, part) drawn by stages whose entry (unfaded) is in `entries`.
-        let drawn = |camera: &FreeCamera, off: bool, entries: &[crate::app::model_preview::next::scene::EntryName]| -> HashSet<(u32, u32)> {
+        let drawn = |camera: &FlyingCamera, off: bool, entries: &[crate::app::model_preview::next::scene::EntryName]| -> HashSet<(u32, u32)> {
             SINGLE_PASS_OFF.with(|flag| flag.set(off));
             let mut state = CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, camera, SHOT, false, &mut state);
@@ -965,7 +965,7 @@ mod tests {
     /// (`ReachPart::settle_exposure`) unless `settle` is off: the settled
     /// stops and the LDR picture, rows top first.
     #[cfg(target_os = "macos")]
-    fn settled_shot(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, camera: FreeCamera, settle: bool) -> (f32, Vec<u8>) {
+    fn settled_shot(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, camera: FlyingCamera, settle: bool) -> (f32, Vec<u8>) {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::gpu::readback::read_back_rgba8;

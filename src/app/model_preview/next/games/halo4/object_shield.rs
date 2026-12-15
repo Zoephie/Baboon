@@ -54,7 +54,7 @@ use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use blam_sim::render::render_shield_halo4::H4Shield;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{bound_texture, fade_constants, patch_pixel, sampler_groups};
 use crate::app::model_preview::next::games::halo2::screen::screen_instance;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, patch_stage, write_member};

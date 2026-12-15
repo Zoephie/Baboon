@@ -6,7 +6,7 @@
 //!
 //! - The synthetic scene orbits: drag to turn, wheel to dolly, double-click
 //!   to reset. Its camera is per tab, in egui memory by tag.
-//! - A level flies B-2's `FreeCamera` through [`level_input`], laptop first:
+//! - A level flies B-2's `FlyingCamera` through [`level_input`], laptop first:
 //!   every camera action works with a one-button pointer or a trackpad and
 //!   the keyboard (the bindings: [`super::input::bindings`]). Look is a
 //!   right-drag, an Option/Alt+drag, Space held, a drag in Look mode or a
@@ -16,7 +16,7 @@
 //!   click selects and a drag on empty space boxes (both handed to P1-C as
 //!   [`Intent`]s); a double-click flies to the point; an F tap frames the
 //!   selection; Cmd/Ctrl+G snaps the camera to a typed point; `?` lists it
-//!   all. Its view is B-2's (`FreeCamera::view`: the direct 0..1 reversed
+//!   all. Its view is B-2's (`FlyingCamera::view`: the direct 0..1 reversed
 //!   infinite projection, the owner's decision).
 //!
 //! Nothing animates, so an idle viewport asks for no repaints; a held
@@ -37,8 +37,8 @@ use super::sidebar::{self, CardId, LogLevel};
 #[cfg(test)]
 use super::state::with_tab_state;
 use super::toolbar;
-use crate::app::model_preview::next::camera::FreeCamera;
-use crate::app::model_preview::next::camera::free::{STAND_OFF_DISTANCE, pitch_limit};
+use blam_sim::camera::flying_camera::FlyingCamera;
+use blam_sim::camera::flying_camera::{STAND_OFF_DISTANCE, pitch_limit};
 use crate::app::model_preview::next::level::debug_frame::camera_ray;
 use crate::app::ui_kit::button_icons::{close_menu, menu_config, shortcut_menu_button};
 use blam_sim::math::real_math::cross;
@@ -231,14 +231,14 @@ pub fn context_menu_id(response: &egui::Response) -> egui::Id {
 /// Fly to what a probe hit: 2.5 wu back from the point along the view
 /// (every Sapien's double-click), or from the object's origin when it hit a
 /// placed object (H2's create tool focuses a double-clicked object).
-pub fn fly_to(camera: &mut FreeCamera, hit: Probe) {
+pub fn fly_to(camera: &mut FlyingCamera, hit: Probe) {
     camera.stand_off(hit.object.unwrap_or(hit.point), STAND_OFF_DISTANCE);
 }
 
 /// Go To Selection (CE, live everywhere in Baboon): stand back from the
 /// selection along the view, 2.5 wu as Sapien does, further when the
 /// selection would not fit the view. Refused with nothing selected.
-pub fn go_to_focus(camera: &mut FreeCamera, focus: Option<Focus>) -> Result<(), &'static str> {
+pub fn go_to_focus(camera: &mut FlyingCamera, focus: Option<Focus>) -> Result<(), &'static str> {
     let focus = focus.ok_or(NOTHING_SELECTED)?;
     let distance = camera.framing_distance(focus.radius);
     camera.stand_off(focus.center, distance);
@@ -250,7 +250,7 @@ pub fn go_to_focus(camera: &mut FreeCamera, focus: Option<Focus>) -> Result<(), 
 /// Whether it is now on; refused, and off, with nothing selected.
 pub fn toggle_orbit(
     state: &mut ViewportState,
-    camera: &mut FreeCamera,
+    camera: &mut FlyingCamera,
     focus: Option<Focus>,
     game: Option<GameId>,
 ) -> Result<bool, &'static str> {
@@ -266,7 +266,7 @@ pub fn toggle_orbit(
 /// Open Snap Camera (H4 dlg 295, Ctrl+G), its fields prefilled with the
 /// selection's centre, else the point 2.5 wu ahead (so Go leaves the
 /// camera where it is).
-pub fn open_snap(state: &mut ViewportState, camera: &FreeCamera, focus: Option<Focus>) {
+pub fn open_snap(state: &mut ViewportState, camera: &FlyingCamera, focus: Option<Focus>) {
     let ahead = {
         let f = camera.forward();
         let p = camera.position;
@@ -304,7 +304,7 @@ pub fn level_input(
     ui: &mut egui::Ui,
     response: &egui::Response,
     rect: egui::Rect,
-    camera: &mut FreeCamera,
+    camera: &mut FlyingCamera,
     input: &mut LevelInput<'_>,
 ) -> LevelOutput {
     let ctx = ui.ctx().clone();
@@ -544,7 +544,7 @@ fn draw_rubber_band(ui: &egui::Ui, rect: egui::Rect, state: &ViewportState, poin
 fn draw_context_menu(
     ui: &mut egui::Ui,
     target: &MenuTarget,
-    camera: &mut FreeCamera,
+    camera: &mut FlyingCamera,
     state: &mut ViewportState,
     input: &mut LevelInput<'_>,
     log: &mut Vec<String>,
@@ -598,7 +598,7 @@ fn draw_context_menu(
 }
 
 /// Snap Camera while it is open: X, Y, Z and Go. Whether the camera moved.
-fn draw_snap_camera(ctx: &egui::Context, rect: egui::Rect, key: &str, state: &mut ViewportState, camera: &mut FreeCamera) -> bool {
+fn draw_snap_camera(ctx: &egui::Context, rect: egui::Rect, key: &str, state: &mut ViewportState, camera: &mut FlyingCamera) -> bool {
     let Some(mut point) = state.snap else { return false };
     let mut open = true;
     let mut go = false;
@@ -725,7 +725,7 @@ mod tests {
         struct Rig {
             ctx: egui::Context,
             time: f64,
-            camera: FreeCamera,
+            camera: FlyingCamera,
             platform: Platform,
             game: Option<GameId>,
             claim: Option<SpaceClaim>,
@@ -757,7 +757,7 @@ mod tests {
                 let mut rig = Rig {
                     ctx: egui::Context::default(),
                     time: 0.0,
-                    camera: FreeCamera { position: RealPoint3d::default(), yaw: 0.3, pitch: 0.0, fov_y: 1.2, speed: 4.0 },
+                    camera: FlyingCamera { position: RealPoint3d::default(), yaw: 0.3, pitch: 0.0, fov_y: 1.2, speed: 4.0 },
                     platform,
                     game: Some(GameId::Halo3),
                     claim: None,
@@ -870,7 +870,7 @@ mod tests {
             }
         }
 
-        fn at(camera: &FreeCamera) -> [f32; 3] {
+        fn at(camera: &FlyingCamera) -> [f32; 3] {
             [camera.position.x, camera.position.y, camera.position.z]
         }
 
@@ -1219,7 +1219,7 @@ mod tests {
         #[test]
         fn orbit_with_an_empty_selection_is_refused() {
             let mut state = ViewportState::default();
-            let mut camera = FreeCamera { position: RealPoint3d { x: -6.0, y: 0.0, z: 0.0 }, fov_y: 1.2, ..FreeCamera::default() };
+            let mut camera = FlyingCamera { position: RealPoint3d { x: -6.0, y: 0.0, z: 0.0 }, fov_y: 1.2, ..FlyingCamera::default() };
             let before = camera;
             assert_eq!(toggle_orbit(&mut state, &mut camera, None, Some(GameId::Halo3)), Err(NOTHING_SELECTED));
             assert_eq!(state.orbit, None);
@@ -1241,7 +1241,7 @@ mod tests {
             let focus = Focus { center: [10.0, 0.0, 0.0], radius: 1.0 };
             rig.focus = Some(focus);
             with_viewport_state(&rig.ctx, KEY, |state| state.orbit = Some(focus.center));
-            let distance = |camera: &FreeCamera| {
+            let distance = |camera: &FlyingCamera| {
                 let p = at(camera);
                 ((p[0] - 10.0).powi(2) + p[1].powi(2) + p[2].powi(2)).sqrt()
             };

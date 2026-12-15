@@ -39,7 +39,7 @@ use blam_sim::render::render_weather_halo2::{TagWind, WeatherCamera, WeatherLive
 use super::level::bitmap_texture;
 use super::screen::{H2ScreenStage, screen_stage};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::camera::View;
+use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
@@ -349,7 +349,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod tests {
     /// snow the tinted one (the control: they differ).
     #[test]
     fn the_camera_and_the_roles_follow_the_view_and_the_type() {
-        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([640, 480]);
+        let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([640, 480]);
         let camera = weather_camera(&view);
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         assert!(dot(camera.forward, camera.up).abs() < 1e-5 && (dot(camera.up, camera.up) - 1.0).abs() < 1e-4);
@@ -447,7 +447,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod tests {
                 .map(|c| std::array::from_fn(|k| (0..6).map(|n| float((c + n) * CORNER_FLOATS + k)).sum::<f32>() / 6.0))
                 .collect()
         };
-        let mut free = crate::app::model_preview::next::camera::FreeCamera::default();
+        let mut free = blam_sim::camera::flying_camera::FlyingCamera::default();
         let first = free.view([640, 480]);
         let before = positions(&material.corners(&first, 2.0));
         free.yaw += 0.3;

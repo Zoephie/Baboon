@@ -10,7 +10,7 @@ mod tests {
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
@@ -47,7 +47,7 @@ mod tests {
 
     /// `loaded` from `camera` at the still `time` with `layers`, drawn until
     /// every pipeline is built: the LDR picture as stored (rows bottom up).
-    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, time: f32, layers: LevelLayers) -> Vec<[u8; 4]> {
+    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, time: f32, layers: LevelLayers) -> Vec<[u8; 4]> {
         let mut walk = CameraClusterState::default();
         let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, SIZE, false, &mut walk, layers);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));
@@ -182,7 +182,7 @@ mod tests {
         let dry_layers = LevelLayers::parse_off("transparents").expect("a layer");
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloCe), None, SIZE);
         for (position, name) in [([-76.50, 29.15, 8.71], "surf_baboon"), ([-77.76, 26.04, 9.04], "surf_sapien")] {
-            let camera = FreeCamera { position: engine_point(position), yaw: 4.4, pitch: -0.75, fov_y, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(position), yaw: 4.4, pitch: -0.75, fov_y, speed: 1.0 };
             let wet = shoot(&loaded, gpu, &mut caches, &camera, 0.0, LevelLayers::ALL_ON);
             let dry = shoot(&loaded, gpu, &mut caches, &camera, 0.0, dry_layers);
             save(name, &wet);
@@ -238,7 +238,7 @@ mod tests {
         let dry_layers = LevelLayers::parse_off("transparents").expect("a layer");
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloCe), None, SIZE);
         for (position, name) in CAMERAS {
-            let camera = FreeCamera { position: engine_point(position), yaw: YAW, pitch: PITCH, fov_y, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(position), yaw: YAW, pitch: PITCH, fov_y, speed: 1.0 };
             // In time order, so the level's particles only run forward.
             let wet = shoot(&loaded, gpu, &mut caches, &camera, 0.0, LevelLayers::ALL_ON);
             let dry = shoot(&loaded, gpu, &mut caches, &camera, 0.0, dry_layers);

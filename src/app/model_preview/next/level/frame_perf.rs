@@ -14,7 +14,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Instant;
 
-    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
@@ -54,7 +54,7 @@ mod tests {
 
     /// The cameras: `BABOON_PERF_CAMERAS="x,y,z,yaw,pitch;..."`, else the
     /// overview (above the structure) and the start (the first spawn).
-    fn cameras(loaded: &LoadedLevel) -> Vec<(String, FreeCamera)> {
+    fn cameras(loaded: &LoadedLevel) -> Vec<(String, FlyingCamera)> {
         let start = loaded.start_camera();
         if let Ok(spec) = std::env::var("BABOON_PERF_CAMERAS") {
             return spec

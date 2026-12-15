@@ -60,7 +60,7 @@ use crate::app::model_preview::next::level::picking::pick_subject_in;
 use crate::app::model_preview::next::level::debug_frame::{
     DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,
 };
-use crate::app::model_preview::next::camera::FreeCamera;
+use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel};
 use crate::app::model_preview::next::level::picking::{Picked, pick_in};
 use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene};
@@ -117,7 +117,7 @@ pub fn scenario_path(display_path: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibleKey {
     pub level: u64,
-    pub camera: FreeCamera,
+    pub camera: FlyingCamera,
     pub size: [u32; 2],
     pub all_clusters: bool,
     pub layers: LevelLayers,
@@ -134,7 +134,7 @@ pub struct LevelViewInner {
     pub colour: DebugColour,
     pub all_clusters: bool,
     /// The camera, and the level it was placed for.
-    pub camera: Option<(u64, FreeCamera)>,
+    pub camera: Option<(u64, FlyingCamera)>,
     pub cluster_state: CameraClusterState,
     /// The walk of the last frame drawn, and what it was walked for.
     pub visible: Option<(VisibleKey, Arc<VisibleLevel>)>,
@@ -214,7 +214,7 @@ impl LevelViewInner {
 /// scenario (another zone set or BSP) keeps the camera where it was, moved
 /// to the new level's id; with no camera yet (the first load) there is none,
 /// and the level's start camera is used.
-fn carried_camera(camera: Option<(u64, FreeCamera)>, level: u64) -> Option<(u64, FreeCamera)> {
+fn carried_camera(camera: Option<(u64, FlyingCamera)>, level: u64) -> Option<(u64, FlyingCamera)> {
     camera.map(|(_, camera)| (level, camera))
 }
 
@@ -906,7 +906,7 @@ mod tests {
     #[test]
     fn switching_the_zone_set_keeps_the_camera() {
         use blam_tags::math::RealPoint3d;
-        let camera = FreeCamera { position: RealPoint3d { x: 12.0, y: -3.0, z: 4.5 }, yaw: 1.1, pitch: -0.2, fov_y: 1.2, speed: 4.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 12.0, y: -3.0, z: 4.5 }, yaw: 1.1, pitch: -0.2, fov_y: 1.2, speed: 4.0 };
         // A load after the first keeps the camera, under the new level's id.
         assert_eq!(super::carried_camera(Some((7, camera)), 8), Some((8, camera)));
         // Control: the first load has no camera to keep, so the start camera is used.
