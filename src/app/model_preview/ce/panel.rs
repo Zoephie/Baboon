@@ -246,9 +246,9 @@ pub(in crate::app::model_preview) const CONTROLS: ObjectControls = ObjectControl
     },
     effects: SectionControls {
         has: |data| {
-            !data.preview.ce.firing.is_empty()
+            !data.model.ce.firing.is_empty()
                 || data
-                    .preview
+                    .model
                     .ce
                     .effects
                     .iter()
@@ -300,7 +300,7 @@ pub(in crate::app::model_preview) fn draw_ce_effects(
     state: &mut ModelPreviewState,
 ) {
     let controls = CeEffectControls {
-        firing: &data.preview.ce.firing,
+        firing: &data.model.ce.firing,
         geometry: data.geometry_id,
         counts: &mut state.ce.event_counts,
         shots: &mut state.ce.shots,
@@ -321,7 +321,7 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
     let read = |object: u8| {
         data.textures.as_ref().map(|textures| {
             let mut read = [false; 4];
-            let owned = data.preview.materials.iter().zip(textures.iter());
+            let owned = data.model.materials.iter().zip(textures.iter());
             let passes = owned
                 .filter(|(material, _)| material.object == object)
                 .flat_map(|(_, texture)| texture.dx9_layers.iter().flatten());
@@ -330,7 +330,7 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
                     *read |= output;
                 }
             }
-            let preview = &data.preview;
+            let preview = &data.model;
             blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.lights, object, &mut read);
             blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.effects, object, &mut read);
             blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.contrails, object, &mut read);
@@ -364,7 +364,7 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
             &mut state.ce.function_inputs,
             read(object),
             blam_sim::items::weapons_halo1::fired_input(
-                &data.preview.ce.firing,
+                &data.model.ce.firing,
                 &state.ce.shots,
                 data.geometry_id,
                 object,

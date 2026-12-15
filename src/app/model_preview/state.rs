@@ -360,11 +360,11 @@ impl ModelPreviewState {
         if settling.since.is_some_and(|since| now - since > MAX_SETTLE_SECONDS) {
             return true;
         }
-        let had_overlays = settling.page.data.preview.batches.iter().any(|batch| {
+        let had_overlays = settling.page.data.model.batches.iter().any(|batch| {
             matches!(batch.layer, blam_sim::models::models::RenderModelLayer::Collision | blam_sim::models::models::RenderModelLayer::Physics)
         });
         let materials = !self.render_mode.uses_textures()
-            || data.preview.materials.is_empty()
+            || data.model.materials.is_empty()
             || data.textures_for(self.game_shaders).is_some();
         let overlays = !had_overlays || self.overlays_loaded;
         let weapons = !self.list_weapons && !self.weapons_pending;
@@ -482,7 +482,7 @@ impl ModelPreviewState {
     /// picking it from the dropdown leaves it.
     pub(in crate::app) fn open_material_editor_for_test(&mut self) {
         let first = match &self.data {
-            Some(Ok(data)) => super::material_editor::editor_materials(&data.preview).first().map(|material| material.key.clone()),
+            Some(Ok(data)) => super::material_editor::editor_materials(&data.model).first().map(|material| material.key.clone()),
             _ => None,
         };
         self.material_editor = Some(super::material_editor::MaterialEditorState { selected: first, ..Default::default() });
@@ -493,7 +493,7 @@ impl ModelPreviewState {
     pub(in crate::app) fn loaded_with_shaders_for_test(entry_key: &str, shaders: &[(&[u8; 4], &str)]) -> Self {
         let mut state = Self::loaded_empty_for_test(entry_key);
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
-        let mut preview = (*data.preview).clone();
+        let mut preview = (*data.model).clone();
         for (index, (group, path)) in shaders.iter().enumerate() {
             preview.materials.push(blam_sim::models::models::RenderModelMaterial {
                 shader_path: (*path).to_owned(),
@@ -507,7 +507,7 @@ impl ModelPreviewState {
                 ..Default::default()
             });
         }
-        data.preview = std::sync::Arc::new(preview);
+        data.model = std::sync::Arc::new(preview);
         state
     }
 }

@@ -32,7 +32,7 @@ pub(in crate::app::model_preview) fn build_frame(
     forced: &[(String, f32)],
 ) -> ModelGpuFrame {
     let camera = PreviewCamera::new(data, state, rect);
-    let preview = Arc::clone(&data.preview);
+    let preview = Arc::clone(&data.model);
     let mut visible_batches = visible_batch_indices(&preview, state);
     // Collision and physics draw in a pass of their own, over the model.
     let overlay_batches = take_overlay_batches(&mut visible_batches, &preview);
@@ -94,7 +94,7 @@ pub(in crate::app::model_preview) fn build_frame(
         function_values,
         attached_values: attached,
         attached_colors: attached_colors(data),
-        shown: blam_sim::models::model_features::FeatureShown::of(&data.preview, &state.region_selections),
+        shown: blam_sim::models::model_features::FeatureShown::of(&data.model, &state.region_selections),
         change_colors: change_colors_for(
             &data.change_colors,
             state
@@ -130,7 +130,7 @@ fn highlighted_material_batches(data: &ModelPreviewData, state: &ModelPreviewSta
     let Some(material) = materials.iter().find(|material| &material.key == hovered) else {
         return Vec::new();
     };
-    super::material_editor::highlighted_batches(&data.preview, material)
+    super::material_editor::highlighted_batches(&data.model, material)
         .into_iter()
         .filter(|batch| visible.contains(batch))
         .collect()
@@ -373,9 +373,9 @@ mod tests {
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
         let overshield = crate::app::model_preview::gen3::shield_quantities::OVERSHIELD.to_owned();
         assert!(!shader_input_names(data, 0).contains(&overshield));
-        let mut preview = (*data.preview).clone();
+        let mut preview = (*data.model).clone();
         preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);
-        data.preview = Arc::new(preview);
+        data.model = Arc::new(preview);
         assert!(shader_input_names(data, 0).contains(&overshield));
     }
 
@@ -425,7 +425,7 @@ mod tests {
         assert!(data.set_textures(vec![ResolvedMaterial::default()], false));
         assert!(!Arc::ptr_eq(&first, &shader_input_names(data, 0)), "kept over new textures");
         let textured = shader_input_names(data, 0);
-        data.preview = Arc::new((*data.preview).clone());
+        data.model = Arc::new((*data.model).clone());
         assert!(!Arc::ptr_eq(&textured, &shader_input_names(data, 0)), "kept over a new preview");
     }
 

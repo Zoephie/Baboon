@@ -16,7 +16,7 @@ pub(in crate::app::model_preview) fn runs_on(
     time: f32,
 ) -> bool {
     let firing = blam_sim::items::weapons_halo1::shots_moving(
-        &data.preview.ce.firing,
+        &data.model.ce.firing,
         &state.ce.shots,
         data.geometry_id,
         time,

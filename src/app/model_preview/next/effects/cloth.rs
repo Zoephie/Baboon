@@ -204,7 +204,7 @@ pub(in crate::app::model_preview) fn load_cloth_preview(source: &crate::core::so
     };
     let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
     let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(source), &settings)?;
-    crate::app::model_preview::cloth::cloth_only_preview(&data.preview).ok_or_else(|| "no cloth hangs on its markers".to_owned())
+    crate::app::model_preview::cloth::cloth_only_preview(&data.model).ok_or_else(|| "no cloth hangs on its markers".to_owned())
 }
 
 /// The spare node a level mesh's cloth vertices ride: the first node index

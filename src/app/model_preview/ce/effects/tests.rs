@@ -187,12 +187,12 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         "vehicle",
         *b"vehi",
     );
-    let firing = &data.preview.ce.firing;
+    let firing = &data.model.ce.firing;
     assert_eq!(firing.len(), 1, "the cannon's triggers are read");
     assert_eq!(firing[0].object, 1);
     assert_eq!(firing[0].triggers.len(), 2);
     let fire =
-        data.preview
+        data.model
             .ce
             .effects
             .iter()
@@ -203,7 +203,7 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
                     })
             })
             .expect("the cannon's firing effect is listed");
-    let markers = &data.preview.markers;
+    let markers = &data.model.markers;
     let at = |position: &[f32; 3], name: Option<&str>| {
         markers.iter().any(|marker| {
             marker.position == *position && name.is_none_or(|name| marker.name == name)
@@ -226,7 +226,7 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         "{placed:?} misses the barrel"
     );
     assert!(
-        data.preview.ce.lights.iter().any(|light| light.object == 1),
+        data.model.ce.lights.iter().any(|light| light.object == 1),
         "the cannon's muzzle flash is read"
     );
     // And a shot lights it, as the held rifle's does.
@@ -309,8 +309,8 @@ fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
         "vehicle",
         *b"vehi",
     );
-    let effects = &data.preview.ce.effects;
-    let systems = &data.preview.ce.particle_systems;
+    let effects = &data.model.ce.effects;
+    let systems = &data.model.ce.particle_systems;
     let view = ViewFrame {
         eye: [-20.0, 0.0, 2.0],
         forward: [1.0, 0.0, 0.0],

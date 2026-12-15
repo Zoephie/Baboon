@@ -49,7 +49,7 @@ mod tests {
         };
         let path = r"objects\vehicles\covenant\banshee\banshee";
         let alone = kit_preview(&root, GameId::HaloReach, path, "imposter_model", *b"impo");
-        let preview = &alone.preview;
+        let preview = &alone.model;
         assert!(preview.indices.len() / 3 > 100, "{} triangles", preview.indices.len() / 3);
         assert!(preview.regions.iter().any(|region| region.name == "region_00"));
         let colors: std::collections::HashSet<_> =
@@ -57,20 +57,20 @@ mod tests {
         assert!(colors.len() > 4, "{colors:?}");
 
         let model = kit_preview(&root, GameId::HaloReach, path, "model", *b"hlmt");
-        let imposter = model.preview.imposter.as_ref().expect("an imposter");
+        let imposter = model.model.imposter.as_ref().expect("an imposter");
         assert_eq!(imposter.missing, None);
         assert_eq!(imposter.triangles, preview.indices.len() / 3);
-        let on_layer = |layer| model.preview.batches.iter().filter(move |batch| batch.layer == layer);
+        let on_layer = |layer| model.model.batches.iter().filter(move |batch| batch.layer == layer);
         assert!(on_layer(RenderModelLayer::Imposter).count() > 0);
         // Every imposter batch names a material that exists, its own.
         assert!(preview.batches.iter().all(|batch| usize::from(batch.material_index) < preview.materials.len()));
         assert!(
             on_layer(RenderModelLayer::Imposter)
-                .all(|batch| usize::from(batch.material_index) < model.preview.materials.len())
+                .all(|batch| usize::from(batch.material_index) < model.model.materials.len())
         );
         assert!(on_layer(RenderModelLayer::Render).count() > 0);
         assert!(
-            !model.preview.regions.iter().any(|region| region.name.starts_with("region_")),
+            !model.model.regions.iter().any(|region| region.name.starts_with("region_")),
             "the imposter's regions joined the model's"
         );
         // Its parts take the model's names by position: region 3, the left

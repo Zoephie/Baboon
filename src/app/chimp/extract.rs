@@ -2031,14 +2031,14 @@ mod tests {
         let mut signed = 0.0;
         let mut absolute = 0.0;
         let mut count = 0usize;
-        for triangle in preview.preview.indices.as_chunks::<3>().0.iter() {
-            let Some(a) = preview.preview.vertices.get(triangle[0] as usize) else {
+        for triangle in preview.model.indices.as_chunks::<3>().0.iter() {
+            let Some(a) = preview.model.vertices.get(triangle[0] as usize) else {
                 continue;
             };
-            let Some(b) = preview.preview.vertices.get(triangle[1] as usize) else {
+            let Some(b) = preview.model.vertices.get(triangle[1] as usize) else {
                 continue;
             };
-            let Some(c) = preview.preview.vertices.get(triangle[2] as usize) else {
+            let Some(c) = preview.model.vertices.get(triangle[2] as usize) else {
                 continue;
             };
             let [a, b, c] = [a.position, b.position, c.position];
@@ -2055,9 +2055,9 @@ mod tests {
             }
             let face = [face[0] / length, face[1] / length, face[2] / length];
             for normal in [
-                preview.preview.vertices[triangle[0] as usize].normal,
-                preview.preview.vertices[triangle[1] as usize].normal,
-                preview.preview.vertices[triangle[2] as usize].normal,
+                preview.model.vertices[triangle[0] as usize].normal,
+                preview.model.vertices[triangle[1] as usize].normal,
+                preview.model.vertices[triangle[2] as usize].normal,
             ] {
                 let dot = face[0] * normal[0] + face[1] * normal[1] + face[2] * normal[2];
                 signed += dot;
@@ -2598,9 +2598,9 @@ mod tests {
             assert_eq!(pane.view, ChimpDocumentView::Mesh);
             assert_eq!(document.mesh_kind, Some(expected_kind));
             let preview = pane.mesh_preview.as_ref().unwrap().as_ref().unwrap();
-            assert!(!preview.preview.vertices.is_empty());
-            assert!(!preview.preview.indices.is_empty());
-            assert!(!preview.preview.batches.is_empty());
+            assert!(!preview.model.vertices.is_empty());
+            assert!(!preview.model.indices.is_empty());
+            assert!(!preview.model.batches.is_empty());
             let (signed_alignment, absolute_alignment) = preview_normal_alignment(preview);
             eprintln!(
                 "{package}: winding-signed normal alignment {signed_alignment:.3}, magnitude {absolute_alignment:.3}"
@@ -2611,7 +2611,7 @@ mod tests {
             );
 
             let formats = if expected_kind == ChimpMeshKind::Skeletal
-                && preview.preview.vertices.len() <= 65_536
+                && preview.model.vertices.len() <= 65_536
             {
                 vec![
                     ChimpMeshFormat::Jms,
@@ -2693,8 +2693,8 @@ mod tests {
             .as_ref()
             .and_then(|preview| preview.as_ref().ok())
             .expect("Nanite static mesh has a Chimp preview");
-        assert_eq!(preview.preview.vertices.len(), converted.vertices.len());
-        assert_eq!(preview.preview.indices.len(), converted.indices.len());
+        assert_eq!(preview.model.vertices.len(), converted.vertices.len());
+        assert_eq!(preview.model.indices.len(), converted.indices.len());
 
         let expected_faces = converted
             .indices

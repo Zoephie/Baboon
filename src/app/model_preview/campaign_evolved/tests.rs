@@ -148,7 +148,7 @@ fn cev_model_real_path() {
     let Some((_, entry, _, data)) = real_ce_model() else {
         return;
     };
-    let preview = &data.preview;
+    let preview = &data.model;
     assert!(!preview.batches.is_empty(), "{}: no batches", entry.display_path);
     assert!(
         preview.indices.len() >= 3 && preview.indices.len() % 3 == 0,
@@ -196,17 +196,17 @@ fn cev_model_real_path_dump() {
     );
     let out = crate::core::test_kits::unique_temp_path("ce-preview").with_extension("obj");
     let mut f = std::fs::File::create(&out).unwrap();
-    for vertex in &data.preview.vertices {
+    for vertex in &data.model.vertices {
         let pos = vertex.position;
         writeln!(f, "v {} {} {}", pos[0], pos[1], pos[2]).unwrap();
     }
-    for triangle in data.preview.indices.as_chunks::<3>().0.iter() {
+    for triangle in data.model.indices.as_chunks::<3>().0.iter() {
         writeln!(f, "f {} {} {}", triangle[0] + 1, triangle[1] + 1, triangle[2] + 1).unwrap();
     }
     eprintln!(
         "[DUMP] wrote {} ({} tris)",
         out.display(),
-        data.preview.indices.len() / 3
+        data.model.indices.len() / 3
     );
 }
 

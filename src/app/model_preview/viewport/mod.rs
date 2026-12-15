@@ -54,7 +54,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     let bones = frame.bones.clone();
     let skinning_rows = bones.as_deref().map(Vec::as_slice);
     // What runs on outside the frame, as a game keeps it.
-    let running = super::load::rules(data.preview.game)
+    let running = super::load::rules(data.model.game)
         .runs_on
         .is_some_and(|runs_on| runs_on(data, state, time));
     if frame.moves() || running {
@@ -66,7 +66,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     let snapshot = ask_snapshot(ui.ctx(), state, frame.geometry_id, frame.textures_id);
     let shown = Arc::clone(&frame);
     // Inspect mode: the face under the pointer, while nothing is held.
-    let posing = state.pose.on && !data.preview.nodes.is_empty();
+    let posing = state.pose.on && !data.model.nodes.is_empty();
     let inspected =
         inspect::pick_inspected(ui, &response, data, posing, &frame, &camera, camera_settling);
     // The wgpu renderer draws the picture (`next::host::object_view`); the
@@ -98,7 +98,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             &painter,
             &response,
             &camera,
-            &data.preview.errors,
+            &data.model.errors,
             state,
             skinning_rows,
         );
@@ -230,7 +230,7 @@ fn draw_armature_and_gizmo(
     // selected joint's gizmo stays, and a press can still take a joint.
     let joints_shown = state.show_armature;
     if joints_shown {
-        for (index, node) in data.preview.nodes.iter().enumerate() {
+        for (index, node) in data.model.nodes.iter().enumerate() {
             let Some(&Some(joint)) = projected.get(index) else {
                 continue;
             };
@@ -320,7 +320,7 @@ fn draw_armature_and_gizmo(
     if let Some((index, position, _)) = hovered
         && state.pose.dragging.is_none()
         && !camera_settling
-        && let Some(node) = data.preview.nodes.get(index)
+        && let Some(node) = data.model.nodes.get(index)
     {
         draw_preview_hover_label(
             view.painter,
@@ -340,7 +340,7 @@ fn draw_markers(ui: &Ui, view: &OverlayView<'_>, data: &ModelPreviewData, state:
         None
     };
     let marker_filter = state.marker_filter.trim();
-    for marker in &data.preview.markers {
+    for marker in &data.model.markers {
         // Name filter (case-insensitive substring; empty = show all),
         // without lowercasing every name every frame.
         if !crate::app::browser::contains_ignore_ascii_case(&marker.name, marker_filter) {
@@ -377,7 +377,7 @@ fn handle_camera_input(
 ) -> bool {
     // Pixels → world units at the current zoom, for the pan and zoom-to-cursor
     // math below. Uses the same bounds-derived fit as `PreviewCamera`.
-    let (_, radius) = preview_center_radius(&data.preview);
+    let (_, radius) = preview_center_radius(&data.model);
     let fit = rect.width().min(rect.height()) / (radius * 2.2).max(0.001);
     let world_per_pixel = 1.0 / (fit * state.scale).max(0.0001);
 
@@ -396,7 +396,7 @@ fn handle_camera_input(
         state.focus[1] += moved[1];
         state.focus[2] += moved[2];
     };
-    state.pose.follow(&data.preview.nodes);
+    state.pose.follow(&data.model.nodes);
     let wheel = viewport_wheel_zoom(ui, response);
     let posing = state.pose.on && pose_drag(ui, response, data, state, rect, wheel);
     if response.dragged_by(egui::PointerButton::Middle) {
@@ -413,7 +413,7 @@ fn handle_camera_input(
     let camera_moving = !posing && (response.dragged() || wheel.is_some());
     let camera_settling = camera_settling(ui, response.id, camera_moving);
     if let Some(scroll) = wheel.filter(|_| !posing) {
-        let least = min_preview_scale(&data.preview);
+        let least = min_preview_scale(&data.model);
         let old_scale = state.scale.clamp(least, MAX_PREVIEW_SCALE);
         let new_scale = (old_scale * (scroll / 450.0).exp()).clamp(least, MAX_PREVIEW_SCALE);
         // Zoom toward the cursor: shift the orbit point so the geometry
@@ -590,9 +590,9 @@ fn begin_pose_drag(
         && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
         && let Some(joint) = joint_at(state, pointer)
     {
-        state.pose.follow(&data.preview.nodes);
+        state.pose.follow(&data.model.nodes);
         if shift {
-            state.pose.select_below(&data.preview.nodes, joint);
+            state.pose.select_below(&data.model.nodes, joint);
         } else {
             let at = armature_node_positions(data, state)[joint];
             state.pose.toggle_pin(joint, at);
@@ -699,9 +699,9 @@ fn apply_pose_drag(
     let Some(drag) = state.pose.dragging else {
         return false;
     };
-    let nodes = &data.preview.nodes;
+    let nodes = &data.model.nodes;
     let limits = if state.pose.limits {
-        resolve_limits(nodes, &data.preview.joint_limits)
+        resolve_limits(nodes, &data.model.joint_limits)
     } else {
         Vec::new()
     };

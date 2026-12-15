@@ -45,7 +45,7 @@ pub(in crate::app::model_preview) fn draw_decorator_cards(
     data: &ModelPreviewData,
     state: &mut ModelPreviewState,
 ) {
-    let Some(set) = data.preview.decorators.as_deref() else {
+    let Some(set) = data.model.decorators.as_deref() else {
         return;
     };
     let hidden = set.types.iter().enumerate().any(|(index, _)| {

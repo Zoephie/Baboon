@@ -964,13 +964,13 @@ impl<'a> Halo3ObjectMeshes<'a> {
         let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
         // Halo 3's `Nodes[70]`: the last slot is the spare.
-        let vertices = skinned_vertices(&data.preview.vertices, DEFAULT_NODE_SLOTS - 1)?;
+        let vertices = skinned_vertices(&data.model.vertices, DEFAULT_NODE_SLOTS - 1)?;
         self.stats.models_loaded += 1;
         Ok(std::rc::Rc::new(LoadedModel {
             vertices: Arc::from(vertices),
-            indices: Arc::from(data.preview.indices.as_slice()),
-            vertex_colors: vertex_color_bytes(&data.preview),
-            preview: data.preview,
+            indices: Arc::from(data.model.indices.as_slice()),
+            vertex_colors: vertex_color_bytes(&data.model),
+            preview: data.object.model,
         }))
     }
 

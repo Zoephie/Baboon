@@ -46,7 +46,7 @@ pub(super) fn compute_variant_selection(
     variant: Option<usize>,
 ) -> HashMap<String, ModelRegionSelection> {
     selection_of(
-        &data.preview,
+        &data.model,
         variant.and_then(|idx| data.variants.get(idx)),
     )
 }
@@ -67,7 +67,7 @@ fn selection_matches(
     variant: Option<usize>,
     selections: &HashMap<String, ModelRegionSelection>,
 ) -> bool {
-    let preview = &data.preview;
+    let preview = &data.model;
     let variant = variant.and_then(|index| data.variants.get(index));
     let regions = &preview.regions;
     let mut distinct = 0;
@@ -149,7 +149,7 @@ pub(super) fn selected_variant_regions(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
 ) -> Vec<ModelVariantRegionChoice> {
-    data.preview
+    data.model
         .regions
         .iter()
         .filter_map(|region| {
@@ -194,7 +194,7 @@ pub(super) fn is_model_physics_overlay_region(
         return false;
     }
     let (mut other_layers, mut physics_part, mut render_part) = (false, false, false);
-    for batch in &data.preview.batches {
+    for batch in &data.model.batches {
         other_layers |= batch.layer != RenderModelLayer::Physics;
         if batch.region_name == region.name {
             physics_part |= batch.layer == RenderModelLayer::Physics;

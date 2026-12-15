@@ -1347,7 +1347,7 @@ fn h2_turn_gears(b: &mut H2ObjectBuilder<'_>, level: &Level, machines: &[(u32, u
             }
         };
         let prefix = format!("{}.{}|", definition.path, definition.group).to_ascii_lowercase();
-        let Some(nodes) = b.materials.previews.iter().find(|(key, _)| key.starts_with(&prefix)).map(|(_, memo)| memo.1.preview.nodes.clone()) else { continue };
+        let Some(nodes) = b.materials.previews.iter().find(|(key, _)| key.starts_with(&prefix)).map(|(_, memo)| memo.1.model.nodes.clone()) else { continue };
         if nodes.len() != 1 {
             b.notes.push(format!("gear {}: {} nodes; only a single-node gear turns its instance", definition.path, nodes.len()));
             continue;
@@ -3625,7 +3625,7 @@ fn model_mesh(
         }
         None => rest_skinning(tag_source, &entry, tag, data, &mut state, rest),
     });
-    let preview = &data.preview;
+    let preview = &data.model;
     let (posed_vertices, posed_bounds) = match &pose {
         Some(Ok(skinning)) => {
             let (vertices, min, max) = skin_vertices(&preview.vertices, &skinning.rows);
@@ -3758,7 +3758,7 @@ fn model_mesh(
         functions: data.object_functions.clone(),
         geometry_id,
         pose: pose.map(|pose| pose.map(|skinning| format!("{}@{}", skinning.clip, skinning.frame))),
-        cloth: (!preview.cloth.is_empty()).then(|| Arc::clone(&data.preview)),
+        cloth: (!preview.cloth.is_empty()).then(|| Arc::clone(&data.model)),
     })
 }
 

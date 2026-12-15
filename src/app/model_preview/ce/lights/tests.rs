@@ -403,7 +403,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
         "vehicle",
         *b"vehi",
     );
-    let ce = &data.preview.ce;
+    let ce = &data.model.ce;
     let gun = ce
         .firing
         .iter()
@@ -418,7 +418,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
     assert_eq!(ce.effects[shot].object, 0, "played on the Warthog");
     assert!(
         !data
-            .preview
+            .model
             .markers
             .iter()
             .any(|marker| marker.name == "gun"),

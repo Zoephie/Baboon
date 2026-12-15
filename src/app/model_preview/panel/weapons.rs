@@ -231,7 +231,7 @@ pub(in crate::app::model_preview) fn draw_held_regions(
     };
     let weapon = crate::core::tag_path::name(path);
     let regions: Vec<(usize, &str)> = data
-        .preview
+        .model
         .regions
         .iter()
         .enumerate()

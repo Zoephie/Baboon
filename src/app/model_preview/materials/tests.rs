@@ -884,7 +884,7 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
         let Some(source) = kit_source(game) else { continue };
         let Some(root) = kit_root(game) else { continue };
         let data = crate::app::model_preview::harness::kit::kit_preview(&root, game, path, extension, *group);
-        let materials = &data.preview.materials;
+        let materials = &data.model.materials;
         let whole = resolve_model_textures(&source, None, materials, true);
         let mut caches = resolve_caches(&source);
         for index in (0..whole.len()).filter(|&index| !materials[index].shader_path.is_empty()).take(limit) {

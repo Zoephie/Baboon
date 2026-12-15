@@ -297,7 +297,7 @@ mod tests {
         use super::{Halo2LevelSprites, LevelSpriteSource};
         let Some(root) = kit_root(GameId::Halo2) else { return };
         let warthog = kit_preview(&root, GameId::Halo2, "objects\\vehicles\\warthog\\warthog", "vehicle", *b"vehi");
-        let antennas = warthog.preview.antennas.clone();
+        let antennas = warthog.model.antennas.clone();
         assert!(!antennas.is_empty(), "the warthog has an antenna");
         let mut to_world = blam_sim::math::bounds::IDENTITY_TRANSFORM;
         to_world[9] = 100.0;

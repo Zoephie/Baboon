@@ -126,7 +126,7 @@ fn busiest_h4_effect() -> Option<Target> {
         let target = Target::new(GameId::Halo4, &path, "effect_scenery");
         match load_target(&target) {
             Ok((data, _)) => {
-                let (systems, cheap) = (data.preview.particles.len(), data.preview.gen3.cheap_emitters.len());
+                let (systems, cheap) = (data.model.particles.len(), data.model.gen3.cheap_emitters.len());
                 eprintln!("NOTE scan {path}: {systems} particle systems, {cheap} cheap emitters");
                 if best.as_ref().is_none_or(|(most, most_cheap, _)| (systems, cheap) > (*most, *most_cheap)) {
                     best = Some((systems, cheap, target));
@@ -186,7 +186,7 @@ fn step(data: &ModelPreviewData, state: &ModelPreviewState, frames: usize) -> Ve
         .map(|at| {
             let time = at as f32 / 60.0;
             let (_, build) = measure(|| frame::build_frame(data, state, rect, time, [0.0; 3], &[]));
-            let (_, shown) = measure(|| FeatureShown::of(&data.preview, &state.region_selections));
+            let (_, shown) = measure(|| FeatureShown::of(&data.model, &state.region_selections));
             [build, shown]
         })
         .collect()
@@ -218,11 +218,11 @@ fn frame_cost_cpu() {
         let (data, state) = load_target(&target).unwrap_or_else(|error| panic!("{label}: {error}"));
         eprintln!(
             "NOTE {label}: {} batches, {} nodes, {} particle systems, {} cheap emitters, {} strips, {} solvers posed",
-            data.preview.batches.len(),
-            data.preview.nodes.len(),
-            data.preview.particles.len(),
-            data.preview.gen3.cheap_emitters.len(),
-            data.preview.gen3.strips.len(),
+            data.model.batches.len(),
+            data.model.nodes.len(),
+            data.model.particles.len(),
+            data.model.gen3.cheap_emitters.len(),
+            data.model.gen3.strips.len(),
             state.animation.pose.as_ref().map_or(0, |pose| pose.solvers.len()),
         );
         let costs = step(&data, &state, frames);
@@ -291,15 +291,15 @@ fn frame_cost_pose_drag() {
         return;
     };
     let (data, mut state) = load_target(&target).unwrap_or_else(|error| panic!("{}: {error}", target.label()));
-    let hand = right_hand(&data.preview.nodes);
+    let hand = right_hand(&data.model.nodes);
     state.pose.on = true;
     state.pose.limits = true;
     eprintln!(
         "NOTE pose drag on {}: {} nodes, {} joint limits, joint {hand} {:?}",
         target.label(),
-        data.preview.nodes.len(),
-        data.preview.joint_limits.len(),
-        data.preview.nodes[hand].name
+        data.model.nodes.len(),
+        data.model.joint_limits.len(),
+        data.model.nodes[hand].name
     );
     let context = egui::Context::default();
     let size = egui::vec2(1000.0, 760.0);

@@ -222,10 +222,10 @@ mod tests {
         };
         let projector = |variant| load("objects\\gear\\covenant\\military\\holo_generator\\holo_gen_static\\holo_gen_static", "scenery", *b"scen", variant);
         let placed = projector(Some(""));
-        assert_eq!((placed.preview.vertices.len(), placed.attached.len()), (674, 0), "the default variant's object alone");
+        assert_eq!((placed.model.vertices.len(), placed.attached.len()), (674, 0), "the default variant's object alone");
         let camera = projector(Some("texture_camera"));
-        assert_eq!((camera.preview.vertices.len(), camera.attached.len()), (674 + 21, 1), "the control: its variant's holo_cam");
-        assert_eq!(projector(None).preview.vertices.len(), 674 + 21, "the object view keeps every variant's children");
+        assert_eq!((camera.model.vertices.len(), camera.attached.len()), (674 + 21, 1), "the control: its variant's holo_cam");
+        assert_eq!(projector(None).model.vertices.len(), 674 + 21, "the object view keeps every variant's children");
         let warthog = |variant| load("objects\\vehicles\\warthog\\warthog", "vehicle", *b"vehi", variant);
         assert_eq!(warthog(Some("")).attached.len(), 1, "the control: the default variant's chaingun");
         assert_eq!(warthog(Some("troop")).attached.len(), 0, "troop names none");

@@ -242,7 +242,7 @@ impl EditorMaterial {
 /// Editor and the frame's highlight both ask on every paint, and a scenario
 /// names hundreds of materials over thousands of parts.
 pub(in crate::app) fn editor_materials_of(data: &crate::app::model_preview::data::ModelPreviewData) -> std::sync::Arc<[EditorMaterial]> {
-    data.editor_materials.get_or_find(data, 0, || editor_materials(&data.preview).into())
+    data.editor_materials.get_or_find(data, 0, || editor_materials(&data.model).into())
 }
 
 /// The shaders `preview` draws with, in the order it first names them.

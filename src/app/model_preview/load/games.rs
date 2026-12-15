@@ -83,7 +83,7 @@ pub(super) fn read_object_features(
     match reader.source().game() {
         Some(GameId::Halo3 | GameId::Halo3Odst) => {
             object.read_colors_and_functions(data, notes);
-            let preview = std::sync::Arc::make_mut(&mut data.preview);
+            let preview = std::sync::Arc::make_mut(&mut data.model);
             feature_into(notes, "its lights and effects", preview, |preview| {
                 crate::app::model_preview::h3::object::read_h3_object_features(
                     reader, model_tag, model, preview,
@@ -94,7 +94,7 @@ pub(super) fn read_object_features(
         // on their own readers; what the object's shaders read does not.
         Some(GameId::HaloReach) => {
             object.read_colors_and_functions(data, notes);
-            let preview = std::sync::Arc::make_mut(&mut data.preview);
+            let preview = std::sync::Arc::make_mut(&mut data.model);
             feature_into(notes, "its flares and lights", preview, |preview| {
                 crate::app::model_preview::reach::object::read_reach_object_features(
                     reader, model_tag, model, preview,
@@ -111,7 +111,7 @@ pub(super) fn read_object_features(
         }
         Some(GameId::Halo2) => {
             object.read_colors_and_functions(data, notes);
-            let preview = std::sync::Arc::make_mut(&mut data.preview);
+            let preview = std::sync::Arc::make_mut(&mut data.model);
             feature_into(notes, "its lights and effects", preview, |preview| {
                 crate::app::model_preview::h2::attached::read_h2_object_features(reader, model_tag, preview);
             });
@@ -189,7 +189,7 @@ pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPr
         reader.game_shaders() && matches!(reader.source().game(), Some(GameId::Halo4 | GameId::Halo2Amp))
     }) {
         // Just built: no other handle shares it, so this does not copy.
-        Arc::make_mut(&mut data.preview).h4.color_grading =
+        Arc::make_mut(&mut data.model).h4.color_grading =
             crate::app::model_preview::h4::lighting::read_h4_color_grading(reader);
     }
 }
@@ -264,7 +264,7 @@ pub(in crate::app::model_preview) fn own_state_moves(
     function_values: Option<&blam_sim::objects::object_functions::FunctionValues>,
 ) -> bool {
     crate::app::model_preview::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
-        || data.preview.reach.shield.as_ref().is_some_and(|shield| {
+        || data.model.reach.shield.as_ref().is_some_and(|shield| {
             let damage = function_values
                 .and_then(|values| values.get(crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE))
                 .copied()
@@ -276,7 +276,7 @@ pub(in crate::app::model_preview) fn own_state_moves(
 /// Whether the opened object's own shield (Reach's or Halo 4's) offers the
 /// shield's damage among the sliders.
 pub(in crate::app::model_preview) fn own_shield_gates(data: &ModelPreviewData) -> bool {
-    data.preview.reach.shield.is_some() || data.preview.h4.shield.is_some()
+    data.model.reach.shield.is_some() || data.model.h4.shield.is_some()
 }
 
 /// What [`own_clip_after_listing`] picked.

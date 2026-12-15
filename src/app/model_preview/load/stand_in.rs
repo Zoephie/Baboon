@@ -115,7 +115,7 @@ mod tests {
         };
         let path = r"objects\vehicles\cov_cruiser\cov_cruiser";
         let data = kit_preview(&root, GameId::Halo3, path, "model", *b"hlmt");
-        let preview = &data.preview;
+        let preview = &data.model;
         let lod = preview.lod_model.as_ref().expect("an LOD model");
         assert!(lod.path.ends_with("cov_cruiser_lod"), "{lod:?}");
         assert_eq!(lod.missing, None);

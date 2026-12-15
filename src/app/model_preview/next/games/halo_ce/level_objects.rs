@@ -245,8 +245,8 @@ impl<'a> CeObjectBuilder<'a> {
         };
         let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, kit_root: self.reader.kit_root(), ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
-        let vertices = object_vertices(&data.preview.vertices)?;
-        Ok(LoadedModel { vertices: Arc::from(vertices), indices: Arc::from(data.preview.indices.as_slice()), preview: data.preview })
+        let vertices = object_vertices(&data.model.vertices)?;
+        Ok(LoadedModel { vertices: Arc::from(vertices), indices: Arc::from(data.model.indices.as_slice()), preview: data.object.model })
     }
 
     /// The scene materials of `preview`'s materials the drawn batches name:

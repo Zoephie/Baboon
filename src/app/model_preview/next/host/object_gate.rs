@@ -291,7 +291,7 @@ fn print_pose_cost(game: GameId, source: &TagSource, data: &ModelPreviewData, st
         let mut frame = build_frame(data, state, rect, at as f32 / 60.0, [0.1, 0.1, 0.1], &[]);
         if frame.bones.is_none() {
             let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-            frame.bones = Some(Arc::new(data.preview.nodes.iter().flat_map(|_| identity).collect()));
+            frame.bones = Some(Arc::new(data.model.nodes.iter().flat_map(|_| identity).collect()));
         }
         frames.push(frame);
     }
@@ -309,7 +309,7 @@ fn print_pose_cost(game: GameId, source: &TagSource, data: &ModelPreviewData, st
         built.as_secs_f64() * 1e3,
         baked.as_secs_f64() * 1e3,
         draws.len(),
-        data.preview.nodes.len()
+        data.model.nodes.len()
     );
 }
 

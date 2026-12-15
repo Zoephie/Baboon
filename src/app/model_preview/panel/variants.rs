@@ -53,7 +53,7 @@ pub(in crate::app::model_preview) fn draw_variant_controls(
 ) {
     let weapons: Vec<String> = held_weapon_names(state).into_iter().map(str::to_owned).collect();
     let regions: Vec<(usize, &str)> = data
-        .preview
+        .model
         .regions
         .iter()
         .enumerate()
@@ -84,7 +84,7 @@ pub(in crate::app::model_preview) fn draw_region_rows(
     // regions: shown, they must not add to the live selections.
     let live = ui.is_enabled();
     for &(index, label) in regions {
-        let region = &data.preview.regions[index];
+        let region = &data.model.regions[index];
         let fresh = || ModelRegionSelection {
             enabled: !region.permutations.is_empty(),
             permutation: default_permutation(region),

@@ -1,10 +1,9 @@
 //! The preview data a load produces: the renderer-facing geometry, its
 //! materials, markers and nodes, and the resolved variants beside it.
 
-use blam_sim::objects::object_functions::ChangeColors;
 use crate::app::model_preview::materials::ResolvedMaterial;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
-use blam_sim::models::models::{LoadedRenderModel, ModelVariant};
+use blam_sim::models::models::{LoadedObject, LoadedRenderModel, ModelVariant};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,41 +21,18 @@ pub(super) fn model_preview_data(
     preview: LoadedRenderModel,
     variants: Vec<ModelVariant>,
 ) -> ModelPreviewData {
-    let geometry_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
-    ModelPreviewData {
-        source_key,
-        render_model_path,
-        preview: Arc::new(preview),
-        geometry_id,
-        mesh_id: geometry_id,
-        textures_id: geometry_id,
-        textures: None,
-        textures_game_shaders: false,
-        variants,
-        default_variant: None,
-        change_colors: Default::default(),
-        ce: Default::default(),
-        object_functions: None,
-        shield: None,
-        weapons: None,
-        attached: Vec::new(),
-        scenario_bsps: Vec::new(),
-        animations: None,
-        notes: Vec::new(),
-        shader_inputs: Default::default(),
-        editor_materials: Default::default(),
-        passes: Default::default(),
-    }
+    ModelPreviewData::of(source_key, LoadedObject::new(render_model_path, preview, variants))
 }
 
 #[derive(Clone)]
-/// Source geometry and resolved variants used by the shared GPU renderer.
+/// One open tag's preview: the engine's load result ([`LoadedObject`], which
+/// it derefs to) and what the preview keeps beside it: the document it was
+/// loaded for, the GPU slots' identities, the resolved textures, what its
+/// worker read since, and the UI's memos.
 pub(in crate::app) struct ModelPreviewData {
+    /// What the load produced.
+    pub(in crate::app) object: LoadedObject,
     pub(in crate::app) source_key: String,
-    pub(in crate::app) render_model_path: String,
-    /// Shared so the deferred Glow callback can retain the immutable source
-    /// geometry without cloning dense vertex/index buffers every frame.
-    pub(in crate::app) preview: std::sync::Arc<LoadedRenderModel>,
     /// Monotonic identity of this load of the preview: what the GL slot,
     /// the running effects and the function inputs belong to. Unlike a
     /// pointer, it cannot be accidentally reused after a preview reload. Kept
@@ -81,33 +57,16 @@ pub(in crate::app) struct ModelPreviewData {
     /// (see `resolve_model_textures`). Plain ones stay drawn with Game Shaders
     /// off; turned on, they are resolved again.
     pub(in crate::app) textures_game_shaders: bool,
-    pub(in crate::app) variants: Vec<ModelVariant>,
-    /// The variant an object tag starts in, when it names one.
-    pub(in crate::app) default_variant: Option<String>,
-    /// The object beside this model's change colors; empty otherwise.
-    pub(in crate::app) change_colors: ChangeColors,
     /// An opened Halo CE object's own: its functions, what it brings with
     /// it and what it can hold.
     pub(in crate::app) ce: super::ce::object::CeObjectData,
-    /// Halo 2 and later: the functions of an opened object.
-    pub(in crate::app) object_functions: Option<blam_sim::objects::object_functions::ObjectFunctions>,
-    /// Halo 3 and ODST: what the object's model says of its shield, which a
-    /// play of its shield effects runs (`functions::shield`).
-    pub(in crate::app) shield: Option<blam_sim::objects::object_functions::ShieldRules>,
     /// Halo 2 and later units: what they can hold.
     pub(in crate::app) weapons: Option<super::weapons::UnitWeapons>,
     /// Halo 2 and later units: what they hold.
     pub(in crate::app) attached: Vec<super::weapons::attached::AttachedObject>,
-    /// Scenario tags only: the `structure bsps` block's references (one per
-    /// element, `None` where the reference is empty), driving the per-BSP
-    /// checkbox list. Empty for every other tag group.
-    pub(in crate::app) scenario_bsps: Vec<Option<String>>,
     /// `.model` tags only: the linked animation graph's animation list, once
     /// the worker has read it. `None` elsewhere and before it lands.
     pub(in crate::app) animations: Option<std::sync::Arc<Vec<PreviewAnimationEntry>>>,
-    /// What the preview shows without, and why: a feature whose tags would
-    /// not read, a weapon that would not attach. The geometry is still there.
-    pub(in crate::app) notes: Vec<String>,
     /// The names each object's shaders, lights and effects read
     /// (`frame::shader_input_names`), worked out once for the preview and
     /// textures they were read from rather than on every paint.
@@ -119,6 +78,44 @@ pub(in crate::app) struct ModelPreviewData {
     /// The passes the preview's lights and flares draw through, compiled
     /// once the load has read them (`passes::compile_object_passes`).
     pub(in crate::app::model_preview) passes: Arc<super::passes::ObjectPasses>,
+}
+
+impl std::ops::Deref for ModelPreviewData {
+    type Target = LoadedObject;
+
+    fn deref(&self) -> &LoadedObject {
+        &self.object
+    }
+}
+
+impl std::ops::DerefMut for ModelPreviewData {
+    fn deref_mut(&mut self) -> &mut LoadedObject {
+        &mut self.object
+    }
+}
+
+impl ModelPreviewData {
+    /// The preview of `object`, loaded for the document `source_key`:
+    /// nothing resolved or read beside it yet, under a new identity.
+    pub(in crate::app) fn of(source_key: String, object: LoadedObject) -> Self {
+        let geometry_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
+        Self {
+            object,
+            source_key,
+            geometry_id,
+            mesh_id: geometry_id,
+            textures_id: geometry_id,
+            textures: None,
+            textures_game_shaders: false,
+            ce: Default::default(),
+            weapons: None,
+            attached: Vec::new(),
+            animations: None,
+            shader_inputs: Default::default(),
+            editor_materials: Default::default(),
+            passes: Default::default(),
+        }
+    }
 }
 
 /// What was worked out from one preview and one set of textures, by object:
@@ -152,7 +149,7 @@ struct PreviewMemoEntries<T> {
 
 impl<T> PreviewMemoEntries<T> {
     fn found_for(&self, data: &ModelPreviewData) -> bool {
-        std::ptr::eq(self.preview.as_ptr(), Arc::as_ptr(&data.preview))
+        std::ptr::eq(self.preview.as_ptr(), Arc::as_ptr(&data.model))
             && match (&self.textures, &data.textures) {
                 (None, None) => true,
                 (Some(held), Some(textures)) => std::ptr::eq(held.as_ptr(), Arc::as_ptr(textures)),
@@ -175,7 +172,7 @@ impl<T: Clone> PreviewMemo<T> {
         let mut memo = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !memo.as_ref().is_some_and(|memo| memo.found_for(data)) {
             *memo = Some(PreviewMemoEntries {
-                preview: Arc::downgrade(&data.preview),
+                preview: Arc::downgrade(&data.model),
                 textures: data.textures.as_ref().map(Arc::downgrade),
                 entries: Vec::new(),
             });

@@ -173,7 +173,7 @@ fn a_bind_pose_animation_skins_every_node_to_identity() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -207,7 +207,7 @@ fn a_translated_root_moves_the_skin_by_the_delta() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -233,7 +233,7 @@ fn armature_positions_follow_the_current_animation_pose() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     let animated = armature_node_positions(&data, &state);
 
@@ -265,7 +265,7 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     let unmuted = armature_node_positions(&data, &state);
     state.selected_variant = Some(0);
@@ -317,7 +317,7 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     let mut state = ModelPreviewState::default();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
         loop_frame: 1,
-        ..PreviewAnimationPose::new(0, frames, &data.preview.nodes)
+        ..PreviewAnimationPose::new(0, frames, &data.model.nodes)
     }));
     let offset_at = |state: &mut ModelPreviewState, frames: f32| {
         state.animation.time = frames / TICKS_PER_SECOND;
@@ -341,7 +341,7 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         restarting,
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     assert!(
         (offset_at(&mut state, 3.25) - 0.25).abs() < 1e-4,
@@ -364,7 +364,7 @@ fn without_interpolation_the_pose_holds_each_frame() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![first, second],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     state.animation.looped = false;
     state.animation.time = 0.5 / TICKS_PER_SECOND;
@@ -406,7 +406,7 @@ fn stop_restores_bind_pose_without_unloading_the_animation() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         2,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     state.animation.stopped = true;
 
@@ -427,7 +427,7 @@ fn a_node_missing_from_the_pose_stays_at_bind() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -673,11 +673,11 @@ fn plays_a_classic_idle(source: &TagSource, entry: &TagEntry, game: &str, idle: 
         &Default::default(),
     )
     .expect("preview loads");
-    let nodes = &data.preview.nodes;
+    let nodes = &data.model.nodes;
 
     // Before the engine read skinning for these games, every vertex was on node 0.
     let skinned: std::collections::BTreeSet<usize> = data
-        .preview
+        .model
         .vertices
         .iter()
         .flat_map(|vertex| {
@@ -901,7 +901,7 @@ fn an_object_previews_through_its_model() {
         &crate::app::model_preview::load::PreviewLoadSettings::default(),
     )
     .expect("the vehicle's model loads");
-    assert!(!data.preview.batches.is_empty());
+    assert!(!data.model.batches.is_empty());
     assert!(!data.variants.is_empty(), "variants come from the .model");
     let list = list_model_animations(&source, &entry).expect("animation list");
     assert!(!list.is_empty());

@@ -121,7 +121,7 @@ pub(in crate::app::model_preview) fn draw_model_shading_menu(
             const NEEDS_GAME_SHADERS: &str = "Needs Game Shaders shading.";
             let game_shaders = state.game_shaders;
             // What a game's models draw no differently for, its rules leave out.
-            let lit_options = crate::app::model_preview::load::rules(data.preview.game).lit_options;
+            let lit_options = crate::app::model_preview::load::rules(data.model.game).lit_options;
             if lit_options {
                 ui.add_enabled(
                     game_shaders,
@@ -281,7 +281,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
         );
         draw_marker_filter_field(ui, &mut state.marker_filter);
 
-        let error_count = data.preview.errors.len();
+        let error_count = data.model.errors.len();
         ui.add_enabled_ui(error_count > 0, |ui| {
             model_view_icon_checkbox(
                 ui,
@@ -308,11 +308,11 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
                 );
         }
 
-        if let Some(levels) = &data.preview.detail_levels {
+        if let Some(levels) = &data.model.detail_levels {
             ui.separator();
             draw_detail_levels(ui, data, state, levels);
         }
-        if let Some(lod) = &data.preview.lod_model {
+        if let Some(lod) = &data.model.lod_model {
             ui.separator();
             draw_lod_model_choice(ui, state, lod);
         }
@@ -394,7 +394,7 @@ pub(super) fn draw_zoom_controls(ui: &mut Ui, least: f32, scale: &mut f32) {
 
 /// The View menu's camera settings: zoom, projection and a reset.
 fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState) {
-    let least = min_preview_scale(&data.preview);
+    let least = min_preview_scale(&data.model);
     ui.label(RichText::new("Camera").color(subtle_dark()).small());
     ui.horizontal(|ui| {
         ui.label("Zoom");
@@ -408,7 +408,7 @@ fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelP
         );
     // ODST's, where the globals name a vision mode (the level view's
     // Camera toggle, `host::layers`).
-    if data.preview.h3.vision.is_some() {
+    if data.model.h3.vision.is_some() {
         ui.add_enabled(state.game_shaders, ThemedCheckbox::new(&mut state.visr, "VISR"))
             .on_hover_text("ODST's vision mode overlay (the game starts without it).")
             .on_disabled_hover_text("Needs Game Shaders shading.");
@@ -468,7 +468,7 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
             );
         }
     }
-    if let Some(imposter) = &data.preview.imposter {
+    if let Some(imposter) = &data.model.imposter {
         toggle(ui, ModelLayer::Imposter, imposter.missing.is_none(), imposter.missing.as_deref());
     }
     if has_armature {
@@ -798,7 +798,7 @@ pub(in crate::app::model_preview) fn overlay_layer_available(
 ) -> bool {
     !state.overlays_loaded
         || data
-            .preview
+            .model
             .batches
             .iter()
             .any(|batch| batch.layer == layer)

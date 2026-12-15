@@ -1253,7 +1253,7 @@ mod tests {
         let loaded = shot_frame(&source, &shot, &options);
         let fire = loaded
             .data
-            .preview
+            .model
             .ce
             .effects
             .iter()

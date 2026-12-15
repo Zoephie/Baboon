@@ -365,8 +365,8 @@ fn load_model_preview_derives_object_names_from_the_entry() {
     )
     .expect("preview loads without a loose-folder source — geometry is inline");
 
-    assert!(!data.preview.regions.is_empty(), "no objects were exposed");
-    for region in &data.preview.regions {
+    assert!(!data.model.regions.is_empty(), "no objects were exposed");
+    for region in &data.model.regions {
         assert!(
             region.name.starts_with("falling_leaves"),
             "object `{}` was not named from the tag stem — the stem derivation \
@@ -423,7 +423,7 @@ fn a_shipped_render_model_previews_on_its_own() {
     )
     .expect("a shipped render_model must preview");
     assert!(
-        !data.preview.batches.is_empty(),
+        !data.model.batches.is_empty(),
         "the preview came back with no draw batches"
     );
 }
@@ -482,10 +482,10 @@ fn every_shipped_particle_model_previews() {
                     &crate::app::model_preview::load::PreviewLoadSettings::default(),
                 ) {
                     Ok(data) => {
-                        if data.preview.indices.is_empty() || data.preview.regions.is_empty() {
+                        if data.model.indices.is_empty() || data.model.regions.is_empty() {
                             failures.push(format!("{display}: empty preview"));
                         }
-                        objects += data.preview.regions.len();
+                        objects += data.model.regions.len();
                     }
                     Err(e) => failures.push(format!("{display}: {e}")),
                 }
@@ -639,7 +639,7 @@ fn loads_on_a_worker(fixture: &mut Fixture) {
         .unwrap()
         .as_ref()
         .expect("preview loads");
-    assert!(!data.preview.batches.is_empty(), "no draw batches");
+    assert!(!data.model.batches.is_empty(), "no draw batches");
 }
 
 fn check(tags: &Path, game: &str, rel: &str) {
@@ -811,7 +811,7 @@ fn overlays_landing_keep_the_variant_chosen() {
     };
     let key = fixture.key.clone();
     let shown = match &fixture.state().data {
-        Some(Ok(data)) => std::sync::Arc::clone(&data.preview),
+        Some(Ok(data)) => std::sync::Arc::clone(&data.model),
         _ => panic!("the warthog loads"),
     };
     fixture.app.handle_model_overlays_built(
@@ -1172,7 +1172,7 @@ fn a_gbxmodel_previews_itself() {
     );
     assert!(data.variants.is_empty());
     assert!(data.scenario_bsps.is_empty());
-    assert_one_triangle(&data.preview);
+    assert_one_triangle(&data.model);
 }
 
 /// Geometry with nothing to draw is refused rather than shown empty.
@@ -1227,7 +1227,7 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
             "objects\\thing\\thing".to_owned()
         )),
     );
-    assert_one_triangle(&data.preview);
+    assert_one_triangle(&data.model);
 
     reference(
         &mut scenery,
@@ -1312,8 +1312,8 @@ fn a_scenario_lists_its_bsps_without_loading_them() {
         data.scenario_bsps,
         [Some("levels\\test\\test_a".to_owned()), None]
     );
-    assert!(data.preview.batches.is_empty(), "nothing loads unasked");
-    assert_eq!(data.preview.bounds_min, [0.0; 3]);
+    assert!(data.model.batches.is_empty(), "nothing loads unasked");
+    assert_eq!(data.model.bounds_min, [0.0; 3]);
 
     // Choosing one needs a source to load it from.
     let settings = PreviewLoadSettings {
@@ -1431,13 +1431,13 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
         assert!(state.preview_load_id.is_none(), "the request is answered");
         let data = state.data.as_ref().unwrap().as_ref().expect("it loads");
         assert_eq!(data.render_model_path, crate::core::tag_path::relative_tag_path(Path::new(relative)));
-        assert_eq!(data.preview.vertices.len(), 3);
+        assert_eq!(data.model.vertices.len(), 3);
         let apex = if edited {
             [1.0, 4.0, 5.0]
         } else {
             [1.0, 2.0, 3.0]
         };
-        assert_eq!(data.preview.bounds_max, apex, "edited: {edited}");
+        assert_eq!(data.model.bounds_max, apex, "edited: {edited}");
 
         // Another level of detail picked: the page waits on a load of it,
         // so one must start.

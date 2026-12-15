@@ -1381,7 +1381,7 @@ mod tests {
         use crate::app::model_preview::{state::ModelPreviewState, animation::pose_beneath};
         let (data, limits) = stock_rig(game, path)?;
         let base = pose_beneath(&data, &ModelPreviewState::default());
-        Some((data.preview.nodes.clone(), base, limits))
+        Some((data.model.nodes.clone(), base, limits))
     }
 
     /// The kit's render model at `path` as the panel loads it, and its
@@ -1394,7 +1394,7 @@ mod tests {
             .load(path, "physics_model", *b"phmo")
             .unwrap_or_else(|error| panic!("{game:?} {path}.physics_model: {error}"));
         let data = kit_preview(&root, game, path, "render_model", *b"mode");
-        let limits = resolve_limits(&data.preview.nodes, &read_joint_limits(&physics, Some(game)));
+        let limits = resolve_limits(&data.model.nodes, &read_joint_limits(&physics, Some(game)));
         Some((data, limits))
     }
 
@@ -1750,8 +1750,8 @@ mod tests {
             *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
-        let nodes = &data.preview.nodes;
+        state.pose.follow(&data.model.nodes);
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (upperarm, hand) = (find("r_upperarm"), find("r_hand"));
         let bind = armature_node_matrices(&data, &state);
@@ -1906,8 +1906,8 @@ mod tests {
             *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
-        let nodes = &data.preview.nodes;
+        state.pose.follow(&data.model.nodes);
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let hand = find("r_hand");
         let base = pose_beneath(&data, &state);
@@ -2055,7 +2055,7 @@ mod tests {
             "render_model",
             *b"mode",
         );
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let resolved = resolve_limits(nodes, &limits);
         assert_eq!(
             resolved.len(),
@@ -2073,7 +2073,7 @@ mod tests {
             panic!("the elbow is a hinge")
         };
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
+        state.pose.follow(&data.model.nodes);
         let base = pose_beneath(&data, &state);
         let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
         let shoulder = base[find("r_upperarm")].translation();
@@ -2212,10 +2212,10 @@ mod tests {
         else {
             return;
         };
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
+        state.pose.follow(&data.model.nodes);
         let base = pose_beneath(&data, &state);
         let feet = [find("l_foot"), find("r_foot")];
         for foot in feet {
@@ -2303,11 +2303,11 @@ mod tests {
         else {
             return;
         };
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let hand = nodes.iter().position(|node| node.name == "l_hand").unwrap();
         for limited in [false, true] {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(&data.preview.nodes);
+            state.pose.follow(&data.model.nodes);
             let base = pose_beneath(&data, &state);
             let start = base[hand].translation();
             let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
@@ -2351,7 +2351,7 @@ mod tests {
         else {
             return;
         };
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (thigh, foot) = (find("l_thigh"), find("l_foot"));
         let hip = limits
@@ -2363,7 +2363,7 @@ mod tests {
         // `angle` (out to the left for a positive one) and held.
         let swung = |angle: f32| {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(&data.preview.nodes);
+            state.pose.follow(&data.model.nodes);
             let base = pose_beneath(&data, &state);
             let parent = base[nodes[thigh].parent as usize];
             // About +x: a leg hanging down swings toward +y, the left.

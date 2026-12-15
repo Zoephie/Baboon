@@ -46,7 +46,7 @@ impl Baboon {
         };
         // No skeleton (or one past the GPU bone budget) means nothing could
         // play; don't spend a worker discovering that.
-        if data.preview.nodes.is_empty() || data.preview.nodes.len() > SKINNING_NODE_LIMIT {
+        if data.model.nodes.is_empty() || data.model.nodes.len() > SKINNING_NODE_LIMIT {
             return false;
         }
         let Some(entry) = kit.entry_for_key(key).cloned() else {
@@ -310,7 +310,7 @@ impl Baboon {
                     .map(|(index, name)| (name.as_str(), index))
                     .collect();
                 let node_sources: Vec<Option<usize>> = data
-                    .preview
+                    .model
                     .nodes
                     .iter()
                     .map(|node| skeleton_index.get(node.name.as_str()).copied())
@@ -319,7 +319,7 @@ impl Baboon {
                     .frames
                     .iter()
                     .map(|frame| {
-                        data.preview
+                        data.model
                             .nodes
                             .iter()
                             .zip(&node_sources)
@@ -338,7 +338,7 @@ impl Baboon {
                 state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
                     loop_frame: decoded.loop_frame,
                     solvers: decoded.solvers,
-                    ..PreviewAnimationPose::new(animation_index, frames, &data.preview.nodes)
+                    ..PreviewAnimationPose::new(animation_index, frames, &data.model.nodes)
                 }));
                 resume_or_start(&mut state.animation);
             }

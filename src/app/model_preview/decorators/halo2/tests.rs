@@ -22,7 +22,7 @@ fn a_halo_2_set_builds_its_models_and_sprites() {
     );
     assert!(data.notes.is_empty(), "{:?}", data.notes);
     let set = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .expect("the set it was drawn from");
@@ -43,20 +43,20 @@ fn a_halo_2_set_builds_its_models_and_sprites() {
     assert_eq!(set.placed_total(), halo2.records.len());
     let each: Vec<usize> = (0..set.types.len()).map(|index| set.placed(index)).collect();
     assert_eq!(set.placed_counts(), each, "one pass counts as a pass per type does");
-    assert!(!data.preview.batches.is_empty());
+    assert!(!data.model.batches.is_empty());
     // A batch names a (shader, slot) material, of which there can be more
     // than there are shaders, and each material draws one of the set's.
-    for batch in &data.preview.batches {
-        assert!((batch.material_index as usize) < data.preview.materials.len());
+    for batch in &data.model.batches {
+        assert!((batch.material_index as usize) < data.model.materials.len());
     }
     assert!(
-        data.preview
+        data.model
             .materials
             .iter()
             .all(|material| halo2.shaders.contains(&material.shader_path))
     );
     assert!(
-        data.preview
+        data.model
             .materials
             .iter()
             .all(|material| material.shader_group == u32::from_be_bytes(*b"shad"))

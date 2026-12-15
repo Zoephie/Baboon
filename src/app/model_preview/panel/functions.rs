@@ -28,7 +28,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     materials: bool,
     variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
 ) {
-    let own = crate::app::model_preview::load::rules(data.preview.game).object_controls;
+    let own = crate::app::model_preview::load::rules(data.model.game).object_controls;
     if !data.scenario_bsps.is_empty() {
         let changed = !state.scenario_bsp_selection.is_empty();
         if setup_section(ui, "Structure BSPs", changed, |ui, part| {
@@ -39,7 +39,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
             state.scenario_bsp_selection.clear();
         }
     }
-    if data.preview.decorators.is_some() {
+    if data.model.decorators.is_some() {
         super::decorators::draw_decorator_cards(ui, data, state);
     } else if has_permutations(data) {
         let changed = permutations_changed(data, state);
@@ -167,7 +167,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
 /// game whose materials the preview draws, and a model that names some.
 fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState, materials: bool) {
     let live = ui.is_enabled();
-    let names_some = data.preview.materials.iter().any(|material| !material.shader_path.trim().is_empty());
+    let names_some = data.model.materials.iter().any(|material| !material.shader_path.trim().is_empty());
     if !materials || !names_some {
         if live {
             state.material_editor = None;
@@ -234,7 +234,7 @@ pub(in crate::app::model_preview) fn setup_section(
 
 /// Whether any region shows in the Permutations section.
 fn has_permutations(data: &ModelPreviewData) -> bool {
-    data.preview
+    data.model
         .regions
         .iter()
         .any(|region| !is_model_physics_overlay_region(data, region))
@@ -246,7 +246,7 @@ pub(in crate::app::model_preview) fn permutations_changed(
     state: &ModelPreviewState,
 ) -> bool {
     let wanted = compute_variant_selection(data, state.selected_variant);
-    data.preview
+    data.model
         .regions
         .iter()
         .filter(|region| !is_model_physics_overlay_region(data, region))

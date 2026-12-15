@@ -45,7 +45,7 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
     data: &mut ModelPreviewData,
     notes: &mut Vec<String>,
 ) {
-    let preview = std::sync::Arc::make_mut(&mut data.preview);
+    let preview = std::sync::Arc::make_mut(&mut data.model);
     // Game Shaders' alone (`TagReader::game_shaders`).
     if reader.game_shaders() {
         preview.h4.bounding_sphere = super::object::read_h4_bounding_sphere(model_tag);

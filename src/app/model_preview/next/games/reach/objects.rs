@@ -255,7 +255,7 @@ impl<'a> ReachObjectMeshes<'a> {
         };
         let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
-        Ok(Rc::new(LoadedModel { preview: data.preview }))
+        Ok(Rc::new(LoadedModel { preview: data.object.model }))
     }
 
     fn build_materials(&mut self, scene: &mut Scene, preview: &LoadedRenderModel, wanted: &[usize]) {

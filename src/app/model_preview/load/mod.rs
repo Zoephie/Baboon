@@ -71,13 +71,13 @@ pub(super) fn load_model_preview(
     let generation = blam_tags::game::Game::of(model_tag);
     let game = games::game_of(generation, source);
     // Just built: no other handle shares it, so this does not copy.
-    let preview = Arc::make_mut(&mut data.preview);
+    let preview = Arc::make_mut(&mut data.model);
     preview.game = game;
     preview.generation = Some(generation);
     // The passes its lights and flares draw through: the renderer's, kept
     // beside the load's preview.
     if let Some(reader) = reader {
-        data.passes = Arc::new(crate::app::model_preview::passes::compile_object_passes(reader, &data.preview));
+        data.passes = Arc::new(crate::app::model_preview::passes::compile_object_passes(reader, &data.model));
     }
     games::read_model_features(reader, &mut data);
     // What readers with no notes of their own left out (`TagReader::note`).

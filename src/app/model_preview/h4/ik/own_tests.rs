@@ -118,7 +118,7 @@ fn h4_chief_left_hand_holds_the_assault_rifle() {
     assert!(!points.is_empty(), "the clip's IK set");
     let rows = animation::animation_skinning_rows(&data, &state).expect("a posed frame");
     let posed = |marker| marker_world(&rows, marker);
-    let markers = &data.preview.gen3.ik_markers;
+    let markers = &data.model.gen3.ik_markers;
     let find = |holder, name: &str| {
         markers
             .iter()

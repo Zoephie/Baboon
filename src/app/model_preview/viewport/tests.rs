@@ -268,7 +268,7 @@ fn a_drag_round_the_gizmos_z_ring_turns_the_joint_about_z() {
     state.pose.on = true;
     state.pose.gizmo = GizmoMode::Rotate;
     state.pitch = 1.2;
-    state.pose.follow(&harness.data.preview.nodes);
+    state.pose.follow(&harness.data.model.nodes);
     state.pose.selected = Some(1);
     harness.settle(&mut state);
     let (rect, camera) = (harness.rect, harness.camera(&state));
@@ -301,7 +301,7 @@ fn a_drag_outward_on_the_scale_circle_grows_the_joint() {
     let mut state = ModelPreviewState::default();
     state.pose.on = true;
     state.pose.gizmo = GizmoMode::Scale;
-    state.pose.follow(&harness.data.preview.nodes);
+    state.pose.follow(&harness.data.model.nodes);
     state.pose.selected = Some(1);
     harness.settle(&mut state);
     let (rect, camera) = (harness.rect, harness.camera(&state));

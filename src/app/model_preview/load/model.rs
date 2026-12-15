@@ -48,15 +48,15 @@ pub(super) fn load_model(
     let opened = entry.group_tag == u32::from_be_bytes(*b"hlmt");
     let reader = reader.filter(|reader| reader.rules().unit_weapons);
     if let Some(reader) = reader.filter(|_| opened) {
-        let preview = std::sync::Arc::make_mut(&mut data.preview);
-        let variants = &mut data.variants;
+        let preview = std::sync::Arc::make_mut(&mut data.object.model);
+        let variants = &mut data.object.variants;
         let attach = |preview: &mut LoadedRenderModel| {
             crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model_tag, variants, preview, None,
             )
         };
         data.attached.extend(feature_into(
-            &mut data.notes,
+            &mut data.object.notes,
             "the variants' children",
             preview,
             attach,

@@ -405,7 +405,7 @@ pub(in crate::app::model_preview) fn draw_inspected(
     face: &InspectedFace,
     rect: egui::Rect,
 ) {
-    draw_face_outline(painter, &data.preview, face);
+    draw_face_outline(painter, &data.model, face);
     draw_face_details(ui, data, face, rect);
 }
 
@@ -480,10 +480,10 @@ pub(in crate::app::model_preview) fn draw_face_details(
     face: &InspectedFace,
     viewport: egui::Rect,
 ) {
-    let Some((layer, part, material)) = face_details(&data.preview, face) else {
+    let Some((layer, part, material)) = face_details(&data.model, face) else {
         return;
     };
-    let game = data.preview.game;
+    let game = data.model.game;
     let model_group = u32::from_be_bytes(match layer {
         RenderModelLayer::Collision => *b"coll",
         RenderModelLayer::Physics => *b"phmo",

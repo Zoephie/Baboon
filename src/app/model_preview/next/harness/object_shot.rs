@@ -245,16 +245,16 @@ pub(in crate::app::model_preview) fn step_to_shot(
     }
     let crate::app::model_preview::harness::shot::ShotFrame { data, state, frame, .. } = loaded;
     if fire {
-        let weapon = data.preview.ce.firing.last().expect("a weapon to fire");
+        let weapon = data.model.ce.firing.last().expect("a weapon to fire");
         let fired = state.ce.shots.entry((data.geometry_id, weapon.object)).or_default();
         let effect = fired.fire(weapon, text.parse().expect("a trigger index"), state.ce.event_scales[0], frame.time);
         // With the effects dropped (`H2_SHOT_DROP=ce.effects`) the shot
         // still raises the weapon's inputs, and plays nothing.
-        if let Some(effect) = effect.filter(|at| *at < data.preview.ce.effects.len()) {
+        if let Some(effect) = effect.filter(|at| *at < data.model.ce.effects.len()) {
             frame.ce.plays.counts[effect] += 1;
         }
     }
-    for (index, effect) in data.preview.ce.effects.iter().enumerate() {
+    for (index, effect) in data.model.ce.effects.iter().enumerate() {
         if let Some(event) = effect.event.as_ref().filter(|event| !fire && event.name.contains(text)) {
             eprintln!("NOTE playing {}", event.name);
             frame.ce.plays.counts[index] += 1;

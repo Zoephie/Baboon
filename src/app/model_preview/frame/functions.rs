@@ -59,7 +59,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let textures = data.textures.iter().flat_map(|textures| textures.iter());
     let owned: Vec<&ResolvedMaterial> = data
-        .preview
+        .model
         .materials
         .iter()
         .zip(textures)
@@ -93,7 +93,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     for source in SLIDER_SOURCES {
         match source {
             SliderSource::Feature(path) => {
-                sourced.extend(data.preview.feature_inputs(path, object))
+                sourced.extend(data.model.feature_inputs(path, object))
             }
             SliderSource::Gen3Materials => {
                 sourced.extend(materials.iter().map(|name| (*name).to_owned()))
@@ -106,7 +106,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
         .filter_map(|texture| texture.gen3.as_ref())
         .any(|gen3| gen3.shield.is_some());
     let shield = data
-        .preview
+        .model
         .materials
         .iter()
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::ShieldDamaged));
@@ -115,7 +115,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     // Halo 2 draws its overshield layer only while this is above 0, and no
     // Halo 2 object's functions name it, so it is offered here or never.
     let overshield = data
-        .preview
+        .model
         .materials
         .iter()
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::Overshield));
@@ -199,7 +199,7 @@ pub(in crate::app::model_preview) fn function_values_for(
     set: &blam_sim::objects::object_functions::FunctionInputs,
     time: f32,
 ) -> Option<blam_sim::objects::object_functions::FunctionValues> {
-    let features = data.preview.any_feature(|list| list.needs_values());
+    let features = data.model.any_feature(|list| list.needs_values());
     let gen3 = data
         .textures
         .iter()
@@ -219,7 +219,7 @@ pub(in crate::app::model_preview) fn object_moves(
 ) -> bool {
     own_state_moves(data, function_values)
         || functions_move
-        || data.preview.any_feature(|list| list.moves())
+        || data.model.any_feature(|list| list.moves())
         || data
             .textures
             .iter()
@@ -238,15 +238,15 @@ pub(in crate::app::model_preview) fn object_moves(
                                 function_values,
                                 // The opened object's own rule, where its game
                                 // gates per object (Halo 3's and ODST's).
-                                (!data.preview.h3.object_shields.is_empty()).then(|| {
+                                (!data.model.h3.object_shields.is_empty()).then(|| {
                                     gen3::shield_quantities::object_shield_of(
-                                        &data.preview.h3.object_shields,
+                                        &data.model.h3.object_shields,
                                         0,
                                     )
                                 }),
                             ))
                         || (material.decorator
-                            && data.preview.decorators.as_ref().is_some_and(|set| set.moves()))
+                            && data.model.decorators.as_ref().is_some_and(|set| set.moves()))
                 })
             })
 }

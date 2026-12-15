@@ -100,13 +100,13 @@ fn a_contrail_hangs_on_the_shown_permutations_markers() {
             *b"vehi",
             &settings,
         );
-        let markers: Vec<[f32; 3]> = data.preview.ce.contrails[0]
+        let markers: Vec<[f32; 3]> = data.model.ce.contrails[0]
             .markers
             .iter()
             .map(|(_, position, _)| *position)
             .collect();
         let wingtip: Vec<(String, [f32; 3])> = data
-            .preview
+            .model
             .markers
             .iter()
             .filter(|marker| marker.name == "wingtip")

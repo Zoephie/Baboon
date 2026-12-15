@@ -48,8 +48,8 @@ pub(super) fn load_object(
         let only = settings.variant_children.as_deref().map(|wanted| {
             crate::app::model_preview::weapons::variants::placed_variant_index(&data.variants, wanted, data.default_variant.as_deref())
         });
-        let preview = std::sync::Arc::make_mut(&mut data.preview);
-        let variants = &mut data.variants;
+        let preview = std::sync::Arc::make_mut(&mut data.object.model);
+        let variants = &mut data.object.variants;
         let attach = |preview: &mut LoadedRenderModel| {
             crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model, variants, preview, only,
@@ -135,7 +135,7 @@ impl ObjectLoad<'_> {
             is_biped.then(|| crate::app::model_preview::weapons::unit_weapons(reader, model_tag, known))
         });
         if let Some(weapons) = weapons {
-            let preview = std::sync::Arc::make_mut(&mut data.preview);
+            let preview = std::sync::Arc::make_mut(&mut data.object.model);
             let primary = settings.weapon.as_deref();
             let secondary = settings.secondary_weapon.as_deref();
             for (path, left, owner) in [(primary, false, 1), (secondary, true, 2)] {

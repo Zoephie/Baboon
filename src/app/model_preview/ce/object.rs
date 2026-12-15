@@ -299,8 +299,8 @@ pub(in crate::app::model_preview) fn load_ce_object(
         data.ce.attached.get(held).map(|held| held.name.clone())
     };
     data.ce.effect_labels = super::panel::CeEffectLabels::of(
-        &data.preview.ce.effects,
-        &data.preview.ce.firing,
+        &data.model.ce.effects,
+        &data.model.ce.firing,
         held_name,
     );
     data.ce.weapons = weapons;

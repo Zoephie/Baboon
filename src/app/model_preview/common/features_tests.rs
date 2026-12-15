@@ -120,18 +120,18 @@ fn a_feature_is_cleared_by_its_path_and_both_walks_agree() {
     assert!(!preview.clear_feature("h2.prt"), "not a feature");
     for (name, data) in &gate_objects() {
         let mut filled = Vec::new();
-        data.preview.each_feature(&mut |path, list| {
+        data.model.each_feature(&mut |path, list| {
             if !list.is_empty() {
                 filled.push(path);
             }
         });
         for path in filled {
-            let mut preview = (*data.preview).clone();
+            let mut preview = (*data.model).clone();
             assert!(preview.clear_feature(path), "{name}: {path}");
             preview.each_feature(&mut |at, list| {
                 assert_eq!(
                     list.is_empty(),
-                    at == path || data.preview.feature_is_empty(at),
+                    at == path || data.model.feature_is_empty(at),
                     "{name}: clearing {path} left {at}"
                 );
             });
@@ -158,7 +158,7 @@ fn every_feature_with_slider_inputs_is_a_slider_source_once() {
     }
     for (name, data) in &gate_objects() {
         for object in 0..=8 {
-            data.preview.each_feature(&mut |path, list| {
+            data.model.each_feature(&mut |path, list| {
                 let offers = !list.inputs_of(object).is_empty();
                 assert!(
                     !offers || listed.contains(&path),
@@ -233,7 +233,7 @@ fn kit_reach_antenna_shows_only_with_its_permutation() {
         state
             .region_selections
             .insert("flair_backpack".to_owned(), selection);
-        let shown = FeatureShown::of(&data.preview, &state.region_selections);
+        let shown = FeatureShown::of(&data.model, &state.region_selections);
         shown.list(blam_sim::models::model_features::paths::ANTENNAS).to_vec()
     };
     assert_eq!(shown("trooper_radio"), [true]);

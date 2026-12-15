@@ -614,12 +614,12 @@ impl<'a> EffectSceneryLoader<'a> {
         };
         let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, kit_root: self.kit_root.clone(), ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
-        let features = &data.preview.ce;
-        let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty() || !features.contrails.is_empty()).then(|| Arc::clone(&data.preview));
-        let mut systems = data.preview.particles.clone();
-        let mut volumes = data.preview.gen3.light_volumes.clone();
-        let mut beams: Vec<_> = data.preview.gen3.strips.iter().filter(|strip| strip.is_beam()).cloned().collect();
-        let mut tracers: Vec<_> = data.preview.h4.tracers.iter().filter(|tracer| !tracer.trails()).cloned().collect();
+        let features = &data.model.ce;
+        let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty() || !features.contrails.is_empty()).then(|| Arc::clone(&data.model));
+        let mut systems = data.model.particles.clone();
+        let mut volumes = data.model.gen3.light_volumes.clone();
+        let mut beams: Vec<_> = data.model.gen3.strips.iter().filter(|strip| strip.is_beam()).cloned().collect();
+        let mut tracers: Vec<_> = data.model.h4.tracers.iter().filter(|tracer| !tracer.trails()).cloned().collect();
         if let Some(functions) = &functions {
             tracers.retain(|tracer| functions.scales.iter().any(|scale| scale == tracer.scale_name()));
             // A volume or beam of an attachment that starts, as a system's.
@@ -639,12 +639,12 @@ impl<'a> EffectSceneryLoader<'a> {
             });
         }
         // H3-RIPPLE: a ripple part of an attachment that starts, as a system's.
-        let mut ripples = data.preview.gen3.ripples.clone();
+        let mut ripples = data.model.gen3.ripples.clone();
         if let Some(functions) = &functions {
             ripples.retain(|ripple| functions.scales.iter().any(|scale| scale == ripple.scale_name()));
         }
         // H3-SCREENFX: a screen effect of an attachment that starts, as a system's.
-        let mut screens = data.preview.gen3.screen_effects.clone();
+        let mut screens = data.model.gen3.screen_effects.clone();
         if let Some(functions) = &functions {
             screens.retain(|screen| functions.scales.iter().any(|scale| scale == screen.scale_name()));
         }
@@ -654,17 +654,17 @@ impl<'a> EffectSceneryLoader<'a> {
             let reader = crate::app::model_preview::load::TagReader::new(self.source);
             // On the object's own markers with their nodes' binds, as its
             // other parts (`read_h3_object_features`).
-            let nodes = &data.preview.nodes;
+            let nodes = &data.model.nodes;
             let own = |marker: &blam_sim::models::render_model_markers::RenderModelPreviewMarker| {
                 blam_sim::objects::object_markers::own_marker_frame_on(marker, nodes)
             };
-            projectiles = blam_sim::effects::effects::projectiles::read_projectile_parts(&reader, &tag, 0, &data.preview.markers, own);
+            projectiles = blam_sim::effects::effects::projectiles::read_projectile_parts(&reader, &tag, 0, &data.model.markers, own);
             if let Some(functions) = &functions {
                 projectiles.retain(|part| functions.scales.contains(&part.scale_by));
             }
         }
         let projectiles = projectiles.into_iter().map(Arc::new).collect();
-        Ok(LoadedScenery { systems, volumes, beams, tracers, ce, ground: particle_ground(&data.preview), functions, ripples, screens, projectiles })
+        Ok(LoadedScenery { systems, volumes, beams, tracers, ce, ground: particle_ground(&data.model), functions, ripples, screens, projectiles })
     }
 
     /// A projectile's [`ProjectileFeatures`], read once.

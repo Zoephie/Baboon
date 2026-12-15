@@ -1199,7 +1199,7 @@ fn a_halo_ce_bsp_draws_its_lightmap_materials_shaders() {
             &crate::app::model_preview::load::PreviewLoadSettings::default(),
         )
         .unwrap_or_else(|error| panic!("{path}: {error}"));
-        let preview = &data.preview;
+        let preview = &data.model;
         let render: Vec<usize> = preview
             .batches
             .iter()

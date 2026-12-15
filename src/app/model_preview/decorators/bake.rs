@@ -62,7 +62,7 @@ fn redo(set: &DecoratorSet, layout: Layout) -> Redo {
 /// The textures are kept either way (`textures_id` stays).
 pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layout: Layout) {
     let Some(set) = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .filter(|set| set.layout != layout)
@@ -73,7 +73,7 @@ pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layou
     if matches!(redo, Redo::Draw | Redo::Pack) {
         let mut set = (**set).clone();
         set.layout = layout;
-        Arc::make_mut(&mut data.preview).decorators = Some(Arc::new(set));
+        Arc::make_mut(&mut data.model).decorators = Some(Arc::new(set));
         if redo == Redo::Pack {
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -81,7 +81,7 @@ pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layou
     }
     let mut set = (**set).clone();
     set.layout = layout;
-    let material = data.preview.materials.first().cloned();
+    let material = data.model.materials.first().cloned();
     let preview = if let Some(halo2) = set.halo2.take() {
         let halo2 = if redo == Redo::Scatter {
             let mut halo2 = (*halo2).clone();
@@ -116,10 +116,10 @@ pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layou
 
 /// `preview`, baked from `set`, made `data`'s, as a new geometry.
 fn finish_relayout(data: &mut ModelPreviewData, set: DecoratorSet, mut preview: LoadedRenderModel) {
-    preview.game = data.preview.game;
-    preview.generation = data.preview.generation;
+    preview.game = data.model.game;
+    preview.generation = data.model.generation;
     preview.decorators = Some(Arc::new(set));
-    data.preview = Arc::new(preview);
+    data.model = Arc::new(preview);
     data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -166,19 +166,19 @@ mod tests {
     fn a_draw_setting_keeps_the_geometry_and_a_new_seed_lays_it_again() {
         let mut data = gen3_data();
         let mesh = data.mesh_id;
-        let placements = data.preview.decorators.as_ref().unwrap().placements.clone();
-        let mut layout = data.preview.decorators.as_ref().unwrap().layout;
+        let placements = data.model.decorators.as_ref().unwrap().placements.clone();
+        let mut layout = data.model.decorators.as_ref().unwrap().layout;
         layout.fade = !layout.fade;
         layout.sway = !layout.sway;
         relayout(&mut data, layout);
-        let set = data.preview.decorators.as_ref().unwrap();
+        let set = data.model.decorators.as_ref().unwrap();
         assert_eq!(set.layout, layout, "the draw settings are the set's");
         assert_eq!(data.mesh_id, mesh, "a draw setting uploads nothing");
         assert_eq!(set.placements, placements, "a draw setting scatters nothing");
 
         layout.light = 0.5;
         relayout(&mut data, layout);
-        let set = data.preview.decorators.as_ref().unwrap();
+        let set = data.model.decorators.as_ref().unwrap();
         assert_ne!(data.mesh_id, mesh, "the light is packed on upload");
         assert_eq!(set.placements, placements, "the light scatters nothing");
 
@@ -187,7 +187,7 @@ mod tests {
         relayout(&mut data, layout);
         assert_ne!(data.mesh_id, packed, "a new seed lays the patch again");
         assert_ne!(
-            data.preview.decorators.as_ref().unwrap().placements,
+            data.model.decorators.as_ref().unwrap().placements,
             placements,
             "a new seed scatters anew"
         );

@@ -109,7 +109,7 @@ fn sample_decoded(
     name: &str,
     frame_of: impl FnOnce(usize) -> f32,
 ) -> Result<(Vec<[f32; 4]>, f32), String> {
-    let nodes = &data.preview.nodes;
+    let nodes = &data.model.nodes;
     let by_name: HashMap<&str, usize> = decoded.skeleton_names.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect();
     let sources: Vec<Option<usize>> = nodes.iter().map(|node| by_name.get(node.name.as_str()).copied()).collect();
     let frames: Vec<Vec<PreviewNodeTransform>> = decoded
@@ -333,7 +333,7 @@ pub(in crate::app::model_preview) fn vehicle_rest_skinning(
     }
     if let Some(graph) = object_graph(source, tag) {
         let suspensions = halo2_suspensions(&graph);
-        let bytes = suspension_bytes(&suspensions, &data.preview.markers, transform, ground);
+        let bytes = suspension_bytes(&suspensions, &data.model.markers, transform, ground);
         for (suspension, byte) in suspensions.iter().zip(bytes) {
             if let Some(clip) = &suspension.clip {
                 layers.push((clip.clone(), suspension_byte_ratio(byte)));
@@ -524,10 +524,10 @@ mod tests {
             reset_model_preview_selection(&mut state, &data, default_variant_index(&data));
             let rest = halo2_rest_pose(ObjectType::Biped, false, None, None).expect("a unit rests");
             let skinning = rest_skinning(&source, &entry, &tag, &data, &mut state, &rest).unwrap_or_else(|why| panic!("{path}: keeps its default pose: {why}"));
-            let (posed, _, _) = skin_vertices(&data.preview.vertices, &skinning.rows);
+            let (posed, _, _) = skin_vertices(&data.model.vertices, &skinning.rows);
             let moved = posed
                 .iter()
-                .zip(&data.preview.vertices)
+                .zip(&data.model.vertices)
                 .filter(|(a, b)| (0..3).any(|axis| (a.position[axis] - b.position[axis]).abs() > 1e-3))
                 .count();
             println!("{path}: {} rests in {} at frame {}; {moved} of {} vertices leave the default pose", rest.key(), skinning.clip, skinning.frame, posed.len());
@@ -651,11 +651,11 @@ mod tests {
         let skinning = vehicle_rest_skinning(&source, &entry, &tag, &data, &mut state, &rest, &blam_sim::math::bounds::IDENTITY_TRANSFORM, &mut no_ground)
             .unwrap_or_else(|why| panic!("{path}: keeps its default pose: {why}"));
         let moved = |rows: &[[f32; 4]]| {
-            let (posed, _, _) = skin_vertices(&data.preview.vertices, rows);
-            posed.iter().zip(&data.preview.vertices).filter(|(a, b)| (0..3).any(|axis| (a.position[axis] - b.position[axis]).abs() > 1e-3)).count()
+            let (posed, _, _) = skin_vertices(&data.model.vertices, rows);
+            posed.iter().zip(&data.model.vertices).filter(|(a, b)| (0..3).any(|axis| (a.position[axis] - b.position[axis]).abs() > 1e-3)).count()
         };
         let laid = moved(&skinning.rows);
-        println!("{path}: lays {}; {laid} of {} vertices leave the default pose", skinning.clip, data.preview.vertices.len());
+        println!("{path}: lays {}; {laid} of {} vertices leave the default pose", skinning.clip, data.model.vertices.len());
         assert!(skinning.clip.contains("steering"), "{path}: no steering overlay laid: {}", skinning.clip);
         assert!(laid > 0, "{path}: the overlays at rest move nothing");
         let (bare, _) = overlay_skinning(&source, &entry, &data, &mut state, &[], 0, "none").unwrap_or_else(|why| panic!("{path}: {why}"));

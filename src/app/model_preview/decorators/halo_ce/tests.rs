@@ -21,7 +21,7 @@ fn a_halo_ce_collection_stands_its_sprites_on_the_lattice() {
         *b"dobc",
     );
     let set = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .expect("the collection it was drawn from");
@@ -37,7 +37,7 @@ fn a_halo_ce_collection_stands_its_sprites_on_the_lattice() {
             collection.plate.sequences[collection.types[instance.type_index].sequence].len();
         assert!(instance.frame < sprites.max(1));
     }
-    assert!(!data.preview.batches.is_empty());
+    assert!(!data.model.batches.is_empty());
     let placed: usize = (0..set.types.len()).map(|index| set.placed(index)).sum();
     assert_eq!(placed, collection.instances.len());
     assert_eq!(set.placed_total(), collection.instances.len());

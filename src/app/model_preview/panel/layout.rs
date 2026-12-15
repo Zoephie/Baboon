@@ -292,12 +292,12 @@ pub(in crate::app) fn draw_model_preview_panel(
 fn relayout_in_place(data: &mut ModelPreviewData, state: &mut ModelPreviewState) {
     use crate::app::model_preview::common::camera::preview_center_radius;
     let mesh = data.mesh_id;
-    let (center, radius) = preview_center_radius(&data.preview);
+    let (center, radius) = preview_center_radius(&data.model);
     crate::app::model_preview::decorators::relayout(data, state.decorator_layout);
     if data.mesh_id == mesh {
         return;
     }
-    let (moved, grown) = preview_center_radius(&data.preview);
+    let (moved, grown) = preview_center_radius(&data.model);
     state.focus = std::array::from_fn(|axis| center[axis] + state.focus[axis] - moved[axis]);
     if radius > 0.0 && grown > 0.0 {
         state.scale *= grown / radius;
@@ -629,7 +629,7 @@ fn draw_header_toggles(ui: &mut Ui, panel: &PreviewPanel<'_>, state: &mut ModelP
 }
 
 fn has_armature(panel: &PreviewPanel<'_>) -> bool {
-    !panel.data.preview.nodes.is_empty()
+    !panel.data.model.nodes.is_empty()
 }
 
 fn draw_refresh_button(ui: &mut Ui, state: &mut ModelPreviewState, requests: &mut SetupRequests, compact: bool) {
@@ -732,7 +732,7 @@ mod tests {
             ..Default::default()
         };
         let view = |data: &ModelPreviewData, state: &ModelPreviewState| {
-            let (center, radius) = preview_center_radius(&data.preview);
+            let (center, radius) = preview_center_radius(&data.model);
             let orbit: [f32; 3] = std::array::from_fn(|axis| center[axis] + state.focus[axis]);
             (orbit, state.scale / radius)
         };
@@ -740,7 +740,7 @@ mod tests {
         state.decorator_layout.size = 12.0;
         relayout_in_place(&mut data, &mut state);
         let after = view(&data, &state);
-        assert_ne!(preview_center_radius(&data.preview).1, 0.0);
+        assert_ne!(preview_center_radius(&data.model).1, 0.0);
         assert!((0..3).all(|axis| (before.0[axis] - after.0[axis]).abs() < 1e-4), "{before:?} {after:?}");
         assert!((before.1 - after.1).abs() < 1e-5, "{before:?} {after:?}");
         assert_ne!(state.scale, 2.0, "the zoom took up the new radius");

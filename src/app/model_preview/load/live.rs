@@ -77,7 +77,7 @@ impl Baboon {
             }
             return false;
         };
-        let Some(indices) = editor_materials(&data.preview)
+        let Some(indices) = editor_materials(&data.model)
             .into_iter()
             .find(|listed| listed.key == material)
             .map(|listed| listed.indices)
@@ -96,7 +96,7 @@ impl Baboon {
             .get(&document)
             .filter(|document| document.dirty.is_set() || draft.is_some())
             .map(|document| document.share().0);
-        let preview = Arc::clone(&data.preview);
+        let preview = Arc::clone(&data.model);
         let textures_id = data.textures_id;
         let game_shaders = data.textures_game_shaders;
         let reads = self.model_preview_reads(kit_index, key);

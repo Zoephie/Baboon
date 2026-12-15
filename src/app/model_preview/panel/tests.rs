@@ -304,7 +304,7 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
 
     assert!(is_model_physics_overlay_region(
         &data,
-        &data.preview.regions[1]
+        &data.model.regions[1]
     ));
     assert!(state.region_selections[PHYSICS_REGION].enabled);
     assert_eq!(selected_variant_regions(&data, &state).len(), 1);
@@ -317,15 +317,15 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
     state.overlays_loaded = false;
     assert!(is_model_physics_overlay_region(
         &data,
-        &data.preview.regions[1]
+        &data.model.regions[1]
     ));
     // A physics tag opened on its own lists its region.
-    let mut alone = (*data.preview).clone();
+    let mut alone = (*data.model).clone();
     alone.batches.retain(|batch| batch.layer == RenderModelLayer::Physics);
     let alone = model_preview_data(String::new(), String::new(), alone, Vec::new());
     assert!(!is_model_physics_overlay_region(
         &alone,
-        &alone.preview.regions[1]
+        &alone.model.regions[1]
     ));
 }
 
@@ -444,11 +444,11 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
     };
     reset_model_preview_selection(&mut state, &data, None);
 
-    let visible = frame::visible_batch_indices(&data.preview, &state);
+    let visible = frame::visible_batch_indices(&data.model, &state);
     let layers = |layer| {
         visible
             .iter()
-            .filter(|&&index| data.preview.batches[index].layer == layer)
+            .filter(|&&index| data.model.batches[index].layer == layer)
             .count()
     };
     assert!(layers(RenderModelLayer::Render) > 0);
@@ -1712,7 +1712,7 @@ fn a_shipped_objects_bounding_sphere_holds_its_geometry() {
         let data = kit_preview(&root, *game, path, extension, **group);
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
-        for vertex in &data.preview.vertices {
+        for vertex in &data.model.vertices {
             for axis in 0..3 {
                 min[axis] = min[axis].min(vertex.position[axis]);
                 max[axis] = max[axis].max(vertex.position[axis]);
@@ -1772,7 +1772,7 @@ fn the_preview_header_never_overlaps_itself() {
     for width in [1400.0_f32, 1000.0, 800.0, 640.0, 520.0, 440.0, 380.0, 340.0] {
         let mut state = ModelPreviewState::default();
         state.pose.on = true;
-        state.pose.follow(&data.preview.nodes);
+        state.pose.follow(&data.model.nodes);
         state.pose.turns.insert(0, blam_tags::math::RealQuaternion::IDENTITY);
         // Untextured, so the viewport draws rather than waiting on textures.
         state.set_shading(crate::app::model_preview::state::ModelShading::Solid);

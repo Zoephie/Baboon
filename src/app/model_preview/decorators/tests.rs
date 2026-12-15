@@ -21,7 +21,7 @@ fn a_halo_3_set_lays_its_types_on_the_ground() {
     );
     assert!(data.notes.is_empty(), "{:?}", data.notes);
     let set = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .expect("the set it was drawn from");
@@ -41,8 +41,8 @@ fn a_halo_3_set_lays_its_types_on_the_ground() {
         assert!(within(placement.position[2], kind.hover));
     }
     // A batch per type, its region the type's.
-    assert_eq!(data.preview.regions.len(), 4);
-    assert!(!data.preview.batches.is_empty() && data.preview.batches.len() <= 4);
+    assert_eq!(data.model.regions.len(), 4);
+    assert!(!data.model.batches.is_empty() && data.model.batches.len() <= 4);
 }
 
 /// With `BLAM_TEST_H3EK`: a new layout lays the patch out again in place:
@@ -69,11 +69,11 @@ fn a_new_layout_lays_the_patch_out_again_in_place() {
         ..Default::default()
     };
     super::relayout(&mut data, layout);
-    let set = data.preview.decorators.as_ref().unwrap();
+    let set = data.model.decorators.as_ref().unwrap();
     assert_eq!((set.layout, set.placements.len()), (layout, 40));
     assert_ne!(data.mesh_id, mesh);
     assert_eq!(data.textures_id, textures);
-    assert_eq!(data.preview.game, Some(GameId::Halo3));
+    assert_eq!(data.model.game, Some(GameId::Halo3));
 }
 
 /// With `BLAM_TEST_H3EK`: every kit set reads without a panic and knows its

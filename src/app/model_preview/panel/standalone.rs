@@ -31,7 +31,7 @@ pub(in crate::app) fn draw_standalone_mesh_preview(
     // surfaces. Keep backfaces visible unconditionally; classic tag viewers
     // continue to use their own independent toggle in draw_model_preview_panel.
     state.show_backfaces = true;
-    let least = min_preview_scale(&data.preview);
+    let least = min_preview_scale(&data.model);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Scale").color(subtle_dark()));
         super::view_menu::draw_zoom_controls(ui, least, &mut state.scale);
@@ -66,8 +66,8 @@ pub(in crate::app) fn draw_standalone_mesh_preview(
     ui.small(
         RichText::new(format!(
             "{} vertices, {} triangles",
-            data.preview.vertices.len(),
-            data.preview.indices.len() / 3
+            data.model.vertices.len(),
+            data.model.indices.len() / 3
         ))
         .color(subtle_dark()),
     );

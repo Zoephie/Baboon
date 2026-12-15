@@ -210,7 +210,7 @@ fn shipped_h2_model_wrapper_keeps_referenced_render_errors() {
         &PreviewLoadSettings::default(),
     )
     .expect("build preview through the Halo 2 model wrapper");
-    assert!(data.preview.errors.iter().any(|error| {
+    assert!(data.model.errors.iter().any(|error| {
         error.label.eq_ignore_ascii_case("duplicate triangle")
             && matches!(error.shape, ModelErrorShape::Face(_))
     }));
@@ -357,7 +357,7 @@ fn shipped_h2r_cov_barrier_duplicate_triangle_is_a_drawable_face() {
         &PreviewLoadSettings::default(),
     )
     .expect("build preview through the H2R model wrapper");
-    assert!(data.preview.errors.iter().any(|error| {
+    assert!(data.model.errors.iter().any(|error| {
         error.label.eq_ignore_ascii_case("duplicate triangle")
             && matches!(error.shape, ModelErrorShape::Face(_))
     }));

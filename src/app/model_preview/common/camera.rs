@@ -230,7 +230,7 @@ impl PreviewCamera {
         state: &ModelPreviewState,
         rect: egui::Rect,
     ) -> Self {
-        let (bounds_center, radius) = preview_center_radius(&data.preview);
+        let (bounds_center, radius) = preview_center_radius(&data.model);
         let center = [
             bounds_center[0] + state.focus[0],
             bounds_center[1] + state.focus[1],
@@ -253,7 +253,7 @@ impl PreviewCamera {
             .unwrap_or(0.0);
         let scale = state
             .scale
-            .clamp(min_preview_scale(&data.preview), MAX_PREVIEW_SCALE);
+            .clamp(min_preview_scale(&data.model), MAX_PREVIEW_SCALE);
         Self {
             rect,
             center,

@@ -97,7 +97,7 @@ impl Baboon {
         let geometry_id = data.geometry_id;
         // Merged on the worker: a deep copy of a big model is a hitch on the
         // UI thread, which then only swaps the result in.
-        let base = Arc::clone(&data.preview);
+        let base = Arc::clone(&data.model);
         let Some(entry) = kit.entry_for_key(key).cloned() else {
             return false;
         };
@@ -417,7 +417,7 @@ impl Baboon {
             // The worker merged into the preview shown when it started; one
             // replaced since (same load, new geometry) would lose what replaced
             // it, so the overlays are asked for again instead.
-            if merged.as_ref().is_some_and(|merged| !Arc::ptr_eq(&merged.base, &data.preview)) {
+            if merged.as_ref().is_some_and(|merged| !Arc::ptr_eq(&merged.base, &data.model)) {
                 return;
             }
             state.overlays_loaded = true;
@@ -426,7 +426,7 @@ impl Baboon {
             let Some(merged) = merged else {
                 return;
             };
-            data.preview = merged.merged;
+            data.model = merged.merged;
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
         }
         // The layer filter also consults region selection, so collision-only
@@ -737,7 +737,7 @@ impl Baboon {
         if let Ok(data) = &result {
             // The LOD Model swap only holds while there is one to swap in.
             if !data
-                .preview
+                .model
                 .lod_model
                 .as_ref()
                 .is_some_and(|lod| lod.missing.is_none())
@@ -914,7 +914,7 @@ impl Baboon {
             return false;
         };
         let game_shaders = state.game_shaders;
-        if data.textures_for(game_shaders).is_some() || data.preview.materials.is_empty() {
+        if data.textures_for(game_shaders).is_some() || data.model.materials.is_empty() {
             return false;
         }
         let Some(source) = self.model.kits[kit_index]
@@ -924,7 +924,7 @@ impl Baboon {
         else {
             return false;
         };
-        let materials = data.preview.materials.clone();
+        let materials = data.model.materials.clone();
         let kit_root = self.model.kits[kit_index].source.as_ref().and_then(|source| source.kit_layout()).map(|layout| layout.root);
         let textures_id = data.textures_id;
         let stamp = KitStamp {
@@ -1147,7 +1147,7 @@ mod tests {
         };
         let state = ModelPreviewState::loaded_empty_for_test(&key);
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
+        let (current, shown) = (data.geometry_id, Arc::clone(&data.model));
         app.views[id].caches.model_previews.insert(key.clone(), state);
         app.views[id].caches.model_previews.get_mut(&key).unwrap().overlays_pending = Some(current);
         // One triangle: a batch with no indices is skipped by the merge.
@@ -1168,7 +1168,7 @@ mod tests {
         let batches = |app: &Baboon| {
             let state = &app.views[id].caches.model_previews[&key];
             let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-            data.preview.batches.len()
+            data.model.batches.len()
         };
         let before = batches(&app);
         app.handle_model_overlays_built(stamp, &key.clone(), current, Vec::new(), built());
@@ -1193,7 +1193,7 @@ mod tests {
         };
         let state = ModelPreviewState::loaded_empty_for_test(&key);
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
+        let (current, shown) = (data.geometry_id, Arc::clone(&data.model));
         app.views[id].caches.model_previews.insert(key.clone(), state);
         let overlay = LoadedRenderModel {
             vertices: vec![Default::default(); 3],
@@ -1212,14 +1212,14 @@ mod tests {
         app.handle_model_overlays_built(stamp, &key, current, Vec::new(), Some(stale));
         let state = &app.views[id].caches.model_previews[&key];
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        assert!(Arc::ptr_eq(&data.preview, &shown), "merged over a preview it was not built from");
+        assert!(Arc::ptr_eq(&data.model, &shown), "merged over a preview it was not built from");
         assert!(!state.overlays_loaded, "the overlays would never be asked for again");
         // Built against the preview shown: swapped in as it came.
         let fresh = MergedOverlays { base: shown, merged: Arc::clone(&merged) };
         app.handle_model_overlays_built(stamp, &key.clone(), current, Vec::new(), Some(fresh));
         let state = &app.views[id].caches.model_previews[&key];
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        assert!(Arc::ptr_eq(&data.preview, &merged), "the worker's merge was not swapped in");
+        assert!(Arc::ptr_eq(&data.model, &merged), "the worker's merge was not swapped in");
         assert!(state.overlays_loaded);
     }
 
@@ -1239,7 +1239,7 @@ mod tests {
         let data =
             crate::app::model_preview::data::model_preview_data(key.clone(), key.clone(), preview, Vec::new());
         let (geometry_id, textures_id) = (data.geometry_id, data.textures_id);
-        let shown = Arc::clone(&data.preview);
+        let shown = Arc::clone(&data.model);
         let state = app.views[app.model.kits[0].id]
             .caches
             .model_previews

@@ -1056,7 +1056,7 @@ mod tests {
             &[(b"rmsh", "shaders\\a"), (b"rmsh", "shaders\\b")],
         );
         let Some(Ok(shown)) = state.data.as_ref() else { unreachable!() };
-        let materials = editor_materials(&shown.preview);
+        let materials = editor_materials(&shown.model);
         let mut editor = crate::app::model_preview::material_editor::MaterialEditorState {
             selected: Some(materials[0].key.clone()),
             follow_slot: Some((1, shown.geometry_id)),

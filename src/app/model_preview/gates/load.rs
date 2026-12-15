@@ -154,7 +154,7 @@ fn preview_lines(out: &mut String, preview: &blam_sim::models::models::LoadedRen
 fn load_snapshot(data: &ModelPreviewData) -> String {
     let mut out = String::new();
     line(&mut out, "render_model_path", &data.render_model_path);
-    preview_lines(&mut out, &data.preview);
+    preview_lines(&mut out, &data.model);
     for variant in &data.variants {
         let mut regions: Vec<_> = variant.regions.iter().collect();
         regions.sort();

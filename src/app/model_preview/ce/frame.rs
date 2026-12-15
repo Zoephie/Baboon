@@ -92,7 +92,7 @@ pub(in crate::app::model_preview) fn object_states(
     let state = |functions: Option<&blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions>, object, colors| {
         let (outputs, active) = functions.map_or(([0.0; 4], [false; 4]), |functions| {
             let fired = blam_sim::items::weapons_halo1::fired_input(
-                &data.preview.ce.firing,
+                &data.model.ce.firing,
                 shots,
                 data.geometry_id,
                 object,
@@ -163,7 +163,7 @@ pub(in crate::app::model_preview) fn event_plays(
     counts: &blam_sim::objects::object_functions::object_functions_halo1::CeEventCounts,
     scales: [f32; 2],
 ) -> blam_sim::effects::effects_halo1::CeEventPlays {
-    let effects = &data.preview.ce.effects;
+    let effects = &data.model.ce.effects;
     let count = |index| counts.get(&(data.geometry_id, index)).copied().unwrap_or(0);
     blam_sim::effects::effects_halo1::CeEventPlays {
         counts: (0..effects.len()).map(count).collect(),
