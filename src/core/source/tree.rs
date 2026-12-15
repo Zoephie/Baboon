@@ -1,6 +1,5 @@
 //! Tag trees, folder scanning, and entry discovery.
 
-use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
 /// Builds a path hierarchy whose stored indices address `entries` exactly.
@@ -587,68 +586,6 @@ pub(crate) fn container_chunk_label(utoc: &Path) -> String {
         .to_string()
 }
 
-/// `path` spelled on `root` as the source holds it, or `None` when it is not
-/// under `root`.
-///
-/// A loose entry's key is `file:` plus its path, and the folder scan builds
-/// those paths by joining names onto the root it was given. Canonicalizing is
-/// the right way to decide whether a path is inside the root, but not a way to
-/// spell it: on Windows it adds `\\?\`, on macOS it resolves `/var` to
-/// `/private/var`, and an entry built from that form gets a key the scan never
-/// produces, so the same tag is listed twice under two keys.
-pub fn path_on_root(root: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
-    let canonical_root = std::fs::canonicalize(root)?;
-    let canonical = std::fs::canonicalize(path)?;
-    Ok(canonical
-        .strip_prefix(&canonical_root)
-        .ok()
-        .map(|relative| root.join(relative)))
-}
-
-/// `path` under `root` spelled as the folder scan spells it: the root as
-/// given, then each name below it as its directory lists it, joined with the
-/// platform's separator. A path outside `root` comes back as it is.
-///
-/// A caller's path may have been joined from a tag reference, which names
-/// folders in whatever case the tag was written with. Windows and macOS find
-/// the file either way, so the tag opens, but the scan lists the name the
-/// directory holds, and a key built from the reference's spelling is one the
-/// scan never produces: the next index refresh dropped the tab's entry and it
-/// read "This tag is no longer in the source". A name no listing holds is
-/// kept as given.
-pub fn path_spelled_on_disk(root: &Path, path: &Path) -> PathBuf {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return path.to_path_buf();
-    };
-    let mut spelled = root.to_path_buf();
-    for component in relative.components() {
-        let name = component.as_os_str();
-        let listed = match component {
-            std::path::Component::Normal(_) => listed_name(&spelled, name),
-            _ => None,
-        };
-        spelled.push(listed.as_deref().unwrap_or(name));
-    }
-    spelled
-}
-
-/// The name `folder` lists for `name`: `name` itself when it is there, else
-/// the first that differs from it only in ASCII letter case.
-fn listed_name(folder: &Path, name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    let wanted = name.to_string_lossy();
-    let mut folded = None;
-    for item in std::fs::read_dir(folder).ok()?.flatten() {
-        let listed = item.file_name();
-        if listed == name {
-            return Some(listed);
-        }
-        if folded.is_none() && listed.to_string_lossy().eq_ignore_ascii_case(&wanted) {
-            folded = Some(listed);
-        }
-    }
-    folded
-}
-
 /// Probes one loose file and returns its stable source entry when it is a tag.
 /// Group detection is source-aware and must not be replaced by extension alone.
 pub fn loose_file_entry(
@@ -835,63 +772,6 @@ fn scan_folder_direct_entries(
         entries.push(walked_entry(root, path, group_tag, names));
     }
     Ok(entries)
-}
-
-/// The group a file's header names, or `None` when it is not a tag. Reads
-/// the first 64 bytes only.
-pub fn probe_tag_group(path: &Path) -> Result<Option<u32>> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    if len < 64 {
-        return Ok(None);
-    }
-
-    let mut header = [0u8; 64];
-    file.seek(SeekFrom::Start(0))?;
-    file.read_exact(&mut header)?;
-    if blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(&header) {
-        return Ok(halo5_group_for_path(path));
-    }
-    if let Some((classic, _)) = ClassicHeader::parse(&header) {
-        return Ok(Some(u32::from_be_bytes(classic.group_tag)));
-    }
-    match &header[60..64] {
-        b"MALB" => Ok(Some(u32::from_le_bytes([
-            header[48], header[49], header[50], header[51],
-        ]))),
-        b"BLAM" => Ok(Some(u32::from_be_bytes([
-            header[48], header[49], header[50], header[51],
-        ]))),
-        _ => Ok(None),
-    }
-}
-
-/// A Halo 5 tag's group comes from its extension, and the shared index can't be
-/// asked: `.particle_model` is Halo 2's `PRTM` there, not Halo 5's `pmdf`.
-pub(super) fn halo5_group_for_path(path: &Path) -> Option<u32> {
-    let extension = path.extension()?.to_str()?;
-    TagNameIndex::halo5()?.group_tag_for(extension)
-}
-
-/// Files a folder with no tags near the top is searched through before giving up.
-const HALO5_FOLDER_PROBE_LIMIT: usize = 4096;
-
-/// Whether a folder's first tag is a Halo 5 tag. Nothing else identifies these
-/// folders: they have no editing kit to detect.
-pub(super) fn folder_holds_halo5_tags(root: &Path) -> bool {
-    WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .flatten()
-        .filter(|item| item.file_type().is_file())
-        .take(HALO5_FOLDER_PROBE_LIMIT)
-        .find_map(|item| {
-            probe_tag_group(item.path()).ok().flatten()?;
-            let mut header = [0u8; 8];
-            File::open(item.path()).ok()?.read_exact(&mut header).ok()?;
-            Some(blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(&header))
-        })
-        .unwrap_or(false)
 }
 
 /// A node's children in natural order, letter case aside, as every source

@@ -387,6 +387,7 @@ dependencies = [
  "strum",
  "tiff 0.9.1",
  "vorbis_rs",
+ "walkdir",
 ]
 
 [[package]]
