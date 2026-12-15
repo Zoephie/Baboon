@@ -21,9 +21,8 @@ use super::passes::{
 use super::template::{ChannelMask, ComponentMask, Dx9ParameterValue, Dx9Pass, RegisterBank};
 use super::{
     ConstantBinding, DX9_TEXTURE_ROWS, Dx9VertexStage, Image, PixelShaderOptions, SamplerBinding,
-    SamplerKind, TextureImage, has_flag, translate,
+    SamplerKind, TextureImage, translate,
 };
-use blam_tags::TagStruct;
 use std::collections::HashMap;
 
 /// Vertex registers holding a lightmap pass's light vectors.
@@ -97,18 +96,6 @@ fn channel_mask(channels: ChannelMask) -> [bool; 4] {
         ChannelMask::AlphaOnly => [false, false, false, true],
         ChannelMask::All | ChannelMask::Custom => [true; 4],
     }
-}
-
-/// A `custom` pass's own mask. None set, as on `z_prepass`, writes depth alone.
-pub(super) fn read_custom_channels(implementation: TagStruct<'_>) -> Option<[bool; 4]> {
-    if implementation.read_enum_option("channels").as_deref() != Some("custom") {
-        return None;
-    }
-    let state = implementation.descend("channels state[0]");
-    Some(
-        ["R", "G", "B", "A"]
-            .map(|channel| state.is_some_and(|state| has_flag(state, "flags", channel))),
-    )
 }
 
 /// A pass's decoded map and the levels its bitmap stores past it: none for
