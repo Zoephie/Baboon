@@ -279,7 +279,7 @@ fn merge_structs_into(docs: &mut DefDocs, file: &GroupFile) {
                     std::sync::Arc::from(Vec::new())
                 };
                 entries.push(DefEntry::Field {
-                    clean_name: blam_tags::field_name::blay_field_name(name),
+                    clean_name: blam_tags::tag_files::tag_field_names::blay_field_name(name),
                     help: meta.help,
                     unit: meta.unit,
                     range: meta.range,
@@ -539,9 +539,9 @@ mod tests {
         }
         let docs = build_def_docs(&crate::core::bundled::locate_definitions_root(), GameId::Halo2, "biped");
         let bytes = std::fs::read(tag_path).unwrap();
-        let tag = blam_tags::classic::read_classic_tag_file(
+        let tag = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(
             &bytes,
-            blam_tags::layout::TagLayout::from_json(&def).unwrap(),
+            blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).unwrap(),
         )
         .unwrap();
 

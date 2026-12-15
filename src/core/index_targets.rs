@@ -1,5 +1,5 @@
 //! Shared per-game index metadata for picker presentation and structural edits.
-use blam_tags::{game::GameId, index_targets::IndexTargets};
+use blam_tags::{game::GameId, tag_files::tag_group_editing::block_index_targets::IndexTargets};
 use crate::core::game_cache::LoadCache;
 use std::{
     path::{Path, PathBuf},

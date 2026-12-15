@@ -396,7 +396,7 @@ mod tests {
     fn hud_cross_tag_cut_preserves_tokens_names_and_linked_undo() {
         let kit=crate::app::loose_fixture::LooseKit::new("hud-cut", "haloce_mcc");
         for (file,name,text) in [("a","pickup","Hold %{18} %{32}"),("b","exit","%{29}")] {
-            let mut tag=TagFile::new_classic(crate::core::bundled::locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::classic::ClassicEngine::HaloCe).unwrap();
+            let mut tag=TagFile::new_classic(crate::core::bundled::locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe).unwrap();
             strings::apply_string_list_edits(&mut tag,Some(GameId::HaloCe),&[StringListEdit::Insert {at:0,entries:vec![StringEntry {id:Some(name.into()),texts:vec![Some(text.into())]}]}]).unwrap();
             std::fs::write(kit.path(&format!("{file}.hud_message_text")),tag.write_to_bytes().unwrap()).unwrap();
         }

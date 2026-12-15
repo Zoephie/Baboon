@@ -1956,7 +1956,7 @@ mod tests {
         let friction = |app: &Baboon| real_of(app.model.kits[0].parsed_tags[&key].tag(), "air friction");
         assert_eq!(
             app.model.kits[0].parsed_tags[&key].tag().classic_engine(),
-            Some(blam_tags::classic::ClassicEngine::HaloCe)
+            Some(blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe)
         );
 
         edit_field(&mut app, &key, "air friction", "0.25");
@@ -1965,7 +1965,7 @@ mod tests {
         assert_eq!(friction(&app), Some(0.25));
         assert_eq!(
             app.model.kits[0].parsed_tags[&key].tag().classic_engine(),
-            Some(blam_tags::classic::ClassicEngine::HaloCe),
+            Some(blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe),
             "the snapshot came back classic"
         );
         app.redo_current_tag();
@@ -1974,7 +1974,7 @@ mod tests {
         app.save_current_tag(&ctx());
         pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
         let bytes = fs::read(kit.path("physics\\pebble.point_physics")).unwrap();
-        assert!(blam_tags::classic::ClassicHeader::parse(&bytes).is_some());
+        assert!(blam_tags::tag_files::tag_files_dx9::ClassicHeader::parse(&bytes).is_some());
         assert!(TagFile::read_from_bytes(&bytes).is_err(), "not an MCC tag");
         let saved = crate::core::source::read_tag_from_bytes(
             &bytes,

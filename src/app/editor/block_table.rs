@@ -706,7 +706,7 @@ mod tests {
 
     fn staged(tag: &TagFile) -> BlockTableState {
         let baseline_bytes = tag.write_to_bytes().unwrap();
-        let game = matches!(tag.container, blam_tags::file::TagContainer::Classic { .. })
+        let game = matches!(tag.container, blam_tags::tag_files::single_tag_file::TagContainer::Classic { .. })
             .then_some(GameId::Halo2);
         let definitions_root = game.as_ref().map(|_| {
             crate::app::test_definition_path("halo2_mcc/model.json")

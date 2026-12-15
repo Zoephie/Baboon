@@ -112,7 +112,7 @@ fn build_material_grid(
     // A Halo 5 tag names what it references by tag id, which the engine
     // reads as a placeholder when no path can be found for it here: id 0 is
     // none, any other is a tag this source can't open.
-    let unresolved = match blam_tags::halo5::unresolved_reference_id(&shader_path) {
+    let unresolved = match blam_tags::tag_files::single_tag_file_halo5::unresolved_reference_id(&shader_path) {
         Some(0) => {
             shader_path.clear();
             false

@@ -141,7 +141,7 @@ pub(in crate::app) fn canonical_field_path(path: &str) -> String {
 
 /// A field name or path as a lowercase comparison key: the engine's rule, so
 /// Baboon and the converter key fields the same way.
-pub(in crate::app) use blam_tags::field_name::field_key as clean_field_key;
+pub(in crate::app) use blam_tags::tag_files::tag_field_names::field_key as clean_field_key;
 
 pub(in crate::app) fn clean_type_name(type_name: &str) -> String {
     type_name.replace('_', " ")

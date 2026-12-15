@@ -400,7 +400,7 @@ impl BlockClipboard {
     ) -> crate::app::editor::fields::PasteGate {
         use crate::app::editor::fields::PasteGate;
         if self.group_tag != group_tag
-            || !blam_tags::field_path::strip_indices_eq(&self.block_path, path, true)
+            || !blam_tags::tag_files::tag_field_locator::strip_indices_eq(&self.block_path, path, true)
         {
             PasteGate::Empty
         } else if self.game != game {
@@ -907,7 +907,7 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// The definitions' block-index targets. `None` draws block-index fields
     /// as plain numbers: in a secondary view, or when they failed to load, in
     /// which case whoever built the context has also locked the structure.
-    pub(in crate::app) index_targets: Option<Arc<blam_tags::index_targets::IndexTargets>>,
+    pub(in crate::app) index_targets: Option<Arc<blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets>>,
     /// Expert mode: fields the definitions mark read-only can be edited too.
     pub(in crate::app) expert_mode: bool,
     pub(in crate::app) show_block_sizes: bool,

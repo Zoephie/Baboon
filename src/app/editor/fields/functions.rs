@@ -949,7 +949,7 @@ mod tests {
     fn new_h2_hud_effect(block: &str) -> (TagFile, String) {
         let mut tag = TagFile::new_classic(
             test_definition_path("halo2_mcc/new_hud_definition.json"),
-            blam_tags::classic::ClassicEngine::Halo2V4,
+            blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
         ).unwrap();
         apply_one_block_op(&mut tag, &BlockOp { path: block.to_owned(), kind: BlockOpKind::Add }).unwrap();
         let path = format!("{block}[0]/effect");
@@ -1126,8 +1126,8 @@ mod tests {
         )
         .unwrap();
         let bytes = tag.write_to_bytes().unwrap();
-        let reloaded = blam_tags::classic::read_classic_tag_file(&bytes,
-            blam_tags::layout::TagLayout::from_json(test_definition_path("halo2_mcc/new_hud_definition.json")).unwrap()).unwrap();
+        let reloaded = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes,
+            blam_tags::tag_files::tag_group_layout::TagLayout::from_json(test_definition_path("halo2_mcc/new_hud_definition.json")).unwrap()).unwrap();
         let function_bytes = halo2_function_bytes_from_struct(reloaded.root().descend(mapping_path).unwrap()).unwrap();
         let edited = TagFunctionEditor::from_function(h2_tag_function(&function_bytes).unwrap());
         assert!((edited.curve_control_point(0, 0).unwrap().1 - 0.5).abs() < 0.01);
@@ -1313,8 +1313,8 @@ mod tests {
                 assert_eq!(pending[0].path, path);
                 assert_eq!(pending[0].input, "hud_input4");
                 crate::core::document::apply::apply_field_edit(&mut tag, &path, &pending[0].input).unwrap();
-                let reloaded = blam_tags::classic::read_classic_tag_file(&tag.write_to_bytes().unwrap(),
-                    blam_tags::layout::TagLayout::from_json(test_definition_path("halo2_mcc/new_hud_definition.json")).unwrap()).unwrap();
+                let reloaded = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&tag.write_to_bytes().unwrap(),
+                    blam_tags::tag_files::tag_group_layout::TagLayout::from_json(test_definition_path("halo2_mcc/new_hud_definition.json")).unwrap()).unwrap();
                 assert_eq!(reloaded.root().descend(&wrapper_path).unwrap().read_string_id(name).as_deref(), Some("hud_input4"));
             }
         }
@@ -1758,8 +1758,8 @@ mod tests {
             return;
         }
         let bytes = std::fs::read(tag_path).unwrap();
-        let layout = blam_tags::layout::TagLayout::from_json(&def).unwrap();
-        let mut tag = blam_tags::classic::read_classic_tag_file(&bytes, layout).unwrap();
+        let layout = blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).unwrap();
+        let mut tag = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes, layout).unwrap();
 
         let mut paths = Vec::new();
         collect_h2_mapping_functions(tag.root(), "", &mut paths);

@@ -11,7 +11,7 @@ use std::sync::{
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, anyhow};
-use blam_tags::classic::{ClassicHeader, read_classic_tag_file};
+use blam_tags::tag_files::tag_files_dx9::{ClassicHeader, read_classic_tag_file};
 use blam_tags::iostore::{IoStoreArchive, parse_ublock_stem};
 use blam_tags::monolithic::MonolithicCache;
 use blam_tags::paths::group_tag_to_extension;

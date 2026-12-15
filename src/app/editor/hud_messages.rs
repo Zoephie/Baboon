@@ -324,7 +324,7 @@ pub(in crate::app::editor) mod tests {
     use super::*;
     use crate::app::loose_fixture::{LooseKit, set_reference};
     use crate::core::document::ops::{BlockOp, BlockOpKind, StringListOp};
-    use blam_tags::classic::ClassicEngine;
+    use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
     const GLOBAL: &str = "custom/prompts.hud_message_text";
     const MISSION: &str = "levels/a10/prompts.hud_message_text";
 

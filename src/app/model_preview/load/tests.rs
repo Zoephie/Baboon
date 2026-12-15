@@ -67,13 +67,13 @@ fn bundled_names() -> crate::core::format::TagNameIndex {
 /// definition (classic tags carry no embedded `blay`).
 fn read(path: &std::path::Path, game: &str) -> TagFile {
     let bytes = std::fs::read(path).expect("read tag bytes");
-    if blam_tags::classic::ClassicHeader::parse(&bytes).is_some() {
+    if blam_tags::tag_files::tag_files_dx9::ClassicHeader::parse(&bytes).is_some() {
         let def = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("definitions")
             .join(game)
             .join("particle_model.json");
-        let layout = blam_tags::layout::TagLayout::from_json(&def).expect("load classic layout");
-        return blam_tags::classic::read_classic_tag_file(&bytes, layout).expect("decode classic");
+        let layout = blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).expect("load classic layout");
+        return blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes, layout).expect("decode classic");
     }
     TagFile::read(path).expect("read tag")
 }

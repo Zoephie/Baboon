@@ -547,7 +547,7 @@ fn pass_options_decode_by_name() {
     ];
     // Each is read as the editors show it (`read_enum_option`), so each
     // stored name goes through that first.
-    let shown = |stored: &str| blam_tags::field_name::option_display_name(stored).into_owned();
+    let shown = |stored: &str| blam_tags::tag_files::tag_field_names::option_display_name(stored).into_owned();
     for (name, mask) in masks {
         assert_eq!(ComponentMask::named(&shown(name)), mask, "{name}");
     }

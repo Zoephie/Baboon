@@ -363,8 +363,8 @@ fn halo2_function_byte_block_replacement_roundtrips_bytes() {
 #[test]
 fn classic_halo2_shader_model_exposes_byte_block_function_row() {
     let mut tag = TagFile::new(test_definition_path("halo2_mcc/shader.json")).unwrap();
-    tag.container = blam_tags::file::TagContainer::Classic {
-        engine: blam_tags::classic::ClassicEngine::Halo2V4,
+    tag.container = blam_tags::tag_files::single_tag_file::TagContainer::Classic {
+        engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
         header: vec![0; 64],
     };
     apply_one_block_op(
@@ -409,8 +409,8 @@ fn classic_halo2_shader_model_exposes_byte_block_function_row() {
 fn h2ek_shader_model_routes_only_classic_halo2_shader_family() {
     let entry = h2_shader_entry(u32::from_be_bytes(*b"shad"));
     let mut classic = TagFile::new(test_definition_path("halo2_mcc/shader.json")).unwrap();
-    classic.container = blam_tags::file::TagContainer::Classic {
-        engine: blam_tags::classic::ClassicEngine::Halo2V4,
+    classic.container = blam_tags::tag_files::single_tag_file::TagContainer::Classic {
+        engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
         header: vec![0; 64],
     };
     assert!(

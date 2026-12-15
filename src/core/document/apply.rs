@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use blam_tags::index_targets::IndexTargets;
+use blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets;
 use blam_tags::string_list::apply_string_list_edits;
 #[cfg(test)]
 use blam_tags::string_list::StringListEdit;
@@ -1342,7 +1342,7 @@ fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<Strin
     Err("field is not a block or array".to_owned())
 }
 
-use blam_tags::block_remap::{BlockElementRemap, remap_block_index_references};
+use blam_tags::tag_files::tag_group_editing::block_references::{BlockElementRemap, remap_block_index_references};
 
 /// Validate a structural operation and describe how it moves the old entries.
 /// Appending does not move any old index, so it needs no remap.
@@ -1458,7 +1458,7 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
 /// element subscripts. Rendered paths carry `#ordinal`; hand-authored block ops
 /// often do not, but both resolve to the same field.
 pub(crate) fn path_without_field_ordinals(path: &str) -> String {
-    blam_tags::block_remap::path_without_field_ordinals(path)
+    blam_tags::tag_files::tag_group_editing::block_references::path_without_field_ordinals(path)
 }
 
 /// Insert `elements` consecutively starting at `at`, preserving their order.
@@ -1913,7 +1913,7 @@ pub(crate) fn block_index_value(value: &TagFieldData) -> Option<i64> {
 }
 
 /// Engine-resolved target used by both pickers and reference repair.
-pub(crate) type BlockIndexTarget = blam_tags::index_targets::IndexTarget;
+pub(crate) type BlockIndexTarget = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTarget;
 
 // Ordinary-index fixtures deliberately have no game metadata. Production
 // callers must use the variants that require an explicit catalog.
@@ -2567,7 +2567,7 @@ mod tests {
         }
         bytes[86] = 1;
         bytes[96..112].copy_from_slice(&root.guid);
-        let tag = blam_tags::halo5::read_halo5_tag_file(&bytes, layout, meta.tag).unwrap();
+        let tag = blam_tags::tag_files::single_tag_file_halo5::read_halo5_tag_file(&bytes, layout, meta.tag).unwrap();
         TagDocument::clean(tag)
     }
 
@@ -2877,7 +2877,7 @@ mod tests {
     #[test]
     fn hud_reorder_keeps_message_text_and_runtime_elements_together_and_undoes() {
         use blam_tags::string_list::{self as strings,StringEntry,StringListEdit};
-        let mut tag=TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::classic::ClassicEngine::HaloCe).unwrap();
+        let mut tag=TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe).unwrap();
         let entries=vec![StringEntry {id:Some("pickup".into()),texts:vec![Some("Hold %{18} %{32}".into())]},StringEntry {id:Some("exit".into()),texts:vec![Some("%{13}".into())]}];
         strings::apply_string_list_edits(&mut tag,Some(GameId::HaloCe),&[StringListEdit::Insert {at:0,entries:entries.clone()}]).unwrap();
         let mut doc=TagDocument::clean(tag); let before=doc.tag().write_to_bytes().unwrap();
@@ -2885,7 +2885,7 @@ mod tests {
         assert_eq!(strings::read_string_list(doc.tag()).unwrap().entries,vec![entries[1].clone(),entries[0].clone()]);
         strings::apply_string_list_edits(doc.tag_mut(),Some(GameId::HaloCe),&[StringListEdit::SetText {index:0,language:0,text:"Changed %{26}".into()}]).unwrap();
         let bytes=doc.tag().write_to_bytes().unwrap();
-        let reopened=blam_tags::classic::read_classic_tag_file(&bytes,blam_tags::layout::TagLayout::from_json(locate_definitions_root().join("haloce_mcc/hud_message_text.json")).unwrap()).unwrap();
+        let reopened=blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes,blam_tags::tag_files::tag_group_layout::TagLayout::from_json(locate_definitions_root().join("haloce_mcc/hud_message_text.json")).unwrap()).unwrap();
         assert_eq!(strings::read_string_list(&reopened).unwrap().entries[1],entries[0]);
         doc.journal.end_edit_window(); let (snapshot,_)=doc.journal_undo().unwrap(); assert_eq!(snapshot.test_bytes(), before);
     }
@@ -3197,13 +3197,13 @@ mod tests {
         assert_h2_render_model_write_atomic_verifies(&tag);
     }
 
-    fn test_halo2_render_model_container() -> blam_tags::file::TagContainer {
+    fn test_halo2_render_model_container() -> blam_tags::tag_files::single_tag_file::TagContainer {
         let mut header = vec![0; 64];
         header[36..40].copy_from_slice(b"edom");
         header[56..58].copy_from_slice(&0u16.to_le_bytes());
         header[60..64].copy_from_slice(b"!MLB");
-        blam_tags::file::TagContainer::Classic {
-            engine: blam_tags::classic::ClassicEngine::Halo2V4,
+        blam_tags::tag_files::single_tag_file::TagContainer::Classic {
+            engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
             header,
         }
     }

@@ -17,7 +17,7 @@ fn op(
     tag: &mut TagFile,
     path: &str,
     kind: BlockOpKind,
-    targets: &blam_tags::index_targets::IndexTargets,
+    targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
 ) {
     apply_one_block_op_with_targets(
         tag,
@@ -30,7 +30,7 @@ fn op(
     .unwrap();
 }
 
-fn ensure_holder(tag: &mut TagFile, path: &str, targets: &blam_tags::index_targets::IndexTargets) {
+fn ensure_holder(tag: &mut TagFile, path: &str, targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets) {
     let mut prefix = String::new();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
         if let Some((block, index)) = segment.split_once('[') {
@@ -63,7 +63,7 @@ fn seed(
     tag: &mut TagFile,
     path: &str,
     names: [&str; 2],
-    targets: &blam_tags::index_targets::IndexTargets,
+    targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
 ) {
     if let Some((parent, _)) = path.rsplit_once('/') {
         ensure_holder(tag, parent, targets);
@@ -98,7 +98,7 @@ fn verify(
     target_path: &str,
     alternate: Option<&str>,
 ) {
-    let targets = blam_tags::index_targets::IndexTargets::load(
+    let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(
         crate::core::bundled::locate_definitions_root().join(game),
     )
     .unwrap();
@@ -203,7 +203,7 @@ fn indirect_damage_section_uses_named_sections() {
             "new damage info[0]/damage sections",
             None,
         );
-        let targets = blam_tags::index_targets::IndexTargets::load(
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(
             crate::core::bundled::locate_definitions_root().join(game),
         )
         .unwrap();
@@ -309,7 +309,7 @@ fn installed_h3_custom_indices_resolve_named_entries() {
         root: TagStruct<'_>,
         prefix: &str,
         counts: &mut std::collections::BTreeMap<String, usize>,
-        targets: &blam_tags::index_targets::IndexTargets,
+        targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
     ) {
         for field in holder.fields_all() {
             let path = format!("{prefix}/{}#{}", field.clean_name(), field.ordinal());
@@ -351,7 +351,7 @@ fn installed_h3_custom_indices_resolve_named_entries() {
     }
     let definitions = crate::core::bundled::locate_definitions_root();
     let targets =
-        blam_tags::index_targets::IndexTargets::load(definitions.join("halo3_mcc")).unwrap();
+        blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(definitions.join("halo3_mcc")).unwrap();
     for (relative, group, blocks, required) in [
         (
             "levels/solo/030_outskirts/030_outskirts.scenario",
@@ -490,7 +490,7 @@ fn thespian_and_cue_tasks_follow_their_objective() {
 fn sync_action_actor_types_use_the_character_palette() {
     let path = "thespian[0]/Lines[0]/Sync Actions[0]/Actors[0]/Actor type";
     for game in THESPIAN_GAMES {
-        let targets = blam_tags::index_targets::IndexTargets::load(
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(
             crate::core::bundled::locate_definitions_root().join(game),
         )
         .unwrap();

@@ -986,7 +986,7 @@ mod tests {
     fn halo2_keywords_fixture() -> (Baboon, LooseKit, egui::Context, String) {
             let fixture = LooseKit::new("h2-keyword-repro", "halo2_mcc");
             let mut tag = TagFile::new_classic(crate::core::bundled::locate_definitions_root()
-                .join("halo2_mcc/multilingual_unicode_string_list.json"), blam_tags::classic::ClassicEngine::Halo2V4).unwrap();
+                .join("halo2_mcc/multilingual_unicode_string_list.json"), blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4).unwrap();
             let mut row = strings::read_string_list(&tag).unwrap().new_entry();
             row.id = Some("sword".into());
             row.texts[0] = Some("Hold this: \u{E11F}".into());
@@ -1037,7 +1037,7 @@ mod tests {
         );
         let mut tag = blam_tags::TagFile::new_classic(
             definition("haloce_mcc", "flag"),
-            blam_tags::classic::ClassicEngine::HaloCe,
+            blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe,
         )
         .unwrap();
         set_reference(&mut tag, "red flag shader", shader, "shaders\\capture_the_flag");
@@ -1159,7 +1159,7 @@ mod tests {
     #[test]
     fn hud_find_replace_validates_percent_tokens_and_undoes() {
         let fixture=LooseKit::new("hud-replace","haloce_mcc");
-        let mut tag=TagFile::new_classic(crate::core::bundled::locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::classic::ClassicEngine::HaloCe).unwrap();
+        let mut tag=TagFile::new_classic(crate::core::bundled::locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe).unwrap();
         strings::apply_string_list_edits(&mut tag,Some(GameId::HaloCe),&[strings::StringListEdit::Insert {at:0,entries:vec![strings::StringEntry {id:Some("pickup".into()),texts:vec![Some("Hold %{18} %{32}".into())]}]}]).unwrap();
         std::fs::write(fixture.path("messages.hud_message_text"),tag.write_to_bytes().unwrap()).unwrap();
         let mut app=Baboon::for_test(); fixture.install(&mut app); let key=fixture.open(&mut app,"messages.hud_message_text"); let ctx=egui::Context::default();

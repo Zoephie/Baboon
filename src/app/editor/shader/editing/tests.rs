@@ -1585,7 +1585,7 @@ fn a_value_edit_without_a_field_or_a_create_target_writes_nothing() {
 #[test]
 fn the_reference_fill_follows_the_rows_type() {
     use blam_tags::TagFieldData;
-    assert!(super::super::classic_rows::classic_shader_value_type(&TagFieldData::TagReference(blam_tags::fields::TagReferenceData { group_tag_and_name: None })).is_reference());
+    assert!(super::super::classic_rows::classic_shader_value_type(&TagFieldData::TagReference(blam_tags::tag_files::tag_fields::TagReferenceData { group_tag_and_name: None })).is_reference());
     assert!(!super::super::classic_rows::classic_shader_value_type(&TagFieldData::Real(1.0)).is_reference());
     assert!(RowType::reference("bitmap").is_reference());
     assert!(!RowType::plain("real").is_reference());

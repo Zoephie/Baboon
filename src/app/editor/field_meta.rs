@@ -39,7 +39,7 @@ fn parse_field_display_meta(name: &str) -> FieldDisplayMeta {
     // `TagFieldNameInfo`). We map its decomposition onto Baboon's display meta.
     // Note the Foundation marker semantics adopted here: `*` = read-only,
     // `!` = hidden/expert-only (Baboon's `advanced` gate). See
-    // `blam_tags::field_name`.
+    // `blam_tags::tag_files::tag_field_names`.
     let info = blam_tags::parse_field_name(name);
     FieldDisplayMeta {
         // The label is derived from the field's own name, so it is the one string

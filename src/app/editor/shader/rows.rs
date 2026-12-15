@@ -2393,7 +2393,7 @@ mod tests {
         ] {
             assert_eq!(
                 escape_field_path_segment(raw),
-                blam_tags::field_name::clean_field_name(raw).into_owned(),
+                blam_tags::tag_files::tag_field_names::clean_field_name(raw).into_owned(),
                 "{raw} disagreed with the engine's clean name"
             );
         }

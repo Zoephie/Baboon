@@ -849,7 +849,7 @@ pub fn probe_tag_group(path: &Path) -> Result<Option<u32>> {
     let mut header = [0u8; 64];
     file.seek(SeekFrom::Start(0))?;
     file.read_exact(&mut header)?;
-    if blam_tags::halo5::looks_like_halo5(&header) {
+    if blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(&header) {
         return Ok(halo5_group_for_path(path));
     }
     if let Some((classic, _)) = ClassicHeader::parse(&header) {
@@ -889,7 +889,7 @@ pub(super) fn folder_holds_halo5_tags(root: &Path) -> bool {
             probe_tag_group(item.path()).ok().flatten()?;
             let mut header = [0u8; 8];
             File::open(item.path()).ok()?.read_exact(&mut header).ok()?;
-            Some(blam_tags::halo5::looks_like_halo5(&header))
+            Some(blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(&header))
         })
         .unwrap_or(false)
 }

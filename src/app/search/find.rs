@@ -448,7 +448,7 @@ type ElementLabels = std::rc::Rc<[(u32, String)]>;
 /// element labeller, and the labels already built for each target block.
 struct FindBlockFlags<'a> {
     root: TagStruct<'a>,
-    targets: std::sync::Arc<blam_tags::index_targets::IndexTargets>,
+    targets: std::sync::Arc<blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets>,
     labeler: crate::app::editor::BlockLabeler<'a>,
     built: HashMap<(String, u8), ElementLabels>,
 }

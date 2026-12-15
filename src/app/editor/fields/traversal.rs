@@ -6,7 +6,7 @@ use super::*;
 /// paths that differ only in which element is selected (or in ordinal
 /// spelling) name the same schema node. Borrows when there is nothing to strip.
 pub(in crate::app) fn strip_node_indices(path: &str) -> std::borrow::Cow<'_, str> {
-    blam_tags::field_path::strip_indices(path, false)
+    blam_tags::tag_files::tag_field_locator::strip_indices(path, false)
 }
 
 /// Whether a tag supports filtering its field tree from Find. Shader/material

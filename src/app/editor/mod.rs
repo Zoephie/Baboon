@@ -737,8 +737,8 @@ mod responsive_page_tests {
     #[test]
     fn shader_page_wrapper_fits_split_panes() {
         let mut tag = TagFile::new(locate_definitions_root().join("halo2_mcc/shader.json")).unwrap();
-        tag.container = blam_tags::file::TagContainer::Classic {
-            engine: blam_tags::classic::ClassicEngine::Halo2V4,
+        tag.container = blam_tags::tag_files::single_tag_file::TagContainer::Classic {
+            engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
             header: vec![0; 64],
         };
         let entry = TagEntry {

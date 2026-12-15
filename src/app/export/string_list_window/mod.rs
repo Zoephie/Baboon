@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn native_ce_and_h2_string_imports_preflight_serialize_and_undo() {
-        use blam_tags::classic::{ClassicEngine, ClassicHeader};
+        use blam_tags::tag_files::tag_files_dx9::{ClassicEngine, ClassicHeader};
         for (profile, game, engine, group) in [
             ("haloce_mcc", GameId::HaloCe, ClassicEngine::HaloCe, "unicode_string_list"),
             ("haloce_mcc", GameId::HaloCe, ClassicEngine::HaloCe, "hud_message_text"),

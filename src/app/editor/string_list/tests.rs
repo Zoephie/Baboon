@@ -50,7 +50,7 @@ fn a_wrapped_list_relays_only_the_strings_an_edit_changed() {
 #[test]
 fn hud_table_uses_native_names_and_rejects_unknown_runtime_tokens() {
     let mut panel = Panel::new(&[]);
-    panel.tag = TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"), blam_tags::classic::ClassicEngine::HaloCe).unwrap();
+    panel.tag = TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"), blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe).unwrap();
     let entries = vec![StringEntry { id: Some("pickup".into()), texts: vec![Some("Hold %{18}|n%{32}".into())] }];
     strings::apply_string_list_edits(&mut panel.tag, Some(GameId::HaloCe), &[StringListEdit::Insert { at: 0, entries }]).unwrap();
     let frame = panel.frame(Vec::new());
@@ -69,7 +69,7 @@ fn hud_table_uses_native_names_and_rejects_unknown_runtime_tokens() {
 fn hud_index_safety_banner_and_reorder_controls_follow_usage_and_expert_mode() {
     use super::super::hud_messages::HudMessageUsage;
     let mut panel = Panel::new(&[]);
-    panel.tag = TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"), blam_tags::classic::ClassicEngine::HaloCe).unwrap();
+    panel.tag = TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"), blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe).unwrap();
     let entries = vec![StringEntry { id: Some("pickup".into()), texts: vec![Some("Hold %{18}".into())] }];
     strings::apply_string_list_edits(&mut panel.tag, Some(GameId::HaloCe), &[StringListEdit::Insert { at: 0, entries }]).unwrap();
     panel.hud_usage = HudMessageUsage::Global;

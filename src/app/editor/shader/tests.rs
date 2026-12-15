@@ -1897,7 +1897,7 @@ fn a_halo_5_material_edits_in_place_in_the_grid() {
     grid.apply();
     assert_eq!(grid.doc.tag().root().read_real("sort offset"), Some(0.75), "edited in place");
     let written = grid.doc.tag().write_to_bytes().expect("written as Halo 5 bytes");
-    assert!(blam_tags::halo5::looks_like_halo5(&written));
+    assert!(blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(&written));
     let reread = crate::core::source::read_tag_from_bytes(&written, None, None, group).unwrap();
     assert_eq!(reread.root().read_real("sort offset"), Some(0.75), "and read back");
 }

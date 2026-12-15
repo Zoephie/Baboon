@@ -13,8 +13,8 @@ pub(crate) fn h2_classic_shader_tag() -> TagFile {
     header[36..40].copy_from_slice(b"hsmr");
     header[56..58].copy_from_slice(&0u16.to_le_bytes());
     header[60..64].copy_from_slice(b"!MLB");
-    tag.container = blam_tags::file::TagContainer::Classic {
-        engine: blam_tags::classic::ClassicEngine::Halo2V4,
+    tag.container = blam_tags::tag_files::single_tag_file::TagContainer::Classic {
+        engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
         header,
     };
     tag

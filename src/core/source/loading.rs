@@ -1179,7 +1179,7 @@ fn read_tag_bytes(
     group_tag: u32,
     classic_layout: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<TagFile> {
-    if blam_tags::halo5::looks_like_halo5(bytes) {
+    if blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(bytes) {
         return read_halo5_with_layout(bytes, group_tag);
     }
     if ClassicHeader::parse(bytes).is_some() {
@@ -1267,7 +1267,7 @@ fn read_halo5_with_layout(bytes: &[u8], group_tag: u32) -> Result<TagFile> {
     // Shared, not copied: a Halo 5 tag patches its native file and writes
     // no `blay`.
     let (layout, meta) = TagLayout::from_json_shared(path)?;
-    blam_tags::halo5::read_halo5_tag_file(bytes, layout, meta.tag)
+    blam_tags::tag_files::single_tag_file_halo5::read_halo5_tag_file(bytes, layout, meta.tag)
 }
 
 fn read_non_classic_tag(path: &Path) -> Result<TagFile> {
@@ -1277,7 +1277,7 @@ fn read_non_classic_tag(path: &Path) -> Result<TagFile> {
         let mut header = Vec::with_capacity(64);
         file.take(64).read_to_end(&mut header)?;
         let read = header.len();
-        if blam_tags::halo5::looks_like_halo5(&header) {
+        if blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(&header) {
             let group = super::tree::halo5_group_for_path(path)
                 .context("Halo 5 tags are identified by their group extension")?;
             return read_halo5_with_layout(&std::fs::read(path)?, group);
@@ -2162,7 +2162,7 @@ mod tests {
     }
 
     /// A fresh classic tag of `definition`, as the bytes it saves to.
-    fn classic_bytes(definition: &str, engine: blam_tags::classic::ClassicEngine) -> Vec<u8> {
+    fn classic_bytes(definition: &str, engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine) -> Vec<u8> {
         let tag =
             TagFile::new_classic(crate::core::test_kits::definitions().join(definition), engine).unwrap();
         let bytes = tag.write_to_bytes().unwrap();
@@ -2179,7 +2179,7 @@ mod tests {
     fn classic_tags_read_back_with_their_own_games_layout() {
         let defs = crate::core::test_kits::definitions();
         let dir = crate::core::test_kits::unique_temp_dir("classic-layout");
-        use blam_tags::classic::ClassicEngine;
+        use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
         for (game, engine, definition, group) in [
             (GameId::HaloCe, ClassicEngine::HaloCe, "haloce_mcc/model.json", *b"mode"),
             (
@@ -2209,7 +2209,7 @@ mod tests {
     #[test]
     fn a_classic_tag_without_its_layout_still_says_what_is_missing() {
         let defs = crate::core::test_kits::definitions();
-        let bytes = classic_bytes("haloce_mcc/model.json", blam_tags::classic::ClassicEngine::HaloCe);
+        let bytes = classic_bytes("haloce_mcc/model.json", blam_tags::tag_files::tag_files_dx9::ClassicEngine::HaloCe);
         let entry = TagEntry {
             key: "a".into(),
             display_path: "a.model".into(),
@@ -2278,7 +2278,7 @@ mod tests {
         .expect("restore");
         assert!(matches!(
             restored.container,
-            blam_tags::file::TagContainer::Classic { .. }
+            blam_tags::tag_files::single_tag_file::TagContainer::Classic { .. }
         ));
         let gain = |tag: &TagFile| match tag.root().field_path("left stereo gain")?.value()? {
             TagFieldData::Real(value) => Some(value),

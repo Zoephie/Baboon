@@ -9,7 +9,7 @@ use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::app::references::build_reverse_dependency_index_parallel;
 use crate::core::document::apply::{DeferredOps, UndoStep};
-use blam_tags::fields::{TagFieldData, TagReferenceData};
+use blam_tags::tag_files::tag_fields::{TagFieldData, TagReferenceData};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -86,19 +86,19 @@ pub(in crate::app) fn classic_ce_bytes(group: &str) -> Vec<u8> {
     bytes[56..58].copy_from_slice(&1u16.to_be_bytes());
     bytes[60..64].copy_from_slice(b"blam");
     let layout = || {
-        blam_tags::layout::TagLayout::from_json(definition("haloce_mcc", group))
+        blam_tags::tag_files::tag_group_layout::TagLayout::from_json(definition("haloce_mcc", group))
             .expect("read the CE layout")
     };
     // Sized by the reader itself: a body longer than the layout walks reports
     // how much it consumed.
     let mut probe = bytes.clone();
     probe.extend(std::iter::repeat_n(0u8, 4096));
-    let consumed = match blam_tags::classic::read_classic_tag_file(&probe, layout()) {
-        Err(blam_tags::classic::ClassicError::TrailingBytes { consumed, .. }) => consumed,
+    let consumed = match blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&probe, layout()) {
+        Err(blam_tags::tag_files::tag_files_dx9::ClassicError::TrailingBytes { consumed, .. }) => consumed,
         other => panic!("sizing a zeroed {group} body: {:?}", other.err()),
     };
     bytes.extend(std::iter::repeat_n(0u8, consumed));
-    blam_tags::classic::read_classic_tag_file(&bytes, layout()).expect("the zeroed tag reads");
+    blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes, layout()).expect("the zeroed tag reads");
     bytes
 }
 

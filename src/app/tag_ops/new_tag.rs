@@ -1529,7 +1529,7 @@ pub(in crate::app) mod tests {
     /// saying it had no writer for the classic header.
     #[test]
     fn a_classic_kit_gets_a_classic_tag() {
-        use blam_tags::classic::ClassicEngine;
+        use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
         for (game, group, engine) in [
             (GameId::HaloCe, "scenery", ClassicEngine::HaloCe),
             (GameId::Halo2, "weapon", ClassicEngine::Halo2V4),

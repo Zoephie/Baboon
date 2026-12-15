@@ -1413,7 +1413,7 @@ mod tests {
     /// both, while the same BSPs exported fine through their scenario.
     #[test]
     fn a_classic_structure_bsp_extracts_in_its_own_form() {
-        use blam_tags::classic::ClassicEngine;
+        use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
         let output = crate::core::test_kits::unique_temp_dir("classic-bsp");
         let bsp = |definition: &str, engine| {
             TagFile::new_classic(crate::core::test_kits::definitions().join(definition), engine).unwrap()
