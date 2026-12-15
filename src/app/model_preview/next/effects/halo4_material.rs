@@ -1821,10 +1821,10 @@ mod tests {
     /// aspect); the control: a sign bit flips the value.
     #[test]
     fn halves_read_as_the_shader_reads_them() {
-        assert_eq!(blam_tags::math::half_to_f32((0x3C00) as u16), 1.0);
-        assert_eq!(blam_tags::math::half_to_f32((0x3800) as u16), 0.5);
-        assert_eq!(blam_tags::math::half_to_f32((1) as u16), 2f32.powi(-24), "the smallest subnormal");
-        assert_eq!(blam_tags::math::half_to_f32((0xC000) as u16), -2.0);
+        assert_eq!(blam_tags::math::half_to_f32(0x3C00), 1.0);
+        assert_eq!(blam_tags::math::half_to_f32(0x3800), 0.5);
+        assert_eq!(blam_tags::math::half_to_f32(1), 2f32.powi(-24), "the smallest subnormal");
+        assert_eq!(blam_tags::math::half_to_f32(0xC000), -2.0);
     }
 
     /// With `BLAM_TEST_H4EK`: the kit's particle material shaders' `particle`

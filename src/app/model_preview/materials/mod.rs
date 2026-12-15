@@ -27,7 +27,6 @@ pub(in crate::app::model_preview) use caches::*;
 mod resolve;
 pub(in crate::app) use resolve::*;
 #[allow(unused_imports)]
-#[allow(unused_imports)]
 use blam_sim::render::rasterizer_glow::*;
 mod levels;
 pub(in crate::app::model_preview) use levels::*;

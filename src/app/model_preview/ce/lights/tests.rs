@@ -189,6 +189,10 @@ fn a_light_can_spare_only_its_own_object() {
     assert_ne!(rows(&[lit], 1, 1.0), [[0.0; 4]; CE_POINT_LIGHT_ROWS]);
 }
 
+/// The two strongest lights win, kept in the slots the game keeps them in
+/// (`find_point_lights_for_object_in_cluster`, MCC tag_test `0x7F94E0`): the
+/// first two fill slots 0 and 1 as found, and the third, stronger than the
+/// light at 1.5, replaces it in slot 0 — not sorted strongest first.
 #[test]
 fn the_two_strongest_lights_win() {
     let dim = |x: f32| CeLight {
@@ -196,7 +200,7 @@ fn the_two_strongest_lights_win() {
         ..light(Vec::new())
     };
     let rows = rows(&[dim(1.5), dim(0.0), dim(1.0)], 0, 1.0);
-    assert_eq!((rows[0][0], rows[3][0]), (0.0, 1.0));
+    assert_eq!((rows[0][0], rows[3][0]), (1.0, 0.0));
 }
 
 #[test]

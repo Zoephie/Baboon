@@ -1,6 +1,5 @@
 //! Every dx9 vertex stage, Halo 2's and Halo CE's, and the texture rows they share.
 
-/// Passes keep values up to register 9 of the vertex shader's bank.
 #[allow(unused_imports)]
 use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
 

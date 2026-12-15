@@ -6,9 +6,6 @@ use super::{Image, ImageTexels, SamplerKind, elements};
 use blam_tags::bitmap::BitmapCurve;
 use std::sync::Arc;
 
-/// One image of a bitmap, what its texels mean, and its stored mips: none
-/// for a bitmap built without them (MIP-RULE: uploaded as one level, as the
-/// game creates it). `None` only where the tag did not load.
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 

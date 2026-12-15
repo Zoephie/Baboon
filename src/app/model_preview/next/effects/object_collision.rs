@@ -53,8 +53,6 @@ use crate::core::source::TagSource;
 #[allow(unused_imports)]
 use blam_sim::objects::object_placement::ObjectKinds;
 
-/// What a level's particles and object lighting rays meet among its
-/// objects (module doc), and where.
 #[allow(unused_imports)]
 use blam_sim::physics::collisions::{ObjectColliders, ObjectHit};
 

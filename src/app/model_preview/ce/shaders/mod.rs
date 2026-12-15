@@ -39,7 +39,6 @@ pub(in crate::app::model_preview) use base::*;
 #[allow(unused_imports)]
 use blam_sim::math::periodic_functions_halo1::*;
 #[allow(unused_imports)]
-#[allow(unused_imports)]
 use blam_sim::render::pass_animation_halo1::*;
 mod model;
 pub(in crate::app::model_preview) use model::*;

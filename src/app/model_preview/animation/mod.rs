@@ -3,11 +3,6 @@
 //! and sampling the current time into GPU skinning matrices. Geometry,
 //! rendering, and the panel presentation belong elsewhere.
 
-/// Reach's blend screens: the aim, look and other pose overlays laid over an
-/// action.
-/// Inverse kinematics: a held weapon's hand, Reach's chains and Halo 4's
-/// IK sets.
-
 #[allow(unused_imports)]
 use blam_sim::animations::animation_pose::*;
 #[cfg(test)]

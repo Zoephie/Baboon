@@ -6,7 +6,6 @@
 //! Moved to `blam_sim::objects::cloth`.
 
 #[allow(unused_imports)]
-#[allow(unused_imports)]
 use blam_sim::objects::cloth::*;
 mod geometry;
 pub(in crate::app::model_preview) use geometry::*;
