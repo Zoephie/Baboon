@@ -19,7 +19,7 @@ use crate::app::export::load_referenced_tag_from_source;
 use crate::app::tag_path;
 use std::collections::HashMap;
 use blam_tags::{RenderModel, TagFile};
-use super::errors::append_model_errors;
+use blam_sim::render::render_error_report::append_model_errors;
 use blam_sim::models::render_models::{Overflow, empty_preview, push_vertices};
 use crate::core::game::GameId;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};

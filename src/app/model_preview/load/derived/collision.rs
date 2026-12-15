@@ -6,7 +6,7 @@ use crate::app::{
     export::collision_jms_for_game};
 use blam_sim::models::models::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::TagFile;
-use crate::app::model_preview::load::errors::append_model_errors;
+use blam_sim::render::render_error_report::append_model_errors;
 use super::{
     COLLISION_COLOR, Overflow, VertexBase, empty_preview, ensure_preview_region_permutation,
     face_normal, finish_preview, place, point, rotate, to_world,

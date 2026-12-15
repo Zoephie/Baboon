@@ -7,7 +7,7 @@ use crate::app::{
 };
 use blam_tags::{TagFile, paths::{group_tag_to_extension, resolve_tag_path}};
 use super::render_model::build_render_preview_at;
-use super::variants::{read_model_variants, read_variant_instances};
+use blam_sim::models::models::{read_model_variants, read_variant_instances};
 use super::{TagReader, add_overlay_shaders, feature_into};
 
 /// A `.model`: the render model it names, the hologram and shield shaders it

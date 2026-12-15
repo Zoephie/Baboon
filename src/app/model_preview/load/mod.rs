@@ -8,10 +8,9 @@ use std::sync::Arc;
 
 pub(in crate::app::model_preview) mod reader;
 pub(in crate::app) use reader::TagReader;
-mod variants;
-pub(in crate::app::model_preview) use variants::*;
 pub(in crate::app::model_preview) mod derived;
-mod errors;
+#[cfg(test)]
+mod errors_tests;
 pub(in crate::app::model_preview) use derived::*;
 mod merge;
 pub(in crate::app::model_preview) use merge::*;

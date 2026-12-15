@@ -118,11 +118,11 @@ impl AttachedVariant {
     ) -> Self {
         // Both lists keep the tag's indices, a placeholder standing in for
         // an element that will not read.
-        let variants = super::read_model_variants(model);
+        let variants = blam_sim::models::models::read_model_variants(model);
         let index = variants.iter().position(|found| found.name == variant);
         let instances = index
             .and_then(|index| {
-                super::variants::read_variant_instances(model, placements, takes_all)
+                blam_sim::models::models::read_variant_instances(model, placements, takes_all)
                     .get(index)
                     .copied()
             })

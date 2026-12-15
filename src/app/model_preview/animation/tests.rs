@@ -74,7 +74,7 @@ fn halo_4_pelican_variant_reads_its_muted_nodes() {
     let path = std::path::Path::new(&root)
         .join("objects/vehicles/human/storm_pelican/storm_pelican.model");
     let variants =
-        crate::app::model_preview::load::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
+        blam_sim::models::models::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
     let cockpit = variants
         .iter()
         .find(|variant| variant.name == "m70_gunship_opaque_cockpit")

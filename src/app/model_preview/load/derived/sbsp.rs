@@ -3,7 +3,7 @@
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::{TagFieldData, TagFile, TagStruct};
-use crate::app::model_preview::load::errors::append_model_errors;
+use blam_sim::render::render_error_report::append_model_errors;
 use super::ass::ass_to_preview;
 use super::{
     Overflow, PORTAL_COLOR, append_jms_collision_by_material, empty_preview,

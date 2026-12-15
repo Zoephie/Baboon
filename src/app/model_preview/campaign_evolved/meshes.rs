@@ -1,7 +1,8 @@
 //! A model's meshes: skeletal and static meshes, their regions, materials and parts.
 
 use crate::app::{TagEntry, TagEntryLocation};
-use crate::app::model_preview::load::{TagReader, read_model_variants};
+use crate::app::model_preview::load::TagReader;
+use blam_sim::models::models::read_model_variants;
 use blam_sim::models::models::ModelVariant;
 use super::MountedContainer;
 use super::index::{

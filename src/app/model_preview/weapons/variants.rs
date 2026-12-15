@@ -74,7 +74,7 @@ pub(in crate::app::model_preview) fn object_variant(
     model: &TagFile,
     wanted: &str,
 ) -> Option<ModelVariant> {
-    let variants = crate::app::model_preview::load::read_model_variants(model);
+    let variants = blam_sim::models::models::read_model_variants(model);
     let wanted = match wanted {
         "" => object_default_variant(object).unwrap_or_default(),
         name => name.to_owned(),

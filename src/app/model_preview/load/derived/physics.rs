@@ -9,7 +9,7 @@ use crate::app::{
     export::physics_jms_for_game};
 use blam_sim::models::models::{BatchOutline, RenderModelLayer, RenderModelBatch, RenderModelMaterial, RenderModelVertex};
 use blam_tags::TagFile;
-use crate::app::model_preview::load::errors::append_model_errors;
+use blam_sim::render::render_error_report::append_model_errors;
 use super::{
     Overflow, PHYSICS_COLOR, PHYSICS_REGION, VertexBase, empty_preview, ensure_preview_region,
     face_normal, finish_preview, place, point, rotate, to_world,
