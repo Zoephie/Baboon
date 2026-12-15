@@ -32,7 +32,7 @@ impl Gen3Sources {
         // as the object passes need it (an invariant position, varyings
         // widened to the pixel stage's, node slots); the full-screen
         // triangle takes none of that, so its own source goes back in.
-        let mut pass = pass_of(vertex, pixel, crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES);
+        let mut pass = pass_of(vertex, pixel, blam_sim::models::render_models::SKINNING_NODE_LIMIT);
         SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
         Ok(Arc::new(pass))

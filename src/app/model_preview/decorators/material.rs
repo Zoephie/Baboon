@@ -215,7 +215,7 @@ fn halo_4_pass(reader: &TagReader, file: &str) -> Result<Arc<Gen3Pass>, String> 
     let program = source.program(&H4_DEFINES)?;
     let vertex = reflect_pass(&program, "_default", "decorator", Stage::Vertex)?;
     let pixel = reflect_pass(&program, "_default", "decorator", Stage::Pixel)?;
-    Ok(Arc::new(reflection_of(vertex, pixel, crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES)))
+    Ok(Arc::new(reflection_of(vertex, pixel, blam_sim::models::render_models::SKINNING_NODE_LIMIT)))
 }
 
 /// What a Halo 4 decorator carries as its material's extension: nothing of

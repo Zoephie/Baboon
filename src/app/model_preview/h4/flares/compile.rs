@@ -22,6 +22,6 @@ pub(crate) fn h4_flare_pass(
     Ok(blam_shade::shader_compiler::shader_compiler_gen3::pass_of(
         vertex,
         pixel,
-        crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES,
+        blam_sim::models::render_models::SKINNING_NODE_LIMIT,
     ))
 }

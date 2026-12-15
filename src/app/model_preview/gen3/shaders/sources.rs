@@ -2,7 +2,7 @@
 //! sources, includes and render method definitions, read through the
 //! reader) and kept for the next material of their template.
 
-use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
+use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
 use crate::app::model_preview::load::TagReader;
 use super::{TagSource, Translated};
 use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions};
@@ -103,7 +103,7 @@ impl Gen3Sources {
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
         let vertex = self.compiler.compile_with(true, TranslateOptions { integer_inputs, ..wgpu }, &vertex_defines, &main, "default_vs", Stage::Vertex);
         let pixel = self.compiler.compile_with(true, wgpu, &pixel_defines, &main, "default_ps", Stage::Pixel);
-        Ok(Arc::new(reflection_of(vertex?, pixel?, MAX_PREVIEW_BONES)))
+        Ok(Arc::new(reflection_of(vertex?, pixel?, SKINNING_NODE_LIMIT)))
     }
 
     /// A `shader_screen`'s pixel shader, fed by a triangle over the picture
@@ -157,7 +157,7 @@ impl Gen3Sources {
     pub(in crate::app::model_preview) fn reflected(&mut self, definition: &RenderMethodDefinition, options: &[usize], entry: &str, own_albedo: bool) -> Result<Arc<Gen3Pass>, String> {
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
         let (vertex, pixel) = self.compiler.stages(true, definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu)?;
-        Ok(Arc::new(reflection_of(vertex, pixel, MAX_PREVIEW_BONES)))
+        Ok(Arc::new(reflection_of(vertex, pixel, SKINNING_NODE_LIMIT)))
     }
 
     /// The reader its definitions and files came through (its render method

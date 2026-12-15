@@ -8,7 +8,7 @@ use crate::app::{TagEntry, TagNameIndex, TagSource};
 use crate::app::model_preview::ce::animation::{
     ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose, load_object_animations,
 };
-use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
+use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::ModelVariant;
 use blam_sim::models::models::LoadedRenderModel;
@@ -473,8 +473,8 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
                 .and_then(|tag| build_render_preview(&tag, None))
                 .expect("render preview");
         assert!(
-            !preview.nodes.is_empty() && preview.nodes.len() <= MAX_PREVIEW_BONES,
-            "{rel}: {} nodes outside the bone budget of {MAX_PREVIEW_BONES}",
+            !preview.nodes.is_empty() && preview.nodes.len() <= SKINNING_NODE_LIMIT,
+            "{rel}: {} nodes outside the bone budget of {SKINNING_NODE_LIMIT}",
             preview.nodes.len()
         );
         // Reach meshes store palette-LOCAL blend indices behind a per-mesh

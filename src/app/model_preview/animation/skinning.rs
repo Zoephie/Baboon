@@ -1,6 +1,6 @@
 //! A pose made world: muted nodes, world and bind matrices, skinning rows, weapon IK and the armature.
 
-use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
+use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::state::ModelPreviewState;
@@ -102,7 +102,7 @@ pub(in crate::app::model_preview) fn posed_node_matrices(
     state: &ModelPreviewState,
 ) -> Option<Vec<Matrix4>> {
     let nodes = &data.preview.nodes;
-    if nodes.is_empty() || nodes.len() > MAX_PREVIEW_BONES {
+    if nodes.is_empty() || nodes.len() > SKINNING_NODE_LIMIT {
         return None;
     }
     let posed = state.pose.is_posed() && state.pose.is_for(nodes);
@@ -124,7 +124,7 @@ pub(in crate::app::model_preview) fn pose_beneath(
     state: &ModelPreviewState,
 ) -> Vec<Matrix4> {
     let nodes = &data.preview.nodes;
-    if nodes.is_empty() || nodes.len() > MAX_PREVIEW_BONES {
+    if nodes.is_empty() || nodes.len() > SKINNING_NODE_LIMIT {
         return Vec::new();
     }
     animated_node_matrices(data, state).unwrap_or_else(|| bind_node_matrices(nodes))
@@ -251,7 +251,7 @@ pub(in crate::app::model_preview) fn armature_node_matrices(
     state: &ModelPreviewState,
 ) -> Vec<Matrix4> {
     let nodes = &data.preview.nodes;
-    if nodes.is_empty() || nodes.len() > MAX_PREVIEW_BONES {
+    if nodes.is_empty() || nodes.len() > SKINNING_NODE_LIMIT {
         return Vec::new();
     }
     posed_node_matrices(data, state).unwrap_or_else(|| bind_node_matrices(nodes))

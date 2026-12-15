@@ -82,7 +82,7 @@ impl LazyProgram {
     pub(in crate::app::model_preview) fn pass(&self, technique: &'static str) -> Option<Arc<Gen3Pass>> {
         use blam_shade::shader_compiler::shader_compiler_gen3::reflection_of;
         let (vertex, pixel) = self.reflected_stages(technique).ok()?;
-        Some(Arc::new(reflection_of(vertex, pixel, crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES)))
+        Some(Arc::new(reflection_of(vertex, pixel, blam_sim::models::render_models::SKINNING_NODE_LIMIT)))
     }
 
     /// `technique`'s two stages as the wgpu back end reflects them

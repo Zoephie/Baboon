@@ -13,8 +13,11 @@ use crate::app::TagSource;
 use crate::app::model_preview::load::merge::merge_preview_append;
 use crate::app::model_preview::load::overlays::hlmt_collision_overlay;
 use crate::app::model_preview::load::scenario::{bsp_display_name, bsp_region_name, rebrand_preview_region};
-use super::ass::ass_to_preview;
+use blam_sim::geometry::derived_geometry::ass_scene::ass_scene_geometry as ass_to_preview;
 use super::*;
+use blam_tags::JmsFile;
+use blam_sim::models::render_models::empty_preview;
+use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
 use blam_tags::geometry::CompressionBounds;
@@ -665,7 +668,7 @@ fn the_ass_collision_layer_becomes_the_collision_region() {
 /// all of them stay in the collision region (PR142-D-preview-09).
 #[test]
 fn ass_collision_faces_are_coloured_and_named_by_collision_material() {
-    use super::collision::collision_material_color;
+    use blam_sim::geometry::derived_geometry::collision_material_color;
     let ass = AssFile {
         materials: vec![ass_material("@rock"), ass_material("@metal"), ass_material("@collision_only"), ass_material("stone")],
         objects: vec![ass_mesh(0), ass_mesh(1), ass_mesh(2), ass_mesh(3)],
@@ -1339,7 +1342,7 @@ fn a_capsule_outline_lies_on_the_pill() {
 
 #[test]
 fn collision_materials_take_steady_colours_clear_of_pink() {
-    use super::collision::collision_material_color;
+    use blam_sim::geometry::derived_geometry::collision_material_color;
     // Unnamed faces keep collision's pink; a name gives the same colour
     // each time, whatever its case.
     assert_eq!(collision_material_color(""), COLLISION_COLOR);

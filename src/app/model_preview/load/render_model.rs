@@ -293,22 +293,7 @@ impl PartRule {
     }
 }
 
-/// Whether the game's colour passes draw `part`. Halo 3's
-/// `part_is_renderable` (halo3.dll 0x18069EB90; Ares
-/// `render/render_mesh.cpp:414-423`) refuses a lightmap-only part (the
-/// invisible surfaces baked only to feed the lightmapper), and a part whose
-/// render method is NONE or names no shader. It is the only part-type test on
-/// the structure, object and instance paths, so the not-drawn and
-/// shadow-only types still draw.
-pub(in crate::app::model_preview) fn part_draws(
-    part: &blam_tags::render_model::RenderMeshPart,
-    materials: &[RenderModelMaterial],
-) -> bool {
-    part.part_type != blam_tags::render_model::GeometryPartType::LightmapOnly
-        && materials
-            .get(usize::from(part.material_index))
-            .is_some_and(|material| !material.shader_path.trim().is_empty())
-}
+pub(in crate::app::model_preview) use blam_sim::models::render_models::part_draws;
 
 /// Where a render model's parts sort among the transparents.
 #[derive(Clone, Debug, PartialEq, Eq)]

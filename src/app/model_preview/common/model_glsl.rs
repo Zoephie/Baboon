@@ -3,12 +3,8 @@
 
 use crate::app::model_preview::common::glsl::fill;
 
-/// GPU skinning bone budget: three vec4 uniform rows per bone. Halo node
-/// indices are bytes, so 256 covers every skeleton any graph can address
-/// (Reach's halsey alone has 163 nodes; the old budget of 96 silently
-/// refused her animations). 768 vec4 rows sit well inside desktop uniform
-/// limits — the practical floor is 1024 vec4.
-pub(in crate::app) const MAX_PREVIEW_BONES: usize = 256;
+/// The skinning palette's length is the engine's node limit.
+pub(in crate::app) use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
 
 /// The vertex declarations and helpers every model stage shares: all of the
 /// modern source before its `main`.
@@ -52,7 +48,7 @@ pub(in crate::app::model_preview) fn model_shader_sources(
     };
     // Position and normal are required; the rest are read only on the
     // shaded path and a driver may drop them from an unused program.
-    let bone_rows = MAX_PREVIEW_BONES * 3;
+    let bone_rows = SKINNING_NODE_LIMIT * 3;
     let vertex_source = fill(
         include_str!("shaders/model.vert"),
         &[

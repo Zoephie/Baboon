@@ -1,8 +1,9 @@
 //! The background animation worker that decodes a preview's animations.
 
+use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
 use crate::app::Baboon;
 use crate::app::{
-    kits::KitStamp, model_preview::{common::model_glsl::MAX_PREVIEW_BONES, state::ModelPreviewState},
+    kits::KitStamp, model_preview::state::ModelPreviewState,
     shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
 };
 use crate::app::model_preview::load::OwnClip;
@@ -45,7 +46,7 @@ impl Baboon {
         };
         // No skeleton (or one past the GPU bone budget) means nothing could
         // play; don't spend a worker discovering that.
-        if data.preview.nodes.is_empty() || data.preview.nodes.len() > MAX_PREVIEW_BONES {
+        if data.preview.nodes.is_empty() || data.preview.nodes.len() > SKINNING_NODE_LIMIT {
             return false;
         }
         let Some(entry) = kit.entry_for_key(key).cloned() else {
