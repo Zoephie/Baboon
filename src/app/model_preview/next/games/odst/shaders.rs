@@ -22,7 +22,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::stipple::{OdstStencilMode, stencil_mode};
-use crate::app::model_preview::gen3::shaders::{Gen3Definition, Gen3Sources};
+use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::next::games::halo3::shaders::{Halo3Shaders, Halo3Stage, Halo3Vertex, halo3_layout};
 use crate::app::model_preview::next::gpu::{CullKey, PassState, ShaderId};
 use crate::app::model_preview::next::scene::PassRef;
@@ -224,7 +225,7 @@ mod tests {
             if definition.name == "water" {
                 continue;
             }
-            let opaque = definition.blend(options) == blam_sim::render::render_blend::Gen3Blend::Opaque;
+            let opaque = blam_sim::render::render_blend::Gen3DefinitionBlend::blend(&*definition, options) == blam_sim::render::render_blend::Gen3Blend::Opaque;
             for vertex in [Halo3Vertex::World, Halo3Vertex::Rigid] {
                 for entry in LEVEL_ENTRIES.iter().filter(|e| definition.entry_points.iter().any(|k| k == *e)) {
                     match shaders.halo3().method_pass(&definition, options, entry, vertex, &[]) {

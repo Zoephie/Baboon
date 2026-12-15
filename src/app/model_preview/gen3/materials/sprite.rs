@@ -4,6 +4,7 @@
 //! (`particles::SpriteShader`); reading it decodes bitmaps, which is the
 //! host's.
 
+use blam_sim::render::render_blend::Gen3DefinitionBlend;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::effects::particles::ParticleAlbedo;
 use blam_sim::effects::particles::ParticleLighting;

@@ -176,6 +176,10 @@ impl blam_shade::ShaderSources for TagReader {
         Some(tag.root().field("include file")?.as_data()?.to_vec())
     }
 
+    fn render_method_definition(&self, path: &str) -> Option<blam_tags::render_method::definition_gen3::Gen3Definition> {
+        crate::app::model_preview::gen3::shaders::read_h3_definition(self, path)
+    }
+
     fn material_shader_files(&self, path: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
         let tag = self.load(path, "material_shader", *b"mats").map_err(|error| error.to_string())?;
         Ok(blam_sim::tag_files::tag_fields::elements(tag.root(), "source shader files")

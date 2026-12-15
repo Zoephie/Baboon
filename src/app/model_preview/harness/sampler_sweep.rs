@@ -23,11 +23,12 @@
 //! and a `NOTE` summary per game, and fails on any refusal. Without it, a
 //! fixed sample per game runs.
 
+use blam_sim::render::render_blend::Gen3DefinitionBlend;
 use super::kit::{kit_root, kit_source_at, tags_under};
 use super::wgpu_sweeps::h4_reflect;
 use crate::app::model_preview::data::RenderModelPreviewMaterial;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
 use blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_RIGID;

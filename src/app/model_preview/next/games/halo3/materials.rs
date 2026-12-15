@@ -55,7 +55,7 @@ use blam_sim::bitmaps::bitmap_images::Sampler;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use crate::app::model_preview::gen3::shaders::Gen3Texture;
 use crate::app::model_preview::gen3::shaders::Gen3Value;

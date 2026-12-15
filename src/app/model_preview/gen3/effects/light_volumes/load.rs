@@ -1,5 +1,6 @@
 //! Reading a light volume definition, and the volumes on an object's markers.
 
+use blam_sim::render::render_blend::Gen3DefinitionBlend;
 #[allow(unused_imports)]
 use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;

@@ -40,6 +40,7 @@
 //!   orientation under `FrontFace::Cw`) and, under direct depth, no GL z
 //!   fix-up.
 
+use blam_sim::render::render_blend::Gen3DefinitionBlend;
 use blam_sim::bitmaps::bitmap_images::LodBias;
 use crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX;
 use std::collections::HashMap;
@@ -69,7 +70,7 @@ use crate::app::model_preview::gen3::materials::parameter_animations;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::parameter_animation_gen3::Gen3Animation;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};

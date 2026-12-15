@@ -9,18 +9,12 @@
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::bitmaps::bitmap_images::Sampler;
 
-use blam_sim::tag_files::tag_fields::elements;
-use blam_sim::tag_files::tag_fields::has_flag;
-use blam_sim::tag_files::tag_fields::has_flag_labelled;
 use blam_sim::bitmaps::bitmap_images::Image;
 #[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-use blam_shade::hlsl::emit::{Stage, Translated};
+use blam_shade::hlsl::emit::Translated;
 use crate::core::source::TagSource;
 
-mod definition;
-pub(in crate::app::model_preview) use definition::*;
-mod defines;
 mod sources;
 pub(in crate::app::model_preview) use sources::*;
 #[allow(unused_imports)]
@@ -31,5 +25,3 @@ pub(in crate::app::model_preview) use material::*;
 mod animation;
 #[allow(unused_imports)]
 use blam_sim::render::parameter_animation_gen3::*;
-mod prewarm;
-pub(in crate::app::model_preview) use prewarm::{PrewarmPass, prewarm_passes};

@@ -26,7 +26,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::app::model_preview::gen3::shaders::{Gen3Definition, Gen3Sources};
+use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use blam_shade::shader_compiler::shader_define_gen3::base_defines;
 use crate::app::model_preview::next::games::halo3::shaders::{Halo3Shaders, Halo3Stage, Halo3Vertex};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};

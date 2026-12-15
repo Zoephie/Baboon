@@ -17,11 +17,12 @@
 //! sampler states); its stages are kept by [`ShaderId`] (a hash of the
 //! linked source), which the renderer's shader cache turns into modules.
 
+use blam_sim::render::render_blend::Gen3DefinitionBlend;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::gen3::shaders::Gen3Sources;
 use blam_shade::shader_compiler::shader_define_gen3::base_defines;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
@@ -280,12 +281,12 @@ impl Halo3Shaders {
     /// What [`Self::method_pass`] translates for `definition`'s `entry` on
     /// `vertex` with `states`, for a prewarm (LOAD-PERF F); `None` where it
     /// translates nothing.
-    pub(in crate::app::model_preview) fn prewarm_pass(definition: &Arc<Gen3Definition>, options: &[usize], entry: &str, vertex: Halo3Vertex, states: &[(&str, u32)]) -> Option<crate::app::model_preview::gen3::shaders::PrewarmPass> {
+    pub(in crate::app::model_preview) fn prewarm_pass(definition: &Arc<Gen3Definition>, options: &[usize], entry: &str, vertex: Halo3Vertex, states: &[(&str, u32)]) -> Option<blam_shade::shader_compiler::shader_prewarm_gen3::PrewarmPass> {
         if entry == "stipple" || !definition.entry_points.iter().any(|known| known == entry) {
             return None;
         }
         let vertex = if definition.name == "water" { Halo3Vertex::World } else { vertex };
-        Some(crate::app::model_preview::gen3::shaders::PrewarmPass {
+        Some(blam_shade::shader_compiler::shader_prewarm_gen3::PrewarmPass {
             definition: Arc::clone(definition),
             options: options.to_vec(),
             entry: entry.to_owned(),

@@ -811,7 +811,7 @@ impl MaterialPasses for PosedShadowGenerate {
 /// (`shadow_generate.fx` in the Halo 3, ODST and Reach kits), so only such
 /// a material's own `shadow_generate` differs from the shared depth-only
 /// [`ShadowGenerateMaterial`].
-pub fn alpha_tested(definition: &crate::app::model_preview::gen3::shaders::Gen3Definition, options: &[usize]) -> bool {
+pub fn alpha_tested(definition: &blam_tags::render_method::definition_gen3::Gen3Definition, options: &[usize]) -> bool {
     definition.chosen("alpha_test", options).is_some_and(|name| !matches!(name, "none" | "off"))
 }
 

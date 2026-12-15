@@ -1,19 +1,32 @@
-//! The kit's render method definitions and the passes they compile; the
-//! sources and their includes are blam-shade's (`shader_include_gen3`),
-//! read through the reader.
+//! The kit's passes, compiled through blam-shade's `Gen3Compiler` (its
+//! sources, includes and render method definitions, read through the
+//! reader) and kept for the next material of their template.
 
 use crate::app::model_preview::common::model_glsl::MAX_PREVIEW_BONES;
 use crate::app::model_preview::load::TagReader;
-use super::defines::option_defines;
-use super::definition::{Gen3Definition, read_h3_definition};
-use super::{Stage, TagSource, Translated};
-use blam_shade::hlsl::emit::{Backend, TranslateOptions};
-use blam_shade::shader_compiler::shader_compiler_gen3::{Gen3Pass, VERTEX_SKINNED, entry_functions, reflection_of, without_text};
+use super::{TagSource, Translated};
+use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions};
+use blam_shade::shader_compiler::shader_compile_gen3::{Gen3Compiler, stage_options};
+use blam_shade::shader_compiler::shader_compiler_gen3::{Gen3Pass, VERTEX_SKINNED, reflection_of, without_text};
 use blam_shade::shader_compiler::shader_define_gen3::base_defines;
-use blam_shade::shader_compiler::shader_include_gen3::ShaderIncludes;
+use blam_shade::shader_compiler::shader_prewarm_gen3::PrewarmPass;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use blam_tags::render_method::dialect::RenderMethodDialect;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The render method definition at `path`, read through `reader`.
+pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3Definition> {
+    let dialect = crate::app::model_preview::load::rules(reader.source().game()).gen3.dialect;
+    let tag = reader.load(path, "render_method_definition", *b"rmdf").ok()?;
+    Gen3Definition::read(tag.root(), path, dialect)
+}
+
+/// [`blam_shade::shader_compiler::shader_prewarm_gen3::prewarm_passes`],
+/// each thread reading `source` through its own [`Gen3Sources`].
+pub(in crate::app::model_preview) fn prewarm_passes(source: &TagSource, passes: &[PrewarmPass]) -> usize {
+    blam_shade::shader_compiler::shader_prewarm_gen3::prewarm_passes(|| Gen3Sources::new(source).compiler, passes)
+}
 
 /// What a pass is compiled from: its template, its options in both stages,
 /// its entry point, and whether it takes its own albedo.
@@ -29,17 +42,12 @@ struct PassKey {
 
 /// A kit's sources, read once.
 pub(crate) struct Gen3Sources {
-    /// Its includes, read through its own reader: the definitions below
-    /// keep what it reads.
-    includes: ShaderIncludes<TagReader>,
-    definitions: HashMap<String, Option<Arc<Gen3Definition>>>,
+    /// Its includes and definitions, read through its own reader.
+    compiler: Gen3Compiler<TagReader>,
     /// Each pass asked for, or why it could not be made: a template that
     /// fails to preprocess or translate fails the same way for every
     /// material that asks, so the failure is kept too.
     passes: HashMap<PassKey, Result<Arc<Gen3Pass>, Arc<str>>>,
-    /// While set, [`Self::compile_for`] reflects rather than translates:
-    /// [`Self::reflected`]'s stages.
-    reflecting: bool,
 }
 
 impl Gen3Sources {
@@ -47,63 +55,17 @@ impl Gen3Sources {
         crate::app::model_preview::common::shader_cache_policy::install();
         let dialect = crate::app::model_preview::load::rules(source.game()).gen3.dialect;
         Self {
-            includes: ShaderIncludes::new(TagReader::new(source), dialect),
-            definitions: HashMap::new(),
+            compiler: Gen3Compiler::new(TagReader::new(source), dialect),
             passes: HashMap::new(),
-            reflecting: false,
         }
     }
 
     pub(crate) fn dialect(&self) -> RenderMethodDialect {
-        self.includes.dialect()
+        self.compiler.dialect()
     }
 
     pub(crate) fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
-        let reader = self.includes.sources();
-        self.definitions
-            .entry(path.to_owned())
-            .or_insert_with(|| read_h3_definition(reader, path).map(Arc::new))
-            .clone()
-    }
-
-    /// `sub_140C587A0`'s defines, then the family's file for one stage.
-    // A stage is all of these: definition, options, entry, vertex type, stage, albedo and target.
-    #[allow(clippy::too_many_arguments)]
-    fn stage(
-        &mut self,
-        definition: &Gen3Definition,
-        options: &[usize],
-        entry: &str,
-        vertex_type: usize,
-        stage: Stage,
-        own_albedo: bool,
-        target: TranslateOptions<'_>,
-    ) -> Result<Translated, String> {
-        let dialect = self.dialect();
-        let mut defines = base_defines(dialect, vertex_type, stage);
-        defines.push(("entry_point".to_owned(), entry.to_owned()));
-        // `sub_140C587A0`: a blended shader has no albedo pass to read back.
-        // Reach's sources never read it; its blended shaders go by `blend_type`.
-        if own_albedo && dialect == RenderMethodDialect::Halo3 {
-            defines.push(("maybe_calc_albedo".to_owned(), "1".to_owned()));
-        }
-        defines.extend(option_defines(
-            definition,
-            &definition.stage_options(options, entry, stage),
-        ));
-        let main = format!("#include \"{}\"\n", definition.source_file);
-        let (vertex, pixel) = entry_functions(dialect, entry);
-        self.compile_for(
-            target,
-            &defines,
-            &main,
-            if stage == Stage::Vertex {
-                &vertex
-            } else {
-                &pixel
-            },
-            stage,
-        )
+        self.compiler.definition(path)
     }
 
     pub(in crate::app::model_preview) fn compile(
@@ -116,8 +78,7 @@ impl Gen3Sources {
         self.compile_for(TranslateOptions::default(), defines, main, entry, stage)
     }
 
-    /// [`Self::compile`] with `target`'s backend and sampler states
-    /// (reflected while [`Self::reflected`]'s stages are made).
+    /// [`Self::compile`] with `target`'s backend and sampler states.
     pub(in crate::app::model_preview) fn compile_for(
         &mut self,
         target: TranslateOptions<'_>,
@@ -126,7 +87,7 @@ impl Gen3Sources {
         entry: &str,
         stage: Stage,
     ) -> Result<Translated, String> {
-        self.includes.compile_for(self.reflecting, target, defines, main, entry, stage)
+        self.compiler.compile_with(false, target, defines, main, entry, stage)
     }
 
     /// A decorator set's explicit shader, `file`, as its reflection (no
@@ -144,16 +105,14 @@ impl Gen3Sources {
         let vertex_defines = base_defines(dialect, VERTEX_SKINNED, Stage::Vertex);
         let pixel_defines = base_defines(dialect, VERTEX_SKINNED, Stage::Pixel);
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
-        self.reflecting = true;
-        let vertex = self.compile_for(TranslateOptions { integer_inputs, ..wgpu }, &vertex_defines, &main, "default_vs", Stage::Vertex);
-        let pixel = self.compile_for(wgpu, &pixel_defines, &main, "default_ps", Stage::Pixel);
-        self.reflecting = false;
+        let vertex = self.compiler.compile_with(true, TranslateOptions { integer_inputs, ..wgpu }, &vertex_defines, &main, "default_vs", Stage::Vertex);
+        let pixel = self.compiler.compile_with(true, wgpu, &pixel_defines, &main, "default_ps", Stage::Pixel);
         Ok(Arc::new(reflection_of(vertex?, pixel?, MAX_PREVIEW_BONES)))
     }
 
     /// A `shader_screen`'s pixel shader, fed by a triangle over the picture
     /// rather than the world vertices its family's `default_vs` reads: its
-    /// reflection (no text), as [`Self::pass_with`]'s.
+    /// reflection (no text), as [`Self::pass`]'s.
     pub(in crate::app::model_preview) fn screen_pass(
         &mut self,
         definition: &Gen3Definition,
@@ -164,10 +123,9 @@ impl Gen3Sources {
         Ok(Arc::new(pass))
     }
 
-    /// [`Self::translate_entry`]'s two stages for `backend`, with
-    /// `sampler_states` ([`TranslateOptions::sampler_states`]), as translated
-    /// (before any of [`pass_of`]'s OpenGL patches): what the scenario
-    /// preview's wgpu passes start from.
+    /// The two stages of `entry` for `backend`, with `sampler_states`
+    /// ([`TranslateOptions::sampler_states`]), as translated: what the
+    /// scenario preview's wgpu passes start from.
     // The scenario preview's pass assembly (Phase 2) calls it; until then, the wgpu sweep.
     #[cfg_attr(not(test), allow(dead_code))]
     // What picks a pass (definition, options, entry, vertex type, albedo) beside the target (backend, sampler states).
@@ -182,11 +140,7 @@ impl Gen3Sources {
         vertex_type: usize,
         own_albedo: bool,
     ) -> Result<(Translated, Translated), String> {
-        // Reach's material samplers carry a `MipLODBias` (mode 10 by default,
-        // Reach tool 0x1411623C0); Halo 3 and ODST never set one.
-        let lod_bias = self.dialect() == RenderMethodDialect::Reach;
-        let target = TranslateOptions { backend, sampler_states, lod_bias, ..TranslateOptions::default() };
-        self.stages(definition, options, entry, vertex_type, own_albedo, target)
+        self.compiler.translate_entry_for(backend, sampler_states, definition, options, entry, vertex_type, own_albedo)
     }
 
     /// [`Self::translate_entry_for`]'s two stages reflected for the wgpu back
@@ -195,64 +149,25 @@ impl Gen3Sources {
     #[cfg(test)]
     pub(crate) fn reflect_entry_for(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, vertex_type: usize, own_albedo: bool) -> Result<(Translated, Translated), String> {
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
-        self.reflecting = true;
-        let stages = self.stages(definition, options, entry, vertex_type, own_albedo, wgpu);
-        self.reflecting = false;
-        stages
+        self.compiler.stages(true, definition, options, entry, vertex_type, own_albedo, wgpu)
     }
 
-    fn stages(
-        &mut self,
-        definition: &Gen3Definition,
-        options: &[usize],
-        entry: &str,
-        vertex_type: usize,
-        own_albedo: bool,
-        target: TranslateOptions<'_>,
-    ) -> Result<(Translated, Translated), String> {
-        let vertex = self.stage(
-            definition,
-            options,
-            entry,
-            vertex_type,
-            Stage::Vertex,
-            own_albedo,
-            target,
-        )?;
-        let pixel_type = definition.pixel_vertex_type;
-        let pixel = self.stage(
-            definition,
-            options,
-            entry,
-            pixel_type,
-            Stage::Pixel,
-            own_albedo,
-            target,
-        )?;
-        Ok((vertex, pixel))
-    }
-}
-
-impl Gen3Sources {
     /// An entry point's reflection (LOAD-PERF E; GL removal P4): its
     /// uniforms and textures as the wgpu back end emits them, with no text
     /// written (`reflect`: so a pass past the back end's sampler limit
-    /// reflects too), merged as [`pass_of`] merges them. No OpenGL
-    /// translation is made. `p4_material_reflections_agree_in_every_kit_shader`
-    /// holds it equal to the OpenGL pass's.
+    /// reflects too). No OpenGL translation is made.
+    /// `p4_material_reflections_agree_in_every_kit_shader` holds it equal to
+    /// the OpenGL pass's.
     pub(in crate::app::model_preview) fn reflected(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, own_albedo: bool) -> Result<Arc<Gen3Pass>, String> {
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
-        self.reflecting = true;
-        let stages = self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu);
-        self.reflecting = false;
-        let (vertex, pixel) = stages?;
+        let (vertex, pixel) = self.compiler.stages(true, definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu)?;
         Ok(Arc::new(reflection_of(vertex, pixel, MAX_PREVIEW_BONES)))
     }
 
     /// The reader its definitions and files came through (its render method
     /// definitions, options and bitmaps are kept there too).
     pub(crate) fn reader(&self) -> &TagReader {
-        self.includes.sources()
+        self.compiler.sources()
     }
 
     /// An entry point's pass, kept for the next material of its template:
@@ -266,7 +181,7 @@ impl Gen3Sources {
     ) -> Result<Arc<Gen3Pass>, String> {
         // Reach materials that differ only where a shared stage looks away
         // compile the same pass.
-        let options_of = |stage| definition.stage_options(options, entry, stage);
+        let options_of = |stage| stage_options(definition, options, entry, stage);
         // By the definition's whole path: two of one file name in different
         // folders compile different passes.
         let key = PassKey {
@@ -348,5 +263,64 @@ mod include_patch_tests {
         let global = read("global.fx");
         assert_eq!(patch_include(RenderMethodDialect::Halo3, "global.fx", &global), global);
         assert_eq!(patch_include(RenderMethodDialect::Reach, "common.fx", &common), common, "Halo 3's planes only");
+    }
+}
+#[cfg(test)]
+mod prewarm_tests {
+    use super::*;
+    use blam_shade::hlsl::program_memo::with_load_memo;
+    use crate::core::game::GameId;
+
+    /// Prewarmed passes are what a builder's own ask then translates, found
+    /// in the memo rather than translated again; control: with no memo the
+    /// prewarm runs nothing.
+    #[test]
+    fn a_prewarm_translates_what_the_builder_asks() {
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo3) else {
+            eprintln!("skipping: no Halo 3 kit");
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let definition = Arc::new(read_h3_definition(&reader, "shaders\\shader").expect("the shader definition"));
+        let root = source.loose_root().expect("a loose kit").to_path_buf();
+        let mut templates: Vec<String> = std::fs::read_dir(root.join("shaders/shader_templates"))
+            .expect("the shader templates")
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_string_lossy().strip_suffix(".render_method_template").map(str::to_owned))
+            .collect();
+        templates.sort();
+        let passes: Vec<PrewarmPass> = templates
+            .iter()
+            .take(3)
+            .flat_map(|template| {
+                let options: Vec<usize> = template.split('_').filter_map(|digit| digit.parse().ok()).collect();
+                ["albedo", "static_sh"].map(|entry| PrewarmPass {
+                    definition: Arc::clone(&definition),
+                    options: options.clone(),
+                    entry: entry.to_owned(),
+                    vertex_type: blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_RIGID,
+                    own_albedo: false,
+                    backend: Backend::Wgpu450,
+                    states: Vec::new(),
+                })
+            })
+            .collect();
+        assert_eq!(prewarm_passes(&source, &passes), 0, "control: no memo, nothing runs");
+        let plain: Vec<_> = passes
+            .iter()
+            .map(|p| Gen3Sources::new(&source).translate_entry_for(p.backend, &[], &p.definition, &p.options, &p.entry, p.vertex_type, p.own_albedo).map(|(v, f)| (v.source, f.source)))
+            .collect();
+        let (asked, stats) = with_load_memo(|| {
+            assert!(prewarm_passes(&source, &passes) > 0, "the prewarm translated nothing");
+            let mut sources = Gen3Sources::new(&source);
+            passes
+                .iter()
+                .map(|p| sources.translate_entry_for(p.backend, &[], &p.definition, &p.options, &p.entry, p.vertex_type, p.own_albedo).map(|(v, f)| (v.source, f.source)))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(asked, plain, "a prewarmed pass is the pass");
+        // Each translated pass's two stages were found, none translated again.
+        let translated = plain.iter().filter(|p| p.is_ok()).count() as u64;
+        assert!(stats.translation_hits >= 2 * translated, "{stats:?}");
     }
 }

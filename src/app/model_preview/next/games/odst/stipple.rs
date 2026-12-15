@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::shaders::OdstShaders;
-use crate::app::model_preview::gen3::shaders::Gen3Definition;
+use blam_tags::render_method::definition_gen3::Gen3Definition;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{
