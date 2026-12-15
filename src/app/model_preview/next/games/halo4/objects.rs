@@ -407,7 +407,7 @@ impl<'a> H4ObjectMeshes<'a> {
         let subset: Vec<RenderModelMaterial> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
         let textures = crate::app::model_preview::materials::resolve_model_textures_with(&self.resolve_reader, &mut self.resolve_caches, &subset);
         for (material, resolved) in subset.iter().zip(&textures) {
-            let takes = resolved.gen3.as_ref().is_some_and(|gen3| crate::app::model_preview::gen3::shield::draws_shield(resolved.shield_only, resolved.never_shield, gen3.decal));
+            let takes = resolved.gen3.as_ref().is_some_and(|gen3| blam_sim::render::render_shield_reach::draws_shield(resolved.shield_only, resolved.never_shield, gen3.decal));
             self.takes_shield.insert(material.shader_path.clone(), takes);
             let made = resolved.gen3.clone().ok_or_else(|| resolved.error.clone().unwrap_or_else(|| "no Halo 4 material".to_owned())).and_then(|gen3| {
                 let tag = self.resolve_reader.load(&material.shader_path, "material", *b"mat ").map_err(|error| error.to_string())?;

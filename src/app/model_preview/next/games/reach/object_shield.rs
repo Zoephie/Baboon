@@ -58,7 +58,7 @@ use blam_sim::models::models::RenderModelVertex;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_exposure::stops_alt_exposure;
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, shield_glows};
+use blam_sim::render::render_shield_reach::{OSCILLATION, PLASMA, ShieldSettings, shield_glows};
 use crate::app::model_preview::next::scene::MeshPart;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -227,7 +227,7 @@ pub struct EffectShieldSource {
 
 impl EffectShieldSource {
     /// The state its draw decompresses at `time`.
-    fn state<'a>(&'a self, settings: &ShieldSettings, time: f32) -> crate::app::model_preview::gen3::shield::ShieldState<'a> {
+    fn state<'a>(&'a self, settings: &ShieldSettings, time: f32) -> blam_sim::render::render_shield_reach::ShieldState<'a> {
         if self.own { settings.state(0.0, time, Some(&self.values)) } else { settings.effect_state(self.age, time, Some(&self.values)) }
     }
 }
@@ -236,7 +236,7 @@ impl EffectShieldSource {
 /// ([`ReachShieldMaterial::bake`]) or on a level object's started effect
 /// ([`ReachShieldMaterial::level_effect`]).
 pub struct ReachShieldMaterial {
-    settings_of: Arc<crate::app::model_preview::reach::shield::ReachShield>,
+    settings_of: Arc<blam_sim::render::render_shield_reach::ReachShield>,
     /// The entry its pass answers: [`SHIELD`] in the object view, the level
     /// frame's transparents entry on a level (the game adds the effect
     /// object to the transparency list, `add_effect_object_to_transparency_list`).
@@ -384,7 +384,7 @@ impl ReachShieldMaterial {
     /// answering `entry`; its mesh's node maps come after
     /// ([`Self::with_maps`]).
     pub(in crate::app::model_preview) fn level_effect(
-        shield: Arc<crate::app::model_preview::reach::shield::ReachShield>,
+        shield: Arc<blam_sim::render::render_shield_reach::ReachShield>,
         shaders: &mut ReachShaders,
         depth: DepthConvention,
         entry: EntryName,

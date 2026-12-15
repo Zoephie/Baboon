@@ -25,7 +25,6 @@ pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod rules;
 #[cfg(test)]
 mod shadow;
-pub(super) mod shield;
 pub(super) mod tracers;
 pub(super) mod weapons;
 
@@ -47,7 +46,7 @@ pub(crate) struct H4Features {
     /// `globals`' active camo, for a Halo 4 object.
     pub camo: Option<std::sync::Arc<blam_sim::render::render_active_camo_halo4::H4Camo>>,
     /// A Halo 4 object's shield impact.
-    pub shield: Option<std::sync::Arc<super::h4::shield::H4Shield>>,
+    pub shield: Option<std::sync::Arc<blam_sim::render::render_shield_halo4::H4Shield>>,
     /// Whether a Halo 4 object shadows itself, and how.
     pub shadow_caster: Option<blam_sim::render::render_lightmap_shadows_halo4::H4ShadowCaster>,
     /// Halo 4's point-to-point tracers.
@@ -74,3 +73,5 @@ pub(crate) struct H4Features {
 }
 #[cfg(test)]
 mod camo_tests;
+#[cfg(test)]
+mod shield_tests;

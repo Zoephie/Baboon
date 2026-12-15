@@ -278,7 +278,7 @@ impl<'a> ReachObjectMeshes<'a> {
         let methods: Vec<Result<RenderMethod, String>> = subset.iter().map(|material| read_method(&reader, material)).collect();
         self.prewarm(&methods, &textures);
         for ((material, resolved), method) in subset.iter().zip(&textures).zip(methods) {
-            let takes = resolved.gen3.as_ref().is_some_and(|gen3| crate::app::model_preview::gen3::shield::draws_shield(resolved.shield_only, resolved.never_shield, gen3.decal));
+            let takes = resolved.gen3.as_ref().is_some_and(|gen3| blam_sim::render::render_shield_reach::draws_shield(resolved.shield_only, resolved.never_shield, gen3.decal));
             self.takes_shield.insert(material.shader_path.clone(), takes);
             let (shaders, depth) = (&mut *self.shaders, self.depth);
             let made = resolved

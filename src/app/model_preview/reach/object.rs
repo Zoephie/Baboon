@@ -17,7 +17,7 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
 ) {
     // Game Shaders' alone (`TagReader::game_shaders`).
     if reader.game_shaders() {
-        preview.reach.shield = super::shield::read_reach_shield(reader, model);
+        preview.reach.shield = blam_sim::render::render_shield_reach::read_reach_shield(reader, model);
         preview.reach.camo =
             blam_sim::render::render_active_camo_reach::ReachCamo::read(reader).map(std::sync::Arc::new);
         preview.reach.shadow_caster =

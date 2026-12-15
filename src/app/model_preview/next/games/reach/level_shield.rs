@@ -108,11 +108,11 @@ pub(in crate::app::model_preview) fn effect_shield_parts(objects: &Halo3LevelObj
 /// health above 0: a `starts inactive` section is disabled by
 /// `object_initialize_damage_sections`): that section's third-person
 /// parameters or nothing, never an earlier section's.
-fn always_shield(reader: &TagReader, tag: &blam_tags::TagFile) -> Option<(Arc<crate::app::model_preview::reach::shield::ReachShield>, String)> {
+fn always_shield(reader: &TagReader, tag: &blam_tags::TagFile) -> Option<(Arc<blam_sim::render::render_shield_reach::ReachShield>, String)> {
     let model = blam_sim::tag_files::tag_fields::object_block(tag, "model")?.read_tag_ref_path("model").filter(|path| !path.is_empty())?;
     let model = reader.load(&model, "model", *b"hlmt").ok()?;
-    let path = crate::app::model_preview::gen3::shield::shield_impact_path(&model)?;
-    let shield = crate::app::model_preview::reach::shield::read_reach_shield_at(reader, &path)?;
+    let path = blam_sim::render::render_shield_reach::shield_impact_path(&model)?;
+    let shield = blam_sim::render::render_shield_reach::read_reach_shield_at(reader, &path)?;
     shield.settings.showing(0.0).then_some((shield, path))
 }
 
@@ -163,7 +163,7 @@ pub(in crate::app::model_preview) fn place_level_shields(
         // always (`EffectShieldSource::own`).
         let mut shields = Vec::new();
         for part in effect_shield_parts(objects, index, &tag, &reader) {
-            match crate::app::model_preview::reach::shield::read_reach_shield_at(&reader, &part.path) {
+            match blam_sim::render::render_shield_reach::read_reach_shield_at(&reader, &part.path) {
                 Some(shield) => shields.push((shield, part.path, part.age, part.point, false)),
                 None => out.notes.push(format!("{}: did not read", part.path)),
             }
@@ -564,7 +564,7 @@ pub(in crate::app::model_preview) mod tests {
         assert_eq!(path, "fx\\shield_impacts\\drop_shield");
         assert!(shield.settings.showing(0.0));
         let generator = reader.load("objects\\props\\human\\unsc\\generator_x_large\\generator_x_large", "device_machine", *b"mach").expect("the generator");
-        let overshield = crate::app::model_preview::reach::shield::read_reach_shield_at(&reader, "fx\\shield_impacts\\generator_x_large").expect("the generator's overshield");
+        let overshield = blam_sim::render::render_shield_reach::read_reach_shield_at(&reader, "fx\\shield_impacts\\generator_x_large").expect("the generator's overshield");
         assert!(overshield.settings.showing(0.0), "control: the overshield's tag renders always");
         assert!(always_shield(&reader, &generator).is_none(), "control: its section starts inactive; the live one has no third-person shield");
         let spartan = reader.load("objects\\characters\\spartans\\spartans", "biped", *b"bipd").expect("the spartan");

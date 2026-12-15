@@ -1,7 +1,7 @@
 //! A gen3 material's shield settings.
 
 use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
-use crate::app::model_preview::gen3::shield::noise_texture;
+use blam_sim::render::render_shield_reach::noise_texture;
 use super::{
     Gen3Shield, Gen3ShieldSettings, Gen3Texture, Gen3Value,
     has_flag,

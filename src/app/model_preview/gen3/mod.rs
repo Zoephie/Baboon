@@ -12,7 +12,6 @@ pub(in crate::app::model_preview) mod prt_stream;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod screen_lights;
 pub(crate) mod shaders;
-pub(crate) mod shield;
 pub(in crate::app::model_preview) mod shield_quantities;
 
 /// What more than one of the gen3 games' objects bring to their previews:
@@ -34,3 +33,5 @@ pub(crate) struct Gen3Features {
     /// effects, which a level turns into ripples on its water.
     pub ripples: Vec<blam_sim::effects::ripples::Gen3RippleAt>,
 }
+#[cfg(test)]
+mod shield_tests;
