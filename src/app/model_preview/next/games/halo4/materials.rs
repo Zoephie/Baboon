@@ -1384,7 +1384,7 @@ mod tests {
         assert_eq!(memo.get_or_make("map", first, bind), None, "frame 1: no blocks, the decode");
         assert_eq!(unvalidated.get_or_make("map", first, bind), None);
         let blocks = StoredBlocks {
-            source: crate::core::source::TagSource::SingleFile { path: std::path::PathBuf::from("t") },
+            reread: blam_sim::tag_files::tag_loader::TagReread::new(Arc::new(crate::core::source::TagSource::SingleFile { path: std::path::PathBuf::from("t") }), None),
             path: "t".to_owned(),
             index: 0,
             format: blam_tags::bitmap::BitmapFormat::A8r8g8b8,

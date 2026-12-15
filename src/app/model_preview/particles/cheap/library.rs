@@ -127,7 +127,7 @@ impl CheapRenderTexture {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let blocks = crate::app::model_preview::gen3::materials::stored_blocks_of(reader.source(), path, &tag, 0, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear)
+        let blocks = crate::app::model_preview::gen3::materials::stored_blocks_of(reader, path, &tag, 0, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear)
             .filter(|blocks| blocks.array.is_some())
             .map(std::sync::Arc::new);
         Some(Self {

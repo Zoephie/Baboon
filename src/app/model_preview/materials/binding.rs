@@ -103,7 +103,7 @@ pub(in crate::app::model_preview) fn cached_bitmap(
 fn decode_bound_bitmap(reader: &TagReader, binding: &SlotBitmap) -> Option<TextureImage> {
     let tag = reader.load(&binding.path, "bitmap", *b"bitm").ok()?;
     // Decoded when a reader first asks (H4-WARTHOG: no capped copy held).
-    let (rgba, width, height) = super::resolve::lazy_thumbnail(reader.source(), &binding.path, &tag, binding.image_index.max(0) as usize)?;
+    let (rgba, width, height) = super::resolve::lazy_thumbnail(reader, &binding.path, &tag, binding.image_index.max(0) as usize)?;
     Some(TextureImage {
         rgba,
         width,

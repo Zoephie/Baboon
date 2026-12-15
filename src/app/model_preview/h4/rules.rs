@@ -31,11 +31,11 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         // Their up set in the world (`build_gravity_effect_vectors`, MCC
         // sapien 0x140645570; `effect_marker_list_get_marker` 0x14064E210).
         effect_vector_up_in_world: true,
+        bitmap_texels: Some(ImageTexels::of_halo4),
+        luminance_as_red: true,
         ..SimRules::DEFAULT
     },
     gen3: Gen3Rules {
-        texels: Some(ImageTexels::of_halo4),
-        luminance_as_red: true,
         light_volume_reader: Some(super::effects::light_volumes::read_h4_definition),
         // Halo 4's tag_test lays a template under a shader as Reach's tool
         // does (`get_reference_shader`, 0x14087ABE0).

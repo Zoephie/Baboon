@@ -1,3 +1,4 @@
+use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::math::random_math::Random;

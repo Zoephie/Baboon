@@ -8,6 +8,7 @@
 //! samplers, and a moved quad for determinism. The scenes port the proof
 //! round's (research 3, sections 3c, 3d, 3e, 3f, 3i, 6).
 
+use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 

@@ -48,9 +48,6 @@ pub(crate) const SLOT_PARAMETERS: [(TextureSlot, &str); 5] = [
     (TextureSlot::AlphaTest, "alpha_test_map"),
 ];
 
-/// Longest edge a preview texture is decoded to.
-///
-/// Shipped base maps are commonly 2048², and a model carries one per slot per
-/// material. The preview draws at a few hundred points, so the full mip costs
-/// GPU memory and decode time for detail no one can see.
-pub(crate) const MAX_TEXTURE_EDGE: u32 = 1024;
+/// Longest edge a preview texture is decoded to: the engine's.
+#[cfg(test)]
+pub(crate) use blam_sim::bitmaps::bitmap_images::MAX_TEXTURE_EDGE;

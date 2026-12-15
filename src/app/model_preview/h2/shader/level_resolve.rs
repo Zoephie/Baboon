@@ -515,7 +515,7 @@ impl H2LevelResolver {
             let frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)> = (0..count)
                 .filter_map(|index| {
                     let image = Arc::new(decode_image(&self.reader, path, kind, index)?);
-                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(self.reader.source(), path, &tag, index, &image));
+                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&self.reader, path, &tag, index, &image));
                     Some((image, Some(mips)))
                 })
                 .collect();

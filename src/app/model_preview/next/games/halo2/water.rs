@@ -82,6 +82,7 @@
 //! `[inferred: the order of the pass's row writes against
 //! render_water_set_constants']`.
 
+use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 

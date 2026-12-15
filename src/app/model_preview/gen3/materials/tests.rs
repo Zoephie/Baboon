@@ -1,4 +1,5 @@
 use super::*;
+use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 

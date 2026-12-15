@@ -38,6 +38,7 @@
 //! ([`Halo3Material::set_object`]); a level draw takes the view, the
 //! instance's placement and its probe ([`Halo3Material::set_lights`]).
 
+use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 

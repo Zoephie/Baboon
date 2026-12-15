@@ -7,7 +7,6 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 #[cfg(test)]
 use blam_tags::TagFile;
 use blam_sim::tag_files::tag_loader::{HostDecode, TagLoader};
@@ -130,26 +129,6 @@ impl TagReader {
 /// The preview's decoding, which the engine's loader forwards to until it
 /// moves into the engine.
 impl HostDecode for Preview {
-    fn decode_image(
-        &self,
-        loader: &TagLoader,
-        path: &str,
-        kind: blam_tags::bitmap::SamplerKind,
-        index: usize,
-    ) -> Option<blam_sim::bitmaps::bitmap_images::Image> {
-        crate::app::model_preview::materials::decode_image(TagReader::of(loader), path, kind, index)
-    }
-
-    fn read_gen3_bitmap(
-        &self,
-        loader: &TagLoader,
-        path: &str,
-        index: i16,
-        kind: blam_tags::bitmap::SamplerKind,
-    ) -> Option<Gen3Bitmap> {
-        crate::app::model_preview::gen3::materials::read_gen3_bitmap(TagReader::of(loader), path, index, kind)
-    }
-
     fn read_sprite_shader(
         &self,
         loader: &TagLoader,

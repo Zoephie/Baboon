@@ -3,7 +3,6 @@
 
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::has_flag;
-use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::parameter_animation_gen3::Gen3Animation;
 use blam_sim::render::render_blend::Gen3Blend;

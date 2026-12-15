@@ -61,6 +61,7 @@
 //! [`STRIP_CORNERS`] draws what fits; the strips' stops are those at build
 //! (`ParticleMaterial` holds them).
 
+use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
