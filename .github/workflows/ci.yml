@@ -2,9 +2,7 @@ name: CI
 
 on:
   push:
-    # `scenario-preview` builds its own rolling pre-release (release.yml) for
-    # testing against `main`'s, until it merges.
-    branches: [main, scenario-preview]
+    branches: [main]
   pull_request:
 
 env:

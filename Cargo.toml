@@ -22,8 +22,6 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
-# The scenario preview builds against the engine's `scenario-preview` branch
-# (blam-tags with blam-sim), pinned to a commit on it.
 blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798", features = ["audio", "iostore", "halo5"] }
 directories = "6"
 display-info = "0.5"
