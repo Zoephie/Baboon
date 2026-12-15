@@ -31,8 +31,8 @@ fn cyborg_holding(root: &std::path::Path, rifle: &str) -> ModelPreviewData {
 
 /// A Halo CE object's function inputs at rest: no outputs on, white change
 /// colours.
-const IDLE_INPUTS: blam_sim::effects::halo1::effects::CeObjectInputs =
-    blam_sim::effects::halo1::effects::CeObjectInputs {
+const IDLE_INPUTS: blam_sim::effects::effects_halo1::CeObjectInputs =
+    blam_sim::effects::effects_halo1::CeObjectInputs {
         outputs: [0.0; 4],
         active: [false; 4],
         change_colors: [[1.0; 3]; 4],
@@ -345,9 +345,9 @@ fn a_flag_restarted_late_starts_settled() {
     );
     let flags = &data.preview.ce.flags;
     assert!(!flags.is_empty(), "the flag weapon's flag");
-    let at_open = blam_sim::effects::halo1::flags::CeFlagField::default().advance(flags, None, 0.0, 0.0, 0);
+    let at_open = blam_sim::objects::flags_halo1::CeFlagField::default().advance(flags, None, 0.0, 0.0, 0);
     let a_minute_in =
-        blam_sim::effects::halo1::flags::CeFlagField::default().advance(flags, None, 0.0, 60.0, 0);
+        blam_sim::objects::flags_halo1::CeFlagField::default().advance(flags, None, 0.0, 60.0, 0);
     assert_eq!(at_open, a_minute_in);
 }
 
@@ -367,7 +367,7 @@ fn a_flag_moves_only_on_frames_a_tick_runs() {
         *b"weap",
     );
     let flags = &data.preview.ce.flags;
-    let mut field = blam_sim::effects::halo1::flags::CeFlagField::default();
+    let mut field = blam_sim::objects::flags_halo1::CeFlagField::default();
     let mut last = field.advance(flags, None, 0.0, 10.0, 0);
     let mut moved = Vec::new();
     for frame in 1..=12 {
@@ -681,9 +681,9 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
 /// and has one, lives to be drawn.
 #[test]
 fn a_played_firing_effect_runs_once_on_the_held_weapon() {
-    use blam_sim::effects::halo1::effects::CeAdvanceTo;
-    use blam_sim::effects::halo1::effects::CeEventPlays;
-    use blam_sim::effects::halo1::effects::CeParticleField;
+    use blam_sim::effects::effects_halo1::CeAdvanceTo;
+    use blam_sim::effects::effects_halo1::CeEventPlays;
+    use blam_sim::effects::effects_halo1::CeParticleField;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -795,8 +795,8 @@ fn a_preview_knows_its_game() {
 /// recovery time. Unfired, it is dark.
 #[test]
 fn firing_the_held_rifle_lights_its_muzzle_flash() {
-    use blam_sim::effects::halo1::firing::CeWeaponShots;
-    use blam_sim::effects::halo1::firing::fired_input;
+    use blam_sim::items::weapons_halo1::CeWeaponShots;
+    use blam_sim::items::weapons_halo1::fired_input;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -816,8 +816,8 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
     let flash = functions
         .output_named("muzzle flash")
         .expect("the rifle's muzzle flash function");
-    let mut shots = blam_sim::effects::halo1::firing::CeShots::new();
-    let at = |shots: &blam_sim::effects::halo1::firing::CeShots, time: f32| {
+    let mut shots = blam_sim::items::weapons_halo1::CeShots::new();
+    let at = |shots: &blam_sim::items::weapons_halo1::CeShots, time: f32| {
         let fired = fired_input(&preview.ce.firing, shots, data.geometry_id, 1, time);
         let inputs = functions.with_fired(
             functions.inputs_for(&Default::default(), (data.geometry_id, 1)),
@@ -845,9 +845,9 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
 /// so it runs through once and is let go.
 #[test]
 fn a_played_event_effect_does_not_loop() {
-    use blam_sim::effects::halo1::effects::CeAdvanceTo;
-    use blam_sim::effects::halo1::effects::CeEventPlays;
-    use blam_sim::effects::halo1::effects::CeParticleField;
+    use blam_sim::effects::effects_halo1::CeAdvanceTo;
+    use blam_sim::effects::effects_halo1::CeEventPlays;
+    use blam_sim::effects::effects_halo1::CeParticleField;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -901,8 +901,8 @@ fn a_played_event_effect_does_not_loop() {
 /// taken by effects' systems, the steam jets make only what is left.
 #[test]
 fn particle_systems_make_only_what_the_shared_array_has_room_for() {
-    use blam_sim::effects::halo1::particle_systems::CeParticleSystemField;
-    use blam_sim::effects::halo1::particle_systems::MOST_SYSTEM_PARTICLES;
+    use blam_sim::effects::particle_systems_halo1::CeParticleSystemField;
+    use blam_sim::effects::particle_systems_halo1::MOST_SYSTEM_PARTICLES;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -917,7 +917,7 @@ fn particle_systems_make_only_what_the_shared_array_has_room_for() {
     let on = |_: u8| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
     let made = |others: usize| {
         let mut field = CeParticleSystemField::default();
-        let to = blam_sim::effects::halo1::effects::CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 };
+        let to = blam_sim::effects::effects_halo1::CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 };
         field.advance(systems, on, to, others);
         field.particle_count()
     };

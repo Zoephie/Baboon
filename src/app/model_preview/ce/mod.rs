@@ -55,19 +55,19 @@ impl crate::app::model_preview::data::RenderModelPreviewMaterial {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CeFeatures {
     /// Halo CE: the lens flares of the object and what it holds.
-    pub lights: Vec<blam_sim::effects::halo1::lights::CeLight>,
+    pub lights: Vec<blam_sim::objects::lights_halo1::CeLight>,
     /// Halo CE: the antennas among the object's widgets.
-    pub antennas: Vec<blam_sim::effects::halo1::antennas::CeAntenna>,
+    pub antennas: Vec<blam_sim::objects::antennas::antenna_halo1::CeAntenna>,
     /// Halo CE effects the object's attachments hang on it, then those it
     /// names for its events.
-    pub effects: Vec<blam_sim::effects::halo1::effects::CeEffectAt>,
+    pub effects: Vec<blam_sim::effects::effects_halo1::CeEffectAt>,
     /// Halo CE weapons whose triggers the panel fires: the opened one, or
     /// the one the opened unit holds.
-    pub firing: Vec<blam_sim::effects::halo1::firing::CeWeaponFiring>,
-    pub contrails: Vec<blam_sim::effects::halo1::contrails::CeContrailAt>,
-    pub light_volumes: Vec<blam_sim::effects::halo1::widgets::CeLightVolume>,
-    pub lightning: Vec<blam_sim::effects::halo1::widgets::CeLightning>,
-    pub glows: Vec<blam_sim::effects::halo1::widgets::CeGlow>,
-    pub flags: Vec<blam_sim::effects::halo1::flags::CeFlagAt>,
-    pub particle_systems: Vec<blam_sim::effects::halo1::particle_systems::CeParticleSystemAt>,
+    pub firing: Vec<blam_sim::items::weapons_halo1::CeWeaponFiring>,
+    pub contrails: Vec<blam_sim::effects::contrails_halo1::CeContrailAt>,
+    pub light_volumes: Vec<blam_sim::objects::widgets_halo1::CeLightVolume>,
+    pub lightning: Vec<blam_sim::objects::widgets_halo1::CeLightning>,
+    pub glows: Vec<blam_sim::objects::widgets_halo1::CeGlow>,
+    pub flags: Vec<blam_sim::objects::flags_halo1::CeFlagAt>,
+    pub particle_systems: Vec<blam_sim::effects::particle_systems_halo1::CeParticleSystemAt>,
 }

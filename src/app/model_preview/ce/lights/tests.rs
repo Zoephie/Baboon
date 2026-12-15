@@ -22,9 +22,9 @@ use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::periodic::periodic_evaluate;
+use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::transition::transition_evaluate;
+use blam_sim::math::function_definitions_halo1::transition_evaluate;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
@@ -36,17 +36,17 @@ use blam_sim::math::real_math::dot;
 #[allow(unused_imports)]
 use blam_sim::math::real_math::lerp;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::light::*;
+use blam_sim::objects::lights_halo1::light::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::flare::*;
+use blam_sim::objects::lights_halo1::flare::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::point::*;
+use blam_sim::objects::lights_halo1::point::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::effect::*;
+use blam_sim::objects::lights_halo1::effect::*;
 
-use blam_sim::effects::halo1::functions::mark_outputs_read;
-use blam_sim::effects::halo1::options::PeriodicFunction;
-use blam_sim::effects::halo1::options::TransitionFunction;
+use blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read;
+use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
+use blam_sim::tag_files::tag_options_halo1::TransitionFunction;
 use std::sync::Arc;
 
 /// A view from 10 units down -y, looking along +y.
@@ -405,7 +405,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
         .iter()
         .find(|weapon| weapon.object == 1)
         .expect("the hidden gun's triggers are read");
-    let mut shots = blam_sim::effects::halo1::firing::CeShots::new();
+    let mut shots = blam_sim::items::weapons_halo1::CeShots::new();
     let shot = shots
         .entry((data.geometry_id, 1))
         .or_default()

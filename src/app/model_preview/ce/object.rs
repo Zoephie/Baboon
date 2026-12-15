@@ -11,8 +11,8 @@ use crate::app::model_preview::load::PreviewLoadSettings;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::objects::object_functions::read_change_colors;
 use crate::app::TagEntry;
-use blam_sim::effects::halo1::markers::CeMarker;
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::objects::object_markers_halo1::CeMarker;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 use blam_tags::TagFile;
 use std::collections::HashMap;
 
@@ -20,7 +20,7 @@ use std::collections::HashMap;
 #[derive(Clone, Default)]
 pub(in crate::app) struct CeObjectData {
     /// The object's functions.
-    pub(in crate::app) functions: Option<blam_sim::effects::halo1::functions::CeObjectFunctions>,
+    pub(in crate::app) functions: Option<blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions>,
     /// What the object brings with it.
     pub(in crate::app) attached: Vec<super::weapons::CeAttachedObject>,
     /// Bipeds: what the unit can hold.
@@ -30,7 +30,7 @@ pub(in crate::app) struct CeObjectData {
     pub(in crate::app) picks: Option<HashMap<String, ModelRegionSelection>>,
     /// Those of them a pick could move a marker in: another pick there
     /// loads it again (`markers::picks_match`).
-    pub(in crate::app) marker_picks: Option<blam_sim::effects::halo1::markers::CeMarkerPicks>,
+    pub(in crate::app) marker_picks: Option<blam_sim::objects::object_markers_halo1::CeMarkerPicks>,
     /// The names of the panel's Play and Fire buttons.
     pub(in crate::app) effect_labels: super::panel::CeEffectLabels,
 }
@@ -85,31 +85,31 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
     // skips a hidden object's model alone, so a held weapon with none still
     // lights and draws its widgets.
     // One cache for every effect and system both objects bring.
-    let mut cache = blam_sim::effects::halo1::effects::CeEffectCache::default();
+    let mut cache = blam_sim::effects::effects_halo1::CeEffectCache::default();
     for (object, owner, markers) in objects.clone() {
-        let lights = blam_sim::effects::halo1::lights::read_ce_lights(reader, object, owner, markers);
+        let lights = blam_sim::objects::lights_halo1::read_ce_lights(reader, object, owner, markers);
         preview.ce.lights.extend(lights);
         read_ce_features(reader, (object, owner, markers), &mut cache, &mut preview.ce);
     }
     // What each names for its events, which the panel plays: the weapon's on
     // the weapon, as `weapon_effect_new` makes them, or on the unit when the
     // weapon is hidden.
-    let events = blam_sim::effects::halo1::effects::read_ce_event_effects(reader, model_tag, 0, &own, &mut cache);
+    let events = blam_sim::effects::effects_halo1::read_ce_event_effects(reader, model_tag, 0, &own, &mut cache);
     preview.ce.effects.extend(events);
     if let Some((weapon, markers, hidden)) = &held {
         let (on, at) = if *hidden { (0, &own) } else { (1, markers) };
         preview
             .ce
             .effects
-            .extend(blam_sim::effects::halo1::effects::read_ce_event_effects(
+            .extend(blam_sim::effects::effects_halo1::read_ce_event_effects(
                 reader, weapon, on, at, &mut cache,
             ));
     }
     let own_firing =
-        blam_sim::effects::halo1::firing::read_ce_weapon_firing(model_tag, 0, 0, &preview.ce.effects);
+        blam_sim::items::weapons_halo1::read_ce_weapon_firing(model_tag, 0, 0, &preview.ce.effects);
     let held_firing = held.as_ref().and_then(|(weapon, _, hidden)| {
         let effects_on = if *hidden { 0 } else { 1 };
-        blam_sim::effects::halo1::firing::read_ce_weapon_firing(weapon, 1, effects_on, &preview.ce.effects)
+        blam_sim::items::weapons_halo1::read_ce_weapon_firing(weapon, 1, effects_on, &preview.ce.effects)
     });
     preview.ce.firing = own_firing.into_iter().chain(held_firing).collect();
     read_flags(reader, objects, preview);
@@ -134,32 +134,32 @@ fn read_flags<'a>(
 fn read_ce_features(
     reader: &TagReader,
     (object, owner, markers): (&TagFile, u8, &CeObjectMarkers),
-    cache: &mut blam_sim::effects::halo1::effects::CeEffectCache,
+    cache: &mut blam_sim::effects::effects_halo1::CeEffectCache,
     ce: &mut super::CeFeatures,
 ) {
     ce.antennas
-        .extend(blam_sim::effects::halo1::antennas::read_ce_antennas(reader, object, markers));
+        .extend(blam_sim::objects::antennas::antenna_halo1::read_ce_antennas(reader, object, markers));
     ce.effects
-        .extend(blam_sim::effects::halo1::effects::read_ce_effects(
+        .extend(blam_sim::effects::effects_halo1::read_ce_effects(
             reader, object, owner, markers, cache,
         ));
     ce.contrails
-        .extend(blam_sim::effects::halo1::contrails::read_ce_contrails(
+        .extend(blam_sim::effects::contrails_halo1::read_ce_contrails(
             reader, object, owner, markers,
         ));
     ce.light_volumes
-        .extend(blam_sim::effects::halo1::widgets::read_ce_light_volumes(
+        .extend(blam_sim::objects::widgets_halo1::read_ce_light_volumes(
             reader, object, owner, markers,
         ));
     ce.lightning
-        .extend(blam_sim::effects::halo1::widgets::read_ce_lightning(
+        .extend(blam_sim::objects::widgets_halo1::read_ce_lightning(
             reader, object, owner, markers,
         ));
-    ce.glows.extend(blam_sim::effects::halo1::widgets::read_ce_glows(
+    ce.glows.extend(blam_sim::objects::widgets_halo1::read_ce_glows(
         reader, object, owner, markers,
     ));
     ce.particle_systems.extend(
-        blam_sim::effects::halo1::particle_systems::read_ce_particle_systems(
+        blam_sim::effects::particle_systems_halo1::read_ce_particle_systems(
             reader, object, owner, markers, cache,
         ),
     );
@@ -187,7 +187,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
     if preview.batches.is_empty() {
         return Err("Referenced gbxmodel has no previewable draw batches.".to_owned());
     }
-    if let Some((shader_group, shader_path)) = blam_sim::effects::halo1::functions::read_ce_modifier_shader(model_tag)
+    if let Some((shader_group, shader_path)) = blam_sim::objects::object_functions::object_functions_halo1::read_ce_modifier_shader(model_tag)
     {
         preview.materials.push(RenderModelPreviewMaterial {
             shader_path,
@@ -202,7 +202,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
         });
     }
     // `render_model_parts`: an object's own index wins over each shader's.
-    let forced = blam_sim::effects::halo1::functions::read_ce_forced_permutation(model_tag);
+    let forced = blam_sim::objects::object_functions::object_functions_halo1::read_ce_forced_permutation(model_tag);
     if forced != 0 {
         preview
             .materials
@@ -258,7 +258,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
         .chain(attached.iter().flat_map(|held| &held.markers))
         .cloned()
         .collect();
-    let marker_picks = blam_sim::effects::halo1::markers::marker_picks(&every_marker, &preview.regions, &picks);
+    let marker_picks = blam_sim::objects::object_markers_halo1::marker_picks(&every_marker, &preview.regions, &picks);
     feature_into(
         &mut notes,
         "its lights and effects",
@@ -289,7 +289,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
             read_change_colors(model_tag)
         });
         data.ce.functions = feature(&mut notes, "its functions", || {
-            blam_sim::effects::halo1::functions::read_ce_object_functions(model_tag)
+            blam_sim::objects::object_functions::object_functions_halo1::read_ce_object_functions(model_tag)
         });
     }
     data.ce.attached.extend(attached);

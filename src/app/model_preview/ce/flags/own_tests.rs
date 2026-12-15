@@ -12,18 +12,18 @@ use blam_sim::game::game_clock::SimClock;
 #[allow(unused_imports)]
 use blam_sim::game::game_clock::frame_steps;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 #[allow(unused_imports)]
 use blam_sim::physics::point_physics::PointPhysics;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::ce_options;
+use blam_sim::tag_files::tag_options_halo1::ce_options;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::random::CeRandom;
+use blam_sim::math::random_math_halo1::CeRandom;
 
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::flags::*;
+use blam_sim::objects::flags_halo1::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::flag_geometry::*;
 

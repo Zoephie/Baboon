@@ -3,11 +3,11 @@
 //! drawn from, and the constants of the variance map and its apply. See
 //! `docs/h4-preview-research/shadow-camo-shields.md` §1.
 //!
-//! Moved to `blam_sim::render::object_shadow_halo4`.
+//! Moved to `blam_sim::render::render_lightmap_shadows_halo4`.
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-use blam_sim::render::object_shadow_halo4::*;
+use blam_sim::render::render_lightmap_shadows_halo4::*;
 
 mod own_tests;

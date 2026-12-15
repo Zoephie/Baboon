@@ -1,18 +1,18 @@
 //! The meter, water and plasma shaders' passes, and the pass for a shader nothing draws.
 
-use blam_sim::effects::halo1::shader_animation::CeMeter;
-use blam_sim::effects::halo1::shader_animation::CeModelAnimation;
-use blam_sim::effects::halo1::shader_animation::CePlasma;
-use blam_sim::effects::halo1::shader_animation::CePlasmaNoise;
-use blam_sim::effects::halo1::shader_animation::function_source;
-use blam_sim::effects::halo1::shader_animation::nonzero;
+use blam_sim::render::pass_animation_halo1::CeMeter;
+use blam_sim::render::pass_animation_halo1::CeModelAnimation;
+use blam_sim::render::pass_animation_halo1::CePlasma;
+use blam_sim::render::pass_animation_halo1::CePlasmaNoise;
+use blam_sim::render::pass_animation_halo1::function_source;
+use blam_sim::render::pass_animation_halo1::nonzero;
 use super::base::{
     METER_FILE, PLASMA_FILE, ShaderFlags, SimplePass, WATER_OPACITY_FILE, WATER_REFLECTION_FILE,
     WHITE, flat, flat_normal, normalization, plain_blend, texture, CeShaderSource,
 };
 use super::glass::bumped_rows;
-use blam_sim::effects::halo1::shader_water::CeWaterRipples;
-use blam_sim::effects::halo1::shader_water::with_ripples;
+use blam_sim::render::render_water_halo1::CeWaterRipples;
+use blam_sim::render::render_water_halo1::with_ripples;
 use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9DrawPass, Dx9DrawTexture,
     Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,

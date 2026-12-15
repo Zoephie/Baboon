@@ -64,10 +64,10 @@ use super::materials::{CeLighting, CeObjectValues, CePassMaterial, CeWaterFrame,
 use super::object_frame::object_vertices;
 use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, SHADER_GROUPS, fallback_map};
 use super::stages::{LinkedStages, kit_vertex_stage, link, read_source};
-use blam_sim::effects::halo1::options::CeOption;
-use blam_sim::effects::halo1::options::PeriodicFunction;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
+use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
 use crate::app::model_preview::ce::shaders::ShaderFlags;
-use blam_sim::effects::halo1::periodic::periodic_evaluate;
+use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
 use crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader;
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::ref_path;

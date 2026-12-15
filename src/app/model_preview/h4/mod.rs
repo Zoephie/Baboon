@@ -50,7 +50,7 @@ pub(crate) struct H4Features {
     /// A Halo 4 object's shield impact.
     pub shield: Option<std::sync::Arc<super::h4::shield::H4Shield>>,
     /// Whether a Halo 4 object shadows itself, and how.
-    pub shadow_caster: Option<blam_sim::render::object_shadow_halo4::H4ShadowCaster>,
+    pub shadow_caster: Option<blam_sim::render::render_lightmap_shadows_halo4::H4ShadowCaster>,
     /// Halo 4's point-to-point tracers.
     pub tracers: Vec<super::h4::tracers::H4TracerAt>,
     /// Halo 4's final composite colour grading: the default camera fx

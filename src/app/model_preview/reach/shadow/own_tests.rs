@@ -15,7 +15,7 @@ use blam_sim::math::real_math::dot;
 use blam_sim::math::real_math::unit_or_unchanged;
 
 #[allow(unused_imports)]
-use blam_sim::render::object_shadow_reach::*;
+use blam_sim::render::render_lightmap_shadows_reach::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 

@@ -52,7 +52,7 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
         preview.h4.change_color_count = super::object::read_h4_change_color_count(model_tag);
         preview.h4.camo = super::camo::H4Camo::read(reader).map(std::sync::Arc::new);
         preview.h4.shield = super::shield::read_h4_shield(reader, model);
-        preview.h4.shadow_caster = blam_sim::render::object_shadow_halo4::h4_shadow_caster(model_tag);
+        preview.h4.shadow_caster = blam_sim::render::render_lightmap_shadows_halo4::h4_shadow_caster(model_tag);
     }
     // The unit's markers its IK sets and chains place.
     let (markers, center) = crate::app::model_preview::load::own_load_start(preview);

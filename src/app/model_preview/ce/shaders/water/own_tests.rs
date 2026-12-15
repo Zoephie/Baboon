@@ -36,7 +36,7 @@ use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
 #[allow(unused_imports)]
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
 #[allow(unused_imports)]
 use blam_sim::math::random_math::high16_times_inverse_65535;
 #[allow(unused_imports)]
@@ -48,9 +48,9 @@ use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::base::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::periodic::*;
+use blam_sim::math::periodic_functions_halo1::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::shader_animation::*;
+use blam_sim::render::pass_animation_halo1::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::model::*;
 #[allow(unused_imports)]
@@ -58,17 +58,17 @@ use crate::app::model_preview::ce::shaders::transparent::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::numeric::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::shader_water::water_ripple_registers;
+use blam_sim::render::render_water_halo1::water_ripple_registers;
 #[allow(unused_imports)]
 use crate::app::model_preview::ce::shaders::camo::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::shader_animation::nonzero;
+use blam_sim::render::pass_animation_halo1::nonzero;
 #[allow(unused_imports)]
 use blam_tags::TagStruct;
 
-use blam_sim::effects::halo1::shader_water::*;
+use blam_sim::render::render_water_halo1::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::shader_water::*;
+use blam_sim::render::render_water_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::dx9::passes::Dx9Address;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};

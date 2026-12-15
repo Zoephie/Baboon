@@ -15,9 +15,9 @@ use blam_tags::TagFile;
 use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
 use blam_sim::tag_files::tag_fields::scale_or_one;
-use blam_sim::effects::halo1::shader_options::CeDetailFunction;
-use blam_sim::effects::halo1::shader_options::CeDetailMask;
-use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::render_methods::render_method_options_halo1::CeDetailFunction;
+use blam_sim::render_methods::render_method_options_halo1::CeDetailMask;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
 use blam_tags::TagStruct;
 use std::collections::HashMap;
 

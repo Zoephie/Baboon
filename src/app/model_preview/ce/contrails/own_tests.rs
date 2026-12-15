@@ -42,17 +42,17 @@ use blam_sim::game::game_clock::frame_steps;
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::random::CeRandom;
+use blam_sim::math::random_math_halo1::CeRandom;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::ticks::PRE_ROLL;
+use blam_sim::game::game_time_halo1::PRE_ROLL;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::FadeMode;
+use blam_sim::tag_files::tag_options_halo1::FadeMode;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb_alpha_first;
 #[allow(unused_imports)]
@@ -65,7 +65,7 @@ use blam_sim::math::real_math::unit_or_up;
 use blam_sim::physics::point_physics::PointPhysics;
 
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::contrails::*;
+use blam_sim::effects::contrails_halo1::*;
 
 /// With `BLAM_TEST_HCEEK`: the Banshee's `wingtip` contrail hangs on the
 /// markers of the permutation its body shows (`model_get_marker_by_name`

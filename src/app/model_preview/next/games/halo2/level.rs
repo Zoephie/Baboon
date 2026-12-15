@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::geometry::geometry_definitions::LevelMesh;
-use blam_sim::objects::object_lights_halo2::Halo2RenderLighting;
+use blam_sim::render::render_objects_static_lighting_halo2::Halo2RenderLighting;
 use blam_sim::scenario::scenario_fog_halo2::Halo2RenderFog;
 use blam_sim::scenario::scenario_lightmap::PerVertexBlock;
 use blam_tags::bitmap::BitmapType;

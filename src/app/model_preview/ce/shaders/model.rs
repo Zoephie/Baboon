@@ -1,11 +1,11 @@
 //! The model shaders' passes (`soso`, `senv`).
 
-use blam_sim::effects::halo1::shader_animation::CeModelAnimation;
-use blam_sim::effects::halo1::shader_animation::color_channel;
-use blam_sim::effects::halo1::shader_animation::read_model_animation;
-use blam_sim::effects::halo1::shader_options::CeDetailFunction;
-use blam_sim::effects::halo1::shader_options::CeDetailMask;
-use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::render::pass_animation_halo1::CeModelAnimation;
+use blam_sim::render::pass_animation_halo1::color_channel;
+use blam_sim::render::pass_animation_halo1::read_model_animation;
+use blam_sim::render_methods::render_method_options_halo1::CeDetailFunction;
+use blam_sim::render_methods::render_method_options_halo1::CeDetailMask;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
 use super::base::{
     ALPHA_REFERENCE, AMBIENT, COMMON_FILE, FIRST_LIGHT_COLOR, FIRST_LIGHT_DIRECTION, GREY,
     REFLECTION_TINT, SECOND_LIGHT_COLOR, SECOND_LIGHT_DIRECTION, ShaderFlags, WHITE, flat,

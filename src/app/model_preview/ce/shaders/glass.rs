@@ -1,16 +1,16 @@
 //! The glass shader's passes: tint, reflection and diffuse.
 
-use blam_sim::effects::halo1::shader_animation::CeModelAnimation;
-use blam_sim::effects::halo1::shader_animation::nonzero;
+use blam_sim::render::pass_animation_halo1::CeModelAnimation;
+use blam_sim::render::pass_animation_halo1::nonzero;
 use super::base::{
     AMBIENT, FIRST_LIGHT_COLOR, GLASS_BUMPED_FILE, GLASS_DIFFUSE_FILE, GLASS_FLAT_FILE,
     GLASS_TINT_FILE, GREY, SECOND_LIGHT_COLOR, SECOND_LIGHT_DIRECTION, ShaderFlags, SimplePass,
     WHITE, flat, flat_normal, normalization, plain_blend, CeShaderSource,
     texture,
 };
-use blam_sim::effects::halo1::shader_options::GlassReflection;
+use blam_sim::render_methods::render_method_options_halo1::GlassReflection;
 use super::special::unseen_pass;
-use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
 use super::transparent::TRANSPARENT_DECAL_DEPTH_BIAS;
 use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9DrawPass, Dx9VertexStage, Image, SamplerKind,

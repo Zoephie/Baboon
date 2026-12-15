@@ -9,11 +9,11 @@
 //! `build_sprite_rotational`. What tool's postprocess (`sub_49BFC0`,
 //! `sub_49BFE0`) fills in for the game is filled in here.
 //!
-//! Moved to `blam_sim::effects::halo1::particle_systems`.
+//! Moved to `blam_sim::effects::particle_systems_halo1`.
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::particle_systems::*;
+use blam_sim::effects::particle_systems_halo1::*;
 
 mod tests;

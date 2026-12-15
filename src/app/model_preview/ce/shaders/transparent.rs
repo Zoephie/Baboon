@@ -1,23 +1,23 @@
 //! The transparent generic and chicago shaders' passes, with their stages, fades and maps.
 
 use blam_sim::render::pass_animation_dx9::PassVisibility;
-use blam_sim::effects::halo1::shader_animation::CeColorAnimation;
-use blam_sim::effects::halo1::shader_animation::CeMapAnimation;
-use blam_sim::effects::halo1::shader_animation::CeModelAnimation;
-use blam_sim::effects::halo1::shader_animation::color_channel;
-use blam_sim::effects::halo1::shader_animation::function_source;
-use blam_sim::effects::halo1::shader_animation::identity_map_rows;
-use blam_sim::effects::halo1::shader_animation::nonzero;
-use blam_sim::effects::halo1::shader_animation::read_map_animation;
+use blam_sim::render::pass_animation_halo1::CeColorAnimation;
+use blam_sim::render::pass_animation_halo1::CeMapAnimation;
+use blam_sim::render::pass_animation_halo1::CeModelAnimation;
+use blam_sim::render::pass_animation_halo1::color_channel;
+use blam_sim::render::pass_animation_halo1::function_source;
+use blam_sim::render::pass_animation_halo1::identity_map_rows;
+use blam_sim::render::pass_animation_halo1::nonzero;
+use blam_sim::render::pass_animation_halo1::read_map_animation;
 use super::base::{
     ALPHA_REFERENCE, CHICAGO_FILE, CeShaderSource, CeTranslated, GENERIC_FILE, ShaderFlags,
     flat, shader_directory, source_error, texture,
 };
-use blam_sim::effects::halo1::shader_options::ChicagoFunction;
-use blam_sim::effects::halo1::shader_options::FirstMapType;
-use blam_sim::effects::halo1::options::CeOption;
-use blam_sim::effects::halo1::options::FadeMode;
-use blam_sim::effects::halo1::options::PeriodicFunction;
+use blam_sim::render_methods::render_method_options_halo1::ChicagoFunction;
+use blam_sim::render_methods::render_method_options_halo1::FirstMapType;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
+use blam_sim::tag_files::tag_options_halo1::FadeMode;
+use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
 use super::glass::{decal_bias, glass_passes};
 use super::model::layer_extension;
 use super::special::{meter_pass, plasma_pass, water_passes};

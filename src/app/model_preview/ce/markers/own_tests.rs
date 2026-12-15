@@ -15,7 +15,7 @@ use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use std::collections::HashMap;
 
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::*;
+use blam_sim::objects::object_markers_halo1::*;
 
 fn marker(
     name: &str,

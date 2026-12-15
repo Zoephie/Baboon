@@ -1,6 +1,6 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::random::CeRandom;
+use blam_sim::math::random_math_halo1::CeRandom;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
@@ -14,17 +14,17 @@ use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::sprite_sheet::CeSecondaryDraw;
+use blam_sim::bitmaps::bitmap_group_halo1::CeSecondaryDraw;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::sprite_sheet::CeSecondaryMap;
+use blam_sim::bitmaps::bitmap_group_halo1::CeSecondaryMap;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::sprite_sheet::CeSpriteSheet;
+use blam_sim::bitmaps::bitmap_group_halo1::CeSpriteSheet;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::sprite_sheet::read_secondary_map;
+use blam_sim::bitmaps::bitmap_group_halo1::read_secondary_map;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::sprite_sheet::read_sprite_sheet;
+use blam_sim::bitmaps::bitmap_group_halo1::read_sprite_sheet;
 #[allow(unused_imports)]
 use blam_sim::math::real_math::cross;
 #[allow(unused_imports)]
@@ -34,11 +34,11 @@ use blam_sim::math::real_math::unit_or_unchanged;
 #[allow(unused_imports)]
 use blam_sim::physics::point_physics::PointPhysics;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::particle_systems::read::*;
+use blam_sim::effects::particle_systems_halo1::read::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::particle_systems::sim::*;
+use blam_sim::effects::particle_systems_halo1::sim::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::particle_systems::draw::*;
+use blam_sim::effects::particle_systems_halo1::draw::*;
 
 
 #[test]
@@ -126,8 +126,8 @@ fn a_jet_works_out_its_axis_after_adding_the_system_velocity() {
 /// nothing there and draws no sprite, so the sheet hands back no corners.
 #[test]
 fn a_sideways_sprite_0_seen_from_behind_draws_nothing_as_in_the_game() {
-    use blam_sim::effects::halo1::sprite_sheet::CeSpriteFrame;
-    use blam_sim::effects::halo1::sprite_sheet::SpritePlaced;
+    use blam_sim::bitmaps::bitmap_group_halo1::CeSpriteFrame;
+    use blam_sim::bitmaps::bitmap_group_halo1::SpritePlaced;
     let frame = CeSpriteFrame {
         rect: [0.0, 1.0, 0.0, 1.0],
         registration: [0.5, 0.5],

@@ -49,7 +49,7 @@
 
 use std::collections::HashMap;
 
-use blam_sim::objects::object_lights_halo2::{
+use blam_sim::render::render_objects_static_lighting_halo2::{
     ChocolateMountain, Halo2ObjectDefinition, Halo2ObjectLight, Halo2Sampling, chocolate_mountain_load, halo2_object_definition_read, halo2_object_definitions_load,
     halo2_object_light_at, halo2_sampling_load, shader_diffuse_map,
 };

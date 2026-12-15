@@ -51,10 +51,10 @@ use super::structure::{
     CeEnvironmentLook, CeLinkedPass, CeStructureBuilder, CeStructureMaterial, STRUCTURE_CULL, TEXSCALE, UvAnimation, by_slot, normalization, put_component,
     put_view, structure_layout, texture_or, wrap,
 };
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
-use blam_sim::effects::halo1::options::CeOption;
-use blam_sim::effects::halo1::options::PeriodicFunction;
-use blam_sim::effects::halo1::periodic::periodic_evaluate;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
+use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
+use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
 use blam_sim::math::color_math::RgbInterpolation;
 use blam_sim::math::color_math::rgb_colors_interpolate;
 use blam_sim::tag_files::tag_fields::has_flag;

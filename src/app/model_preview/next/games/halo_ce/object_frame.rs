@@ -48,7 +48,7 @@ use super::materials::{CeObjectValues, CePassMaterial, DECAL, FRAME_COPY, OPAQUE
 use super::object_flares::{CE_OBJECT_FLARES, CE_OBJECT_FLARES_STAGE, ce_flare_quads};
 use super::object_sprites::{CeSpriteFeed, CeSpriteSlots, SPRITES, add_sprite_slots};
 use super::sprite_quads::{QuadSlots, add_quad_slots, quad_stage};
-use blam_sim::effects::halo1::lights::CeLight;
+use blam_sim::objects::lights_halo1::CeLight;
 use super::stages::OBJECT_BONES;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::sort::sort_points;
@@ -853,7 +853,7 @@ mod gate {
         assert!(!flags.is_empty(), "the flag weapon's flag");
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
         let ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
-        let moved = blam_sim::effects::halo1::flags::CeFlagField::default().advance(flags, bones, ground, frame.time, frame.geometry_id);
+        let moved = blam_sim::objects::flags_halo1::CeFlagField::default().advance(flags, bones, ground, frame.time, frame.geometry_id);
         let mut expected = frame.preview.vertices.clone();
         for (first, cloth) in &moved {
             for (vertex, (position, normal)) in expected[*first..].iter_mut().zip(cloth) {

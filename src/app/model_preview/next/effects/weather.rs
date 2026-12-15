@@ -51,7 +51,7 @@ use super::layer::{add_part, placeholder_mesh};
 use super::material::CornerFeed;
 use super::scenery::fog_sprite;
 use super::shader::PARTICLE_ENTRY;
-use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprites, RunLook, effect_sprite, sprite_records};
@@ -484,9 +484,9 @@ pub(in crate::app::model_preview) fn ce_weather_strips(
     frames: &[Vec<[f32; 4]>],
     view: &ViewFrame,
 ) -> Vec<([[f32; 5]; 4], [f32; 4])> {
-    use blam_sim::effects::halo1::options::CeOption as _;
-    use blam_sim::effects::halo1::options::FadeMode;
-    use blam_sim::effects::halo1::options::ParticleOrientation;
+    use blam_sim::tag_files::tag_options_halo1::CeOption as _;
+    use blam_sim::tag_files::tag_options_halo1::FadeMode;
+    use blam_sim::tag_files::tag_options_halo1::ParticleOrientation;
     let mode = ParticleOrientation::from_number(usize::from(definition.render_mode)).unwrap_or_default();
     let fade_mode = FadeMode::from_number(usize::from(definition.fade_mode)).unwrap_or_default();
     let mut strips = Vec::with_capacity(sprites.len());
@@ -495,7 +495,7 @@ pub(in crate::app::model_preview) fn ce_weather_strips(
         let direction = if definition.render_direction_source == 1 { particle.acceleration } else { particle.velocity };
         let direction = if direction.iter().all(|&axis| axis == 0.0) { [0.0, 0.0, 1.0] } else { direction };
         let to_particle = normalize_or(std::array::from_fn(|k| sprite.position[k] - view.eye[k]));
-        let (across, up) = blam_sim::effects::halo1::effects::ce_sprite_basis(mode, direction, to_particle, view);
+        let (across, up) = blam_sim::effects::effects_halo1::ce_sprite_basis(mode, direction, to_particle, view);
         let mut fade = sprite.fade;
         if mode != ParticleOrientation::ScreenFacing {
             let normal = normalize_or(cross3(across, up));

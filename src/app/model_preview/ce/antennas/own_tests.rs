@@ -38,14 +38,14 @@ use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::antennas::*;
+use blam_sim::objects::antennas::antenna_halo1::*;
 
 use crate::app::model_preview::ce::lights::tests::VIEW;
 

@@ -6,11 +6,11 @@
 //! comes from no code in reach: `rate`, the bounds' default and the step size
 //! are as Xbox maps have them baked, against their fields.
 //!
-//! Moved to `blam_sim::effects::halo1::functions`.
+//! Moved to `blam_sim::objects::object_functions::object_functions_halo1`.
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::functions::*;
+use blam_sim::objects::object_functions::object_functions_halo1::*;
 
 mod own_tests;

@@ -118,7 +118,7 @@ pub(in crate::app::model_preview) struct CeObjectValues {
 /// the game offsets each datum).
 #[derive(Debug, Clone)]
 pub(in crate::app::model_preview) struct CeObjectFunctionState {
-    pub functions: blam_sim::effects::halo1::functions::CeObjectFunctions,
+    pub functions: blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions,
     pub inputs: [f32; 4],
     pub clock_offset: f32,
 }
@@ -1003,10 +1003,10 @@ impl CePassMaterial {
         if let (Some((source, _)), Some((own, _))) = (self.ripple_source(draw), self.ripples.as_ref())
             && !Arc::ptr_eq(&source, own)
         {
-            for register in blam_sim::effects::halo1::shader_water::water_ripple_registers() {
+            for register in blam_sim::render::render_water_halo1::water_ripple_registers() {
                 let mut value = [0.0; 4];
                 source.animation.constant(register, &mut value, time, &values.change_colors, &outputs);
-                if register == blam_sim::effects::halo1::shader_water::water_ripple_registers().end - 1 {
+                if register == blam_sim::render::render_water_halo1::water_ripple_registers().end - 1 {
                     let mut mine = [0.0; 4];
                     own.animation.constant(register, &mut mine, time, &values.change_colors, &outputs);
                     // Its levels past the source's were never built: read

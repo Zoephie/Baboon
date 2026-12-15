@@ -11,12 +11,12 @@ use crate::app::model_preview::data::RenderModelPreviewMaterial;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::load::TagReader;
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 use blam_sim::physics::point_physics::PointPhysics;
-use blam_sim::effects::halo1::options::CeOption;
-use blam_sim::effects::halo1::flags::*;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
+use blam_sim::objects::flags_halo1::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::flags::*;
+use blam_sim::objects::flags_halo1::*;
 
 pub fn read_flag(
     reader: &TagReader,

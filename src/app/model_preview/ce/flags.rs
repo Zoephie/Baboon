@@ -5,11 +5,11 @@
 //! `flag_set_trailing_shape`, `flag_tesselate_region`, `flag_update_attachment`,
 //! `flag_update`, `flags_update`, `flag_render` and `flag_render_proper`.
 //!
-//! Moved to `blam_sim::effects::halo1::flags`.
+//! Moved to `blam_sim::objects::flags_halo1`.
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::flags::*;
+use blam_sim::objects::flags_halo1::*;
 
 mod own_tests;

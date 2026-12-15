@@ -87,10 +87,10 @@ use blam_sim::objects::object_attachments_halo1::Halo1Attachment;
 
 use super::dynamic_lights::{CeDynamicLight, CeLightLooks};
 use super::materials::{CeObjectFunctionState, image_texture, solid};
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
-use blam_sim::effects::halo1::options::CeOption;
-use blam_sim::effects::halo1::options::PeriodicFunction;
-use blam_sim::effects::halo1::periodic::periodic_evaluate;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
+use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
+use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
 use blam_sim::math::color_math::RgbInterpolation;
 use blam_sim::math::color_math::rgb_colors_interpolate;
 use blam_sim::tag_files::tag_fields::argb;

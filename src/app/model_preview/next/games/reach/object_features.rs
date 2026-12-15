@@ -116,9 +116,9 @@ use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc,
 use blam_sim::objects::object_lights_reach::ReachLightMethod;
 use blam_sim::objects::object_lights_reach::ReachLitLight;
 use blam_sim::objects::object_lights_reach::inline_rows;
-use blam_sim::render::object_shadow_reach::ReachShadowCamera;
-use blam_sim::render::object_shadow_reach::ReachShadowFilter;
-use blam_sim::render::object_shadow_reach::hull_planes;
+use blam_sim::render::render_lightmap_shadows_reach::ReachShadowCamera;
+use blam_sim::render::render_lightmap_shadows_reach::ReachShadowFilter;
+use blam_sim::render::render_lightmap_shadows_reach::hull_planes;
 
 /// The object's own instance in a [`ReachObjectScene`].
 const OBJECT_INSTANCE: u32 = 0;

@@ -29,7 +29,7 @@ use crate::app::model_preview::dx9::passes::Dx9TextureSource;
 use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
-use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
 use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
 use crate::core::shader_translate::SamplerKind;
 
@@ -37,10 +37,10 @@ mod base;
 pub(in crate::app::model_preview) mod resolve;
 pub(in crate::app::model_preview) use base::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::periodic::*;
+use blam_sim::math::periodic_functions_halo1::*;
 #[allow(unused_imports)]
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::shader_animation::*;
+use blam_sim::render::pass_animation_halo1::*;
 mod model;
 pub(in crate::app::model_preview) use model::*;
 mod transparent;
@@ -53,7 +53,7 @@ mod special;
 #[cfg(test)]
 mod water;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::shader_water::water_ripple_registers;
+use blam_sim::render::render_water_halo1::water_ripple_registers;
 pub(in crate::app::model_preview) use camo::*;
 #[cfg(test)]
 mod tests;

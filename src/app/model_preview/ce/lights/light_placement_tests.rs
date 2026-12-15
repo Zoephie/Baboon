@@ -24,9 +24,9 @@ use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::periodic::periodic_evaluate;
+use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::transition::transition_evaluate;
+use blam_sim::math::function_definitions_halo1::transition_evaluate;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
@@ -38,13 +38,13 @@ use blam_sim::math::real_math::dot;
 #[allow(unused_imports)]
 use blam_sim::math::real_math::lerp;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::light::*;
+use blam_sim::objects::lights_halo1::light::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::flare::*;
+use blam_sim::objects::lights_halo1::flare::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::point::*;
+use blam_sim::objects::lights_halo1::point::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::effect::*;
+use blam_sim::objects::lights_halo1::effect::*;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attachments_of;
 #[allow(unused_imports)]
@@ -52,30 +52,30 @@ use blam_tags::TagFile;
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::CeFound;
+use blam_sim::objects::object_markers_halo1::CeFound;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::CeMarker;
+use blam_sim::objects::object_markers_halo1::CeMarker;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::flare::BrightnessScale;
+use blam_sim::objects::lights_halo1::flare::BrightnessScale;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::flare::CeFlare;
+use blam_sim::objects::lights_halo1::flare::CeFlare;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::flare::CoronaRotation;
+use blam_sim::objects::lights_halo1::flare::CoronaRotation;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::PeriodicFunction;
+use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::point::read_light_tag;
+use blam_sim::objects::lights_halo1::point::read_light_tag;
 #[allow(unused_imports)]
 use std::sync::Arc;
 
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::lights::light::*;
+use blam_sim::objects::lights_halo1::light::*;
 use std::collections::HashMap;
 
 fn markers(names: &[(&str, f32)]) -> CeObjectMarkers {

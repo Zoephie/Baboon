@@ -23,9 +23,9 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::load::loose_weapon_paths;
 use crate::app::editor::object_reference;
 use crate::app::tag_path;
-use blam_sim::effects::halo1::functions::CeObjectFunctions;
-use blam_sim::effects::halo1::functions::read_ce_forced_permutation;
-use blam_sim::effects::halo1::functions::read_ce_object_functions;
+use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions;
+use blam_sim::objects::object_functions::object_functions_halo1::read_ce_forced_permutation;
+use blam_sim::objects::object_functions::object_functions_halo1::read_ce_object_functions;
 use crate::app::model_preview::weapons::WeaponOption;
 use std::collections::HashMap;
 
@@ -42,7 +42,7 @@ pub(crate) struct CeAttachedObject {
     pub(crate) path: String,
     pub(crate) markers: Vec<RenderModelPreviewMarker>,
     /// Its own origin, where it is held: what a name it lacks finds.
-    pub(crate) origin: blam_sim::effects::halo1::markers::CeMarker,
+    pub(crate) origin: blam_sim::objects::object_markers_halo1::CeMarker,
     /// It has no model, so stays hidden (`object_set_visibility`), and
     /// `weapon_effect_new` plays its effects on the unit.
     pub(crate) hidden: bool,

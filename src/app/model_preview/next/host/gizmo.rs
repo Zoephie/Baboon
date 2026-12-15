@@ -39,7 +39,7 @@
 
 use std::f32::consts::TAU;
 
-use blam_sim::objects::object_lights_halo2::rotate_euler;
+use blam_sim::render::render_objects_static_lighting_halo2::rotate_euler;
 use blam_sim::physics::collision_bsp::CollisionTestFlags;
 use blam_sim::render::render_objects_static_lighting::euler_basis;
 use blam_sim::scenario::scenario_constants::LevelFamily;

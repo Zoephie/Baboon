@@ -2,7 +2,7 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::random::CeRandom;
+use blam_sim::math::random_math_halo1::CeRandom;
 #[allow(unused_imports)]
 use blam_sim::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
@@ -26,7 +26,7 @@ use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::blend::FramebufferBlend;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
@@ -40,15 +40,15 @@ use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]
 use crate::core::shader_translate::SamplerKind;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::widgets::light_volume::*;
+use blam_sim::objects::widgets_halo1::light_volume::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::widgets::lightning::*;
+use blam_sim::objects::widgets_halo1::lightning::*;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::widgets::glow::*;
+use blam_sim::objects::widgets_halo1::glow::*;
 #[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::markers::CeObjectMarkers;
+use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 #[allow(unused_imports)]
 use blam_tags::TagFile;
 #[allow(unused_imports)]
@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::widgets::lightning::*;
+use blam_sim::objects::widgets_halo1::lightning::*;
 
 fn marker(x: f32, octaves: u32, ends: bool) -> LightningMarker {
     LightningMarker {

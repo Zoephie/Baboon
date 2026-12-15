@@ -2856,7 +2856,7 @@ fn a_halo2_wind_blows_by_the_periodic_noise() {
         wind.update(&mut particles, state, 0.1, surface);
         (particles[0].velocity, particles[0].rotation_rate)
     };
-    let k = (blam_sim::effects::wind_halo2::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
+    let k = (blam_sim::scenario::wind_halo2::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
     let (velocity, spin) = run(&Breeze([2.0, 0.0, 0.0]), false);
     assert!(k != 0.0 && (velocity[0] - 2.0 * k * 3.0).abs() < 1e-6 && velocity[1] == 0.0);
     assert!((spin - k * 90.0 / 360.0).abs() < 1e-6);
@@ -2874,7 +2874,7 @@ fn a_reach_wind_spins_whole_and_blows_no_velocity() {
     let reach = ParticleWind::fixed(3.0, 0.5, 90.0).as_reach();
     let mut particles = vec![Particle { velocity: [0.0; 3], position: [0.0; 3], ..test_particle() }];
     reach.update(&mut particles, state, 0.1, &Breeze([0.0; 3]));
-    let k = (blam_sim::effects::wind_halo2::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
+    let k = (blam_sim::scenario::wind_halo2::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
     assert_eq!(particles[0].velocity, [0.0; 3]);
     assert!((particles[0].rotation_rate - k * 90.0).abs() < 1e-6);
     let mut halo2 = vec![Particle { velocity: [0.0; 3], position: [0.0; 3], ..test_particle() }];

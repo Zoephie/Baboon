@@ -8,9 +8,9 @@ use std::sync::Arc;
 #[allow(unused_imports)]
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::CeOption;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
 #[allow(unused_imports)]
-use blam_sim::effects::halo1::options::FadeMode;
+use blam_sim::tag_files::tag_options_halo1::FadeMode;
 #[allow(unused_imports)]
 use blam_sim::effects::contrails_common::ContrailScales;
 #[allow(unused_imports)]

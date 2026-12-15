@@ -77,19 +77,19 @@ use blam_tags::math::RealPoint3d;
 use super::layer::{add_part, corner_capacity, placeholder_mesh};
 use super::material::CornerFeed;
 use super::systems::{ParticleSet, SetFlight, affine_inverse, view_frame_of};
-use blam_sim::effects::halo1::blend::FramebufferBlend;
-use blam_sim::effects::halo1::effects::CeAdvanceTo;
-use blam_sim::effects::halo1::effects::CeEffectDef;
-use blam_sim::effects::halo1::effects::CeEventPlays;
-use blam_sim::effects::halo1::effects::CeObjectInputs;
-use blam_sim::effects::halo1::effects::CeParticleField;
-use blam_sim::effects::halo1::effects::CeParticleLight;
-use blam_sim::effects::halo1::effects::def_key;
-use blam_sim::effects::halo1::effects::reachable_defs;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
+use blam_sim::effects::effects_halo1::CeAdvanceTo;
+use blam_sim::effects::effects_halo1::CeEffectDef;
+use blam_sim::effects::effects_halo1::CeEventPlays;
+use blam_sim::effects::effects_halo1::CeObjectInputs;
+use blam_sim::effects::effects_halo1::CeParticleField;
+use blam_sim::effects::effects_halo1::CeParticleLight;
+use blam_sim::effects::effects_halo1::def_key;
+use blam_sim::effects::effects_halo1::reachable_defs;
 use blam_sim::render::render_objects_static_lighting_halo1::light_particle;
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1BspAssembly, Halo1LevelAssembly};
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
-use blam_sim::effects::halo1::particle_systems::CeParticleSystemField;
+use blam_sim::effects::particle_systems_halo1::CeParticleSystemField;
 use blam_sim::objects::object_attachments::attachment_refs;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_view::PlacementTurn;
@@ -110,7 +110,7 @@ use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageDat
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::effects::particles::ParticleSystem;
-use blam_sim::effects::halo1::sprite_sheet::CeSecondaryDraw;
+use blam_sim::bitmaps::bitmap_group_halo1::CeSecondaryDraw;
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprites, CeObjectSprite, RunLook, effect_sprite, sprite_records};
 use super::shader::PARTICLE_ENTRY;
@@ -1041,13 +1041,13 @@ pub(in crate::app::model_preview) fn ce_decal_maker(
     collision: Arc<blam_sim::physics::collisions::LevelCollision>,
     active: blam_sim::scenario::scenario_constants::BspMask,
     inputs: Arc<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalInputs>,
-    water: blam_sim::effects::halo1::effects::CeWater,
+    water: blam_sim::effects::effects_halo1::CeWater,
     transform: [f32; 12],
     cache: Arc<crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache>,
-) -> blam_sim::effects::halo1::effects::CeDecalMaker {
+) -> blam_sim::effects::effects_halo1::CeDecalMaker {
     use blam_sim::physics::collision_bsp::CollisionTestFlags;
     use blam_sim::structures::structure_runtime_decals_halo1::halo1_decal_new_from_effect;
-    blam_sim::effects::halo1::effects::CeDecalMaker(Arc::new(move |request, seed| {
+    blam_sim::effects::effects_halo1::CeDecalMaker(Arc::new(move |request, seed| {
         let start = transform_point(&transform, request.start);
         let vector = transform_vector(&transform, request.vector);
         let at = RealPoint3d { x: start[0], y: start[1], z: start[2] };
@@ -1112,7 +1112,7 @@ const CE_SORT_BIAS: f32 = 0.25;
 /// particle the game's two arrays hold (`particles`, 1024, and `particle
 /// system particles`, 512, shared by the whole level), whatever moment the
 /// layer was sized at.
-const CE_PART_CORNERS: u32 = ((blam_sim::effects::halo1::effects::MOST_PARTICLES + blam_sim::effects::halo1::particle_systems::MOST_SYSTEM_PARTICLES) * 6) as u32;
+const CE_PART_CORNERS: u32 = ((blam_sim::effects::effects_halo1::MOST_PARTICLES + blam_sim::effects::particle_systems_halo1::MOST_SYSTEM_PARTICLES) * 6) as u32;
 
 /// The later moments (seconds past the still) a layer probes its sets at,
 /// beside the still itself, to find every part they draw and its reach.
@@ -1444,7 +1444,7 @@ pub(in crate::app::model_preview) fn ce_water(
     collision: Arc<blam_sim::physics::collisions::LevelCollision>,
     active: blam_sim::scenario::scenario_constants::BspMask,
     to_world: [f32; 12],
-) -> blam_sim::effects::halo1::effects::CeWater {
+) -> blam_sim::effects::effects_halo1::CeWater {
     let origin = RealPoint3d { x: to_world[9], y: to_world[10], z: to_world[11] };
     let object = collision.cluster_at(active, origin);
     let at = move |point: [f32; 3], test: fn(&Halo1LevelAssembly, ClusterReference, [f32; 3]) -> bool, assembly: &Halo1LevelAssembly, collision: &blam_sim::physics::collisions::LevelCollision, fallback: Option<ClusterReference>| {
@@ -1456,7 +1456,7 @@ pub(in crate::app::model_preview) fn ce_water(
     let a = Arc::clone(&assembly);
     let located = Arc::new(move |point: [f32; 3]| object.is_some_and(|cluster| ce_underwater(&a, cluster, transform_point(&to_world, point))));
     let current = Arc::new(move |point| at(point, ce_in_current, &assembly, &collision, object));
-    blam_sim::effects::halo1::effects::CeWater { underwater, located, current }
+    blam_sim::effects::effects_halo1::CeWater { underwater, located, current }
 }
 
 /// The lights `sets`' effects can make (`light` parts, CE-FX-AUDIT;
@@ -1477,7 +1477,7 @@ pub(in crate::app::model_preview) fn ce_effect_lights(
     looks: &mut crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks,
 ) -> CeEffectLights {
     use blam_sim::scenario::scenario_level_assembly_halo1::halo1_light_definition_read;
-    use blam_sim::effects::halo1::effects::CeParticleField;
+    use blam_sim::effects::effects_halo1::CeParticleField;
     use blam_sim::render::render_view::posed_on;
     use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeDynamicLight, CeLiveLight};
     let mut definitions: HashMap<String, Option<blam_sim::scenario::scenario_level_assembly_halo1::Halo1LightDefinition>> = HashMap::new();
@@ -1586,7 +1586,7 @@ pub(in crate::app::model_preview) struct CeEffectLights {
 /// the value it shows.
 pub(in crate::app::model_preview) struct CeLightSlot {
     pub set: usize,
-    pub place: blam_sim::effects::halo1::effects::CeLightPlace,
+    pub place: blam_sim::effects::effects_halo1::CeLightPlace,
     /// Which of the place's lights, newest first.
     pub rank: usize,
     pub live: Arc<crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLiveLight>,
@@ -1685,15 +1685,15 @@ pub struct CeScenerySet {
     pub(in crate::app::model_preview) effects: CeParticleField,
     systems: CeParticleSystemField,
     /// Its contrails (`contrail_new` on its markers, `contrails_update`).
-    contrails: blam_sim::effects::halo1::contrails::CeContrailField,
+    contrails: blam_sim::effects::contrails_halo1::CeContrailField,
     /// What lights what its effects make (a level's structure).
     light: Option<CeParticleLight>,
     /// What its particles land on (a level's structure).
     surface: Option<Arc<dyn blam_sim::effects::particles::ParticleSurface>>,
     /// The level's water.
-    water: Option<blam_sim::effects::halo1::effects::CeWater>,
+    water: Option<blam_sim::effects::effects_halo1::CeWater>,
     /// What makes its effects' decals on the level's structure.
-    decal_maker: Option<blam_sim::effects::halo1::effects::CeDecalMaker>,
+    decal_maker: Option<blam_sim::effects::effects_halo1::CeDecalMaker>,
     ground: f32,
     load: u64,
     time: f32,
@@ -2681,7 +2681,7 @@ mod tests {
         let banshee = loader.definition("vehicles\\banshee\\banshee", "vehicle").expect("the banshee loads");
         let preview = banshee.ce.as_ref().expect("the banshee's contrails are read");
         assert!(!preview.ce.contrails.is_empty(), "wingtip contrails");
-        let ribbons = |contrails: Vec<blam_sim::effects::halo1::contrails::CeContrailAt>| -> usize {
+        let ribbons = |contrails: Vec<blam_sim::effects::contrails_halo1::CeContrailAt>| -> usize {
             let mut changed = (**preview).clone();
             changed.ce.contrails = contrails;
             let mut set = CeScenerySet::new("banshee".to_owned(), Arc::new(changed), IDENTITY_TRANSFORM, banshee.ground, 1);
@@ -3756,6 +3756,6 @@ pub fn h2_media_planes(fog: &blam_sim::scenario::scenario_fog_halo2::Halo2FogLev
 /// entry's, and the entry each cluster names (`halo2_cluster_weather`).
 #[derive(Debug)]
 pub struct H2LevelWind {
-    pub wind: blam_sim::effects::wind_halo2::H2Wind,
+    pub wind: blam_sim::scenario::wind_halo2::H2Wind,
     pub clusters: HashMap<(u8, u16), usize>,
 }

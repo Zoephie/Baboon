@@ -56,10 +56,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::materials::{image_texture, solid};
-use blam_sim::effects::halo1::blend::FramebufferBlend;
-use blam_sim::effects::halo1::lights::CeLight;
-use blam_sim::effects::halo1::simulations::CeSimulations;
-use blam_sim::effects::halo1::sprite_sheet::CeSecondaryDraw;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
+use blam_sim::objects::lights_halo1::CeLight;
+use blam_sim::effects::effects_halo1::simulations::CeSimulations;
+use blam_sim::bitmaps::bitmap_group_halo1::CeSecondaryDraw;
 use crate::app::model_preview::common::camera::clip_position;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_quads::AntennaQuad;
@@ -294,7 +294,7 @@ impl CeObjectSimulations {
         let states = &frame.ce.objects;
         let inputs = |object: u8| {
             let state = states.get(object as usize);
-            blam_sim::effects::halo1::effects::CeObjectInputs {
+            blam_sim::effects::effects_halo1::CeObjectInputs {
                 active: state.map_or([false; 4], |state| state.active),
                 outputs: state.map_or([0.0; 4], |state| state.outputs),
                 change_colors: state.map_or([[1.0; 3]; 4], |state| state.change_colors),
@@ -302,7 +302,7 @@ impl CeObjectSimulations {
         };
         let ground = self.ground(frame);
         let others = self.simulations.pctl.particle_count();
-        let to = blam_sim::effects::halo1::effects::CeAdvanceTo { bones, ground, time: frame.time, load: frame.geometry_id };
+        let to = blam_sim::effects::effects_halo1::CeAdvanceTo { bones, ground, time: frame.time, load: frame.geometry_id };
         self.simulations.particles.advance(effects, &frame.ce.plays, inputs, to, others);
         self.events_running = self.simulations.particles.runs_played(effects.len());
         self.frame_lights = self.simulations.particles.lights(effects);
@@ -334,8 +334,8 @@ impl CeObjectSimulations {
         let switched = |object: u8| states.get(object as usize).map_or(([0.0; 4], [false; 4]), |state| (state.outputs, state.active));
         self.simulations.contrails.advance(contrails, switched, bones, ground, frame.time, frame.geometry_id);
         let change_colors = |object: u8| frame.ce.state_of(object).1;
-        let defs: HashMap<usize, Arc<blam_sim::effects::halo1::effects::CeEffectDef>> =
-            blam_sim::effects::halo1::effects::reachable_defs(effects).into_iter().map(|def| (blam_sim::effects::halo1::effects::def_key(&def), def)).collect();
+        let defs: HashMap<usize, Arc<blam_sim::effects::effects_halo1::CeEffectDef>> =
+            blam_sim::effects::effects_halo1::reachable_defs(effects).into_iter().map(|def| (blam_sim::effects::effects_halo1::def_key(&def), def)).collect();
         let mut sprites = Groups::default();
         // Made afresh every frame, as the game draws it.
         let seed = (frame.time * 1000.0) as u32;
@@ -375,7 +375,7 @@ impl CeObjectSimulations {
                 )
             };
             let others = self.simulations.particles.system_particle_count();
-            let to = blam_sim::effects::halo1::effects::CeAdvanceTo { bones, ground, time: frame.time, load: frame.geometry_id };
+            let to = blam_sim::effects::effects_halo1::CeAdvanceTo { bones, ground, time: frame.time, load: frame.geometry_id };
             self.simulations.pctl.advance(systems, inputs, to, others);
             for quad in self.simulations.pctl.quads(systems, &view, pixel_of) {
                 let image = systems

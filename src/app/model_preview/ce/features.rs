@@ -19,19 +19,19 @@ features!(super::CeFeatures {
 // Halo CE's features take their inputs from the object's A to D outputs, not
 // from Halo 2's function names; an effect runs at rest only when no event
 // plays it.
-impl Feature for blam_sim::effects::halo1::antennas::CeAntenna {
+impl Feature for blam_sim::objects::antennas::antenna_halo1::CeAntenna {
     const SPRITE: bool = true;
 }
 
-impl Feature for blam_sim::effects::halo1::lights::CeLight {
+impl Feature for blam_sim::objects::lights_halo1::CeLight {
     const SPRITE: bool = true;
 }
 
-impl Feature for blam_sim::effects::halo1::widgets::CeLightVolume {
+impl Feature for blam_sim::objects::widgets_halo1::CeLightVolume {
     const SPRITE: bool = true;
 }
 
-impl Feature for blam_sim::effects::halo1::effects::CeEffectAt {
+impl Feature for blam_sim::effects::effects_halo1::CeEffectAt {
     const SPRITE: bool = true;
 
     /// An event's effect runs only when played, and asks for frames then.
@@ -40,7 +40,7 @@ impl Feature for blam_sim::effects::halo1::effects::CeEffectAt {
     }
 }
 
-impl Feature for blam_sim::effects::halo1::contrails::CeContrailAt {
+impl Feature for blam_sim::effects::contrails_halo1::CeContrailAt {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {
@@ -48,7 +48,7 @@ impl Feature for blam_sim::effects::halo1::contrails::CeContrailAt {
     }
 }
 
-impl Feature for blam_sim::effects::halo1::widgets::CeLightning {
+impl Feature for blam_sim::objects::widgets_halo1::CeLightning {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {
@@ -56,7 +56,7 @@ impl Feature for blam_sim::effects::halo1::widgets::CeLightning {
     }
 }
 
-impl Feature for blam_sim::effects::halo1::widgets::CeGlow {
+impl Feature for blam_sim::objects::widgets_halo1::CeGlow {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {
@@ -64,13 +64,13 @@ impl Feature for blam_sim::effects::halo1::widgets::CeGlow {
     }
 }
 
-impl Feature for blam_sim::effects::halo1::flags::CeFlagAt {
+impl Feature for blam_sim::objects::flags_halo1::CeFlagAt {
     fn moves(&self) -> bool {
         true
     }
 }
 
-impl Feature for blam_sim::effects::halo1::particle_systems::CeParticleSystemAt {
+impl Feature for blam_sim::effects::particle_systems_halo1::CeParticleSystemAt {
     const SPRITE: bool = true;
 
     fn moves(&self) -> bool {

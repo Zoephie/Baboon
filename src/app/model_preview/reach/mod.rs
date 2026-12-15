@@ -35,7 +35,7 @@ pub(crate) struct ReachFeatures {
     /// `globals`' active camo curves, for a Reach object.
     pub camo: Option<std::sync::Arc<camo::ReachCamo>>,
     /// Whether a Reach object shadows itself, and its map's biases.
-    pub shadow_caster: Option<blam_sim::render::object_shadow_reach::ReachShadowCaster>,
+    pub shadow_caster: Option<blam_sim::render::render_lightmap_shadows_reach::ReachShadowCaster>,
     /// Reach's final composite noise map, for an object with an area screen
     /// effect that adds bright or dark noise.
     pub screen_noise: Option<blam_sim::bitmaps::bitmap_images::Gen3Bitmap>,

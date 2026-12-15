@@ -1537,7 +1537,7 @@ pub(in crate::app::model_preview) fn h2_build_level_object(
     index: usize,
     placement: &Placement,
     object: &CreatedObject,
-    light: Option<&blam_sim::objects::object_lights_halo2::Halo2ObjectLight>,
+    light: Option<&blam_sim::render::render_objects_static_lighting_halo2::Halo2ObjectLight>,
     out: &mut LevelScene,
 ) -> H2ObjectBuild {
     let mut scene_materials = std::mem::take(&mut out.scene.materials);
@@ -1555,7 +1555,7 @@ fn build_object(
     i: usize,
     placement: &Placement,
     object: &CreatedObject,
-    light: Option<&blam_sim::objects::object_lights_halo2::Halo2ObjectLight>,
+    light: Option<&blam_sim::render::render_objects_static_lighting_halo2::Halo2ObjectLight>,
     out: &mut LevelScene,
     scene_materials: &mut Vec<MaterialEntry>,
 ) -> H2ObjectBuild {
@@ -2945,9 +2945,9 @@ fn structure_mesh(
 fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -> Option<crate::app::model_preview::next::effects::scenery::H2LevelWind> {
     use blam_sim::render::render_weather_halo2::halo2_cluster_weather;
     use blam_sim::tag_files::TagProvider as _;
-    use blam_sim::effects::wind_halo2::H2Wind;
-    use blam_sim::effects::wind_halo2::WindDefinition;
-    use blam_sim::effects::wind_halo2::WindEntry;
+    use blam_sim::scenario::wind_halo2::H2Wind;
+    use blam_sim::scenario::wind_halo2::WindDefinition;
+    use blam_sim::scenario::wind_halo2::WindEntry;
     let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
     let scenario = provider.read_tag("scenario", &level.scenario.path).ok()?;
     let mut merges = blam_sim::scenario::scenario::MergeLog::default();
@@ -3507,9 +3507,9 @@ fn scenery_bucket<'a>(
     level: &'a Level,
     placement: &Placement,
     object: &CreatedObject,
-    mode: blam_sim::objects::object_lights_halo2::Halo2ObjectLightmapMode,
+    mode: blam_sim::render::render_objects_static_lighting_halo2::Halo2ObjectLightmapMode,
 ) -> Option<SceneryBucket<'a>> {
-    let blam_sim::objects::object_lights_halo2::Halo2ObjectLightmapMode::PerVertex(index) = mode else { return None };
+    let blam_sim::render::render_objects_static_lighting_halo2::Halo2ObjectLightmapMode::PerVertex(index) = mode else { return None };
     level.bsps.iter().filter(|b| object.bsps.contains(b.index)).find_map(|b| {
         let lightmap = b.lightmap.as_ref()?;
         let probe = lightmap.scenery_probes.get(usize::from(index))?;
@@ -3857,7 +3857,7 @@ pub fn object_group_tag(group: &str) -> Option<[u8; 4]> {
 /// `0x5C3F60`, yaw about world Z, then pitch about Y, then roll about X),
 /// each × its scale, then its position.
 pub fn placement_transform(position: [f32; 3], rotation: blam_tags::math::RealEulerAngles3d, scale: f32) -> [f32; 12] {
-    use blam_sim::objects::object_lights_halo2::rotate_euler;
+    use blam_sim::render::render_objects_static_lighting_halo2::rotate_euler;
     let [f, l, u] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| rotate_euler(rotation, axis).map(|c| c * scale));
     [f[0], f[1], f[2], l[0], l[1], l[2], u[0], u[1], u[2], position[0], position[1], position[2]]
 }
@@ -4221,7 +4221,7 @@ mod tests {
     /// control: a dynamic object keeps its lighting record and no colours.
     #[test]
     fn kit_per_vertex_scenery_take_their_bucket() {
-        use blam_sim::objects::object_lights_halo2::Halo2ObjectLightmapMode;
+        use blam_sim::render::render_objects_static_lighting_halo2::Halo2ObjectLightmapMode;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
         use blam_sim::scenario::scenario_zone_sets::BspSelection;
