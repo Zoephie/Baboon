@@ -7,6 +7,8 @@ use blam_tags::{
     parse_group_tag,
 };
 
+use blam_tags::text::parse_tag_value;
+
 use crate::core::tag_path;
 use crate::core::source::{TagEntry, TagEntryLocation};
 
@@ -638,25 +640,6 @@ pub(crate) fn parse_bounds_parts<'a>(
         .try_into()
         .map_err(|_| format!("expected {expected} as lower..upper"))?;
     Ok((lower, upper))
-}
-
-/// A typed `tag` field, in every spelling its display writes: `NONE` (any
-/// case) for -1, nothing for 0, `0x` and eight hex digits for a value that
-/// isn't four printable characters, and otherwise one to four characters.
-fn parse_tag_value(input: &str) -> Option<u32> {
-    if input.eq_ignore_ascii_case("none") {
-        return Some(u32::MAX);
-    }
-    if input.is_empty() {
-        return Some(0);
-    }
-    // Ten characters, so never a group tag, which has at most four.
-    if let Some(hex) = input.strip_prefix("0x").or_else(|| input.strip_prefix("0X"))
-        && hex.len() == 8
-    {
-        return u32::from_str_radix(hex, 16).ok();
-    }
-    parse_group_tag(input)
 }
 
 /// A typed string_id: empty, or the display's own `NONE`, is NONE. `none`

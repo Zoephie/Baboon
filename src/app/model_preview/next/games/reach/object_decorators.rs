@@ -32,7 +32,6 @@ use super::decorators::{ReachDecoratorsBuilt, decorator_stage, reach_decorators_
 use super::object_frame::{ReachCompositeSettings, reach_composite_stage};
 use super::shaders::ReachShaders;
 use super::stipple::{pattern_shaders, pattern_stages};
-use blam_sim::tag_files::tag_fields::elements;
 use crate::app::model_preview::decorators::{DecoratorSet, INSTANCE_BYTES, InstanceLayout, Placement, baked_light, blocks, pack, placement_light};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
@@ -51,35 +50,6 @@ use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, PassFilter
 use crate::core::game::GameId;
 use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
-
-/// A set's definition as the level's build reads it
-/// (`decorator_bake_reach::read_set_definition`), from its tag.
-pub(in crate::app::model_preview) fn read_definition(tag: &blam_tags::TagFile) -> ReachDecoratorSetDefinition {
-    let root = tag.root();
-    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-    let reference = |name: &str, group: &str| root.read_tag_ref_path(name).map(|path| path.trim().to_owned()).filter(|path| !path.is_empty()).map(|path| TagRef { group: group.to_owned(), path });
-    ReachDecoratorSetDefinition {
-        render_model: reference("Base", "render_model"),
-        lod_models: [reference("Lod2", "render_model"), reference("Lod3", "render_model"), reference("Lod4", "render_model")],
-        texture: reference("texture", "bitmap"),
-        render_flags: root.field("render flags").and_then(|f| f.flag_bits()).unwrap_or(0) as u8,
-        render_shader: root.field("render shader").and_then(|f| f.enum_index()).unwrap_or(0) as u8,
-        hanging: root.field("light sampling pattern").and_then(|f| f.enum_index()) == Some(1),
-        cull_block_size: real("cull block size"),
-        max_valid_lod: root.read_int_any("max valid lod").unwrap_or(-1) as i32,
-        lods: std::array::from_fn(|k| DecoratorLod {
-            start: real(&format!("start point{k}")),
-            end: real(&format!("end point{k}")),
-            scale: real(&format!("scale{k}")),
-            offset: real(&format!("offset{k}")),
-        }),
-        type_meshes: elements(root, "decorator types").iter().map(|t| t.read_int_any("mesh").unwrap_or(-1) as i32).collect(),
-        translucency: real("translucency"),
-        wave_flow: [real("wavelength X"), real("wavelength Y"), real("wave speed"), real("wave frequency")],
-        contrast: [real("shaded dark"), real("shaded bright"), real("unused1")],
-        ..ReachDecoratorSetDefinition::default()
-    }
-}
 
 /// The end that [`preview_definition`] gives Reach's one level: far past
 /// any view, so the level draws whole (its fade above 1 to three quarters
@@ -203,7 +173,7 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
     let path = frame.preview.materials.first().map(|material| material.shader_path.clone()).unwrap_or_default();
     let reader = TagReader::new(source);
     let tag = reader.load(&path, "decorator_set", *b"dctr").map_err(|error| format!("{path}: {error}"))?;
-    let definition = preview_definition(read_definition(&tag), set, REACH_WHOLE_END);
+    let definition = preview_definition(blam_sim::decorators::decorator_bake_reach::set_definition_from_tag(&tag), set, REACH_WHOLE_END);
     let decorators = set_blocks(set, &shown_types(set, frame), definition);
     let game = frame.preview.game.unwrap_or(GameId::HaloReach);
     let definitions = match source {

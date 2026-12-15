@@ -9,7 +9,7 @@
 //!   (`reach::object_decorators::pack_blocks`), handed to the level layer
 //!   as one cluster's blocks of one set.
 //! - **The set**: read from its tag as the level's load reads it
-//!   (`reach::object_decorators::read_definition`; Halo 4's reader is the
+//!   (`blam_sim::decorators::decorator_bake_reach::set_definition_from_tag`; Halo 4's reader is the
 //!   same), its own constants from the tag by the layer.
 //! - **Sun**: the one the GL preview sets, straight up and white (a baked
 //!   sun of `(0, 0, −1)` and π, which `decorator_sun` turns into that).
@@ -45,7 +45,7 @@ use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::object_decorators::{ClockedDecorator, DecoratorClock, draw_from_direct_view, gen3_set, shown_types};
-use crate::app::model_preview::next::games::reach::object_decorators::{HALO4_WHOLE_END, pack_blocks, preview_definition, read_definition};
+use crate::app::model_preview::next::games::reach::object_decorators::{HALO4_WHOLE_END, pack_blocks, preview_definition};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, SamplerState};
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, MaterialId, MeshEntry, MeshId, Scene, VisibleSet, cull};
@@ -108,7 +108,7 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
     let path = frame.preview.materials.first().map(|material| material.shader_path.clone()).unwrap_or_default();
     let reader = TagReader::new(source);
     let tag = reader.load(&path, "decorator_set", *b"dctr").map_err(|error| format!("{path}: {error}"))?;
-    let definition = preview_definition(read_definition(&tag), set, HALO4_WHOLE_END);
+    let definition = preview_definition(blam_sim::decorators::decorator_bake_reach::set_definition_from_tag(&tag), set, HALO4_WHOLE_END);
     let size = set.detail.as_ref().map_or(definition.cull_block_size, |detail| detail.block_size);
     let (buffer, packed) = pack_blocks(set, &shown_types(set, frame), &definition.type_meshes, size, InstanceLayout::Halo4);
     let blocks = packed

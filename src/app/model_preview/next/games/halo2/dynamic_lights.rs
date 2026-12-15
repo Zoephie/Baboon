@@ -171,14 +171,6 @@ impl H2DynamicLight {
     }
 }
 
-/// What an attachment's `primary scale` reads (the GL preview's
-/// `attachment_value`): 1 with none named, the object's value, else the idle
-/// object's input (`functions::object_input`).
-pub fn attachment_value(name: Option<&str>, values: Option<&FunctionValues>) -> f32 {
-    let Some(name) = name.filter(|n| !n.is_empty()) else { return 1.0 };
-    values.and_then(|v| v.get(name)).copied().unwrap_or_else(|| blam_sim::objects::object_functions::object_input(name))
-}
-
 /// The marker an attachment light hangs on (`object_get_markers_by_string_id`
 /// taking the first, the GL preview's `h2_markers`): the first called
 /// `name`, letter case aside; the origin for an empty name; none for a name
@@ -286,17 +278,6 @@ mod tests {
         let moved = blam_sim::math::bounds::translation([10.0, 0.0, 0.0]);
         assert!(light_reaches([11.0, 0.5, 0.5], 0.1, &unit, &moved));
         assert!(!light_reaches([11.0, 0.5, 0.5], 0.1, &unit, &identity));
-    }
-
-    /// No name is 1; a value the object gives wins; an idle input (power)
-    /// reads 1 and an unknown one 0 (the control).
-    #[test]
-    fn attachment_values_follow_the_object() {
-        let values: FunctionValues = [("boost".to_owned(), 0.25)].into_iter().collect();
-        assert_eq!(attachment_value(None, Some(&values)), 1.0);
-        assert_eq!(attachment_value(Some("boost"), Some(&values)), 0.25);
-        assert_eq!(attachment_value(Some("power"), None), 1.0);
-        assert_eq!(attachment_value(Some("boost"), None), 0.0);
     }
 
     /// The first marker of the name, letter case aside; the origin for none;

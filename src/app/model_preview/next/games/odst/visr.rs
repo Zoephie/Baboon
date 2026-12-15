@@ -31,7 +31,7 @@
 //! The world (structure and instanced geometry) is not redrawn: it keeps
 //! the stencil the view clears to, 254, which reads as class 4, the tag's
 //! "EVERYTHING ELSE" (1-odst section 5.1). Here every pixel reads as class
-//! 4: objects are not redrawn into a class (see `objects::visr_class` for
+//! 4: objects are not redrawn into a class (see `blam_sim::scenario::scenario_level_assembly_odst::odst_visr_class` for
 //! the classes they would take). Also left out: the mask bitmap (taken as 1
 //! over the screen), the ping sound, the HUD fade. Depth is read as the
 //! renderer stores it, reversed (near 1): MCC Halo 3's depth target is

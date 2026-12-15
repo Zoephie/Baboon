@@ -273,12 +273,12 @@ mod behaviour {
         use crate::app::model_preview::next::camera::View;
         use crate::app::model_preview::next::games::halo3::object_decorators::{direct_view, gen3_set, shown_types};
         use crate::app::model_preview::next::games::reach::decorators::{DECORATOR_THROTTLE, reach_lod_choice, reach_lod_distance};
-        use crate::app::model_preview::next::games::reach::object_decorators::{REACH_WHOLE_END, preview_definition, read_definition, set_blocks};
+        use crate::app::model_preview::next::games::reach::object_decorators::{REACH_WHOLE_END, preview_definition, set_blocks};
         let tag = TagReader::new(source).load(path, "decorator_set", *b"dctr").expect("the set");
         let view = direct_view(&View::from_model_camera(&frame.camera, SHOT_SIZE));
         let fov = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();
         let set = gen3_set(frame).expect("a gen3 set");
-        let definition = preview_definition(read_definition(&tag), set, REACH_WHOLE_END);
+        let definition = preview_definition(blam_sim::decorators::decorator_bake_reach::set_definition_from_tag(&tag), set, REACH_WHOLE_END);
         let resolved = [definition.render_model.is_some(), definition.lod_models[0].is_some(), definition.lod_models[1].is_some(), definition.lod_models[2].is_some()];
         let levels: Vec<_> = definition.postprocessed_levels(resolved).iter().map(|level| level.lod).collect();
         let blocks = set_blocks(set, &shown_types(set, frame), definition);

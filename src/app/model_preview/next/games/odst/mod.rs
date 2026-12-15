@@ -6,7 +6,6 @@
 //!   through the gen3 translator beside Halo 3's passes;
 //! - [`stipple`]: the instance fade's pre-pass and stencil modes 21–23, a
 //!   material wrapper that answers them, and the frame's fade stages;
-//! - [`objects`]: ODST's 15 object types (arg device at 4) and VISR's classes;
 //! - [`camera_fx`]: the vision mode's camera fx overlay as a fifth source,
 //!   and no palette bloom override;
 //! - [`visr`]: the vision mode's settings, constants and composite;
@@ -19,7 +18,6 @@
 pub mod camera_fx;
 pub mod frame;
 pub mod object_frame;
-pub mod objects;
 pub mod shaders;
 pub mod stipple;
 pub mod visr;

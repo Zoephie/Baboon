@@ -132,30 +132,10 @@ pub fn fetch_probe(buffer: &[u32], index: usize) -> Option<([u8; 4], [u8; 4])> {
     Some((light0, light1))
 }
 
-/// `DecompressVMF` on the CPU: a per-pixel texel's dual vMF. `layers` are the
-/// intensity array's three texels (RGBA in 0..1), `direction` the direction
-/// map's (x the bandwidth, y the visibility mask: the shader reads `.xyxy`),
-/// `scalar` the compression scalar.
-#[cfg(test)]
-pub fn decompress_vmf(layers: [[f32; 4]; 3], direction: [f32; 2], scalar: f32) -> [[f32; 4]; 4] {
-    let [t0, t1, t2] = layers;
-    let raw = [t0[3] * 2.0 - 1.0, t1[3] * 2.0 - 1.0, t2[3] * 2.0 - 1.0];
-    let length = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
-    let unit = raw.map(|axis| axis / length);
-    let intensity = (-6.238_325 * direction[0]).exp();
-    let first: [f32; 3] = std::array::from_fn(|c| (t0[c] + t1[c] * 2.0 - 1.0) * scalar * intensity);
-    let second: [f32; 3] = std::array::from_fn(|c| t2[c] * scalar * intensity);
-    [
-        [unit[0], unit[1], unit[2], direction[1]],
-        [first[0], first[1], first[2], length],
-        [0.0, 0.0, 0.0, 1.0],
-        [second[0], second[1], second[2], 0.0],
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::scenario::scenario_lightmap_reach::decode_dual_vmf_texel;
 
     /// Every probe comes back from where `fetch_stream` looks, odd and even,
     /// across dword edges; the buffer is `ceil(1.5 N)` dwords. The control: a
@@ -184,12 +164,12 @@ mod tests {
     #[test]
     fn the_dual_vmf_decodes_as_decompress_vmf() {
         let layers = [[0.5, 0.5, 0.5, 1.0], [0.5, 0.5, 0.5, 0.5], [0.25, 0.5, 1.0, 0.5]];
-        let vmf = decompress_vmf(layers, [0.0, 0.75], 2.0);
+        let vmf = decode_dual_vmf_texel([0.0, 0.75, 0.0, 0.75], layers, 2.0);
         assert_eq!(vmf[0], [1.0, 0.0, 0.0, 0.75]);
         assert_eq!(vmf[1], [1.0, 1.0, 1.0, 1.0], "0.5 + 2·0.5 − 1 = 0.5, × 2");
         assert_eq!(vmf[3], [0.5, 1.0, 2.0, 0.0]);
         assert_eq!(vmf[2], [0.0, 0.0, 0.0, 1.0], "the cloud mask");
-        let dimmed = decompress_vmf(layers, [0.5, 0.75], 2.0);
+        let dimmed = decode_dual_vmf_texel([0.5, 0.75, 0.5, 0.75], layers, 2.0);
         assert!((dimmed[1][0] - (-6.238_325f32 * 0.5).exp()).abs() < 1e-6);
     }
 

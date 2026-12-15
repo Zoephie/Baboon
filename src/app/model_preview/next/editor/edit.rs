@@ -40,6 +40,7 @@ use std::sync::Arc;
 
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::render::render_objects_static_lighting::euler_basis;
+use blam_sim::scenario::structure_meta_halo4::rotation_to_angles;
 use blam_sim::scenario::scenario_edit::{
     EditTag, NewPlacement, PlacementPaths, PlacementTransform, TagRole, UniqueIdContext, editor_unique_id, new_placement_element, next_unique_id,
     placement_paths, read_placements_document, role_of, subject_paths,
@@ -693,7 +694,7 @@ fn orientation_name(o: &SubjectOrientation) -> &'static str {
 fn as_euler(o: &SubjectOrientation) -> Option<RealEulerAngles3d> {
     match *o {
         SubjectOrientation::Euler(e) => Some(e),
-        SubjectOrientation::Basis { forward, up: Some(up) } => Some(euler_of_basis(basis_rows(forward.to_array(), up.to_array()))),
+        SubjectOrientation::Basis { forward, up: Some(up) } => Some(rotation_to_angles(basis_rows(forward.to_array(), up.to_array()))),
         _ => None,
     }
 }
@@ -730,17 +731,6 @@ fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
 /// is `up × forward`, as the engine's zero rotation has it.
 pub fn basis_rows(forward: [f32; 3], up: [f32; 3]) -> [[f32; 3]; 3] {
     [forward, cross(up, forward), up]
-}
-
-/// The yaw, pitch and roll whose `euler_basis` is `rows` (the inverse of
-/// H3 G 0x1800A1540's matrix: row 2 col 0 is −sin pitch, rows 0/1 col 0 are
-/// cos yaw·cos pitch and −sin yaw·cos pitch, row 2 cols 1/2 are −cos
-/// pitch·sin roll and cos pitch·cos roll).
-pub fn euler_of_basis(rows: [[f32; 3]; 3]) -> RealEulerAngles3d {
-    let pitch = (-rows[2][0]).clamp(-1.0, 1.0).asin();
-    let yaw = (-rows[1][0]).atan2(rows[0][0]);
-    let roll = (-rows[2][1]).atan2(rows[2][2]);
-    RealEulerAngles3d { yaw, pitch, roll }
 }
 
 // --- Create, delete, duplicate ------------------------------------------------
@@ -1149,7 +1139,7 @@ pub fn mass_rotation(op: MassTransform, e: RealEulerAngles3d) -> Option<RealEule
     };
     match op {
         MassTransform::Translate { .. } => None,
-        _ => Some(euler_of_basis(basis_rows(turn(f), turn(u)))),
+        _ => Some(rotation_to_angles(basis_rows(turn(f), turn(u)))),
     }
 }
 
@@ -2118,7 +2108,7 @@ mod tests {
     fn the_basis_inverse_matches_the_engines_basis() {
         for (yaw, pitch, roll) in [(0.3, -0.7, 1.1), (-2.0, 0.4, 0.0), (1.0, 1.2, -2.5)] {
             let e = RealEulerAngles3d { yaw, pitch, roll };
-            let back = euler_of_basis(euler_basis(e));
+            let back = rotation_to_angles(euler_basis(e));
             let (a, b) = (euler_basis(e), euler_basis(back));
             for r in 0..3 {
                 for c in 0..3 {

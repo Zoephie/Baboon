@@ -255,11 +255,6 @@ pub struct FadeRange {
 }
 
 impl FadeRange {
-    /// Halo 3 and ODST's engine defaults: `instance_default_fade_start_pixels`
-    /// and `…_end_pixels`, 36 and 30 (MCC `0x1808A2F64`/`68`,
-    /// 5-h3-visibility-sapien §A4).
-    pub const HALO3_DEFAULT_START_PX: i16 = 36;
-    pub const HALO3_DEFAULT_END_PX: i16 = 30;
 
     /// A Halo 3 or ODST instance's fade, chosen as `compute_instance_alpha`
     /// chooses it: the instance's own `fade pixels start/end` if
@@ -267,13 +262,7 @@ impl FadeRange {
     /// `default instance fade start/end pixels` if `start > 0 && start > end`,
     /// else the engine defaults.
     pub fn halo3_instance(instance: (i16, i16), bsp: (i16, i16)) -> FadeRange {
-        let (mut start, mut end) = (Self::HALO3_DEFAULT_START_PX, Self::HALO3_DEFAULT_END_PX);
-        if bsp.0 > 0 && bsp.0 > bsp.1 {
-            (start, end) = bsp;
-        }
-        if instance.0 > 0 && instance.0 >= instance.1 {
-            (start, end) = instance;
-        }
+        let (start, end) = blam_sim::visibility::visibility_collection::instance_fade_pixels(bsp, instance);
         FadeRange { start_px: f32::from(start), end_px: f32::from(end), whole_pixels: true, distance: None }
     }
 
@@ -324,8 +313,7 @@ impl FadeRange {
             let d = length(sub(sphere.center, view.position));
             alpha *= match fade {
                 DistanceFade::Transition { complete, lod } => {
-                    let complete = complete * lod.map_or(1.0, |lod| instance_lod_scale(view, lod));
-                    ((complete - d) / ((0.15 * complete).min(3.0) + 1e-4)).clamp(0.0, 1.0)
+                    blam_sim::visibility::visibility_collection::instance_fade_by_distance(d, complete, lod.map_or(1.0, |lod| instance_lod_scale(view, lod)))
                 }
                 DistanceFade::Halo3Decorator { end, radius, early_cull } => {
                     let cull = crate::app::model_preview::next::games::halo3::decorators::decorator_cull_distance(view, end, radius, early_cull);

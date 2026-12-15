@@ -2021,7 +2021,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     {
         use crate::app::model_preview::next::effects::scenery::runs_at_rest;
         use crate::app::model_preview::next::games::halo2::decals::{DECAL_SAMPLER, H2DecalMaterial, decal_mesh};
-        use crate::app::model_preview::next::games::halo2::dynamic_lights::attachment_value;
+        use blam_sim::objects::lights_halo2::place::attachment_value;
         use crate::app::model_preview::next::games::halo2::effect_decals::{H2DecalPartAt, place_effect_decals};
         use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
         let mut parts = Vec::new();
@@ -2039,12 +2039,12 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             for part in &found.decals {
                 let names = [part.scale_by.as_str(), part.secondary_by.as_str()];
                 let values = record.state.as_ref().and_then(|state| state.values(OBJECT_FLARE_TIME, &names));
-                let primary = attachment_value(Some(part.scale_by.as_str()), values.as_deref());
+                let primary = attachment_value(&part.scale_by, values.as_deref());
                 // Its effect runs while its A scale is on (`sub_7D2530`).
                 if primary <= 0.0 {
                     continue;
                 }
-                let secondary = attachment_value(Some(part.secondary_by.as_str()), values.as_deref());
+                let secondary = attachment_value(&part.secondary_by, values.as_deref());
                 parts.push(H2DecalPartAt { part, transform: record.transform, rows: record.light.rows.as_deref(), scale: [primary, secondary] });
             }
         }
@@ -3018,7 +3018,8 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
         Halo2LightDefinition, Halo2LightSource, Halo2LightType, halo2_light_load, halo2_object_attachments, halo2_scenario_lights, light_flags,
     };
     use blam_sim::tag_files::{TagProvider, TagRef};
-    use crate::app::model_preview::next::games::halo2::dynamic_lights::{attachment_marker, attachment_value};
+    use crate::app::model_preview::next::games::halo2::dynamic_lights::attachment_marker;
+    use blam_sim::objects::lights_halo2::place::attachment_value;
     use blam_sim::math::bounds::normalize;
     use blam_sim::math::bounds::transform_point;
     use blam_sim::math::bounds::transform_vector;
@@ -3085,7 +3086,7 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
                 (Some(state), Some(name)) => state.values(0.0, &[name]),
                 _ => None,
             };
-            let value = attachment_value(name, values.as_deref());
+            let value = attachment_value(name.unwrap_or(""), values.as_deref());
             let Some(shine) = definition.shine(value) else {
                 counts.lights_out += 1;
                 continue;

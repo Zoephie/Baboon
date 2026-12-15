@@ -45,7 +45,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blam_sim::render::render_fog_halo1::{FogScreen, Halo1ViewFog};
+use blam_sim::render::render_fog_halo1::{FogScreen, fog_screen_active, fog_screen_eye_density};
 
 use super::level_view::CeLevelView;
 use super::materials::{clamp_bilinear, image_texture, solid};
@@ -108,34 +108,6 @@ impl LocalRandom {
     pub fn boolean(&mut self) -> bool {
         (self.step() as i32) >= 0
     }
-}
-
-/// The eye density (`local_fog_eye_density` MCC `0x563B4A8`, A.1.3): from
-/// the external intensity in the sky case, else how far the eye sits below
-/// the fog plane's `start distance` toward its `opaque depth`; `None` when
-/// it is not above 0 (the screen is off).
-pub fn eye_density(screen: &FogScreen, external: Option<f32>, fog: &Halo1ViewFog) -> Option<f32> {
-    let density = match external {
-        Some(intensity) => intensity.clamp(0.0, 1.0),
-        None => {
-            let [nx, ny, nz, d] = fog.planar.plane;
-            let e = fog.eye;
-            let depth = fog.planar.opaque_depth;
-            let mut start = screen.start_distance_from_fog_plane;
-            if start == -depth {
-                start = 0.0001 - depth;
-            }
-            let height = nx * e[0] + ny * e[1] + nz * e[2] - d;
-            ((height - start) / (-depth - start)).min(1.0)
-        }
-    };
-    (density > 0.0).then_some(density)
-}
-
-/// Whether the screen can draw at all (the enable test's tag conditions,
-/// MCC `0x84AEC0`): layers, a map, and non-zero far distance and density.
-pub fn screen_enabled(screen: &FogScreen, map_bitmaps: usize) -> bool {
-    screen.layer_count > 0 && screen.map.is_some() && map_bitmaps > 0 && screen.distance.1 != 0.0 && screen.density.1 != 0.0
 }
 
 /// A rigid world-to-view map: rows right, up, back (`render_camera_build_frustum`
@@ -490,11 +462,12 @@ pub fn fog_screen_for(view_state: &CeLevelView, maps: &[Vec<Arc<Image>>], view: 
     let (screen, external) = view_state.assembly.fog_screen(view_state.cluster())?;
     let index = view_state.assembly.fogs.iter().position(|fog| std::ptr::eq(&fog.screen, screen))?;
     let bitmaps = maps.get(index).map_or(0, Vec::len);
-    if !screen_enabled(screen, bitmaps) {
+    let fog = view_state.fog(view);
+    let density = fog_screen_eye_density(&fog, screen, external);
+    // the game's enable test, and a map that decoded
+    if bitmaps == 0 || !fog_screen_active(screen, density) {
         return None;
     }
-    let fog = view_state.fog(view);
-    let density = eye_density(screen, external, &fog)?;
     Some((screen.clone(), density, index, fog.planar.color))
 }
 
@@ -697,6 +670,7 @@ pub fn ce_fog_screen_stage(view: View, instance: u32) -> StageDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::render::render_fog_halo1::Halo1ViewFog;
     use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
     use blam_sim::render::render_fog_halo1::PlanarFogState;
 
@@ -755,6 +729,8 @@ mod tests {
     fn the_eye_density_runs_from_start_to_the_opaque_depth() {
         let s = screen();
         let plane = [0.0, 0.0, 1.0, 10.0];
+        // the screen is off unless the density is above 0
+        let eye_density = |s: &FogScreen, external: Option<f32>, fog: &Halo1ViewFog| Some(fog_screen_eye_density(fog, s, external)).filter(|&d| d > 0.0);
         let at = |z: f32| eye_density(&s, None, &fog_at([0.0, 0.0, z], plane, 4.0));
         assert_eq!(at(13.0), None, "above start: off");
         assert_eq!(at(12.5), None, "at start: 0, off");

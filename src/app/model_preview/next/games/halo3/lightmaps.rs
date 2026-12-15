@@ -28,6 +28,7 @@
 //!   and_intensity`, §3.5).
 
 use blam_sim::geometry::geometry_sampling::Sh9Light;
+use blam_sim::render::render_objects_static_lighting::ravi_constants;
 use blam_sim::geometry::lightprobe_definitions::half_to_f32;
 use blam_sim::scenario::scenario_lightmap::{LightmapBsp, LightmapKind, LightmapRecordKind, PerVertexBlock, PerVertexEncoding};
 
@@ -92,25 +93,6 @@ pub fn compress_constants(compression: &[[f32; 4]; 5]) -> [[f32; 4]; 3] {
     [[i(0), i(1), i(2), 0.0], [i(3), i(4), 0.0, 0.0], [0.0; 4]]
 }
 
-/// `calculate_and_set_ravi_constants_internal`: a nine-term probe as the
-/// ten `float4`s of `p_lighting_constant_0..9` (and `v_…`).
-pub fn ravi_constants(probe: &[[f32; 9]; 3]) -> [[f32; 4]; 10] {
-    let [r, g, b] = probe;
-    let root = 3f32.sqrt();
-    [
-        [r[0], g[0], b[0], 0.0],
-        [r[3], r[1], -r[2], 0.0],
-        [g[3], g[1], -g[2], 0.0],
-        [b[3], b[1], -b[2], 0.0],
-        [-r[4], r[5], r[7], 0.0],
-        [-g[4], g[5], g[7], 0.0],
-        [-b[4], b[5], b[7], 0.0],
-        [-r[8], r[8], -(r[6] * root), r[6] * root],
-        [-g[8], g[8], -(g[6] * root), g[6] * root],
-        [-b[8], b[8], -(b[6] * root), b[6] * root],
-    ]
-}
-
 /// A probe's lighting constants and dominant light, as a draw reads them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProbeLighting {
@@ -127,7 +109,7 @@ impl ProbeLighting {
     pub fn from_light(light: &Sh9Light) -> Self {
         let [x, y, z] = light.dominant_direction;
         let [r, g, b] = light.dominant_intensity;
-        Self { constants: ravi_constants(&light.sh.0), dominant_direction: [x, y, z, 1.0], dominant_intensity: [r, g, b, 1.0] }
+        Self { constants: ravi_constants(light, 1.0), dominant_direction: [x, y, z, 1.0], dominant_intensity: [r, g, b, 1.0] }
     }
 
     /// `setup_default_lighting` with no sky: the engine's default probe, a
@@ -309,22 +291,6 @@ mod tests {
 
     /// The ravi packing: term 0 per channel in constant 0, the linear terms
     /// as `(t3, t1, −t2)`, and the GL preview's table for the rest.
-    #[test]
-    fn ravi_constants_pack_the_probe() {
-        let mut probe = [[0.0f32; 9]; 3];
-        for (c, channel) in probe.iter_mut().enumerate() {
-            for (t, v) in channel.iter_mut().enumerate() {
-                *v = (c * 10 + t) as f32;
-            }
-        }
-        let k = ravi_constants(&probe);
-        assert_eq!(k[0], [0.0, 10.0, 20.0, 0.0]);
-        assert_eq!(k[1], [3.0, 1.0, -2.0, 0.0]);
-        assert_eq!(k[3], [23.0, 21.0, -22.0, 0.0]);
-        assert_eq!(k[4], [-4.0, 5.0, 7.0, 0.0]);
-        assert!((k[7][3] - 6.0 * 3f32.sqrt()).abs() < 1e-5);
-    }
-
     /// A per-vertex vertex goes in as the game's buffer holds it: each
     /// input one term's RGB from the channel-major words, as a signed RGBE
     /// pixel the engine's own decode (`pixel32_RGBE_to_real_rgb_color`,
