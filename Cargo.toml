@@ -111,3 +111,10 @@ debug = false
 [profile.dev.package.audiopus_sys]
 opt-level = 1
 debug = false
+
+# TEMPORARY (workspace-split): build against the local engine checkout while the
+# split is in flight. Remove before pushing; bump the revs above instead.
+[patch."https://github.com/camden-smallwood/blam-tags"]
+blam-tags = { path = "../blam-tags/blam-tags" }
+blam-sim = { path = "../blam-tags/blam-sim" }
+blam-tags-definitions = { path = "../blam-tags/blam-tags-definitions" }
