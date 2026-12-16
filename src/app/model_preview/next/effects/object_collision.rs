@@ -41,7 +41,8 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_tags::math::{RealPoint3d, RealVector3d};
 use blam_tags::{TagFile, TagStruct};
 
-use super::scenery::{object_group_tag, placement_transform_of, runs_at_rest};
+use super::scenery::{placement_transform_of, runs_at_rest};
+use blam_sim::effects::effect_scenery::object_group_tag;
 use blam_sim::math::bounds::affine_inverse;
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::math::bounds::normalize;

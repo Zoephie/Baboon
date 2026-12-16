@@ -64,6 +64,7 @@
 //! `draw_random` advances per quads
 //! call, as the GL preview's does per drawn frame.
 
+use blam_sim::effects::effect_scenery::object_group_tag;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -148,30 +149,6 @@ impl SceneryObjects {
             Self::Attached => true,
         }
     }
-}
-
-/// An object definition group's tag, by the group name the scenario's
-/// palettes reference.
-pub fn object_group_tag(group: &str) -> Option<[u8; 4]> {
-    Some(match group {
-        "biped" => *b"bipd",
-        "vehicle" => *b"vehi",
-        "weapon" => *b"weap",
-        "equipment" => *b"eqip",
-        "scenery" => *b"scen",
-        "crate" => *b"bloc",
-        "creature" => *b"crea",
-        "giant" => *b"gint",
-        "effect_scenery" => *b"efsc",
-        "sound_scenery" => *b"ssce",
-        "device_machine" => *b"mach",
-        "device_control" => *b"ctrl",
-        "device_terminal" => *b"term",
-        "device_light_fixture" => *b"lifi",
-        "device_arg_device" => *b"argd",
-        "garbage" => *b"garb",
-        _ => return None,
-    })
 }
 
 /// A placement's matrix in its game's rule: Halo 2's `rotate_euler` frame

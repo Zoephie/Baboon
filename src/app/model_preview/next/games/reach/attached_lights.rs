@@ -48,7 +48,7 @@ use super::lights::ReachScreenLight;
 use blam_sim::objects::object_markers::MarkerFrame;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::effects::scenery::object_group_tag;
+use blam_sim::effects::effect_scenery::object_group_tag;
 use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::math::bounds::compose;
@@ -241,7 +241,7 @@ pub(in crate::app::model_preview) fn screen_light_of(lit: &ReachLitLight, up: [f
 /// (REACH-FX-AUDIT), for the level's inline (`simple_lights`) list.
 /// `level` (its collision and active BSPs) moves a light part marked
 /// `offset origin away from geometry` off the geometry
-/// (`next::effects::unobstructed`); none leaves it where it is.
+/// (`blam_sim::physics::collisions::level_unobstructed_point`); none leaves it where it is.
 pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelObjects, source: &TagSource, level: Option<&blam_sim::scenario::scenario_zone_state::Level>) -> (Vec<ReachScreenLight>, AttachedLightCounts, Vec<super::lights::ReachSimpleLight>) {
     let reader = TagReader::new(source);
     let mut counts = AttachedLightCounts::default();
@@ -464,7 +464,7 @@ fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags
                 let bounds = part.part.read_real_bounds("radius modifier bounds");
                 let seed = blam_sim::effects::effects::effect_seed(effect.root(), &part.effect.path) ^ (part.event as u32).wrapping_mul(0x9E37_79B9);
                 let radius = blam_sim::math::random_math::Random(seed).range(bounds.lower, bounds.upper);
-                let (center, _, _) = crate::app::model_preview::next::effects::unobstructed::level_unobstructed_point(&level.collision, level.active, place.position, radius);
+                let (center, _, _) = blam_sim::physics::collisions::level_unobstructed_point(&level.collision, level.active, place.position, radius);
                 place.position = center;
             }
             let Some(light) = ReachLight::effect_light(reader, &part.path, &place) else { continue };

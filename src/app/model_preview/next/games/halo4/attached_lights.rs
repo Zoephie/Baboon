@@ -35,7 +35,7 @@ use blam_sim::objects::object_lights_halo4::H4Light;
 use blam_sim::objects::object_lights_halo4::H4LitLight;
 use blam_sim::objects::object_lights_halo4::read_h4_lights;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::effects::scenery::object_group_tag;
+use blam_sim::effects::effect_scenery::object_group_tag;
 use blam_sim::devices::devices::{DeviceAnimation, DeviceFunctions};
 use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;

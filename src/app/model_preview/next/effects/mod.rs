@@ -41,7 +41,6 @@ pub mod scenery;
 pub mod shader;
 pub mod sorted;
 pub mod systems;
-pub mod unobstructed;
 pub mod weather;
 
 #[cfg(all(test, target_os = "macos"))]

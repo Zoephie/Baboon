@@ -45,7 +45,7 @@ use super::object_shield::{H4LevelShieldSource, H4ShieldMaterial, h4_shield_mesh
 use super::objects::H4ObjectMeshes;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::effects::scenery::object_group_tag;
+use blam_sim::effects::effect_scenery::object_group_tag;
 use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, region_mask};
 use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
@@ -230,7 +230,7 @@ pub(in crate::app::model_preview) fn place_h4_level_shields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::effects::scenery::object_group_tag;
+    use blam_sim::effects::effect_scenery::object_group_tag;
 
     /// With the Halo 4 kit: the drop shield's bubble shows its live
     /// `base_shield` section's `fx\reach\shield_impacts\drop_shield`
