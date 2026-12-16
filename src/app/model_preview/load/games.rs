@@ -56,24 +56,24 @@ pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static Gam
 }
 
 /// The object's change colors, functions and its game's own features, each
-/// noted if its reader crashes, by the kit's game (the renderer's dispatch).
+/// noted if its reader crashes, by the kit's game (the engine's dispatch).
 pub(super) fn read_object_features(
     object: &ObjectLoad<'_, TagReader>,
     data: &mut ModelPreviewData,
     notes: &mut Vec<String>,
 ) {
-    blam_render::objects::object_load::read_object_features(object, &mut data.object, notes);
+    blam_sim::tag_files::object_load::read_object_features(object, &mut data.object, notes);
 }
 
 // An attached object's own features and what a unit's `extension of parent`
-// weapon plays, by game: the renderer's dispatch.
-pub(in crate::app::model_preview) use blam_render::objects::object_load::{read_attached_features, read_extension_weapon_features};
+// weapon plays, by game: the engine's dispatch.
+pub(in crate::app::model_preview) use blam_sim::tag_files::object_load::{read_attached_features, read_extension_weapon_features};
 
 /// What a model's game reads of its own once its preview is built: Halo
-/// 4's colour grading, for Game Shaders (the renderer's).
+/// 4's colour grading, for Game Shaders (the engine's).
 pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPreviewData) {
     if let Some(reader) = reader {
-        blam_render::objects::object_load::read_model_features(reader, &mut data.object);
+        blam_sim::tag_files::object_load::read_model_features(reader, &mut data.object);
     }
 }
 

@@ -8,12 +8,14 @@ use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Once};
 
-use blam_render::host::{HostObject, ObjectLoadSettings, RenderHost, RestSkinning};
+use blam_render::host::{HostObject, RenderHost, RestSkinning};
 use blam_sim::game::game_rules_gen3::Gen3Rules;
 use blam_sim::models::models::{LoadedObject, RenderModelVertex};
 use blam_sim::objects::object_rest_pose_halo2::{GroundRay, Halo2RestPose};
 use blam_sim::tag_files::BackendTags;
+use blam_sim::tag_files::object_load::ObjectLoadSettings;
 use blam_sim::tag_files::tag_loader::TagLoader;
+use blam_sim::tag_files::tag_reads::TagReads;
 use blam_tags::TagFile;
 use blam_tags::text::TagNameIndex;
 
@@ -60,6 +62,18 @@ fn state_in(data: &ModelPreviewData, variant: Option<usize>) -> ModelPreviewStat
     state
 }
 
+/// Tags as the export reads them (open documents first), the bundled
+/// definitions.
+impl TagReads for BaboonRenderHost {
+    fn read_tag(&self, source: &TagSource, reference: &str, extension: &str, group: [u8; 4]) -> anyhow::Result<TagFile> {
+        crate::app::export::load_referenced_tag_from_source(source, reference, extension, group)
+    }
+
+    fn definitions_root(&self) -> std::path::PathBuf {
+        crate::core::bundled::locate_definitions_root()
+    }
+}
+
 impl RenderHost for BaboonRenderHost {
     fn loader(&self, source: &TagSource, game_shaders: bool) -> TagLoader {
         TagLoader::new(
@@ -75,20 +89,12 @@ impl RenderHost for BaboonRenderHost {
         super::rules(game).gen3
     }
 
-    fn definitions_root(&self) -> std::path::PathBuf {
-        crate::core::bundled::locate_definitions_root()
-    }
-
     fn loose_tags(&self, tags: &Path, game: GameId, definitions: &Path) -> BackendTags {
         crate::core::source::store::loose_tags(tags, game, definitions)
     }
 
     fn source_tags(&self, source: TagSource, game: GameId, definitions: &Path) -> BackendTags {
         crate::core::source::store::source_tags(source, game, definitions)
-    }
-
-    fn read_tag(&self, source: &TagSource, reference: &str, extension: &str, group: [u8; 4]) -> anyhow::Result<TagFile> {
-        crate::app::export::load_referenced_tag_from_source(source, reference, extension, group)
     }
 
     fn load_object(

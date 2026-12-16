@@ -68,7 +68,8 @@ pub(in crate::app::model_preview) use blam_render::host::resolve_caches;
 
 // A material's resolve, guarded, and what follows every material's resolve
 // are the renderer's.
-use blam_render::render_methods::render_method_resolve::{finish_materials, guarded_resolve, material_extension};
+use blam_render::render_methods::render_method_resolve::{finish_materials, guarded_resolve};
+use blam_sim::render_methods::material_resolve::resolve::material_extension;
 
 /// The Material Editor's edit of one shader, which every material naming it
 /// draws: the materials as they were resolved before it (`previous`), the
@@ -110,8 +111,8 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
         let (Some(material), true) = (materials.get(index), index < textures.len()) else {
             continue;
         };
-        caches.references.remove(&material.shader_path.to_ascii_lowercase());
-        if let (Some(shader), Some(extension)) = (&shader, material_extension(material, caches)) {
+        caches.description.references.remove(&material.shader_path.to_ascii_lowercase());
+        if let (Some(shader), Some(extension)) = (&shader, material_extension(material, &caches.description)) {
             reader.seed(&material.shader_path, &extension, material.shader_group.to_be_bytes(), Arc::clone(shader));
         }
         let mut resolved = guarded_resolve(reader, material, caches);
