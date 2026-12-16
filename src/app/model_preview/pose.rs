@@ -20,11 +20,13 @@
 //! hinge's turn about up, measured from left.
 
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
-use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
+use blam_tags::math::matrix_math::Matrix4;
+use blam_tags::math::{RealQuaternion, RealVector3d};
 use blam_sim::animations::animation_pose_solver::{JointLimit, LimitKind};
 use std::collections::{BTreeMap, BTreeSet};
-use blam_sim::math::real_math::length as norm;
-use blam_sim::math::real_math::minus as sub;
+use blam_tags::math::real_math::distance;
+use blam_tags::math::real_math::length as norm;
+use blam_tags::math::real_math::minus as sub;
 
 /// The hand pose, and the posing under way.
 #[derive(Debug, Clone, PartialEq)]
@@ -217,7 +219,7 @@ impl Lock {
         direction: [f32; 3],
         axes: &Axes,
     ) -> Option<[f32; 3]> {
-        let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).map(|(a, b)| a * b).sum::<f32>();
+        use blam_tags::math::real_math::dot;
         let unit = |axis: usize| axes[axis];
         let from_origin = sub(anchor, origin);
         match self {
@@ -734,7 +736,7 @@ fn refine(
                     if norm(from) < 1e-6 || norm(to) < 1e-6 {
                         continue;
                     }
-                    let cross = blam_sim::math::real_math::cross(from, to);
+                    let cross = blam_tags::math::real_math::cross(from, to);
                     let sine = cross.iter().zip(&axis).map(|(a, b)| a * b).sum::<f32>();
                     let cosine = from.iter().zip(&to).map(|(a, b)| a * b).sum::<f32>();
                     let axis = RealVector3d {
@@ -912,10 +914,6 @@ fn place(
             .and_then(|parent| matrices.get(parent).copied());
         edit.turn_by(node, parent.as_ref(), turn);
     }
-}
-
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    norm(sub(a, b))
 }
 
 /// A joint limit with its nodes found in the skeleton.

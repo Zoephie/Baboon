@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use blam_sim::camera::flying_camera::{FLYING_CAMERA_FOV_Y, FLYING_CAMERA_NEAR, FlyingCamera};
 use blam_sim::game::game_time::STILL_TIME;
-use blam_sim::math::bounds::BoundingSphere;
+use blam_tags::math::real_math::BoundingSphere;
 use blam_sim::physics::collisions::LeafLocator;
 use blam_sim::scenario::scenario_constants::BspIndex;
 use blam_sim::scenario::scenario_zone_state::Level;
@@ -150,7 +150,7 @@ mod level_shot {
         game: GameId,
     ) {
         use blam_render::render::views::render_player_view_halo4::STATIC_LIGHTING;
-        use blam_tags::math::half_to_f32;
+        use blam_tags::math::floating_point_tools::half_to_f32;
         use blam_render::rasterizer::rasterizer_readback::read_back;
         use blam_render::render_methods::render_method_submit::DrawContext;
         use blam_render::render::render_instance::InstanceLighting;
@@ -270,13 +270,13 @@ mod level_shot {
         // correct interpolation reproduces), not their mean.
         let weights = {
             use blam_render::render::render_structure::mesh_vertex_position;
-            use blam_sim::math::bounds::transform_point;
+            use blam_tags::math::matrix_math::transform_point;
             let ndc = [(px as f32 + 0.5) / size[0] as f32 * 2.0 - 1.0, 1.0 - (py as f32 + 0.5) / size[1] as f32 * 2.0];
             let (o, d) = camera_ray(camera, size, ndc);
             let c: [[f32; 3]; 3] = std::array::from_fn(|k| transform_point(&placed.transform, mesh_vertex_position(desc, tri[k] as usize)));
-            let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-            let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            use blam_tags::math::real_math::minus as sub;
+            use blam_tags::math::real_math::cross;
+            use blam_tags::math::real_math::dot;
             let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
             let t = dot(normal, sub(c[0], o)) / dot(normal, d);
             let p = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
@@ -489,7 +489,7 @@ mod level_shot {
         if let Ok(spec) = std::env::var("BABOON_LEVEL_PICK") {
             use blam_render::render::render_picking::ray_triangle;
             use blam_render::render::render_structure::mesh_vertex_position;
-            use blam_sim::math::bounds::transform_point;
+            use blam_tags::math::matrix_math::transform_point;
             let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
             let ndc = [(v[0] + 0.5) / size[0] as f32 * 2.0 - 1.0, 1.0 - (v[1] + 0.5) / size[1] as f32 * 2.0];
             let (o, d) = camera_ray(&camera, size, ndc);
@@ -676,7 +676,7 @@ mod level_shot {
         // each pixel's texel in the HDR and LDR targets and in every frame
         // target of the frame's size (rows as the targets store them).
         if let Ok(spec) = std::env::var("BABOON_LEVEL_TEXELS") {
-            use blam_tags::math::half_to_f32;
+            use blam_tags::math::floating_point_tools::half_to_f32;
             use blam_render::rasterizer::rasterizer_readback::read_back;
             let pixels: Vec<[u32; 2]> = spec
                 .split(';')
@@ -721,7 +721,7 @@ mod level_shot {
         // target and the frame's float targets for non-finite texels (a
         // NaN or infinity the bloom spreads into a block-edged rectangle).
         if std::env::var("BABOON_LEVEL_NONFINITE").is_ok_and(|v| v == "1") {
-            use blam_tags::math::half_to_f32;
+            use blam_tags::math::floating_point_tools::half_to_f32;
             use blam_render::rasterizer::rasterizer_readback::read_back;
             use blam_render::rasterizer::rasterizer_readback::read_back_rgba16f;
             let scan = |name: &str, texels: &[f32], width: u32| {

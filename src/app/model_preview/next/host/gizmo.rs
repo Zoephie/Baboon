@@ -41,12 +41,13 @@ use std::f32::consts::TAU;
 
 use blam_sim::render::render_objects_static_lighting_halo2::rotate_euler;
 use blam_sim::physics::collision_bsp::CollisionTestFlags;
-use blam_sim::render::render_objects_static_lighting::euler_basis;
+use blam_tags::math::matrix_math::euler_basis;
 use blam_sim::scenario::scenario_constants::LevelFamily;
 use blam_sim::scenario::scenario_subjects::SubjectOrientation;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::scenario::structure_meta_halo4::rotation_to_angles;
+use blam_tags::math::matrix_math::rotation_to_angles;
 use blam_tags::game::GameId;
+use blam_tags::math::real_math::{self, cross, dot, length, minus as sub, plus as add, scaled as mul, unit_by_reciprocal_above};
 use blam_tags::math::{RealEulerAngles3d, RealPoint3d, RealVector3d};
 use eframe::egui;
 
@@ -339,39 +340,10 @@ pub fn set_options(ctx: &egui::Context, tab_key: &str, options: GizmoOptions) {
 // ---------------------------------------------------------------------------
 // Vector helpers
 
-fn add(a: V3, b: V3) -> V3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn sub(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn mul(a: V3, s: f32) -> V3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-fn dot(a: V3, b: V3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn length(a: V3) -> f32 {
-    dot(a, a).sqrt()
-}
-
-fn normalize(a: V3) -> Option<V3> {
-    let l = length(a);
-    (l > 1e-8).then(|| mul(a, 1.0 / l))
-}
-
 /// `v` turned `angle` radians about the unit `axis` (right-handed).
 pub fn rotate_about(v: V3, axis: V3, angle: f32) -> V3 {
     let (s, c) = angle.sin_cos();
-    add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1.0 - c)))
+    real_math::rotate_about(v, axis, s, c)
 }
 
 const WORLD_AXES: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -883,10 +855,10 @@ pub fn reset_z(t: &SubjectTransform, params: ResetZParams, collision: &dyn Fn(V3
 pub fn snap_to_normal(family: LevelFamily, t: &SubjectTransform, collision: &dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>) -> Result<SubjectTransform, String> {
     let rotation = t.rotation.ok_or_else(|| "it has no orientation".to_owned())?;
     let (_, hit) = drop_to_ground(t, collision)?;
-    let up = normalize(hit.normal).ok_or_else(|| "the surface below has no normal".to_owned())?;
+    let up = unit_by_reciprocal_above(hit.normal, 1e-8).ok_or_else(|| "the surface below has no normal".to_owned())?;
     let [forward, left, _] = basis_of(family, rotation);
-    let forward = normalize(sub(forward, mul(up, dot(forward, up))))
-        .or_else(|| normalize(cross(left, up)))
+    let forward = unit_by_reciprocal_above(sub(forward, mul(up, dot(forward, up))), 1e-8)
+        .or_else(|| unit_by_reciprocal_above(cross(left, up), 1e-8))
         .ok_or_else(|| "its forward is along the normal".to_owned())?;
     let left = cross(up, forward);
     Ok(SubjectTransform { rotation: Some(angles_of(family, [forward, left, up])), ..*t })
@@ -1032,7 +1004,7 @@ pub fn level_collision(level: &Level) -> impl Fn(V3, V3, Faces) -> Option<Surfac
             Faces::Both => CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::BACK_FACING),
         };
         let hit = level.collision.test_vector(level.active, point(p), vector(v), flags)?;
-        let normal = normalize([hit.normal.i, hit.normal.j, hit.normal.k]).unwrap_or([0.0, 0.0, 1.0]);
+        let normal = unit_by_reciprocal_above([hit.normal.i, hit.normal.j, hit.normal.k], 1e-8).unwrap_or([0.0, 0.0, 1.0]);
         Some(SurfaceHit { point: [hit.point.x, hit.point.y, hit.point.z], normal })
     }
 }
@@ -1068,7 +1040,7 @@ pub fn level_transform(loaded: &LoadedLevel, index: &PlacementIndex, markers: &[
 /// drawn marker of each placed object, in the default pose). Other
 /// families give none until their object tables are exposed.
 pub fn snap_targets(loaded: &LoadedLevel, markers: &[AnalyticSubject]) -> SnapTargets {
-    use blam_sim::math::bounds::compose;
+    use blam_tags::math::matrix_math::compose;
     let mut out = SnapTargets { markers: markers.iter().map(|m| (m.subject, m.origin)).collect(), object_markers: Vec::new() };
     let placements = &loaded.level.scenario.placements;
     let Some(rig) = loaded.scene.halo3.as_ref().and_then(|part| part.rig.as_ref()) else { return out };
@@ -1677,7 +1649,7 @@ fn base_colour(handle: Handle) -> [u8; 4] {
 /// either side across the view.
 fn bold_line(lines: &mut OverlayLines, view: &View, a: V3, b: V3, colour: [u8; 4], px: f32) {
     lines.line(a, b, colour);
-    if let Some(across) = normalize(cross(sub(b, a), view.forward)) {
+    if let Some(across) = unit_by_reciprocal_above(cross(sub(b, a), view.forward), 1e-8) {
         for side in [-1.0, 1.0] {
             let offset = mul(across, side * px);
             lines.line(add(a, offset), add(b, offset), colour);
@@ -1703,16 +1675,16 @@ fn draw_handle(lines: &mut OverlayLines, view: &View, camera: &FlyingCamera, fra
             }
             Shape::Segment(a, b) => {
                 bold_line(lines, view, a, b, colour, px);
-                let along = normalize(sub(b, a)).unwrap_or([0.0, 0.0, 1.0]);
+                let along = unit_by_reciprocal_above(sub(b, a), 1e-8).unwrap_or([0.0, 0.0, 1.0]);
                 let size = 0.12 * frame.length;
                 if handle == Handle::Scale {
                     // A small box at the tip.
                     let half = size * 0.4;
-                    let b_box = blam_sim::math::bounds::Aabb { min: b.map(|v| v - half), max: b.map(|v| v + half) };
+                    let b_box = blam_tags::math::real_math::Aabb { min: b.map(|v| v - half), max: b.map(|v| v + half) };
                     lines.aabb(&b_box, colour);
                 } else {
                     // An arrowhead: four lines from the tip back to a ring.
-                    let side = normalize(cross(along, if along[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] })).unwrap_or([1.0, 0.0, 0.0]);
+                    let side = unit_by_reciprocal_above(cross(along, if along[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }), 1e-8).unwrap_or([1.0, 0.0, 0.0]);
                     let side2 = cross(along, side);
                     let base = sub(b, mul(along, size));
                     for s in [side, mul(side, -1.0), side2, mul(side2, -1.0)] {
@@ -1901,7 +1873,7 @@ mod tests {
             let t = -p[2] / v[2];
             (0.0..=1.0).contains(&t).then(|| {
                 let point = add(p, mul(v, t));
-                let normal = if point[0] > 5.0 { normalize([1.0, 0.0, 0.2]).unwrap() } else { [0.0, 0.0, 1.0] };
+                let normal = if point[0] > 5.0 { unit_by_reciprocal_above([1.0, 0.0, 0.2], 1e-8).unwrap() } else { [0.0, 0.0, 1.0] };
                 SurfaceHit { point, normal }
             })
         };
@@ -1983,7 +1955,7 @@ mod tests {
                 return None;
             }
             let t = (z - p[2]) / v[2];
-            (0.0..=1.0).contains(&t).then(|| SurfaceHit { point: add(p, mul(v, t)), normal: normalize([0.0, 0.3, 1.0]).unwrap() })
+            (0.0..=1.0).contains(&t).then(|| SurfaceHit { point: add(p, mul(v, t)), normal: unit_by_reciprocal_above([0.0, 0.3, 1.0], 1e-8).unwrap() })
         }
     }
 
@@ -2152,7 +2124,7 @@ mod tests {
         for family in [LevelFamily::Halo2, LevelFamily::Halo3] {
             let snapped = snap_to_normal(family, &t, &ground).unwrap();
             let [forward, _, up] = basis_of(family, snapped.rotation.unwrap());
-            let n = normalize([0.0, 0.3, 1.0]).unwrap();
+            let n = unit_by_reciprocal_above([0.0, 0.3, 1.0], 1e-8).unwrap();
             assert!(dot(up, n) > 0.9999, "{family:?}: up {up:?}");
             assert!(dot(forward, n).abs() < 1e-4, "forward lies in the surface");
             assert_eq!(snapped.position, t.position, "it does not move");
@@ -2190,7 +2162,7 @@ mod tests {
         let up = apply_nudge(Nudge::Move([0.0, 0.0, 0.5]), &start, [0.0; 3], LevelFamily::Halo1, &options, true, &ground).unwrap();
         assert_eq!(up[0].after.position, [0.0, 0.0, 0.5], "gravity is suspended for a vertical nudge");
         // Control: a slope past the limit refuses the nudge.
-        let steep = |p: V3, v: V3, f: Faces| plane_at(0.0)(p, v, f).map(|h| SurfaceHit { normal: normalize([1.0, 0.0, 0.1]).unwrap(), ..h });
+        let steep = |p: V3, v: V3, f: Faces| plane_at(0.0)(p, v, f).map(|h| SurfaceHit { normal: unit_by_reciprocal_above([1.0, 0.0, 0.1], 1e-8).unwrap(), ..h });
         assert!(apply_nudge(Nudge::Move([0.5, 0.0, 0.0]), &start, [0.0; 3], LevelFamily::Halo1, &options, true, &steep).is_err());
     }
 

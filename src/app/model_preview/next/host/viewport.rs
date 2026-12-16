@@ -42,9 +42,10 @@ use blam_sim::camera::flying_camera::FlyingCamera;
 use blam_sim::camera::flying_camera::{STAND_OFF_DISTANCE, pitch_limit};
 use blam_render::render::render_visibility::camera_ray;
 use crate::app::ui_kit::button_icons::{close_menu, menu_config, shortcut_menu_button};
-use blam_sim::math::real_math::cross;
-use blam_sim::math::real_math::dot;
-use blam_sim::math::real_math::minus as sub;
+use blam_tags::math::real_math::cross;
+use blam_tags::math::real_math::clamped_unit_at;
+use blam_tags::math::real_math::dot;
+use blam_tags::math::real_math::minus as sub;
 
 /// The orbit camera around the synthetic scene (Z up, radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,11 +66,6 @@ impl Default for OrbitCamera {
 /// The nearest the reversed infinite projection sees.
 const NEAR: f32 = 0.05;
 
-fn normalize(a: [f32; 3]) -> [f32; 3] {
-    let length = dot(a, a).sqrt().max(f32::MIN_POSITIVE);
-    [a[0] / length, a[1] / length, a[2] / length]
-}
-
 /// `a * b`, both column-major.
 pub fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut out = [0.0; 16];
@@ -83,8 +79,8 @@ pub fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 
 /// A right-handed view matrix (the camera looks down its −Z), column-major.
 pub fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
-    let f = normalize(sub(target, eye));
-    let s = normalize(cross(f, up));
+    let f = clamped_unit_at(sub(target, eye), f32::MIN_POSITIVE);
+    let s = clamped_unit_at(cross(f, up), f32::MIN_POSITIVE);
     let u = cross(s, f);
     [
         s[0], u[0], -f[0], 0.0, //
@@ -119,7 +115,7 @@ impl OrbitCamera {
         let eye = self.eye();
         let view = look_at(eye, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0]);
         let projection = reversed_infinite(self.fov_y, aspect.max(1e-3), NEAR);
-        let light = normalize([0.4, 0.25, 0.9]);
+        let light = clamped_unit_at([0.4, 0.25, 0.9], f32::MIN_POSITIVE);
         SceneUniforms {
             view_proj: mul(&projection, &view),
             eye: [eye[0], eye[1], eye[2], 1.0],
