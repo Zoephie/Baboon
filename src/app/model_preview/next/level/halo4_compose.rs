@@ -783,9 +783,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         notes.push(format!("area screen effects: {}", screen_effects.as_ref().map_or(0, |screen| screen.len())));
         // H4-FX-2: the started effects' cheap particles (`cpem` parts).
         {
-            use crate::app::model_preview::next::games::halo4::level_cheap::{CheapExposure, h4_cheap_hosts};
-            use crate::app::model_preview::next::games::reach::level_cheap::ReachLevelCheap;
-            let hosts = h4_cheap_hosts(&objects, assembly, &flags, &tag_source, &source.definitions_root);
+            use blam_sim::effects::cheap_attachments_halo4::h4_cheap_hosts;
+            use blam_render::effects::cheap_particle_emitters_reach::{CheapExposure, ReachLevelCheap};
+            let hosts = h4_cheap_hosts(&objects, assembly, &flags, &crate::app::model_preview::load::TagReader::new(&tag_source), &source.definitions_root);
             let exposure = CheapExposure::Halo4(lighting.exposure.clone());
             // The emitters' instances join the effects layer, keeping
             // `origins` one per instance (every later `name_layer` names a
