@@ -3,7 +3,6 @@
 //! holograms), and its place in the gen3 pipeline (`render.rs`): its frame
 //! values and lighting, the passes of each, its bloom and composite.
 
-pub(in crate::app::model_preview) mod attached;
 // The GL preview's Halo 4 bloom settings: the wgpu bloom's tests check
 // theirs against these (`next::games::halo4::object_bloom`, `object_holograms`).
 #[cfg(test)]
@@ -20,11 +19,10 @@ pub(super) mod lighting;
 mod lights;
 pub(in crate::app::model_preview) mod matrices;
 pub(in crate::app::model_preview) mod materials;
-pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod rules;
 #[cfg(test)]
 mod shadow;
-pub(super) mod tracers;
+pub(in crate::app::model_preview) mod tracers;
 pub(super) mod weapons;
 
 #[cfg(test)]
