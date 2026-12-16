@@ -39,6 +39,7 @@ use blam_sim::geometry::geometry_definitions::LevelMesh;
 use blam_sim::render::render_objects_static_lighting_halo2::Halo2RenderLighting;
 use blam_sim::scenario::scenario_fog_halo2::Halo2RenderFog;
 use blam_sim::objects::objects_halo2::H2ObjectState;
+use blam_sim::objects::lights_halo2::{H2DrawLight, H2LevelEffectLight};
 use blam_sim::scenario::scenario_lightmap::PerVertexBlock;
 use blam_tags::bitmap::BitmapType;
 
@@ -513,7 +514,7 @@ pub struct H2InstanceData {
     pub light: Option<H2DrawLight>,
     /// An effect light's receiver (H2-FX-AUDIT): the light, worked out per
     /// draw at the level's clock in place of [`Self::light`].
-    pub effect_light: Option<Arc<super::dynamic_lights::H2LevelEffectLight>>,
+    pub effect_light: Option<Arc<H2LevelEffectLight>>,
     /// A PRT model's lighting (F16 H2-MAT): `None` for anything else.
     pub prt: Option<Arc<H2PrtLighting>>,
 }
@@ -526,19 +527,6 @@ pub struct H2InstanceData {
 pub struct H2PrtLighting {
     pub clusters: Vec<[f32; 4]>,
     pub light: [f32; 3],
-}
-
-/// What a dynamic light hands its passes (W9d, `rasterizer_light_begin` M
-/// `0x947870`): its position and radius (the light stages' `to_light ×
-/// −0.5/radius + 0.5` into the `LIGHT falloff` volume, as the GL preview's
-/// `Dx9Light`), and its colours (`LIGHT diffuse color`, `LIGHT specular
-/// color`), each already scaled by its brightness.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct H2DrawLight {
-    pub position: [f32; 3],
-    pub radius: f32,
-    pub diffuse: [f32; 3],
-    pub specular: [f32; 3],
 }
 
 /// Every instance's data, set once the scene is built.

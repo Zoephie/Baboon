@@ -38,7 +38,8 @@
 //! the diffuse passes add (their own blend), so the game's per-light order
 //! (albedo, diffuse, next light) gives the same targets. Of the kit's
 //! templates only `tex_bump_one_change_color` has a `light albedo` layer.
-//! - **Effects' lights** (H2-FX-AUDIT, [`H2LevelEffectLight`]): the
+//! - **Effects' lights** (H2-FX-AUDIT, the engine's
+//!   `lights_halo2::H2LevelEffectLight`): the
 //!   started effects' `light` parts on created objects, lit per draw at the
 //!   level's clock; a receiver is any surface its largest sphere meets.
 //!
@@ -49,16 +50,9 @@
 
 use std::sync::Arc;
 
-use blam_sim::objects::object_attachments_halo2::{Halo2LightDefinition, Halo2LightShine, Halo2LightSource};
-use blam_sim::scenario::scenario_constants::BspIndex;
-
-use super::level::H2DrawLight;
 use super::materials::TEXACCUM_TARGET;
-use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
 use blam_sim::render::render_view::View;
-use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
@@ -80,127 +74,6 @@ pub const LIGHT_RECEIVER: DrawableTags = DrawableTags::LIGHT_VOLUME;
 /// leaves 0..1 and reads the volume's edge.
 pub fn falloff_sampler() -> SamplerState {
     SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] }
-}
-
-/// One dynamic light placed in the level.
-#[derive(Debug, Clone)]
-pub struct H2DynamicLight {
-    pub source: Halo2LightSource,
-    pub definition: Arc<Halo2LightDefinition>,
-    pub position: [f32; 3],
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub forward: [f32; 3],
-    /// The value its colours and size interpolate by (1 for a scenario
-    /// light).
-    #[allow(dead_code)]
-    pub value: f32,
-    pub shine: Halo2LightShine,
-    #[allow(dead_code)]
-    pub cluster: (BspIndex, u16),
-    /// An effect's light (H2-FX-AUDIT): lit on the level's clock by its
-    /// effect's events ([`H2LevelEffectLight`]); its `shine` then holds only
-    /// the largest radius it reaches, for what it is drawn on.
-    pub effect: Option<Arc<H2LevelEffectLight>>,
-}
-
-/// A light an effect's `light` part makes on a level object
-/// (`effect_generate_part` MCC halo2_mcc_tool `0x7CEB90` → `sub_A861F0`):
-/// the object preview's reading of it, attached to its object's node unless
-/// the part is `never attached to object` or `offset origin away from
-/// geometry (lights)` (`sub_7CF420` passes either as unattached), valued
-/// on the level's clock by `H2EffectLight::value` (it comes on with its
-/// event, falls off over its `duration` and goes out after; with none it
-/// stays), at the object's values at rest.
-#[derive(Debug, Clone)]
-pub struct H2LevelEffectLight {
-    pub(in crate::app::model_preview) point: blam_sim::objects::lights_halo2::H2PointLight,
-    /// The object's function values at rest (its `primary scale`).
-    pub values: Option<Arc<FunctionValues>>,
-    /// The object's rest-pose skinning rows.
-    pub rows: Option<Arc<[[f32; 4]]>>,
-    /// The object's placement.
-    pub transform: [f32; 12],
-}
-
-impl H2LevelEffectLight {
-    /// What its passes read at the level's clock `time`, or none while it
-    /// does not exist (`sub_8ED2A0` through the object preview's `lit`).
-    pub fn draw_light(&self, time: f32) -> Option<H2DrawLight> {
-        use blam_sim::math::bounds::transform_point;
-        let lit = self.point.lit(self.values.as_deref(), self.rows.as_deref(), time, 0.0)?;
-        Some(H2DrawLight { position: transform_point(&self.transform, lit.position), radius: lit.radius, diffuse: lit.color, specular: lit.specular })
-    }
-
-    /// What a receiver's passes read at `time`: the light, or one that adds
-    /// nothing (black, at its place) while it does not exist.
-    pub fn draw_light_or_out(&self, time: f32) -> H2DrawLight {
-        use blam_sim::math::bounds::transform_point;
-        self.draw_light(time).unwrap_or_else(|| H2DrawLight {
-            position: transform_point(&self.transform, self.point.posed_position(self.rows.as_deref())),
-            radius: 1.0,
-            diffuse: [0.0; 3],
-            specular: [0.0; 3],
-        })
-    }
-}
-
-impl H2DynamicLight {
-    /// Its sphere: the position and the shine's radius.
-    pub fn sphere(&self) -> BoundingSphere {
-        BoundingSphere { center: self.position, radius: self.shine.radius }
-    }
-
-    /// What its passes read (`rasterizer_light_begin`).
-    pub fn draw_light(&self) -> H2DrawLight {
-        H2DrawLight { position: self.position, radius: self.shine.radius, diffuse: self.shine.diffuse, specular: self.shine.specular }
-    }
-
-    /// Whether it leaves object `object` unlit (`ignore parent object`:
-    /// "don't illuminate or shadow the single object we are attached to").
-    pub fn ignores_object(&self, object: usize) -> bool {
-        use blam_sim::objects::object_attachments_halo2::light_flags;
-        let parent = match self.source {
-            Halo2LightSource::Object { object: own, .. } => own == object,
-            // An unattached effect light has no parent object.
-            Halo2LightSource::Effect { object: own, attached, .. } => attached && own == object,
-            Halo2LightSource::Scenario(_) => false,
-        };
-        parent && self.definition.has(light_flags::IGNORE_PARENT_OBJECT)
-    }
-}
-
-/// The marker an attachment light hangs on (`object_get_markers_by_string_id`
-/// taking the first, the GL preview's `h2_markers`): the first called
-/// `name`, letter case aside; the origin for an empty name; none for a name
-/// the model lacks.
-pub fn attachment_marker(markers: &[RenderModelPreviewMarker], name: &str) -> Option<([f32; 3], [f32; 3])> {
-    if name.is_empty() {
-        return Some(([0.0; 3], [1.0, 0.0, 0.0]));
-    }
-    markers.iter().find(|m| m.name.eq_ignore_ascii_case(name)).map(|m| (m.position, m.axes[0]))
-}
-
-/// Whether the sphere at `center` of `radius` meets `bounds` placed by
-/// `transform` (the placed box's closest point).
-pub fn light_reaches(center: [f32; 3], radius: f32, bounds: &Aabb, transform: &[f32; 12]) -> bool {
-    if bounds.is_empty() {
-        return false;
-    }
-    let placed = bounds.transformed(transform);
-    let mut d2 = 0.0;
-    for k in 0..3 {
-        let d = if center[k] < placed.min[k] {
-            placed.min[k] - center[k]
-        } else if center[k] > placed.max[k] {
-            center[k] - placed.max[k]
-        } else {
-            0.0
-        };
-        d2 += d * d;
-    }
-    d2 <= radius * radius
 }
 
 /// One receiver instance: the light it draws (an index into the level's
@@ -266,37 +139,6 @@ pub fn light_stage_at(frame: &mut FrameDesc, view: View, visible: Option<Vec<(u3
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A sphere meets a box it touches; the control: past its reach it does
-    /// not; the box is placed by the transform first.
-    #[test]
-    fn spheres_meet_placed_boxes() {
-        let unit = Aabb { min: [0.0; 3], max: [1.0; 3] };
-        let identity = blam_sim::math::bounds::IDENTITY_TRANSFORM;
-        assert!(light_reaches([2.0, 0.5, 0.5], 1.5, &unit, &identity));
-        assert!(!light_reaches([3.0, 0.5, 0.5], 1.5, &unit, &identity), "the control: out of reach");
-        let moved = blam_sim::math::bounds::translation([10.0, 0.0, 0.0]);
-        assert!(light_reaches([11.0, 0.5, 0.5], 0.1, &unit, &moved));
-        assert!(!light_reaches([11.0, 0.5, 0.5], 0.1, &unit, &identity));
-    }
-
-    /// The first marker of the name, letter case aside; the origin for none;
-    /// nothing for a name the model lacks (the control).
-    #[test]
-    fn markers_are_found_by_name() {
-        let marker = |name: &str, x: f32| RenderModelPreviewMarker {
-            name: name.to_owned(),
-            node_index: 0,
-            position: [x, 0.0, 0.0],
-            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            scale: 1.0,
-            only_under: None,
-        };
-        let markers = [marker("Driver_Enter", 1.0), marker("driver_enter", 2.0)];
-        assert_eq!(attachment_marker(&markers, "driver_enter").map(|m| m.0[0]), Some(1.0));
-        assert_eq!(attachment_marker(&markers, "").map(|m| m.0), Some([0.0; 3]));
-        assert!(attachment_marker(&markers, "exhaust").is_none());
-    }
 
     /// The albedo stage goes right after self-illumination, into the
     /// texaccum target, and the diffuse stage right after it, both naming

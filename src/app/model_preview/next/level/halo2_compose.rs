@@ -139,8 +139,9 @@ use crate::app::model_preview::next::games::halo2::level::{
     structure_vertex_bytes,
 };
 use crate::app::model_preview::next::games::halo2::dynamic_lights::{
-    H2DynamicLight, H2LightReceiver, LIGHT_ALBEDO, LIGHT_DIFFUSE, LIGHT_RECEIVER, light_reaches, light_stage_at, receivers_in_view,
+    H2LightReceiver, LIGHT_ALBEDO, LIGHT_DIFFUSE, LIGHT_RECEIVER, light_stage_at, receivers_in_view,
 };
+use blam_sim::objects::lights_halo2::{H2DynamicLight, light_reaches};
 use crate::app::model_preview::next::games::halo2::level_frame::{
     H2AtmosphericFog, H2Bloom, H2LevelOptions, H2LevelScreens, entries, gamma_constants, h2_level_frame, h2_world_visible, z_target_stage,
 };
@@ -3019,7 +3020,7 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
         Halo2LightDefinition, Halo2LightSource, Halo2LightType, halo2_light_load, halo2_object_attachments, halo2_scenario_lights, light_flags,
     };
     use blam_sim::tag_files::{BackendTags, TagRef};
-    use crate::app::model_preview::next::games::halo2::dynamic_lights::attachment_marker;
+    use blam_sim::objects::lights_halo2::attachment_marker;
     use blam_sim::objects::lights_halo2::place::attachment_value;
     use blam_sim::math::bounds::normalize;
     use blam_sim::math::bounds::transform_point;
@@ -3116,7 +3117,7 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
     let mut effect_lights = 0usize;
     for record in records {
         use crate::app::model_preview::next::effects::scenery::runs_at_rest;
-        use crate::app::model_preview::next::games::halo2::dynamic_lights::H2LevelEffectLight;
+        use blam_sim::objects::lights_halo2::H2LevelEffectLight;
         use blam_sim::render::render_lens_flares_halo2::OBJECT_FLARE_TIME;
         if record.light.effect_lights.is_empty() {
             continue;

@@ -584,7 +584,7 @@ fn a_corona_turns_by_its_named_rotation_function() {
 /// light stays lit (the control).
 #[test]
 fn halo2_effect_lights_follow_the_level_clock() {
-    use crate::app::model_preview::next::games::halo2::dynamic_lights::H2LevelEffectLight;
+    use blam_sim::objects::lights_halo2::H2LevelEffectLight;
     let effect = H2EffectLight::new(Arc::new(EffectTimes::read_nothing()), 0, false);
     let lasting = H2Light {
         effect_duration: 0.5,
