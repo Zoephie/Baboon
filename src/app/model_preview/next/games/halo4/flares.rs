@@ -42,7 +42,7 @@ use crate::app::model_preview::next::games::halo3::flares::halo3_flare_sources;
 use blam_sim::render::render_lens_flares::{FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares};
 use blam_sim::objects::lights::Halo3Lights;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use crate::app::model_preview::next::games::reach::flares::reach_flare_tag;
+use blam_sim::render::render_lens_flares_reach::reach_flare_tag;
 #[cfg(test)]
 use crate::app::model_preview::next::games::reach::level_frame::ReachSlot;
 

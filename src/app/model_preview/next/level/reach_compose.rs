@@ -101,7 +101,8 @@ use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::games::reach::level::{
     BspBindings, ReachPartLighting, ReachStructureBuilder, StructureBuildStats, cluster_part_lighting, instance_part_lighting, reach_level_vertices,
 };
-use crate::app::model_preview::next::games::reach::flares::{ReachFlares, reach_flare_sources};
+use crate::app::model_preview::next::games::reach::flares::ReachFlares;
+use blam_sim::render::render_lens_flares_reach::reach_flare_sources;
 use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO_TARGET, LEVEL_TAGS, NORMAL_TARGET, ReachSlot, SHADOW_MASK_TARGET, frame_targets};
 use crate::app::model_preview::next::games::reach::lights::{LightTargets, ReachInlineLights, ReachLights, ReachRerenderLights, reach_screen_lights, reach_simple_lights};
 use crate::app::model_preview::next::games::reach::shadows::{ReachShadowSettings, ReachShadows, ReachSsao, ShadowTargets, SsaoTargets, reach_shadow_objects, single_pass_mask_apply_shader};
@@ -1644,7 +1645,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // 6. Lighting: flares (which read the objects), lights, then shadows
     // (which take them).
     let frame_count = frame_targets().len() as u32;
-    let (flare_sources, riding) = reach_flare_sources(level, &objects, assembly, &provider);
+    let (flare_sources, riding) = reach_flare_sources(level, &objects, assembly, &provider, &crate::app::model_preview::load::rules(Some(provider.game())).sim);
     notes.extend(flare_sources.warnings.iter().map(|w| format!("flares: {w}")));
     let (flare_base, flare_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
     let (flares, flare_layer) = ReachFlares::new(flare_sources, riding, &tag_source, frame_count, flare_base);
