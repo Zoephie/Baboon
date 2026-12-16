@@ -580,7 +580,7 @@ mod tests {
         let assembly = halo4_level_assembly_with(&level, &provider, &Halo4AssemblyOptions { object_lighting: false, decorators: false, light_decorators: false });
         let objects = halo3_level_objects(&level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &provider);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo4);
-        let flags = super::super::effects::spawned_flag_effects(&assembly.effects);
+        let flags = blam_sim::scenario::structure_meta_halo4::spawned_flag_effects(&assembly.effects);
         let time = blam_sim::game::game_time::STILL_TIME;
         let screen = h4_level_screen(&objects, &flags, &source, &definitions, scenario, time).expect("z05_cliffside places screen effects");
         println!("z05_cliffside: {} screen effect datums: {:?}", screen.len(), screen.placed().iter().map(|p| (p.path().to_owned(), p.position)).collect::<Vec<_>>());

@@ -251,8 +251,8 @@ pub(in crate::app::model_preview) fn effect_hosts(
         let names: Vec<String> = std::iter::once(String::new())
             .chain(blam_sim::tag_files::tag_fields::elements(effect.root(), "locations").into_iter().map(|location| blam_sim::effects::effects::marker_name(location, "marker name")))
             .collect();
-        let markers = super::effects::flag_markers(&names);
-        let to_world = super::effects::flag_transform(flag.position, flag.facing);
+        let markers = blam_sim::scenario::structure_meta_halo4::flag_markers(&names);
+        let to_world = blam_sim::scenario::structure_meta_halo4::flag_transform(flag.position, flag.facing);
         let scale_of = |_: &str| 1.0;
         visit(&reader, &object, &markers, &scale_of, Some(&to_world));
     }
@@ -503,9 +503,9 @@ mod tests {
         let turned = flag(&burner.tag.path, burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
         let turned = h4_effect_marker_lights(&objects, &[&turned], &source, &definitions);
         // The part's own forward: the unturned flag's columns undone.
-        let unturned = super::super::effects::flag_transform(burner.position, [0.0; 3]);
+        let unturned = blam_sim::scenario::structure_meta_halo4::flag_transform(burner.position, [0.0; 3]);
         let local: [f32; 3] = std::array::from_fn(|c| (0..3).map(|i| unturned[3 * c + i] * lights[0].forward[i]).sum());
-        let to_world = super::super::effects::flag_transform(burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
+        let to_world = blam_sim::scenario::structure_meta_halo4::flag_transform(burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
         let expected = blam_sim::math::bounds::transform_vector(&to_world, local);
         assert!((0..3).any(|k| (expected[k] - lights[0].forward[k]).abs() > 1e-2), "the control: the quarter turn moves this forward");
         assert!((0..3).all(|k| (turned[0].forward[k] - expected[k]).abs() < 1e-3), "the light turns with its flag: {:?} vs {expected:?}", turned[0].forward);

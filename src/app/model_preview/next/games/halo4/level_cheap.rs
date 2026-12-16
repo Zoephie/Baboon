@@ -45,7 +45,7 @@ pub(in crate::app::model_preview) fn h4_cheap_hosts(
     source: &TagSource,
     definitions: &std::path::Path,
 ) -> Vec<CheapHost> {
-    use super::effects::effect_probe_intensity;
+    use blam_sim::render::render_exposure::effect_probe_intensity;
     // An attachment's lightprobe is its root object's cached lighting.
     let intensity_of = |index: usize| {
         let object = objects.objects.get(index)?;
@@ -81,12 +81,12 @@ fn flag_host(reader: &crate::app::model_preview::load::TagReader, flag: &Halo4At
     })
 }
 
-/// [`super::effects::flag_markers`] placed at the flag: each at the flag's
-/// frame ([`super::effects::flag_transform`]).
+/// [`blam_sim::scenario::structure_meta_halo4::flag_markers`] placed at the flag: each at the flag's
+/// frame (`flag_transform`).
 fn flag_world_markers(names: &[String], position: [f32; 3], facing: [f32; 3]) -> Vec<RenderModelPreviewMarker> {
-    let m = super::effects::flag_transform(position, facing);
+    let m = blam_sim::scenario::structure_meta_halo4::flag_transform(position, facing);
     let axes = [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]];
-    super::effects::flag_markers(names)
+    blam_sim::scenario::structure_meta_halo4::flag_markers(names)
         .into_iter()
         .map(|marker| RenderModelPreviewMarker { position, axes, ..marker })
         .collect()

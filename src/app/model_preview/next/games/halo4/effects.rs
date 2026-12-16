@@ -55,6 +55,8 @@ use blam_sim::geometry::geometry_sampling::Sh9Light;
 use blam_sim::geometry::geometry_sampling_halo4::Halo4Sample;
 use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
 use blam_sim::render::render_objects_static_lighting::ravi_constants;
+use blam_sim::render::render_exposure::effect_lighting_constants;
+use blam_sim::scenario::structure_meta_halo4::{flag_markers, flag_transform, spawned_flag_effects};
 use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AttachedAtFlag, Halo4LevelAssembly};
 use blam_sim::scenario::scenario_zone_state::Level;
 
@@ -74,9 +76,9 @@ use crate::app::model_preview::next::effects::systems::ParticleSet;
 use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::effects::weather::stand_in_object;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-use blam_sim::math::bounds::frame;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
+#[cfg(test)]
 use blam_sim::math::bounds::cross;
 use crate::app::model_preview::next::scene::Scene;
 #[cfg(test)]
@@ -98,69 +100,6 @@ pub const FLAG_GROUND: f32 = -1.0e9;
 /// index the scenery sets use.
 pub const FLAG_LOAD_BASE: u64 = 1 << 32;
 
-const IDENTITY_AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-
-/// The forward and up `EffectsSpawnScenarioEffects` hands its effect
-/// vector from a flag's facing (yaw, pitch, roll):
-/// `Vectors3dFromEulerAngles3dYPR` (X 0x829F8A40, M 0x1400A8660). The
-/// facing comes from the marker's quaternion (`quaternion_to_euler`), whose
-/// roll sits a quarter turn off the quaternion's own up: this "up" is the
-/// quaternion's left, and the game keeps it.
-pub fn flag_vectors(facing: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let [yaw, pitch, roll] = facing;
-    let (sy, cy) = yaw.sin_cos();
-    let (sp, cp) = pitch.sin_cos();
-    let (sr, cr) = roll.sin_cos();
-    let forward = [cp * cy, cp * sy, sp];
-    let up = [-sr * cy * sp - cr * sy, -sr * sy * sp + cr * cy, sr * cp];
-    (forward, up)
-}
-
-/// A flag's frame at its position, scale 1: the effect vector's forward and
-/// up ([`flag_vectors`]) through `matrix4x3_from_point_and_vectors`, as
-/// `effect_marker_list_get_marker` (X 0x82F10CD0) builds each location's
-/// matrix (left = up × forward).
-pub fn flag_transform(position: [f32; 3], facing: [f32; 3]) -> [f32; 12] {
-    let (forward, up) = flag_vectors(facing);
-    frame([forward, cross(up, forward), up], position, 1.0)
-}
-
-/// The flagged effects `EffectsSpawnScenarioEffects` creates, in list
-/// order: each with a tag, unless one of the same tag (letter case folded)
-/// already stands at the same point [the point comparison's tolerance is
-/// not read: exact].
-pub fn spawned_flag_effects(effects: &[Halo4AttachedAtFlag]) -> Vec<&Halo4AttachedAtFlag> {
-    let mut spawned: Vec<&Halo4AttachedAtFlag> = Vec::new();
-    for effect in effects {
-        if effect.tag.path.is_empty() {
-            continue;
-        }
-        let standing = spawned.iter().any(|known| known.position == effect.position && known.tag.path.eq_ignore_ascii_case(&effect.tag.path));
-        if !standing {
-            spawned.push(effect);
-        }
-    }
-    spawned
-}
-
-/// The markers an effect started at a flag locates at, in the flag's space:
-/// every location name in `names` at the flag's origin along the flag's own
-/// axes. The spawn's one effect vector is the flag, so no name (`gravity`
-/// and `up` included) finds another (module doc).
-pub fn flag_markers(names: &[String]) -> Vec<RenderModelPreviewMarker> {
-    names
-        .iter()
-        .map(|name| RenderModelPreviewMarker {
-            name: name.clone(),
-            node_index: 0,
-            position: [0.0; 3],
-            axes: IDENTITY_AXES,
-            scale: 1.0,
-            only_under: None,
-        })
-        .collect()
-}
-
 /// The particle terms of the level's current performance throttle
 /// (`next::effects::systems::level_particle_throttle`). z11_valhalla's
 /// `default_mp_big` entry 0 has scale 1 and `disable particles continue
@@ -173,56 +112,6 @@ pub fn h4_particle_throttle(reader: &TagReader, scenario: &str) -> ParticleThrot
 /// SH through `calculate_and_set_ravi_constants` at scale 1.
 pub fn scenery_lighting(sh: &[[f32; 9]; 3]) -> [[f32; 4]; 10] {
     ravi_constants(&Sh9Light { sh: Sh9Rgb(*sh), ..Sh9Light::default() }, 1.0)
-}
-
-/// `effect_lightprobe_setup_lighting_constants` (X 0x82A13950): the four
-/// vectors a lit Halo 4 particle (`LightingPerParticle` / `LightingSmooth`,
-/// `set_particle_lightmap_lit` in `c_particle_definition::postprocess` X
-/// 0x831F0A18) reads at VS 252 / PS 204 (`vsLighting*`, `psLighting*`), from
-/// its effect's lightprobe sample (`sample`; `None` lights as
-/// `s_lightmap_sample::SetDefaultLighting`). With the sample's dual vMF `v`
-/// (`s_lightmap_sample` floats 0–15) and its analytic light (floats 16–21,
-/// `s_analytical_light::clear`: up and black when there is none):
-///
-/// - bright direction: the analytic light's vector (`get_bright_direction`
-///   X 0x82B61550);
-/// - bright colour: `(v1·v0.w + v3 + v3.w·analytic) / π` (`get_bright_color`
-///   X 0x829C5448);
-/// - dark colour: `(v3 + v1·(1 − v0.w)) / π` (`get_dark_color` X 0x82B61458);
-/// - ambient: a pure air-probe sample's SH DC terms plus `v1.w·analytic`
-///   (`ConvertAirProbeSampleToAmbient` X 0x834E0288), else `v0.w·v1 + v2.w·v3
-///   + v1.w·analytic` (`ConvertLinearSHToAmbient(.., true)` X 0x82B4C8A0).
-///
-/// Every `w` is 0 (the constant block is zeroed first).
-pub fn effect_lighting_constants(sample: Option<&Halo4Sample>) -> [[f32; 4]; 4] {
-    use blam_sim::scenario::scenario_lightmap_halo4::DEFAULT_LIGHTING;
-    let vmf = sample.map_or(DEFAULT_LIGHTING, |s| s.vmf);
-    let (direction, analytic) = sample.and_then(|s| s.analytic).map_or(([0.0, 0.0, 1.0], [0.0; 3]), |light| (light.vector, light.colour));
-    let rgb = |row: usize| [vmf[row][0], vmf[row][1], vmf[row][2]];
-    let (c0, c1) = (rgb(1), rgb(3));
-    let pi = std::f32::consts::PI;
-    let bright: [f32; 3] = std::array::from_fn(|k| (c0[k] * vmf[0][3] + c1[k] + vmf[3][3] * analytic[k]) / pi);
-    let dark: [f32; 3] = std::array::from_fn(|k| (c1[k] + c0[k] * (1.0 - vmf[0][3])) / pi);
-    let ambient: [f32; 3] = match sample.filter(|s| s.pure_air_probe) {
-        Some(s) => std::array::from_fn(|k| s.sh[k][0] + vmf[1][3] * analytic[k]),
-        None => std::array::from_fn(|k| vmf[0][3] * c0[k] + vmf[2][3] * c1[k] + vmf[1][3] * analytic[k]),
-    };
-    let w = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
-    [w(direction), w(bright), w(dark), w(ambient)]
-}
-
-/// `s_lightmap_sample::get_intensity(sample, true)` (MCC 0x1408E71A0), as
-/// `EffectsSubmitCheapAttachment` (MCC 0x14036B960) reads the effect
-/// lightprobe's for a `cpem` part: with the sample's dual
-/// vMF `v` and analytic colour `a`, per channel `v0.w·v1 + v2.w·v3 + v1.w·a`,
-/// weighed 0.3, 0.59, 0.11. `None` reads the default lighting (as
-/// [`effect_lighting_constants`]).
-pub fn effect_probe_intensity(sample: Option<&Halo4Sample>) -> f32 {
-    use blam_sim::scenario::scenario_lightmap_halo4::DEFAULT_LIGHTING;
-    let vmf = sample.map_or(DEFAULT_LIGHTING, |s| s.vmf);
-    let analytic = sample.and_then(|s| s.analytic).map_or([0.0; 3], |light| light.colour);
-    let rgb: [f32; 3] = std::array::from_fn(|k| vmf[0][3] * vmf[1][k] + vmf[2][3] * vmf[3][k] + vmf[1][3] * analytic[k]);
-    rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11
 }
 
 /// Particle systems read once per effect path: the systems, or why the
@@ -555,62 +444,6 @@ mod tests {
 
     fn flag(path: &str, position: [f32; 3]) -> Halo4AttachedAtFlag {
         Halo4AttachedAtFlag { bsp: 0, position, facing: [0.0; 3], tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } }
-    }
-
-    /// A flag's frame stands at the flag and turns by its facing as the
-    /// game's spawn does (`Vectors3dFromEulerAngles3dYPR`, then left = up ×
-    /// forward): no facing looks down +x with up on +y; a quarter yaw turns
-    /// forward onto +y (the control: the unturned forward stays on +x).
-    #[test]
-    fn a_flag_places_and_turns_its_effect() {
-        let still = flag_transform([1.0, 2.0, 3.0], [0.0; 3]);
-        assert_eq!(&still[9..], &[1.0, 2.0, 3.0]);
-        assert_eq!(&still[..3], &[1.0, 0.0, 0.0]);
-        assert_eq!(&still[6..9], &[0.0, 1.0, 0.0], "up of no facing is +y");
-        assert_eq!(&still[3..6], &[0.0, 0.0, -1.0], "left = up × forward");
-        let turned = flag_transform([0.0; 3], [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
-        assert!(turned[0].abs() < 1e-6 && (turned[1] - 1.0).abs() < 1e-6, "forward {:?}", &turned[..3]);
-        assert!((turned[6] + 1.0).abs() < 1e-6, "up onto −x: {:?}", &turned[6..9]);
-        assert_ne!(still[..3], turned[..3]);
-    }
-
-    /// z11_valhalla's `structure_meta` markers (quaternions copied from the
-    /// kit tag) through the cutscene flag's facing (`quaternion_to_euler`)
-    /// and the spawn's vectors: forward is the quaternion's forward, the
-    /// effect's up the quaternion's left, its left the quaternion's down.
-    /// The east launch pad (`fx_launchpad_rt_04`) points up and west, away
-    /// from its base at x 162; the waterfall ridge's sheet stands upright.
-    /// The control: the placements' `euler_basis` of the same facing points
-    /// the launch pad down into its base (the reported backwards man cannon)
-    /// and lays the waterfall's up sideways.
-    #[test]
-    fn valhalla_markers_face_as_the_game_turns_them() {
-        use blam_sim::geometry::geometry_sampling::quaternion_basis;
-        use blam_sim::render::render_objects_static_lighting::euler_basis;
-        use blam_sim::scenario::structure_meta_halo4::quaternion_to_euler;
-        use blam_tags::math::{RealEulerAngles3d, RealQuaternion};
-        let near = |a: &[f32], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
-        let launch_pad = RealQuaternion { i: -0.365283, j: -0.000000000000000022367137, k: -0.9308965, w: 0.00000000000000005700098 };
-        let ridge = RealQuaternion { i: 0.30031478, j: -0.6461943, k: -0.63600403, w: 0.29621428 };
-        let marker_2 = RealQuaternion { i: -0.13882121, j: -0.3378763, k: -0.35377556, w: 0.86105233 };
-        for q in [launch_pad, ridge, marker_2] {
-            let a = quaternion_to_euler(q);
-            let t = flag_transform([0.0; 3], [a.yaw, a.pitch, a.roll]);
-            let [forward, left, up] = quaternion_basis(q);
-            assert!(near(&t[..3], forward), "forward {:?} vs the quaternion's {forward:?}", &t[..3]);
-            assert!(near(&t[6..9], left), "up {:?} vs the quaternion's left {left:?}", &t[6..9]);
-            assert!(near(&t[3..6], up.map(|v| -v)), "left {:?} vs the quaternion's down", &t[3..6]);
-        }
-        let pad = quaternion_to_euler(launch_pad);
-        let t = flag_transform([162.615, 93.3352, 6.0714], [pad.yaw, pad.pitch, pad.roll]);
-        assert!(t[0] < -0.7 && t[2] > 0.6, "the launch pad points up and west: {:?}", &t[..3]);
-        let control = euler_basis(RealEulerAngles3d { yaw: pad.yaw, pitch: pad.pitch, roll: pad.roll });
-        assert!(control[0][2] < -0.6, "the control: the placements' basis points the pad down ({:?})", control[0]);
-        let a = quaternion_to_euler(ridge);
-        let t = flag_transform([0.0; 3], [a.yaw, a.pitch, a.roll]);
-        assert!(t[8] > 0.99, "the ridge sheet's up is the world's: {:?}", &t[6..9]);
-        let control = euler_basis(RealEulerAngles3d { yaw: a.yaw, pitch: a.pitch, roll: a.roll });
-        assert!(control[2][2].abs() < 0.1, "the control: the placements' basis lays it sideways ({:?})", control[2]);
     }
 
     /// One effect a tag a point: a second of the same tag at the same point
@@ -1400,19 +1233,6 @@ mod tests {
         assert!(unculled > 0, "the control: with no view the falls draw");
         assert_eq!(looking_down, 0, "the top emitter out of view: none of its emitters is drawn");
         assert!(past(0.25, top) < 0.0 && looking_up > 0, "back in view, drawn again");
-    }
-
-    /// Every location, `gravity` included, sits at the flag's origin on the
-    /// flag's own axes: the spawn's one effect vector is the flag, and a
-    /// name no vector carries falls back to it (`effect_build_locations`).
-    #[test]
-    fn every_location_takes_the_flag() {
-        let names = vec![String::new(), "Gravity".to_owned(), "up".to_owned(), "smoke_marker".to_owned()];
-        let markers = flag_markers(&names);
-        assert_eq!(markers.len(), 4);
-        assert!(markers.iter().all(|m| m.position == [0.0; 3] && m.scale == 1.0 && m.axes == IDENTITY_AXES));
-        assert_eq!(markers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["", "Gravity", "up", "smoke_marker"]);
-        assert!(flag_markers(&[]).is_empty(), "the control: no names, no markers");
     }
 
     /// A probe's SH lands in the quads' constants (the DC terms in row 0);

@@ -762,7 +762,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         turning_lights = turning;
         notes.push(format!("attached lights: {}", attached_counts.summary()));
         attached_lights = attached;
-        let flags = crate::app::model_preview::next::games::halo4::effects::spawned_flag_effects(&assembly.effects);
+        let flags = blam_sim::scenario::structure_meta_halo4::spawned_flag_effects(&assembly.effects);
         effect_cheap_lights = crate::app::model_preview::next::games::halo4::attached_lights::h4_effect_cheap_lights(&objects, &flags, &tag_source, &source.definitions_root);
         notes.push(format!("effect cheap lights: {}", effect_cheap_lights.len()));
         // H4-FX-2: the started effects' `ligh` marker lights, drawn with the
