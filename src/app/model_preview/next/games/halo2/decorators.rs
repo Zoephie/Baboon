@@ -50,15 +50,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use blam_sim::decorators::decorators_halo2::{Halo2Decorators, RawPlacement, decode_placement};
-#[cfg(test)]
-use blam_sim::decorators::decorators_halo2::DecoratorGroup;
+use blam_sim::decorators::decorators_halo2::placement::{
+    CELL, lighting_terms, model_light_row, model_transform, placement_colour, placement_record, root_corner,
+};
 use blam_sim::render::render_water_halo2::Halo2Water;
 
 use super::level::{bone_rows, engine_bank, view_axes};
 use super::materials::{h2_pass_state, pass_textures, write_member};
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, link_translated};
-use blam_sim::math::real_math::cross;
-use blam_sim::math::real_math::perpendicular;
 use crate::app::model_preview::decorators::{ClassKind, Halo2Set, Record, bake_halo_2, read_halo_2_set};
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
@@ -85,9 +84,6 @@ use crate::app::model_preview::next::scene::SortPoint;
 use crate::app::model_preview::next::scene::VertexKind;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
 
-/// A cell's edge, world units.
-pub const CELL: f32 = 8.0;
-
 /// Bytes of one [`decorator_layout`] vertex.
 pub const DECORATOR_STRIDE: u32 = 136;
 
@@ -96,10 +92,6 @@ pub const DECORATOR_STRIDE: u32 = 136;
 pub const FADE_RATES: [f32; 3] = [0.375, 0.1875, 0.125];
 /// `0xE979D0`: the fade's offset, 3 for each.
 pub const FADE_OFFSET: f32 = 3.0;
-
-/// `decorator_set_postprocess`' stand-ins for a 0 `lighting min/max scale`.
-pub const DEFAULT_LIGHTING_MIN: f32 = 0.4;
-pub const DEFAULT_LIGHTING_MAX: f32 = 2.0;
 
 /// The vertex a translated decorator (or water) stage reads, every input
 /// `shaders::TRANSLATED_FED` feeds at its semantic's location:
@@ -161,74 +153,11 @@ impl DecoratorVertex {
     }
 }
 
-/// The octree's least corner: the root's centre (`grid origin`) less its
-/// half-size. Every leaf's corner is this plus a whole number of cells.
-pub fn root_corner(decorators: &Halo2Decorators) -> [f32; 3] {
-    let half = decorators.root_half_size();
-    decorators.grid_origin.map(|c| c - half)
-}
-
-/// `raw`, a placement of the leaf whose least corner is `corner`, as the GL
-/// preview's record, its cell counted from `root` (module doc).
-pub(in crate::app::model_preview) fn placement_record(raw: &RawPlacement, corner: [f32; 3], root: [f32; 3]) -> Record {
-    let w0 = raw.internal;
-    let w1 = raw.position;
-    Record {
-        class: (w0 & 0x7) as usize,
-        permutation: ((w0 >> 3) & 0x3F) as usize,
-        yaw: ((w0 >> 9) & 0xF) as u8,
-        tint: ((w0 >> 13) & 0x7) as u8,
-        scale: ((w0 >> 16) & 0xF) as u8,
-        normal: [((w0 >> 20) & 0xF) as u8, ((w0 >> 24) & 0xF) as u8, ((w0 >> 28) & 0xF) as u8],
-        cell: std::array::from_fn(|k| ((corner[k] - root[k]) / CELL).round() as i32),
-        place: [(w1 & 0x3FF) as u16, ((w1 >> 10) & 0x3FF) as u16, ((w1 >> 20) & 0xFFF) as u16],
-    }
-}
-
-/// `pixel32_to_real_rgb_color`.
-pub fn pixel32_rgb(word: u32) -> [f32; 3] {
-    [16, 8, 0].map(|shift| ((word >> shift) & 0xFF) as f32 / 255.0)
-}
-
-/// `decorator_placement_colors` (module doc): the permutation's `tints`,
-/// its base map and lightmap tint percentages, the record's tint bits and
-/// the placement's own tint and lightmap words, multiplied as the draw
-/// multiplies the two.
-pub fn placement_colour(tints: [[f32; 3]; 2], base_map_tint: f32, lightmap_tint: f32, tint_bits: u8, own_tint: u32, own_lightmap: u32) -> [f32; 3] {
-    let held = |v: f32| if v >= 0.0 { v.min(1.0) } else { 0.0 };
-    let (b, l) = (held(base_map_tint), held(lightmap_tint));
-    let t = f32::from(tint_bits) * 0.142_857_15;
-    let (tint, lightmap) = (pixel32_rgb(own_tint), pixel32_rgb(own_lightmap));
-    std::array::from_fn(|c| {
-        let mixed = (1.0 - t) * tints[0][c] + tints[1][c] * t;
-        let base = mixed * (tint[c] * b + (1.0 - b));
-        let light = lightmap[c] * l + (1.0 - l) * 0.5;
-        base * light
-    })
-}
-
 /// A colour as a vertex's `D3DCOLOR` holds it (as `bake_halo_2` packs
 /// it): each channel cut to a byte, no alpha.
 pub fn vertex_colour(colour: [f32; 3]) -> [f32; 4] {
     let [r, g, b] = colour.map(|c| f32::from((c * 255.0) as u8) / 255.0);
     [r, g, b, 0.0]
-}
-
-/// `decorator_set_postprocess`: the set's `lighting min scale` and the
-/// reciprocal of its range (module doc).
-pub fn lighting_terms(min: f32, max: f32) -> (f32, f32) {
-    let min = if min.abs() < 1e-4 { DEFAULT_LIGHTING_MIN } else { min };
-    let max = if max.abs() < 1e-4 { DEFAULT_LIGHTING_MAX } else { max };
-    (min, 1.0 / (max - min).max(0.001))
-}
-
-/// A model's c203: its light direction (decoded, already negated where its
-/// z ≥ 0) and `w`, its share past the set's least, held to 0..1 (a NaN
-/// share is 0, as the draw's `>= 0` test reads it).
-pub fn model_light_row(direction: [f32; 3], share: f32, (min, k): (f32, f32)) -> [f32; 4] {
-    let w = (share - min) * k;
-    let w = if w >= 0.0 { w.min(1.0) } else { 0.0 };
-    [direction[0], direction[1], direction[2], w]
 }
 
 /// `c53` for a permutation's fade: `(k, 3, 0, 1)`; none holds the scale at 1.
@@ -237,26 +166,6 @@ pub fn fade_row(rate: Option<f32>) -> [f32; 4] {
         Some(k) => [k, FADE_OFFSET, 0.0, 1.0],
         None => [0.0, 1.0, 1.0, 1.0],
     }
-}
-
-/// A model placement's transform `[forward·S | left·S | up·S | position]`
-/// (`0x94AE50`): the axes a yaw about up, or, aligned to the ground, about
-/// the record's normal (its perpendicular and their cross turned by the yaw).
-pub(in crate::app::model_preview) fn model_transform(record: &Record, align_to_normal: bool, scale: f32, position: [f32; 3]) -> [f32; 12] {
-    let (sin, cos) = record.yaw().sin_cos();
-    let [forward, left, up]: [[f32; 3]; 3] = if align_to_normal {
-        let n = record.normal();
-        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        let up = if length != 0.0 { n.map(|c| c / length) } else { n };
-        let along = perpendicular(up);
-        let across = cross(up, along);
-        [std::array::from_fn(|k| across[k] * sin + along[k] * cos), std::array::from_fn(|k| across[k] * cos - along[k] * sin), up]
-    } else {
-        [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]]
-    };
-    let s = |v: [f32; 3]| v.map(|c| c * scale);
-    let [f, l, u] = [s(forward), s(left), s(up)];
-    [f[0], f[1], f[2], l[0], l[1], l[2], u[0], u[1], u[2], position[0], position[1], position[2]]
 }
 
 /// c4, c5 and c7 of the view constants (`0x9108A0`): right `w` 1, up `w` ½,
@@ -970,77 +879,16 @@ mod tests {
         assert_eq!(float(132), 1.0, "TEXCOORD5 at 124");
     }
 
-    /// A record decodes as the draw reads it: class, permutation, yaw,
-    /// tint, scale, normal and place by their bits; the cell counted from
-    /// the root (the control: a leaf one cell over is one more).
+    /// A colour as a vertex's `D3DCOLOR` holds it: each channel cut to a byte, no alpha.
     #[test]
-    fn records_decode_as_the_game_reads_them() {
-        let internal = 5 | (9 << 3) | (7 << 9) | (6 << 13) | (15 << 16) | (8 << 20) | (8 << 24) | (15 << 28);
-        let position = 1023 | (512 << 10) | (4095 << 20);
-        let raw = RawPlacement { internal, position, ..RawPlacement::default() };
-        let root = [-480.0, -480.0, -32.0];
-        let record = placement_record(&raw, [-472.0, -480.0, -32.0], root);
-        assert_eq!((record.class, record.permutation, record.yaw, record.tint, record.scale), (5, 9, 7, 6, 15));
-        assert_eq!(record.normal, [8, 8, 15]);
-        assert_eq!(record.place, [1023, 512, 4095]);
-        assert_eq!(record.cell, [1, 0, 0]);
-        let next = placement_record(&raw, [-464.0, -480.0, -32.0], root);
-        assert_eq!(next.cell, [2, 0, 0]);
-        // The record's position is the engine's decode less the root.
-        let g = DecoratorGroup::default();
-        let decoded = decode_placement(0, &g, &raw, [-472.0, -480.0, -32.0]);
-        let local = record.position();
-        assert!((0..3).all(|k| (local[k] + root[k] - decoded.position[k]).abs() < 1e-3), "{local:?} {:?}", decoded.position);
-    }
-
-    /// `decorator_placement_colors`: tint bits 0 take tint 1, 7 tint 2; a
-    /// base map percentage of 0 ignores the own tint and 1 takes it; a
-    /// lightmap percentage of 0 gives ½ and 1 the own lightmap (the
-    /// controls: each pair differs).
-    #[test]
-    fn colours_follow_the_game() {
-        let tints = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let white = 0x00FF_FFFF;
-        let first = placement_colour(tints, 0.0, 0.0, 0, white, white);
-        assert_eq!(first, [0.5, 0.0, 0.0]);
-        let second = placement_colour(tints, 0.0, 0.0, 7, white, white);
-        assert!((second[1] - 0.5).abs() < 1e-5 && second[0].abs() < 1e-5, "{second:?}");
-        let own_tint = 0x0000_0000;
-        assert_eq!(placement_colour(tints, 0.0, 0.0, 0, own_tint, white), first, "base 0: own tint ignored");
-        assert_eq!(placement_colour(tints, 1.0, 0.0, 0, own_tint, white), [0.0; 3], "base 1: own tint taken");
-        let lit = placement_colour(tints, 0.0, 1.0, 0, white, 0x0080_8080);
-        assert!((lit[0] - 128.0 / 255.0).abs() < 1e-5, "lightmap 1: the own lightmap");
-        assert_eq!(placement_colour(tints, 0.0, 2.0, 0, white, 0x0080_8080), lit, "held to 1");
+    fn vertex_colours_cut_to_a_byte() {
         assert_eq!(vertex_colour([1.5, 0.5, 0.0]), [1.0, 127.0 / 255.0, 0.0, 0.0]);
     }
 
-    /// The light's share past the set's least, held to 0..1, NaN 0; the
-    /// postprocess' defaults for 0 (the control: authored values differ).
+    /// `c53` for a permutation's fade: `(k, 3, 0, 1)`.
     #[test]
-    fn model_light_follows_the_postprocess() {
-        let terms = lighting_terms(0.0, 0.0);
-        assert!((terms.0 - 0.4).abs() < 1e-6 && (terms.1 - 1.0 / 1.6).abs() < 1e-6);
-        assert_ne!(lighting_terms(0.5, 1.5), terms);
-        assert!((model_light_row([0.0, 0.0, -1.0], 0.96, terms)[3] - 0.35).abs() < 1e-5);
-        assert_eq!(model_light_row([0.0; 3], 0.1, terms)[3], 0.0);
-        assert_eq!(model_light_row([0.0; 3], 9.0, terms)[3], 1.0);
-        assert_eq!(model_light_row([0.0; 3], f32::NAN, terms)[3], 0.0);
+    fn the_fade_row_takes_the_rate() {
         assert_eq!(fade_row(Some(FADE_RATES[0])), [0.375, 3.0, 0.0, 1.0]);
-    }
-
-    /// A model's rows: a yaw of a quarter turn sends forward to +y, scaled;
-    /// aligned to a level ground the up axis is the normal.
-    #[test]
-    fn model_rows_turn_by_the_yaw() {
-        let record = placement_record(&RawPlacement { internal: (8 << 20) | (8 << 24) | (15 << 28), ..RawPlacement::default() }, [0.0; 3], [0.0; 3]);
-        let t = model_transform(&Record { yaw: 0, ..record }, false, 2.0, [1.0, 2.0, 3.0]);
-        assert_eq!(&t[..3], &[2.0, 0.0, 0.0]);
-        assert_eq!(&t[9..], &[1.0, 2.0, 3.0]);
-        let quarter = Record { yaw: 15, ..record };
-        let full = model_transform(&quarter, false, 1.0, [0.0; 3]);
-        assert!((full[0] - 1.0).abs() < 1e-5, "15 of 15 is a whole turn");
-        let aligned = model_transform(&record, true, 1.0, [0.0; 3]);
-        assert!(aligned[8] > 0.99, "up along the normal: {aligned:?}");
     }
 
     /// The bank: a quad's local point projects as its world point does
