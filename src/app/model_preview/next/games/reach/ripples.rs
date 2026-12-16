@@ -34,7 +34,8 @@
 //! Reach's water volumes are its scenario's `structure designs` (not
 //! Halo 3's `structure bsps[]/structure design`), each instance's flow its
 //! `flow velocity` as stored (the result `water_physics_test_sphere_result_write`,
-//! `0x83011858`, copies from the instance's word 1): [`reach_water_volumes_read`].
+//! `0x83011858`, copies from the instance's word 1): the engine's
+//! `physics::water_physics_reach::reach_water_volumes_read`.
 //!
 //! [inferred]: Reach's `water_physics_test_primitive` (the per-instance
 //! sphere test) and `active_user_close_to_point_not_deterministic` are not
@@ -63,7 +64,6 @@ use std::sync::Arc;
 
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
-use blam_tags::TagStruct;
 
 use super::shaders::{ReachExplicit, ReachShaders};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -72,90 +72,12 @@ use blam_sim::effects::ripples::Halo3Ripples;
 use crate::app::model_preview::next::games::halo3::transparents::ExplicitMaterial;
 use crate::app::model_preview::next::games::halo3::water::{RIPPLE_APPLY_ENTRY, RIPPLE_SLOPE_ENTRY, RippleMaterial, WaterFrame, push_screen_drawable, ripple_apply_layout_id, ripple_apply_mesh, ripple_apply_state, ripple_apply_textures, ripple_slope_state, ripple_slope_textures, screen_strip, screen_strip_layout};
 use blam_sim::effects::ripples::RippleRules;
-use blam_sim::physics::water_physics::{WaterVolume, WaterVolumes};
+use blam_sim::physics::water_physics::WaterVolumes;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::material::SortLayer;
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, Scene};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::core::source::TagSource;
-
-fn point(s: &TagStruct<'_>, name: &str) -> [f32; 3] {
-    let p = s.read_point3d(name);
-    [p.x, p.y, p.z]
-}
-
-/// One `structure_design`'s water instances (`physics/water instances
-/// block`, `s_structure_physics_water_instance`, 84 bytes): its group's
-/// name, its planes, its debug triangles' corners, and its `flow velocity`
-/// as the instance's flow. `design` stands in [`WaterVolume::bsp`].
-fn read_reach_design(root: &TagStruct<'_>, design: u8, out: &mut Vec<WaterVolume>) {
-    let groups: Vec<Option<String>> = root
-        .field_path("physics/water groups block")
-        .and_then(|f| f.as_block())
-        .map(|b| b.iter().map(|g| g.read_string_id("name")).collect())
-        .unwrap_or_default();
-    let Some(instances) = root.field_path("physics/water instances block").and_then(|f| f.as_block()) else { return };
-    for instance in instances.iter() {
-        let group = usize::try_from(instance.read_block_index("group")).ok().and_then(|g| groups.get(g).cloned().flatten());
-        let planes = instance
-            .field("water planes block")
-            .and_then(|f| f.as_block())
-            .map(|b| {
-                b.iter()
-                    .map(|e| {
-                        let p = e.read_plane3d("plane");
-                        [p.i, p.j, p.k, p.d]
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let debug_points = instance
-            .field("water debug triangles block")
-            .and_then(|f| f.as_block())
-            .map(|b| b.iter().flat_map(|t| ["point0", "point1", "point2"].map(|n| point(&t, n))).collect())
-            .unwrap_or_default();
-        let flow = instance.read_vec3("flow velocity");
-        // `scenario_position_underwater` (the 360's 0x82D195D8): the
-        // instance's `fog color` (r, g, b) and `fog murkiness`.
-        let fog = match instance.field("fog color").and_then(|field| field.value()) {
-            Some(blam_tags::TagFieldData::RealArgbColor(color)) => instance.read_real("fog murkiness").map(|murkiness| ([color.red, color.green, color.blue], murkiness)),
-            _ => None,
-        };
-        out.push(WaterVolume { bsp: design, group, planes, debug_points, velocity: [flow.i, flow.j, flow.k], fog });
-    }
-}
-
-/// The water volumes of `scenario`'s structure designs (every one it
-/// names, in block order; module doc), with no underwater settings (Reach
-/// keeps its fog on the instance, which this does not read).
-pub fn reach_water_volumes_read(p: &BackendTags, scenario: &str) -> WaterVolumes {
-    // `setup_for_frame` (the 360's 0x8277E4B8): the frame's murkiness × log2 e.
-    let mut out = WaterVolumes { murkiness_scale: Some(std::f32::consts::LOG2_E), ..WaterVolumes::default() };
-    let designs: Vec<String> = match p.read_tag("scenario", scenario) {
-        Ok(tag) => tag
-            .root()
-            .field("structure designs")
-            .and_then(|f| f.as_block())
-            .map(|b| b.iter().filter_map(|e| e.read_tag_ref_path("structure design")).filter(|path| !path.is_empty()).collect())
-            .unwrap_or_default(),
-        Err(error) => {
-            out.warnings.push(format!("reach water volumes: {scenario} did not read: {error:?}"));
-            return out;
-        }
-    };
-    for (index, path) in designs.iter().enumerate() {
-        match p.read_tag("structure_design", path) {
-            Ok(design) => read_reach_design(&design.root(), u8::try_from(index).unwrap_or(u8::MAX), &mut out.instances),
-            Err(error) => out.warnings.push(format!("reach water volumes: {path} did not read: {error:?}")),
-        }
-    }
-    out
-}
-
-/// [`reach_water_volumes_read`] for `level`'s scenario.
-pub fn reach_water_volumes_load(p: &BackendTags, level: &Level) -> WaterVolumes {
-    reach_water_volumes_read(p, &level.scenario.path)
-}
 
 /// The ripple parts of `level`'s started attachments (`loader`'s) over
 /// `volumes`, run by Reach's code; none without any.
@@ -257,6 +179,7 @@ impl ReachRipplePasses {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::physics::water_physics_reach::reach_water_volumes_load;
     use crate::app::model_preview::next::games::halo3::water::ripple_storage_bytes;
     use blam_sim::effects::ripples::{InteractionEvent, MAXIMUM_RIPPLE_LIFE_TICKS, MAXIMUM_RIPPLE_PARTICLES, REACH_RIPPLE_PARTICLE_BYTES, RIPPLE_PARTICLE_BYTES, RippleDefinition, RippleParticle, RippleState};
 

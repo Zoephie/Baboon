@@ -1424,7 +1424,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             // REACH-FX-AUDIT: Reach's water is the structure designs'
             // (`reach::ripples`), with their own fog and murkiness (Halo 3's
             // reader finds none in a Reach scenario).
-            volumes: crate::app::model_preview::next::games::reach::ripples::reach_water_volumes_load(&provider, level),
+            volumes: blam_sim::physics::water_physics_reach::reach_water_volumes_load(&provider, level),
             state: Some(Arc::clone(&layer_state)),
             ..WaterSetup::default()
         };
