@@ -64,7 +64,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{bound_texture, fade_constants};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, patch_stage, write_member};
-use crate::app::model_preview::next::games::halo4::object_shield::shield_parts;
+use blam_render::render::render_objects_halo4::shield_impact::shield_parts;
 use crate::app::model_preview::next::games::reach::materials::mapped_pose;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, PassState, SamplerState, ShaderId, VertexLayoutId};
 use blam_sim::math::bounds::Aabb;

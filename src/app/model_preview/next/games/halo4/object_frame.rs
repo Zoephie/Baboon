@@ -73,7 +73,7 @@ use super::object_flares::{FLARE_STAGE, H4ObjectFlares, add_flares};
 use super::object_holograms::{H4ObjectHolograms, hologram_targets};
 use super::object_lights::{H4ObjectLights, lights_stage};
 use super::object_shadow::{H4SelfShadow, SHADOWED_LIGHTMAP_SCALE, self_shadow_targets};
-use super::object_shield::{H4ObjectShield, shield_stage, shows_shield};
+use blam_render::render::render_objects_halo4::shield_impact::{H4ObjectShield, shield_stage, shows_shield};
 use super::object_strips::H4ObjectStrips;
 use super::object_tracers::H4ObjectTrails;
 use super::shaders::H4Shaders;
@@ -917,7 +917,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     let mut scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds, moving: Default::default() };
 
     // The shield: its own mesh of the parts that take it.
-    let shield = if features.shield { H4ObjectShield::new(source, frame, shaders, depth, MaterialId(scene.materials.len() as u32), &mut notes) } else { None };
+    let shield = if features.shield { H4ObjectShield::new(&crate::app::model_preview::load::TagReader::new(source), frame, shaders, depth, MaterialId(scene.materials.len() as u32), &mut notes) } else { None };
     if let Some(shield) = &shield {
         scene.materials.push(MaterialEntry { passes: shield.material.clone() });
         let mesh = MeshId(scene.meshes.len() as u32);

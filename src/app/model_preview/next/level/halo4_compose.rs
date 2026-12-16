@@ -834,11 +834,11 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         // SHIELD-CAMO: the objects' shields at rest (a started effect's
         // `shit` part, or the object's own `render always` one), in the
         // transparents (`games::halo4::level_shield`).
-        let level_shields = crate::app::model_preview::next::games::halo4::level_shield::place_h4_level_shields(
+        let level_shields = blam_render::render::render_objects_halo4::shield_impact::place_h4_level_shields(
             &mut scene.scene,
             &objects,
             &mut builder,
-            &tag_source,
+            &crate::app::model_preview::load::TagReader::new(&tag_source),
             crate::app::model_preview::next::games::halo4::level_frame::TRANSPARENT,
         );
         notes.extend(level_shields.notes.iter().map(|note| format!("shields: {note}")));
