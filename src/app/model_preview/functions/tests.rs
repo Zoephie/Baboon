@@ -8,7 +8,7 @@ use crate::app::model_preview::functions::shield::*;
 #[allow(unused_imports)]
 use blam_sim::objects::object_functions::halo3::DeviceRestValues;
 #[allow(unused_imports)]
-use blam_sim::objects::object_functions::halo3::RestGame;
+use blam_tags::game::GameFamily;
 #[allow(unused_imports)]
 use blam_sim::objects::object_functions::halo3::halo3_rest_inputs;
 #[allow(unused_imports)]
@@ -618,7 +618,7 @@ fn constant(value: f32) -> Arc<TagFunction> {
 }
 
 fn halo3_exports(kind: halo3::Halo3Kind, powered_seats: usize) -> halo3::Halo3TypeExports {
-    halo3::Halo3TypeExports { game: halo3::RestGame::Halo3, kind, has_body: true, has_shield: false, variants: 2, powered_seats, magazines: [Some((32, 32)), None] }
+    halo3::Halo3TypeExports { game: GameFamily::Halo3, kind, has_body: true, has_shield: false, variants: 2, powered_seats, magazines: [Some((32, 32)), None] }
 }
 
 fn halo3_object(kind: halo3::Halo3Kind, powered_seats: usize, functions: Vec<ObjectFunction>) -> ObjectFunctions {
@@ -706,7 +706,7 @@ fn a_placement_gives_its_variant_device_and_random_constant() {
     assert_ne!(random, object.at_rest("random_constant", &halo3_rest_inputs(6, None, None), 2.0, 6).0);
 }
 
-fn gen3_object(game: halo3::RestGame, kind: halo3::Halo3Kind, has_shield: bool) -> ObjectFunctions {
+fn gen3_object(game: GameFamily, kind: halo3::Halo3Kind, has_shield: bool) -> ObjectFunctions {
     ObjectFunctions {
         rules: FunctionRules::FirstOfNameAnswers,
         exports: Some(Arc::new(halo3::Halo3TypeExports { game, has_shield, ..halo3_exports(kind, 0) })),
@@ -724,10 +724,9 @@ fn gen3_object(game: halo3::RestGame, kind: halo3::Halo3Kind, has_shield: bool) 
 #[test]
 fn reach_and_halo_4_objects_read_their_own_object_parts() {
     use halo3::Halo3Kind::*;
-    use halo3::RestGame;
     let none = FunctionValues::new();
     let at_rest = |game, kind, shield, name: &str| gen3_object(game, kind, shield).at_rest(name, &none, 2.0, 0);
-    for game in [RestGame::Reach, RestGame::Halo4] {
+    for game in [GameFamily::Reach, GameFamily::Halo4] {
         assert_eq!(at_rest(game, Plain, true, "active_shield_vitality"), (1.0, true), "{game:?}");
         assert_eq!(at_rest(game, Plain, false, "active_shield_vitality"), (0.0, false), "{game:?}");
         assert_eq!(at_rest(game, Plain, false, "alive"), (1.0, true), "{game:?}");
@@ -735,14 +734,14 @@ fn reach_and_halo_4_objects_read_their_own_object_parts() {
         assert_eq!(at_rest(game, Vehicle, false, "driver_seat_power"), (0.0, false), "{game:?}");
         assert!(!gen3_object(game, Vehicle, false).answers("driver_seat_power"), "{game:?}: no powered seat, unclaimed");
     }
-    assert!(!gen3_object(RestGame::Halo3, Plain, true).answers("active_shield_vitality"), "Halo 3 claims no active shield");
-    let (age, on) = at_rest(RestGame::Halo4, Plain, false, "age");
+    assert!(!gen3_object(GameFamily::Halo3, Plain, true).answers("active_shield_vitality"), "Halo 3 claims no active shield");
+    let (age, on) = at_rest(GameFamily::Halo4, Plain, false, "age");
     assert!((age - 0.4).abs() < 1e-6 && on, "{age}");
-    assert!(!gen3_object(RestGame::Reach, Plain, false).answers("age"), "Reach's scenery claims no age");
-    assert!(gen3_object(RestGame::Halo4, Plain, false).answers("dissolving_amount"));
-    assert!(gen3_object(RestGame::Halo3, Plain, false).answers("jetpack_exhaust"));
-    assert!(!gen3_object(RestGame::Reach, Plain, false).answers("jetpack_exhaust"));
-    assert!(gen3_object(RestGame::Reach, Biped, false).answers("jetpack_exhaust"));
+    assert!(!gen3_object(GameFamily::Reach, Plain, false).answers("age"), "Reach's scenery claims no age");
+    assert!(gen3_object(GameFamily::Halo4, Plain, false).answers("dissolving_amount"));
+    assert!(gen3_object(GameFamily::Halo3, Plain, false).answers("jetpack_exhaust"));
+    assert!(!gen3_object(GameFamily::Reach, Plain, false).answers("jetpack_exhaust"));
+    assert!(gen3_object(GameFamily::Reach, Biped, false).answers("jetpack_exhaust"));
 }
 
 /// Reach's `weapon_compute_function_value` (reach_tag_test 0x140DEC1B0,
@@ -754,9 +753,8 @@ fn reach_and_halo_4_objects_read_their_own_object_parts() {
 #[test]
 fn a_loose_reach_weapon_is_not_turned_on() {
     use halo3::Halo3Kind::*;
-    use halo3::RestGame;
     let none = FunctionValues::new();
-    let (value, _) = gen3_object(RestGame::Reach, Weapon, false).at_rest("turned_on", &none, 2.0, 0);
+    let (value, _) = gen3_object(GameFamily::Reach, Weapon, false).at_rest("turned_on", &none, 2.0, 0);
     assert_eq!(value, 0.0, "Reach: a loose weapon is off");
-    assert_eq!(gen3_object(RestGame::Halo3, Weapon, false).at_rest("turned_on", &none, 2.0, 0).0, 1.0, "control: Halo 3's is on");
+    assert_eq!(gen3_object(GameFamily::Halo3, Weapon, false).at_rest("turned_on", &none, 2.0, 0).0, 1.0, "control: Halo 3's is on");
 }

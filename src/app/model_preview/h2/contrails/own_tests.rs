@@ -40,7 +40,7 @@ use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
-use blam_sim::render::render_blend::Gen3Blend;
+use blam_tags::render_method::AlphaBlendMode;
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
@@ -744,15 +744,15 @@ fn a_shape_comes_from_its_render_type_and_the_unsupported_have_none() {
 
 #[test]
 fn a_blend_comes_from_its_option_name() {
-    assert_eq!(blend_named("add"), Gen3Blend::Additive);
-    assert_eq!(blend_named("alpha blend"), Gen3Blend::AlphaBlend);
-    assert_eq!(blend_named("alpha-multiply add"), Gen3Blend::PreMultiplied);
-    assert_eq!(blend_named("multiply"), Gen3Blend::Multiply);
-    assert_eq!(blend_named("double multiply"), Gen3Blend::DoubleMultiply);
-    assert_eq!(blend_named("component max"), Gen3Blend::Maximum);
-    assert_eq!(blend_named("none"), Gen3Blend::Opaque);
+    assert_eq!(blend_named("add"), AlphaBlendMode::Additive);
+    assert_eq!(blend_named("alpha blend"), AlphaBlendMode::AlphaBlend);
+    assert_eq!(blend_named("alpha-multiply add"), AlphaBlendMode::PreMultipliedAlpha);
+    assert_eq!(blend_named("multiply"), AlphaBlendMode::Multiply);
+    assert_eq!(blend_named("double multiply"), AlphaBlendMode::DoubleMultiply);
+    assert_eq!(blend_named("component max"), AlphaBlendMode::Maximum);
+    assert_eq!(blend_named("none"), AlphaBlendMode::Opaque);
     for unmatched in ["subtract", "component min", "constant color blend", "inverse constant color blend"] {
-        assert_eq!(blend_named(unmatched), Gen3Blend::AlphaBlend, "{unmatched}");
+        assert_eq!(blend_named(unmatched), AlphaBlendMode::AlphaBlend, "{unmatched}");
     }
 }
 

@@ -10,7 +10,7 @@ use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use blam_sim::render::render_blend::Gen3Blend;
+use blam_tags::render_method::AlphaBlendMode;
 #[allow(unused_imports)]
 use blam_sim::effects::particles::AlbedoConstants;
 #[allow(unused_imports)]
@@ -95,23 +95,23 @@ fn halo_2_passes_come_from_their_templates_and_distortion_reads_the_frame() {
         pass("particle_additive"),
         Some((
             ParticleAlbedo::Diffuse,
-            Gen3Blend::AddSrcTimesSrcAlpha,
+            AlphaBlendMode::AddSrcTimesSrcAlpha,
             false
         ))
     );
     assert_eq!(
         pass("particle_alpha_blend_tint"),
-        Some((ParticleAlbedo::BrightTint, Gen3Blend::AlphaBlend, false))
+        Some((ParticleAlbedo::BrightTint, AlphaBlendMode::AlphaBlend, false))
     );
     assert_eq!(
         pass("particle_alpha_multiply_add"),
-        Some((ParticleAlbedo::MultiplyAdd, Gen3Blend::PreMultiplied, false))
+        Some((ParticleAlbedo::MultiplyAdd, AlphaBlendMode::PreMultipliedAlpha, false))
     );
     assert_eq!(
         pass("particle_alpha_blend_distortion"),
         Some((
             ParticleAlbedo::FrameDistortion,
-            Gen3Blend::AlphaBlend,
+            AlphaBlendMode::AlphaBlend,
             false
         ))
     );

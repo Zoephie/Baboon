@@ -4,7 +4,7 @@ use blam_render::render_methods::render_method_submit_halo4::H4EffectMaterial;
 use blam_sim::effects::light_volumes::Gen3VolumeInput;
 use blam_sim::effects::particles::particle_definitions_halo4::{DEPTH_FADE, LIGHTMAP_LIT, STATIC_FRAME, UNIT_QUAD};
 use blam_sim::tag_files::tag_fields::elements;
-use blam_tags::material::MaterialAlphaBlendMode;
+use blam_tags::render_method::AlphaBlendMode;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::gen3::effects::light_volumes::read_definition;
 use crate::app::model_preview::gen3::effects::light_volumes::tests::{
@@ -106,7 +106,7 @@ fn the_equipment_icon_reads_its_draw() {
     )
     .unwrap();
     assert_eq!(render.flags, [0x40, DEPTH_FADE, STATIC_FRAME]);
-    assert_eq!(render.material.blend_mode, MaterialAlphaBlendMode::AddSrcTimesSrcAlpha);
+    assert_eq!(render.material.blend_mode, AlphaBlendMode::AddSrcTimesSrcAlpha);
     assert_eq!(render.sprite, [-1.0, -1.0, 2.0, 2.0]);
     assert_eq!(render.sprites, vec![[0.0, 0.0, 1.0, 1.0]]);
     assert_eq!(render.custom_verts, [UNIT_QUAD; 5]);

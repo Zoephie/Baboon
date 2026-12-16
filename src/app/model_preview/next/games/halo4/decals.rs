@@ -38,7 +38,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
     #[allow(unused_imports)]
-    use blam_sim::render::render_blend::Gen3Blend;
+    use blam_tags::render_method::AlphaBlendMode;
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::Gen3Material;
     #[allow(unused_imports)]

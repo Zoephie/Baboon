@@ -399,6 +399,7 @@ dependencies = [
  "bcdec_rs",
  "blake3",
  "blam-tags-core",
+ "blam-tags-definitions",
  "byteorder",
  "crc32fast",
  "flate2",

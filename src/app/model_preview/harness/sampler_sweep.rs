@@ -29,7 +29,7 @@ use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use super::kit::{kit_root, kit_source_at, tags_under};
 use super::wgpu_sweeps::h4_reflect;
 use blam_sim::models::models::RenderModelMaterial;
-use blam_sim::render::render_blend::Gen3Blend;
+use blam_tags::render_method::AlphaBlendMode;
 use blam_tags::render_method::RenderMethodDefinition;
 use blam_render::render_methods::render_method_submit::Gen3Material;
 use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
@@ -262,7 +262,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
         };
         // As `Halo3Material::new_with` reads them: the tag's own options.
         let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
-        let own_albedo = family.definition.blend(&options) != Gen3Blend::Opaque;
+        let own_albedo = family.definition.blend(&options) != AlphaBlendMode::Opaque;
         let mut candidates: Vec<(String, Rc<Vec<String>>)> = Vec::new();
         for entry in compiled_entries(&reader, &family_path, &family, &options) {
             for &vertex_type in &family.vertex_types {

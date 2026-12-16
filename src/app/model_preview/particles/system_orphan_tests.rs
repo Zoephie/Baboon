@@ -40,7 +40,7 @@ use blam_sim::render::render_exposure::stops_alt_exposure;
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::stops_exposure;
 #[allow(unused_imports)]
-use blam_sim::render::render_blend::Gen3Blend;
+use blam_tags::render_method::AlphaBlendMode;
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 #[allow(unused_imports)]

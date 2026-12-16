@@ -60,7 +60,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial};
     #[allow(unused_imports)]
-    use blam_sim::render::render_blend::Gen3Blend;
+    use blam_tags::render_method::AlphaBlendMode;
     #[allow(unused_imports)]
     use blam_sim::render_methods::render_method_types::Gen3Value;
     #[allow(unused_imports)]
