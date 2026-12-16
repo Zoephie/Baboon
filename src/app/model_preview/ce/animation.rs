@@ -176,7 +176,7 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
     };
     // Then the unit aims and looks straight ahead.
     let name = animation.name.as_deref().unwrap_or_default();
-    for (index, frame) in super::weapons::resting_aim(&antr, name) {
+    for (index, frame) in blam_sim::units::units_halo1::resting_aim(&antr, name) {
         let Some(aim) = animations
             .get(index)
             .filter(|aim| frame < aim.frame_count as usize)

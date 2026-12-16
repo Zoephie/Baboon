@@ -22,9 +22,9 @@ pub(in crate::app) struct CeObjectData {
     /// The object's functions.
     pub(in crate::app) functions: Option<blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions>,
     /// What the object brings with it.
-    pub(in crate::app) attached: Vec<super::weapons::CeAttachedObject>,
+    pub(in crate::app) attached: Vec<blam_sim::units::units_halo1::CeAttachedObject>,
     /// Bipeds: what the unit can hold.
-    pub(in crate::app) weapons: Option<super::weapons::CeBipedWeapons>,
+    pub(in crate::app) weapons: Option<blam_sim::units::units_halo1::CeBipedWeapons>,
     /// The region picks its markers were found under, given back to the
     /// panel when the load lands.
     pub(in crate::app) picks: Option<HashMap<String, ModelRegionSelection>>,
@@ -57,7 +57,7 @@ impl crate::app::model_preview::data::ModelPreviewData {
 pub(in crate::app::model_preview) fn read_ce_object_features(
     reader: &TagReader,
     model_tag: &TagFile,
-    attached: Option<&super::weapons::CeAttachedObject>,
+    attached: Option<&blam_sim::units::units_halo1::CeAttachedObject>,
     picks: &HashMap<String, ModelRegionSelection>,
     preview: &mut LoadedRenderModel,
 ) {
@@ -216,7 +216,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
     let weapons = feature(&mut notes, "the biped's weapons", || {
         let known = settings.ce.equippable.as_deref();
         is_biped
-            .then(|| super::weapons::biped_weapons(reader, model_tag, chosen, known))
+            .then(|| blam_sim::units::units_halo1::biped_weapons(reader, model_tag, chosen, known))
             .flatten()
     });
     // A biped holds what was chosen: one its list has, or, before the list,
@@ -230,11 +230,11 @@ pub(in crate::app::model_preview) fn load_ce_object(
             })
             .map(str::to_owned),
         (true, None) => None,
-        (false, _) => super::weapons::first_weapon(model_tag),
+        (false, _) => blam_sim::units::units_halo1::first_weapon(model_tag),
     };
     let attached = held.and_then(|path| {
         let attach = |preview: &mut LoadedRenderModel| {
-            super::weapons::attach_ce_weapon(reader, model_tag, &path, preview)
+            blam_sim::units::units_halo1::attach_ce_weapon(reader, model_tag, &path, preview)
         };
         let attached = feature_into(&mut notes, "the held weapon", &mut preview, attach);
         if attached.is_none() {

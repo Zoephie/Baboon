@@ -240,7 +240,7 @@ pub(in crate::app::model_preview) fn own_clip_after_listing(
     let Some(clip) = waiting.take() else {
         return OwnClip::NotOwn;
     };
-    match crate::app::model_preview::ce::weapons::clip_after_listing(
+    match blam_sim::units::units_halo1::clip_after_listing(
         weapons,
         clips,
         &clip,

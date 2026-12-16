@@ -1117,8 +1117,8 @@ mod tests {
     fn a_reload_for_a_changed_file_lists_the_weapons_again() {
         let mut state = ModelPreviewState::loaded_empty_for_test("characters\\cyborg\\cyborg.biped");
         if let Some(Ok(data)) = state.data.as_mut() {
-            data.ce.weapons = Some(crate::app::model_preview::ce::weapons::CeBipedWeapons {
-                equippable: Some(vec![crate::app::model_preview::ce::weapons::CeEquippable::for_test(
+            data.ce.weapons = Some(blam_sim::units::units_halo1::CeBipedWeapons {
+                equippable: Some(vec![blam_sim::units::units_halo1::CeEquippable::for_test(
                     "weapons\\rifle\\rifle",
                 )]),
                 hidden_clips: Default::default(),

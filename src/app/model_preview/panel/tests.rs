@@ -1402,9 +1402,9 @@ fn sectioned_object() -> ModelPreviewData {
     };
     let mut data = model_preview_data(String::new(), String::new(), preview, Vec::new());
     data.scenario_bsps = vec![Some("levels\\a\\a.scenario_structure_bsp".into())];
-    data.ce.weapons = Some(crate::app::model_preview::ce::weapons::CeBipedWeapons {
+    data.ce.weapons = Some(blam_sim::units::units_halo1::CeBipedWeapons {
         equippable: Some(vec![
-            crate::app::model_preview::ce::weapons::CeEquippable::for_test("weapons\\rifle\\rifle"),
+            blam_sim::units::units_halo1::CeEquippable::for_test("weapons\\rifle\\rifle"),
         ]),
         hidden_clips: Default::default(),
     });
