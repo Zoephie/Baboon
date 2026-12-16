@@ -82,7 +82,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::objects::object_definitions_reach::model_runtime_bounding_sphere;
-use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_level_assembly_reach::{AnalyticalLight, ReachLevelAssembly};
 use blam_sim::scenario::scenario_lightmap_reach::VmfTerms;
 use blam_sim::scenario::scenario_zone_state::Level;
@@ -94,6 +93,7 @@ use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::render::render_objects_static_lighting::LightmapShadowMode;
+use blam_sim::render::render_objects_static_lighting_reach::reach_casts_lightmap_shadow;
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh};
 use blam_sim::render::render_lightmap_shadows::{ShadowBox, shadow_box, shadow_radii, shadow_view};
@@ -170,21 +170,6 @@ pub fn shadow_alpha_byte(distance: f32, shadow_fade_distance: f32, scale: f32, t
     let fade = fade_from_distance2(distance, shadow_fade_distance, 0.15, 2.0, scale);
     let alpha = fade * (1.0 - (5.0 * transparency).clamp(0.0, 1.0));
     (alpha * 255.0) as u8
-}
-
-/// Who casts (2-reach §3): never with `does not cast shadow`; `default`
-/// bipeds and vehicles; `never` none; `always` and `blur` all but
-/// equipment, projectiles (never placed) and sound scenery. Roots only:
-/// the caller tests the parent.
-pub fn reach_casts(kind: ObjectType, mode: LightmapShadowMode, does_not_cast_shadow: bool) -> bool {
-    if does_not_cast_shadow {
-        return false;
-    }
-    match mode {
-        LightmapShadowMode::Default => matches!(kind, ObjectType::Biped | ObjectType::Vehicle),
-        LightmapShadowMode::Never => false,
-        LightmapShadowMode::Always | LightmapShadowMode::Blur => !matches!(kind, ObjectType::Equipment | ObjectType::SoundScenery),
-    }
 }
 
 /// One frame of `render`'s budget: the scale after `count` casters drew
@@ -485,7 +470,7 @@ pub fn reach_shadow_objects(objects: &Halo3LevelObjects, assembly: &ReachLevelAs
     let mut out = Vec::with_capacity(objects.objects.len());
     for (index, o) in objects.objects.iter().enumerate() {
         let definition = objects.definition_of(index);
-        let casts = o.parent.is_none() && o.model.is_some() && definition.is_some_and(|d| reach_casts(o.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow));
+        let casts = o.parent.is_none() && o.model.is_some() && definition.is_some_and(|d| reach_casts_lightmap_shadow(o.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow));
         let model = match (casts, o.definition) {
             (true, Some(d)) => *models.entry(d).or_insert_with(|| {
                 let tag = &objects.definitions[d as usize].tag;
@@ -1924,7 +1909,6 @@ pub fn single_pass_after(image: [f32; 3], mask: [f32; 4]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_sim::render::render_objects_static_lighting::casts_lightmap_shadow;
 
     /// Full inside the fade distance less its band, linear over
     /// `max(0.15·D, 2)`, gone past D; the camo term takes it out at 0.2; the
@@ -1996,20 +1980,6 @@ mod tests {
         assert!((slope - 1.413_716_7).abs() < 1e-5 && depth == 0.002);
         assert_eq!(model_shadow_biases(0.0, 0.5), (0.002, DEFAULT_SLOPE_BIAS));
         assert_ne!(slope, 81.0, "the raw degrees: the control");
-    }
-
-    /// `default` casts for bipeds and vehicles only; the control: Halo 3's
-    /// rule casts a weapon's.
-    #[test]
-    fn default_casts_for_units_only() {
-        assert!(reach_casts(ObjectType::Biped, LightmapShadowMode::Default, false));
-        assert!(reach_casts(ObjectType::Vehicle, LightmapShadowMode::Default, false));
-        assert!(!reach_casts(ObjectType::Weapon, LightmapShadowMode::Default, false));
-        assert!(casts_lightmap_shadow(ObjectType::Weapon, LightmapShadowMode::Default, false), "Halo 3's rule: the control");
-        assert!(reach_casts(ObjectType::Scenery, LightmapShadowMode::Always, false));
-        assert!(!reach_casts(ObjectType::SoundScenery, LightmapShadowMode::Blur, false));
-        assert!(!reach_casts(ObjectType::Biped, LightmapShadowMode::Default, true));
-        assert!(!reach_casts(ObjectType::Biped, LightmapShadowMode::Never, false));
     }
 
     /// Over budget the scale shrinks (never above 1, never below 1e-4);

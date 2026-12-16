@@ -116,11 +116,3 @@ fn the_kits_spartan_casts_and_its_rifle_does_not() {
         None
     );
 }
-
-#[test]
-fn bipeds_and_vehicles_cast_by_default() {
-    assert!(casts("default", *b"bipd") && casts("default", *b"vehi"));
-    assert!(!casts("default", *b"weap") && !casts("default", *b"scen"));
-    assert!(casts("always", *b"weap") && !casts("always", *b"eqip"));
-    assert!(!casts("never", *b"bipd") && !casts("blur", *b"bipd"));
-}

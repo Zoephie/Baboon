@@ -19,30 +19,6 @@ use blam_sim::render::render_lightmap_shadows_halo4::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 
-#[test]
-fn bipeds_vehicles_weapons_and_crates_cast_by_default() {
-    assert_eq!(shadow_type("default", *b"bipd"), ShadowType::DynamicAndLightmap);
-    assert_eq!(
-        shadow_type("default", *b"weap"),
-        ShadowType::LightmapBlob,
-        "weapons and crates take the blob shadow"
-    );
-    assert_eq!(
-        shadow_type("default", *b"mach"),
-        ShadowType::Dynamic,
-        "a machine's shadow is dynamic, not this one"
-    );
-    assert!(!ShadowType::Dynamic.has_lightmap() && ShadowType::Dynamic.has_dynamic());
-    assert!(ShadowType::DynamicAndLightmap.has_lightmap() && ShadowType::DynamicAndLightmap.has_dynamic());
-    assert!(ShadowType::Lightmap.has_lightmap() && !ShadowType::Lightmap.has_dynamic());
-    assert!(ShadowType::LightmapBlob.has_lightmap() && !ShadowType::LightmapBlob.has_dynamic());
-    assert!(!ShadowType::None.has_lightmap() && !ShadowType::None.has_dynamic());
-    assert_eq!(shadow_type("default", *b"scen"), ShadowType::None);
-    assert_eq!(shadow_type("always", *b"scen"), ShadowType::DynamicAndLightmap);
-    assert_eq!(shadow_type("always", *b"eqip"), ShadowType::None);
-    assert_eq!(shadow_type("never", *b"bipd"), ShadowType::None);
-}
-
 /// The sphere sits in the box: its top on the light plane at clip depth
 /// -1, its bottom inside, its middle at the map's centre.
 #[test]

@@ -73,7 +73,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::objects::object_placement::ObjectType;
-use blam_sim::render::render_objects_static_lighting_halo4::Halo4ObjectLight;
+use blam_sim::render::render_objects_static_lighting_halo4::{Halo4ObjectLight, ShadowType, halo4_shadow_type};
 
 use super::level_frame::{NORMAL_TARGET, SHADOW_MASK_TARGET};
 use super::materials::normal_axis;
@@ -82,7 +82,6 @@ use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4, look_along};
 use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use blam_sim::render::render_objects_static_lighting::LightmapShadowMode;
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, SHADOW_GENERATE, SHADOW_MAP_FORMAT, box_transform, follow_moving, invert4};
 use blam_sim::render::render_lightmap_shadows::ShadowBox;
@@ -155,44 +154,6 @@ impl ShadowApplyProbe {
     /// Every checkpoint, in fragment order.
     #[cfg(test)]
     pub const CHECKPOINTS: [Self; 5] = [Self::Rasterized, Self::PastDepth, Self::PastSides, Self::PastEnds, Self::PastDarkness];
-}
-
-/// `ObjectShadowType` (the GL preview's `ShadowType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum H4ShadowType {
-    None,
-    Dynamic,
-    DynamicAndLightmap,
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    Lightmap,
-    Blob,
-}
-
-impl H4ShadowType {
-    /// Types 2, 3 and 4: the lightmap shadow this pass draws.
-    pub fn has_lightmap(self) -> bool {
-        matches!(self, Self::DynamicAndLightmap | Self::Lightmap | Self::Blob)
-    }
-}
-
-/// `RenderObjectGetShadowTypeFromObjectDefinition` (X `0x83ABF928`) with no
-/// cinematic and no object flags (module doc).
-pub fn h4_shadow_type(kind: ObjectType, mode: LightmapShadowMode, does_not_cast: bool) -> H4ShadowType {
-    if does_not_cast {
-        return H4ShadowType::None;
-    }
-    match mode {
-        LightmapShadowMode::Default => match kind {
-            ObjectType::Biped | ObjectType::Vehicle => H4ShadowType::DynamicAndLightmap,
-            ObjectType::Weapon | ObjectType::Crate => H4ShadowType::Blob,
-            ObjectType::Machine => H4ShadowType::Dynamic,
-            _ => H4ShadowType::None,
-        },
-        LightmapShadowMode::Always | LightmapShadowMode::Blur if !matches!(kind, ObjectType::Equipment | ObjectType::SoundScenery) => H4ShadowType::DynamicAndLightmap,
-        _ => H4ShadowType::None,
-    }
 }
 
 fn normalize(v: [f32; 3]) -> Option<[f32; 3]> {
@@ -796,7 +757,7 @@ pub fn h4_object_shadows_layer(
             continue;
         }
         let Some(definition) = object.definition.and_then(|d| objects.definitions.get(d as usize)) else { continue };
-        let kind = h4_shadow_type(object.kind, definition.lightmap_shadow_mode, definition.does_not_cast_shadow);
+        let kind = halo4_shadow_type(object.kind, definition.lightmap_shadow_mode, definition.does_not_cast_shadow);
         if !kind.has_lightmap() {
             continue;
         }
@@ -879,7 +840,7 @@ pub fn h4_object_shadows_layer(
         }
         built.drawn += 1;
         built.mirrors += mirrors.len();
-        let blob = kind == H4ShadowType::Blob;
+        let blob = kind == ShadowType::LightmapBlob;
         built.blob += usize::from(blob);
         let mut caster = H4Caster {
             object: index as u32,
@@ -917,6 +878,7 @@ pub fn h4_object_shadows_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::render::render_objects_static_lighting::LightmapShadowMode;
     use blam_sim::scenario::scenario_lightmap_halo4::DEFAULT_LIGHTING;
     use blam_sim::structures::structure_lighting_info_halo4::Halo4AnalyticLight;
 
@@ -925,25 +887,6 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{label}: {e:?}"));
-    }
-
-    /// The type table: bipeds and vehicles cast, weapons and crates take
-    /// the blob, machines only a dynamic shadow; `always` anything but
-    /// equipment. The controls: `never`, `does not cast shadow`, scenery by
-    /// default, and Halo 3's rule, which casts no crate.
-    #[test]
-    fn crates_cast_the_blob_shadow_halo_3_never_drew() {
-        assert_eq!(h4_shadow_type(ObjectType::Biped, LightmapShadowMode::Default, false), H4ShadowType::DynamicAndLightmap);
-        assert_eq!(h4_shadow_type(ObjectType::Crate, LightmapShadowMode::Default, false), H4ShadowType::Blob);
-        assert_eq!(h4_shadow_type(ObjectType::Weapon, LightmapShadowMode::Default, false), H4ShadowType::Blob);
-        assert!(!h4_shadow_type(ObjectType::Machine, LightmapShadowMode::Default, false).has_lightmap());
-        assert_eq!(h4_shadow_type(ObjectType::Scenery, LightmapShadowMode::Always, false), H4ShadowType::DynamicAndLightmap);
-        assert_eq!(h4_shadow_type(ObjectType::Equipment, LightmapShadowMode::Always, false), H4ShadowType::None);
-        assert_eq!(h4_shadow_type(ObjectType::Biped, LightmapShadowMode::Never, false), H4ShadowType::None);
-        assert_eq!(h4_shadow_type(ObjectType::Vehicle, LightmapShadowMode::Default, true), H4ShadowType::None);
-        assert_eq!(h4_shadow_type(ObjectType::Scenery, LightmapShadowMode::Default, false), H4ShadowType::None);
-        let halo3 = blam_sim::render::render_objects_static_lighting::casts_lightmap_shadow(ObjectType::Crate, LightmapShadowMode::Default, false);
-        assert!(!halo3, "the control: Halo 3 casts no crate");
     }
 
     fn light(analytic: Option<Halo4AnalyticLight>, visibility: f32) -> Halo4ObjectLight {
@@ -1153,7 +1096,7 @@ mod tests {
             .enumerate()
             .filter(|(_, o)| o.parent.is_none())
             .filter(|(_, o)| {
-                o.definition.and_then(|d| objects.definitions.get(d as usize)).is_some_and(|d| h4_shadow_type(o.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow).has_lightmap())
+                o.definition.and_then(|d| objects.definitions.get(d as usize)).is_some_and(|d| halo4_shadow_type(o.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow).has_lightmap())
             })
             .map(|(i, _)| i)
             .collect();
