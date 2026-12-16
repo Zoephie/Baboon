@@ -68,11 +68,8 @@ pub(in crate::app::model_preview) fn visible_batch_indices(
                 return None;
             }
             if let Some(instance) = preview.instances.batches.get(&index) {
-                // A mask holds 128 placements; one past them is never chosen.
-                let chosen = u32::try_from(*instance)
-                    .ok()
-                    .and_then(|shift| instances.checked_shr(shift));
-                return (chosen.unwrap_or(0) & 1 != 0).then_some(index);
+                return blam_sim::models::models::RenderModelInstances::has(instances, *instance)
+                    .then_some(index);
             }
             let selection = state.region_selections.get(&batch.region_name)?;
             if !selection.enabled {
@@ -103,17 +100,12 @@ fn visible_instances(preview: &LoadedRenderModel, state: &ModelPreviewState) -> 
     let chosen = state
         .selected_variant
         .and_then(|variant| instances.variants.get(variant));
-    let allowed = state
+    let drawn = state
         .region_selections
         .iter()
-        .filter(|(_, selection)| selection.enabled);
-    let allowed = allowed.filter_map(|(region, selection)| {
-        instances
-            .masks
-            .get(region.as_str())?
-            .get(selection.permutation.as_str())
-    });
-    chosen.copied().unwrap_or(0) & allowed.fold(0, |mask, permutation| mask | permutation)
+        .filter(|(_, selection)| selection.enabled)
+        .map(|(region, selection)| (region.as_str(), selection.permutation.as_str()));
+    instances.visible(chosen.copied().unwrap_or(0), drawn)
 }
 
 #[cfg(test)]

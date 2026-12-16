@@ -106,6 +106,7 @@ mod tests {
         let model = Halo3ObjectModel {
             render_model: "objects\\characters\\masterchief\\masterchief".to_owned(),
             lod_render_model: None,
+            instance_names: Vec::new(),
             regions: Vec::new(),
             markers: Vec::new(),
             missing_marker_gives_none: false,
@@ -146,7 +147,7 @@ mod tests {
         // A second placement (another mask) of the same model: loaded once,
         // its arrays shared (one GPU upload), no material resolved again.
         let resolved = meshes.stats.materials_resolved;
-        let first_region_only = RegionMask { permutations: (0..model.regions.len()).map(|at| (at == 0).then_some(0)).collect() };
+        let first_region_only = RegionMask { permutations: (0..model.regions.len()).map(|at| (at == 0).then_some(0)).collect(), instances: 0 };
         let other = meshes.build(&mut scene, &model, &first_region_only);
         eprintln!("NOTE {}", meshes.stats);
         assert_eq!(meshes.stats.models_loaded, 1, "two placements of one model load it once");
@@ -156,7 +157,7 @@ mod tests {
             assert!(Arc::ptr_eq(&a.vertices, &b.vertices) && Arc::ptr_eq(&a.indices, &b.indices), "one vertex array for every mesh of a model");
             assert!(b.parts.len() <= a.parts.len());
         }
-        let none = RegionMask { permutations: vec![None; model.regions.len()] };
+        let none = RegionMask { permutations: vec![None; model.regions.len()], instances: 0 };
         assert!(meshes.build(&mut scene, &model, &none).is_empty(), "a mask drawing no region draws nothing");
         assert_eq!(meshes.stats.models_loaded, 1);
     }
@@ -179,7 +180,7 @@ mod tests {
         };
         let render_model = "objects\\gear\\human\\industrial\\crate_tech_semi_short_closed\\crate_tech_semi_short_closed".to_owned();
         let regions = vec![("default".to_owned(), vec!["default".to_owned()])];
-        let model = Halo3ObjectModel { render_model, lod_render_model: None, regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
+        let model = Halo3ObjectModel { render_model, lod_render_model: None, instance_names: Vec::new(), regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
         let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let mut meshes = Halo3ObjectMeshes::new(&crate::app::model_preview::load::render_host::render_host(), &source, &mut shaders, DepthConvention::Direct, None);
         let mut scene = Scene::default();
@@ -227,7 +228,7 @@ mod tests {
                 (region.read_string_id("name").unwrap_or_default(), permutations)
             })
             .collect();
-        let model = Halo3ObjectModel { render_model, lod_render_model: None, regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
+        let model = Halo3ObjectModel { render_model, lod_render_model: None, instance_names: Vec::new(), regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
         let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let mut meshes = Halo3ObjectMeshes::new(&crate::app::model_preview::load::render_host::render_host(), &source, &mut shaders, DepthConvention::Direct, None);
         let mut scene = Scene::default();
