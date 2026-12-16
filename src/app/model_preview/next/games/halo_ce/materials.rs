@@ -194,13 +194,13 @@ mod tests {
 
     /// Register `register` of `material`'s block for a draw from `view` at `time`.
     fn ripple_register(material: &CePassMaterial, view: &blam_sim::render::render_view::View, scene: &blam_render::render::render_scene::Scene, register: u32) -> [f32; 4] {
-        let pass = material.pass(material.entry, VertexKind::World).expect("its pass");
+        let pass = material.pass(material.entry(), VertexKind::World).expect("its pass");
         let instances = [0];
         let draw = DrawContext { stage: "transparent water", view, scene, instance: 0, instances: &instances, mesh: blam_render::render::render_mesh::MeshId(0), part: 0, pass: &pass };
         // As the executor prepares a draw: its textures, then its block.
-        let _ = material.draw_textures(material.entry, &draw);
+        let _ = material.draw_textures(material.entry(), &draw);
         let block = material.block_for(&draw);
-        let member = material.block.members.iter().find(|m| m.name == format!("c{register}")).expect("the register");
+        let member = material.block().members.iter().find(|m| m.name == format!("c{register}")).expect("the register");
         let at = member.offset as usize;
         std::array::from_fn(|k| f32::from_le_bytes(block[at + 4 * k..at + 4 * k + 4].try_into().unwrap()))
     }

@@ -225,7 +225,7 @@ mod tests {
         let mut part = CeLevelPart::new();
         ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), None, &mut part);
         let environments = structure.materials.iter().filter(|m| m.group == "shader_environment").count();
-        let fogged = part.structure.iter().filter(|material| material.passes.iter().any(|pass| pass.entry == FOG)).count();
+        let fogged = part.structure.iter().filter(|material| material.pass_links().any(|(entry, _)| entry == FOG)).count();
         eprintln!("NOTE a10a: {fogged} of {} built environments carry the fog pass", part.structure.len());
         assert_eq!(fogged, part.structure.len(), "every environment gets the fog pass when the builder has a fog source");
         eprintln!(
@@ -243,12 +243,12 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         let mut checked = 0;
         for material in &part.structure {
-            for pass in &material.passes {
-                let c = pass.linked.block.members.iter().find(|member| member.name == "c");
+            for (_, linked) in material.pass_links() {
+                let c = linked.block.members.iter().find(|member| member.name == "c");
                 if !c.is_some_and(|c| c.count > TEXSCALE + 2) {
                     failures.push(format!("{}: no register array `c` past c12 in the block", material.shader));
                 }
-                for (stage, kind) in [(&pass.linked.vertex, Stage::Vertex), (&pass.linked.pixel, Stage::Pixel)] {
+                for (stage, kind) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
                     if !seen.insert(stage.id()) {
                         continue;
                     }

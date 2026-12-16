@@ -200,7 +200,7 @@ mod tests {
         assert!(!built.scene.instances.is_empty(), "the groups are placed: {:?}", built.notes);
         assert!(built.notes.is_empty(), "{:?}", built.notes);
         assert_eq!(built.scene.materials.len(), built.scene.instances.len(), "a material per group");
-        assert!(built.stages.iter().any(|stage| stage.name == "halo3 decorators"));
+        assert!(built.layer_stages().iter().any(|stage| stage.name == "halo3 decorators"));
         let (draws, notes) = build_object_draws(Some(&source), &frame, &[]).expect("the draws build");
         assert_eq!(draws[0].name(), "Halo 3 decorators", "{notes:?}");
         let off_state = {

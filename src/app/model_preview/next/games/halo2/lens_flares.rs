@@ -87,7 +87,7 @@ mod kit_tests {
         // bitmap.
         let StageSource::Wgsl(translated) = &stage.fragment.source else { panic!("WGSL") };
         validate(&occluded_fragment_source(translated).expect("the translation wraps"));
-        validate_stage(&material.vertex);
+        validate_stage(material.vertex());
         assert_eq!(material.textures(LENS_FLARE_ENTRY).len(), 2);
         assert_eq!(material.block_for(&blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64])).len(), 18 * 16 + 64 + OCCLUSION_BYTES);
         // A reflection naming an image the bitmap lacks builds no material.

@@ -158,9 +158,9 @@ mod tests {
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(400.0, 300.0));
         let frame = build_frame(&data, &state, rect, 1.0, [0.1, 0.2, 0.3], &[]);
         let built = h4_decorator_set_draw(&source, &frame).expect("a decorator set").expect("it builds");
-        eprintln!("{} blocks, {} instances, quads {:?}, notes {:?}", built.built.blocks, built.built.instances, built.quads, built.notes);
-        assert!(built.built.blocks > 0, "{:?}", built.notes);
-        assert!(built.quads.stipple.is_some() && built.quads.single_pass.is_some(), "{:?}", built.notes);
+        eprintln!("{} blocks, {} instances, quads {:?}, notes {:?}", built.built.blocks, built.built.instances, built.quads, built.notes());
+        assert!(built.built.blocks > 0, "{:?}", built.notes());
+        assert!(built.quads.stipple.is_some() && built.quads.single_pass.is_some(), "{:?}", built.notes());
         let (draws, notes) = build_object_draws(Some(&source), &frame, &[]).expect("the draws build");
         assert_eq!(draws[0].name(), "Halo 4 decorators", "{notes:?}");
         let off_state = {

@@ -204,9 +204,9 @@ mod tests {
         assert_eq!(meshes.build(&mut scene, &model, &RegionMask::default()).len(), 1, "{:?}", meshes.notes);
         assert!(!meshes.notes.iter().any(|note| note.contains("panel_logo_decal")), "the logo is refused: {:?}", meshes.notes);
         let method = |name: &str| {
-            let at = meshes.materials.iter().find(|((path, _), _)| path.rsplit('\\').next().and_then(|last| last.split('.').next()) == Some(name)).and_then(|(_, made)| *made).map(|(id, _)| id);
+            let at = meshes.made_materials().iter().find(|((path, _), _)| path.rsplit('\\').next().and_then(|last| last.split('.').next()) == Some(name)).and_then(|(_, made)| *made).map(|(id, _)| id);
             let at = at.unwrap_or_else(|| panic!("{name} built: {:?}", meshes.notes));
-            meshes.built.iter().find(|(id, _)| *id == at).map(|(_, m)| Arc::clone(m)).expect("kept")
+            meshes.built_materials().iter().find(|(id, _)| *id == at).map(|(_, m)| Arc::clone(m)).expect("kept")
         };
         let logo = method("panel_logo_decal");
         assert!(logo.decal(), "the logo draws as a pre-lighting decal");
@@ -254,7 +254,7 @@ mod tests {
             eprintln!("NOTE {note}");
         }
         assert_eq!(built.len(), 2, "a plain mesh and a vertex-coloured one");
-        let built_of = |material: MaterialId| meshes.built.iter().find(|(id, _)| *id == material).map(|(_, m)| Arc::clone(m));
+        let built_of = |material: MaterialId| meshes.built_materials().iter().find(|(id, _)| *id == material).map(|(_, m)| Arc::clone(m));
         let source_of = |material: MaterialId, entry: EntryName| -> Option<String> {
             built_of(material)?.entries().iter().find(|(known, _)| *known == entry).map(|(_, name)| name.clone())
         };
@@ -265,8 +265,7 @@ mod tests {
         assert_eq!(colored.streams[0].kind, Some(StreamKind::VertexColor));
         let colors = colored.streams[0].bytes.as_ref().expect("bound");
         assert_eq!(colors.len(), colored.vertices.len() / SKINNED_STRIDE as usize * 12, "a colour a vertex");
-        let loaded = meshes.models.get(&model.render_model).cloned().flatten().expect("loaded");
-        let preview = &loaded.preview;
+        let preview = &meshes.loaded_preview(&model.render_model).expect("loaded");
         // The tower shadow's parts: every vertex they name is black.
         let shadow = preview.materials.iter().position(|m| m.shader_path.ends_with("tower_shadow")).expect("the tower shadow's material");
         let shadow_batches: Vec<_> = preview.h3.vertex_color_batches.iter().filter(|&&at| usize::from(preview.batches[at].material_index) == shadow).collect();

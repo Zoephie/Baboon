@@ -462,7 +462,7 @@ mod panel_clock {
         // everything cached, the reloaded level opens its gate on its first
         // pass and nothing is held.
         let reloaded: Arc<LoadedLevel> = load_level(request()).expect("riverworld loads again");
-        harness.resources_mut().caches = None;
+        harness.resources_mut().drop_level_caches();
         assert_ne!(reloaded.id, first.id);
         show(&harness, &reloaded);
         let started = Instant::now();
