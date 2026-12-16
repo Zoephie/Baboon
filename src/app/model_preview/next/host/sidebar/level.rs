@@ -19,7 +19,7 @@ use eframe::egui;
 
 use super::{CardCx, CardDef, CardId, GameSet};
 use crate::app::model_preview::next::host::panel::selection_label;
-use crate::app::model_preview::next::level::debug_frame::DebugColour;
+use blam_render::render::render_debug_structure::DebugColour;
 use crate::app::ui_kit::button_icons::{ButtonIcon, icon_text_button};
 use crate::app::ui_kit::style::subtle_dark;
 use crate::app::ui_kit::{CheckboxUi as _, ValueComboBox};

@@ -40,7 +40,7 @@ use super::state::with_tab_state;
 use super::toolbar;
 use blam_sim::camera::flying_camera::FlyingCamera;
 use blam_sim::camera::flying_camera::{STAND_OFF_DISTANCE, pitch_limit};
-use crate::app::model_preview::next::level::debug_frame::camera_ray;
+use blam_render::render::render_visibility::camera_ray;
 use crate::app::ui_kit::button_icons::{close_menu, menu_config, shortcut_menu_button};
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::dot;

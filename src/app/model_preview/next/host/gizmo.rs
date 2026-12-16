@@ -61,7 +61,7 @@ use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection, project_to_screen};
 use blam_sim::scenario::scenario_subjects::SubjectBlockId;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
-use crate::app::model_preview::next::level::debug_frame::{camera_ray, tan_half};
+use blam_render::render::render_visibility::{camera_ray, tan_half};
 use blam_render::main::main_game::LoadedLevel;
 use blam_render::render::render_scene_patch::PlacementPose;
 use crate::app::model_preview::next::level::picking::AnalyticSubject;

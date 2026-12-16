@@ -57,13 +57,13 @@ use blam_sim::objects::object_placement::ObjectType;
 use crate::app::model_preview::next::editor::{band_candidates, selection_overlay};
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::level::picking::pick_subject_in;
-use crate::app::model_preview::next::level::debug_frame::{
-    DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,
-};
+use blam_render::render::render::{LevelClock, advance_level, level_animates};
+use blam_render::render::render_debug_structure::DebugColour;
+use blam_render::render::render_visibility::{VisibleLevel, camera_ray};
 use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::level::load::LevelJob;
 use blam_render::main::main_game::{LevelRequest, LoadedLevel};
-use crate::app::model_preview::next::level::picking::{Picked, pick_in};
+use blam_render::render::render_picking::{Picked, pick_in};
 use blam_render::render::render_structure::{InstanceOrigin, LevelScene};
 use crate::app::editor::FieldEditContext;
 
