@@ -68,7 +68,7 @@ use blam_tags::animation::classic::CeAnimations;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use blam_tags::{AnimationClip, JmaKind, NodeTransform, Skeleton};
 
-use crate::app::model_preview::ce::animation::{ce_inverted_clip, ce_jma_kind, ce_rest_pose};
+use blam_sim::animations::animation_data_halo1::{ce_inverted_clip, ce_jma_kind, ce_rest_pose};
 use blam_sim::models::render_model_markers::{RenderModelPreviewNode, skin_rows};
 use crate::app::model_preview::load::TagReader;
 
