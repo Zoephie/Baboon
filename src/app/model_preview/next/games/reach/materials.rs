@@ -65,7 +65,7 @@ use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DepthBiasKey, Pass
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
-use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
+use blam_sim::render::render_objects_static_lighting_reach::{ReachObjectLighting, reach_default_object_lighting};
 use blam_shade::hlsl::emit::Stage;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, TextureOrigin, UniformBlock, ValueType, WgpuInterface, texture_binding_name};
@@ -618,7 +618,7 @@ pub fn bind_fog_table(interface: &WgpuInterface, textures: &mut [MaterialTexture
 /// but never Halo 3's lighting constants past the four vMF.
 pub(in crate::app::model_preview) fn reach_level_global(name: &str, view: &View, light: Option<&ReachObjectLighting>) -> Option<Gen3Value> {
     let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
-    let fallback = reach_object_lighting(0.0);
+    let fallback = reach_default_object_lighting(0.0);
     let light = light.unwrap_or(&fallback);
     if let Some(index) = name
         .strip_prefix("p_lighting_constant_")
@@ -1586,7 +1586,7 @@ impl ReachMaterial {
                 }
                 _ => 0.0,
             };
-            super::objects::reach_object_draw_light(l, distance, stops_exposure(stops)[2])
+            blam_sim::render::render_objects_static_lighting_reach::reach_object_draw_light(l, distance, stops_exposure(stops)[2])
         });
         let light = drawn.as_ref().or(light);
         // The sky light's cloud gel: its texture and transform, only where
@@ -1991,12 +1991,12 @@ mod tests {
     #[test]
     fn level_globals_take_the_reach_probe() {
         let view = View { size: [800, 600], position: [1.0, 2.0, 3.0], ..View::default() };
-        let mut light = reach_object_lighting(0.0);
+        let mut light = reach_default_object_lighting(0.0);
         light.dual_vmf[1] = [9.0, 8.0, 7.0, 1.0];
         light.direction = [0.0, 0.0, 1.0];
         assert_eq!(reach_level_global("p_lighting_constant_1", &view, Some(&light)), Some(Gen3Value::Floats([9.0, 8.0, 7.0, 1.0])));
         assert_eq!(reach_level_global("v_lighting_constant_1", &view, Some(&light)), Some(Gen3Value::Floats([9.0, 8.0, 7.0, 1.0])));
-        let default = reach_object_lighting(0.0);
+        let default = reach_default_object_lighting(0.0);
         assert_eq!(reach_level_global("p_lighting_constant_1", &view, None), Some(Gen3Value::Floats(default.dual_vmf[1])));
         assert_eq!(reach_level_global("p_lighting_constant_7", &view, Some(&light)), None, "past the four vMF");
         assert_eq!(reach_level_global("k_ps_analytical_light_direction", &view, Some(&light)), Some(Gen3Value::Floats([0.0, 0.0, 1.0, 0.0])));

@@ -561,7 +561,7 @@ impl ReachLevelParts {
 /// object's ultimate parent's sample from the assembly (its raw dual vMF
 /// and analytical light; an omni light's "direction" is its position, taken
 /// toward the object), as the object's own lighting reads it
-/// (`games::reach::objects::level_object_lights`). `created` is the set's
+/// (`render_objects_static_lighting_reach::level_object_lights`). `created` is the set's
 /// `Level::objects` index; none where it has no sample.
 pub fn effect_probe_lighting(
     objects: &crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects,

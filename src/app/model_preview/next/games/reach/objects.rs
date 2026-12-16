@@ -2,7 +2,7 @@
 //! (`halo3::objects::halo3_level_objects`, which reads the object and model
 //! definitions by field name, as Reach's carry them) meshed and shaded with
 //! Reach's own materials ([`ReachMaterial`]), each object lit by R-E's
-//! sample of its ultimate parent (`reach_object_lighting`, MCC
+//! sample of its ultimate parent (`blam_sim::render::render_objects_static_lighting_reach`, MCC
 //! `object_update_cached_render_lighting`).
 //!
 //! [`ReachObjectMeshes`] is B-5's `Halo3ObjectMeshes` for Reach: a render
@@ -16,9 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use blam_sim::render::render_objects_static_lighting_reach::ReachObjectLight;
-use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
-use blam_sim::scenario::scenario_lightmap_reach::{VmfTerms, construct_analytical_light_from_dualvmf};
+use blam_sim::render::render_objects_static_lighting_reach::ReachObjectLighting;
 use blam_tags::render_method::RenderMethod;
 
 use super::materials::{NodeMaps, ReachMaterial, reach_skinned_layout};
@@ -28,116 +26,14 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::{RenderModelLayer, RenderModelMaterial, RenderModelVertex};
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::objects::object_definitions::Halo3ObjectModel;
 use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint};
-use crate::app::model_preview::reach::lighting::ReachObjectLighting;
 use crate::core::source::TagSource;
 
 /// Reach's `Nodes` slots when no pass reads them (`float4 Nodes[70][3]`).
 const DEFAULT_NODE_SLOTS: usize = 70;
 
-/// The light a Reach pass reads from R-E's terms and analytical light: the
-/// analytical light blended toward the vMF lobes
-/// (`construct_analytical_light_from_dualvmf`, M `0x140828CD0`), its share
-/// written in the second lobe's w (`terms[11]`) and the vMF's own mask full,
-/// as the GL preview's `reach_object_lighting` hands them to the pass. A
-/// light that names no analytical light blends toward black (the share is
-/// then 0 unless the vMF is dark).
-pub(in crate::app::model_preview) fn reach_pass_light(terms: &VmfTerms, analytical: Option<([f32; 3], [f32; 3])>) -> ReachObjectLighting {
-    let (direction, colour) = analytical.unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
-    let (share, direction, intensity) = construct_analytical_light_from_dualvmf(terms, direction, colour);
-    let mut dual_vmf = *terms;
-    dual_vmf[0][3] = 1.0;
-    dual_vmf[2][3] = share;
-    ReachObjectLighting { dual_vmf, direction, intensity, mountain: None, bounce: None, gel_sky: None }
-}
-
-/// A level instance's analytical light as the structure path sets it
-/// (`c_lighting_interface::set_lightmap_analytical_light_constants`, MCC
-/// `0x14087DB80`, called from
-/// `update_cluster_instance_stream_and_determine_lighting_attributes` with
-/// scale 1): the record's light as it is, its colour times the scale times
-/// the view's weather sun scale (view `+0x114`, `1 − Σw(1 − s)/Σw` over the
-/// weather settings: 1 with none, the preview's dry view), its direction the
-/// light's own; NOT the object rule's blend toward the vMF lobes
-/// ([`reach_pass_light`]). Index 0 (`light` `None`) binds the zero intensity
-/// the game writes (`(0, 0, 0, 9876)`). The sky light's (0xFFBEEF00) cloud
-/// gel terms only place the gel. `base`'s dual vMF is kept: these draws read
-/// their lightmap's, not these constants. `weather_sun_scale` is the view's
-/// `dim_point_light`; an omni uber light's "direction" is its position
-/// (`convert_uber_light_to_analytical_light`).
-pub(in crate::app::model_preview) fn level_analytical_light(base: &ReachObjectLighting, light: Option<([f32; 3], [f32; 3])>, weather_sun_scale: f32) -> ReachObjectLighting {
-    match light {
-        Some((direction, colour)) => ReachObjectLighting { dual_vmf: base.dual_vmf, direction, intensity: colour.map(|c| c * weather_sun_scale), mountain: None, bounce: None, gel_sky: None },
-        None => ReachObjectLighting { dual_vmf: base.dual_vmf, direction: base.direction, intensity: [0.0; 3], mountain: None, bounce: None, gel_sky: None },
-    }
-}
-
-/// `light`'s pass light, its analytical light resolved through the
-/// assembly (`analytical_light`: the sky's sun or an `stli` uber light).
-pub(in crate::app::model_preview) fn object_pass_light(assembly: &ReachLevelAssembly, light: &ReachObjectLight) -> ReachObjectLighting {
-    let analytical = assembly.analytical_light(light.analytical_light_index).map(|a| (a.vector, a.colour));
-    reach_pass_light(&light.terms, analytical)
-}
-
-/// Per placed object (by [`Halo3LevelObjects::objects`] index, which is each
-/// object's `light`), the light of its ultimate parent's creation
-/// (`assembly.object_lights` by `Level::objects` index); the default sample
-/// where R-E has none. Each carries the chocolate mountain inputs of its own
-/// type (`mountain`'s element, else `MountainData::REACH_NONE`: the game
-/// adjusts every object, a level with no tag included) with its root's
-/// record's analytical colour and bounce, weather 1
-/// ([`set_object_weather`] sets the view's).
-pub(in crate::app::model_preview) fn level_object_lights(
-    objects: &Halo3LevelObjects,
-    assembly: &ReachLevelAssembly,
-    mountain: Option<&blam_sim::render::chocolate_mountain_definitions::ChocolateMountain>,
-) -> Vec<ReachObjectLighting> {
-    use blam_sim::render::chocolate_mountain_definitions::MountainData;
-    use crate::app::model_preview::reach::lighting::ReachObjectMountain;
-    let fallback = crate::app::model_preview::reach::lighting::reach_object_lighting(0.0);
-    objects
-        .objects
-        .iter()
-        .map(|object| {
-            let root = objects.objects.get(object.root as usize).map_or(object.created, |root| root.created);
-            let record = assembly.object_lights.get(root as usize);
-            let light = record.map_or(fallback, |light| object_pass_light(assembly, light));
-            let analytical = record.and_then(|r| assembly.analytical_light(r.analytical_light_index)).map_or([0.0; 3], |a| a.colour);
-            let (bounce_direction, bounce) = record.and_then(|r| r.bounce).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
-            let data = mountain.and_then(|m| m.for_type(blam_tags::game::GameId::HaloReach, object.kind)).unwrap_or(MountainData::REACH_NONE);
-            let gel_sky = record.and_then(|r| blam_sim::render::lighting_interface_reach::gel_sky(r.analytical_light_index, assembly.skies.len()));
-            ReachObjectLighting { mountain: Some(ReachObjectMountain { data, analytical, bounce_direction, bounce, weather: 1.0 }), gel_sky, ..light }
-        })
-        .collect()
-}
-
-/// Every object light's bounce weather scale (the view's
-/// `dim_point_light`, `0x180292B0C`'s `dword_1829F55A4`).
-pub(in crate::app::model_preview) fn set_object_weather(lights: &mut [ReachObjectLighting], weather: f32) {
-    for light in lights {
-        if let Some(m) = light.mountain.as_mut() {
-            m.weather = weather;
-        }
-    }
-}
-
-/// `light` as a draw of its object sets it from a view of render exposure
-/// `render_exposure` at LOD distance `distance`
-/// (haloreach.dll `0x180291FF8`): the chocolate mountain's adjustment
-/// (`reach_mountain`), the vMF colours × its scale, the bounce constants
-/// `(dir, 1/max(dir.z, 0.001))` and `scale × weather × colour`. A light
-/// without mountain inputs is returned as it is.
-pub(in crate::app::model_preview) fn reach_object_draw_light(light: &ReachObjectLighting, distance: f32, render_exposure: f32) -> ReachObjectLighting {
-    use blam_sim::render::chocolate_mountain_definitions_reach::{reach_mountain, reach_scaled_vmf};
-    let Some(m) = light.mountain else { return *light };
-    let r = reach_mountain(m.data, distance, render_exposure, light.dual_vmf, m.analytical, m.bounce);
-    let [x, y, z] = m.bounce_direction;
-    let bounce = ([x, y, z, 1.0 / z.max(0.001)], r.bounce.map(|c| c * r.scale * m.weather));
-    ReachObjectLighting { dual_vmf: reach_scaled_vmf(r.dual_vmf, r.scale), bounce: Some(bounce), ..*light }
-}
 
 /// A render model as the object preview loads it.
 struct LoadedModel {
@@ -484,8 +380,6 @@ fn read_method(reader: &TagReader, material: &RenderModelMaterial) -> Result<Ren
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// F17 R-MAT: the weather sun scale (`s_rain_parameters` +0x114,
     /// `dim_point_light`) is 1 on the levels the user tested: forge_halo has
     /// no weather palette and m10's entry 0 is off (its rain is scripted).
@@ -507,40 +401,5 @@ mod tests {
         let mut wet = RainParameters { dim_point_light: 0.5, weight: 1.0, ..RainParameters::default() };
         wet.normalize();
         assert_eq!(wet.dim_point_light, 0.5, "control");
-    }
-
-    /// F17 R-MAT: a lightmapped level instance takes its record's light as
-    /// `set_lightmap_analytical_light_constants` sets it (the light's own
-    /// direction, its colour × 1), and index 0 binds zero intensity. Control:
-    /// the object rule (`reach_pass_light`) blends the same sun toward the
-    /// sky's vMF lobe, so its direction and colour differ.
-    #[test]
-    fn level_instances_take_their_records_analytical_light() {
-        let terms: VmfTerms = [[0.0, 0.0, 1.0, 1.0], [1.2, 1.6, 1.9, 1.0], [0.0, 0.0, 1.0, 0.0], [0.1, 0.1, 0.1, 0.0]];
-        let sun = ([0.47768, -0.56928, 0.66913], [3.0, 2.8235, 2.5294]);
-        let sky = reach_pass_light(&terms, Some(sun));
-        let lit = level_analytical_light(&sky, Some(sun), 1.0);
-        assert_eq!((lit.direction, lit.intensity), sun, "the light as it is");
-        assert_eq!(lit.dual_vmf, sky.dual_vmf);
-        assert_eq!(level_analytical_light(&sky, Some(sun), 0.5).intensity, sun.1.map(|c| c * 0.5), "the weather's sun scale");
-        let none = level_analytical_light(&sky, None, 1.0);
-        assert_eq!(none.intensity, [0.0; 3], "index 0: no analytical light");
-        assert!(sky.direction != sun.0 && sky.intensity != sun.1, "control: the object rule blends toward the lobe: {sky:?}");
-    }
-
-    /// The pass light keeps the terms' lobes, fills the mask, and writes the
-    /// analytical share in the second lobe's w; a bright sun takes a larger
-    /// share than none (the control: with no analytical light the share is
-    /// 0 and the light is the vMF's own mean).
-    #[test]
-    fn the_pass_light_blends_the_sun_toward_the_lobes() {
-        let terms: VmfTerms = [[0.0, 0.0, 1.0, 0.5], [0.2, 0.2, 0.2, 1.0], [0.0, 1.0, 0.0, 0.0], [0.1, 0.1, 0.1, 0.0]];
-        let sun = reach_pass_light(&terms, Some(([1.0, 0.0, 0.0], [4.0, 4.0, 4.0])));
-        assert_eq!(sun.dual_vmf[1], terms[1]);
-        assert_eq!(sun.dual_vmf[0][3], 1.0);
-        assert!(sun.dual_vmf[2][3] > 0.0 && sun.dual_vmf[2][3] <= 0.5, "the share, at most the mask");
-        let none = reach_pass_light(&terms, None);
-        assert_eq!(none.dual_vmf[2][3], 0.0);
-        assert!(sun.direction[0] > none.direction[0], "the sun pulls the light toward +x");
     }
 }

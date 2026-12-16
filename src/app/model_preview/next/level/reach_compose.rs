@@ -111,7 +111,8 @@ use crate::app::model_preview::next::games::halo3::level_frame::Halo3Layer;
 use crate::app::model_preview::next::stages::{TargetDesc, TargetRef};
 use crate::app::model_preview::next::games::reach::materials::{ReachCubemapTable, ReachMaterial};
 use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, albedo_decals_stage};
-use crate::app::model_preview::next::games::reach::objects::{ReachObjectMeshes, level_analytical_light, level_object_lights, reach_pass_light};
+use crate::app::model_preview::next::games::reach::objects::ReachObjectMeshes;
+use blam_sim::render::render_objects_static_lighting_reach::{level_analytical_light, level_object_lights, reach_pass_light};
 use crate::app::model_preview::next::games::reach::decorators::{decorator_stage, reach_decorators_layer};
 use crate::app::model_preview::next::games::reach::screen_fog::{ReachScreenFog, SCREEN_FOG_TAGS, fog_table_stage, screen_fog_stage, screen_quad_mesh};
 use crate::app::model_preview::next::games::reach::shaders::{ReachExplicit, ReachShaders};
@@ -134,7 +135,7 @@ use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::scene::SortPoint;
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
+use blam_sim::render::render_objects_static_lighting_reach::{ReachObjectLighting, reach_default_object_lighting};
 
 /// The pick kind of the composed sky (B-8's kinds are 3–6, the rig's 10–12).
 const SKY_PICK_KIND: u8 = 13;
@@ -817,7 +818,7 @@ fn sky_light_at(assembly: &ReachLevelAssembly, k: usize) -> ReachObjectLighting 
     let sky = assembly.skies.get(k);
     match sky.and_then(|s| s.dual_vmf) {
         Some(terms) => reach_pass_light(&terms, sky.and_then(|s| s.sun)),
-        None => reach_object_lighting(0.0),
+        None => reach_default_object_lighting(0.0),
     }
 }
 
@@ -920,7 +921,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let position = starting_camera(&out.scene).view([1280, 720]).position;
         blam_sim::effects::rain_reach::reach_weather_load(&provider, level, &mut Vec::new()).sample(position).dim_point_light
     };
-    crate::app::model_preview::next::games::reach::objects::set_object_weather(&mut lights[..sky_index as usize], weather_sun_scale);
+    blam_sim::render::render_objects_static_lighting_reach::set_object_weather(&mut lights[..sky_index as usize], weather_sun_scale);
     // The light a structure draw lit by no record reads (cluster parts,
     // the default-lit instances): [`structure_sky_light`].
     // One per sky the BSPs read ([`structure_sky_index`]).
