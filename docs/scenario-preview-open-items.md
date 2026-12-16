@@ -196,6 +196,14 @@ round 16. Failing:
 test result: FAILED. 35 passed; 27 failed; 0 ignored; 0 measured; 6902 filtered out; finished in 14.09s
 
 
+**CE object flares, 2026-12-16 (ws-a / ws-int2):** `ce_object_flares_match_the_gl_preview` now fails because its
+golden predates a fix, not because of a regression. The CE object path used to blend each reflection's colour on
+the CPU; it now draws the game's sprite pixel shader, `rgb = t⁶ · tint + c · t`, `a = c.a · t.a`
+(`QuadFlare::sixth`, blam-render `render_sprite_dx9`; engine commit 319c95f6). The proof is the kit's shader
+source, `~/Halo/haloce_mcc/shaders/fx/widget_sprite.psh` `main_T0_P0` (`r0 = t0⁶; r0.rgb = r0.rgb · v1.rgb +
+v0 · t0; r0.a = (v0 · t0).a`). The golden has not been re-recorded; it needs re-recording against the fixed
+path, after checking the new picture against the game.
+
 ### 2.3 Flaky under load (2)
 
 `valhalla_keeps_no_capped_copies_of_its_maps` and
