@@ -18,7 +18,7 @@
 //! (`H4LitLight::technique`). Markers follow
 //! `internal_object_get_markers_by_string_id` (Halo 4's as Reach's: a
 //! missing name gives no marker, `root` or no name the root node;
-//! `reach::attached_lights::world_markers`).
+//! `object_lights_reach::world_markers`).
 //!
 //! `cheap_light`s (most Halo 4 vehicles' running lights) are
 //! `H4CheapLight::lit`'s artistic diffuse points, drawn while their
@@ -39,7 +39,7 @@ use blam_sim::effects::effect_scenery::object_group_tag;
 use blam_sim::devices::devices::{DeviceAnimation, DeviceFunctions};
 use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use crate::app::model_preview::next::games::reach::attached_lights::{AttachedLightCounts, attachment_markers, world_frame};
+use blam_sim::objects::object_lights_reach::{AttachedLightCounts, attachment_markers, world_frame};
 use crate::core::source::TagSource;
 
 /// How a turning gear's attached light shines at a scene time (none: dark
@@ -228,7 +228,7 @@ pub(in crate::app::model_preview) fn effect_hosts(
     visit: &mut dyn FnMut(&TagReader, &blam_tags::TagFile, &[blam_sim::models::render_model_markers::RenderModelPreviewMarker], &dyn Fn(&str) -> f32, Option<&[f32; 12]>),
 ) {
     use blam_sim::objects::object_functions::object_value;
-    use crate::app::model_preview::next::games::reach::attached_lights::effect_markers;
+    use blam_sim::objects::object_lights_reach::effect_markers;
     let reader = TagReader::new(source);
     for index in 0..objects.objects.len() {
         let Some(definition) = objects.definition_of(index) else { continue };
@@ -295,7 +295,7 @@ pub(in crate::app::model_preview) fn effect_parts_lasting(
 ) {
     use blam_sim::effects::effects::part_frame;
     use blam_sim::effects::effects::read_part_placement;
-    use crate::app::model_preview::next::games::reach::attached_lights::world_frame;
+    use blam_sim::objects::object_lights_reach::world_frame;
     let wanted = u32::from_be_bytes(group);
     blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
         if part.group != wanted || part.effect.once {
@@ -359,7 +359,7 @@ mod tests {
             scale: 1.0,
             only_under: None,
         };
-        let (lights, _) = read_h4_lights(&reader, &machine, 0, &[marker], crate::app::model_preview::next::games::reach::attached_lights::world_frame, false);
+        let (lights, _) = read_h4_lights(&reader, &machine, 0, &[marker], blam_sim::objects::object_lights_reach::world_frame, false);
         let light = lights.iter().find(|l| l.scale_by == "light_a").expect("the `light_a` light");
         let inputs = halo3_rest_inputs(0, None, Some(DeviceRestValues { position: 0.0, power: 1.0 }));
         let device = DeviceFunctions::new(definition.functions, inputs, 1.0, 0);

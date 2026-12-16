@@ -413,7 +413,7 @@ pub(in crate::app::model_preview) fn h4_level_screen(
 ) -> Option<H4LevelScreen> {
     use blam_sim::effects::effects::part_frame;
     use blam_sim::effects::effects::read_part_placement;
-    use crate::app::model_preview::next::games::reach::attached_lights::world_frame;
+    use blam_sim::objects::object_lights_reach::world_frame;
     use blam_sim::math::bounds::transform_point;
     let group = u32::from_be_bytes(*b"sefc");
     let mut placed = Vec::new();

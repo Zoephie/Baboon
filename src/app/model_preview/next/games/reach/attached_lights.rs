@@ -1,201 +1,27 @@
 //! The `light`s a Reach level's objects attach, as screen-space lights
-//! beside the `stli` ones ([`super::lights`]).
+//! beside the `stli` ones ([`super::lights`]). Which shine at rest, where
+//! and how bright are the engine's (`blam_sim::objects::object_lights_reach`:
+//! `attachments_new`, `attachments_update`, `light_update_state`,
+//! `light_update_active_status`, the started effects' `gldf` and `ligh`
+//! parts and Reach's marker lookup); each is made a [`ReachScreenLight`]
+//! here: the volume's origin, the light's axes, its colour (intensity and
+//! scale in), attenuation and cone, a frustum's half-angle tangent and
+//! height scale read back from its rotation rows. A cheap light is a sphere
+//! whose colour is exposed whole (`cheap_exposure_ratio`), an effect's
+//! fading out near the eye by its `closeup fading distance`.
 //!
-//! `attachments_new` (the 360's 0x82B64148) gives every created object its
-//! attached lights, one per marker of the attachment's name
-//! (`light_new_attached`), and `attachments_update` (0x82B64898, run at
-//! once) keeps a light while its attachment is `force always on`, its
-//! `primary scale` is unset, or `object_get_function_value` answers for the
-//! scale, deleting the rest. `light_update_state` (0x82B75170) then scales
-//! the intensity by the scale's value, and `light_update_active_status`
-//! (0x82B756B0) leaves a light of colour 0 inactive, and one on a weapon
-//! with no parent inactive unless its tag is `always on for weapon`. So at
-//! rest a light shines exactly while its scale is on: the warthog's
-//! headlights and dashboard (`driver_seat_power`, unpowered with nobody in
-//! the seat) stay dark. The scale's value is the object's at rest
-//! ([`Halo3LevelObjects::function_values_at_rest`], Reach's exporters).
-//!
-//! Each light is the GL preview's `ReachLight::lit` at its marker in the
-//! world, made a [`ReachScreenLight`]: the volume's origin, the light's
-//! axes, its colour (intensity and scale in), attenuation and cone, a
-//! frustum's half-angle tangent and height scale read back from its
-//! rotation rows.
-//!
-//! Cheap lights (RH-FX): those an object attaches, shining while their
-//! scale is on, and those its started effects' `gldf` parts place
-//! ([`effect_cheap_lights`], reach_tag_test 0x140372B60), each a sphere
-//! whose colour is exposed whole ([`cheap_exposure_ratio`]), an effect's
-//! fading out near the eye by its `closeup fading distance`. A still holds
-//! their functions and events at the still's moment.
-//!
-//! Markers (`internal_object_get_markers_by_string_id`, 0x82B45B00): every
-//! marker of the name the object's regions draw (at most
-//! [`MOST_MARKERS`]); none of the name gives the root node only for an
-//! empty name or `root`, and nothing for any other name (Halo 3's falls
-//! back to the root node for any name; Reach's returns no marker). Halo 4's
-//! rule is the same (`super::super::halo4::attached_lights`).
-//!
-//! Not drawn: `Inline` lights (the static pass's `simple_lights`, which
-//! the level fills from `stli` alone), `Re-render` lights (no kit object at
-//! rest has one), the
+//! Not drawn: `Re-render` lights (no kit object at rest has one), the
 //! per-view priority throttle's fade (each draws at full while among the
 //! nearest `max screenspace dynamic lights`), and lights on a model
 //! variant's child whose definition attaches none of its own.
 
-use blam_sim::objects::object_placement::ObjectType;
-
 use super::lights::ReachScreenLight;
-use blam_sim::objects::object_markers::MarkerFrame;
-use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
-use blam_sim::effects::effect_scenery::object_group_tag;
-use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use blam_sim::math::bounds::compose;
 use blam_sim::math::bounds::cross;
 use blam_sim::math::bounds::normalize;
-use blam_sim::objects::object_lights_reach::ReachLightMethod;
-use blam_sim::objects::object_lights_reach::ReachLitLight;
-use blam_sim::objects::object_lights_reach::read_reach_lights;
+use blam_sim::objects::object_lights_reach::{AttachedLit, AttachedLightCounts, ReachLightMethod, ReachLitLight, cheap_exposure_ratio};
 use crate::core::source::TagSource;
-
-/// `light_new_attached`'s marker buffer: at most 8 markers of a name.
-pub const MOST_MARKERS: usize = 8;
-
-/// What [`reach_attached_lights`] made, and what it left out.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AttachedLightCounts {
-    /// Objects read (with a definition).
-    pub objects: usize,
-    /// Lights placed (one per marker).
-    pub placed: usize,
-    /// Lights left dark: a scale off, no colour, a loose weapon's.
-    pub dark: usize,
-    /// Lights that draw otherwise (inline, re-render).
-    pub other_methods: usize,
-    /// The `primary scale` of each light that shines, and of each left
-    /// dark, in order (what the tests read).
-    pub lit_scales: Vec<String>,
-    pub dark_scales: Vec<String>,
-    /// Cheap lights the objects attach that shine at rest, and those their
-    /// started effects' `gldf` parts place (RH-FX).
-    pub cheap: usize,
-    pub effect_cheap: usize,
-    /// Lights its started effects' `ligh` parts make that shine at rest
-    /// (REACH-FX-AUDIT).
-    pub effect_lights: usize,
-}
-
-impl AttachedLightCounts {
-    /// One line for the compose's notes.
-    pub fn summary(&self) -> String {
-        format!(
-            "{} objects, {} placed, {} shine, {} dark, {} drawn otherwise; cheap lights: {} attached, {} of effects",
-            self.objects,
-            self.placed,
-            self.lit_scales.len(),
-            self.dark,
-            self.other_methods,
-            self.cheap,
-            self.effect_cheap
-        )
-    }
-
-    pub(in crate::app::model_preview) fn shine(&mut self, scale: &str) {
-        self.lit_scales.push(scale.to_owned());
-    }
-
-    pub(in crate::app::model_preview) fn darken(&mut self, scale: &str) {
-        self.dark += 1;
-        self.dark_scales.push(scale.to_owned());
-    }
-}
-
-/// The world frames of `name`'s markers on object `index` (module doc):
-/// each marker of the group whose region draws its permutation, at most
-/// [`MOST_MARKERS`]; with none, the root node for an empty name or `root`,
-/// else nothing. An object with no model has only its root.
-pub(in crate::app::model_preview) fn world_markers(objects: &Halo3LevelObjects, index: usize, name: &str) -> Vec<RenderModelPreviewMarker> {
-    let Some(object) = objects.objects.get(index) else { return Vec::new() };
-    let model = object.model.and_then(|m| objects.models.get(m as usize));
-    let mut frames: Vec<[f32; 12]> = model
-        .map(|model| {
-            model
-                .markers
-                .iter()
-                .filter(|m| !name.is_empty() && m.group.eq_ignore_ascii_case(name))
-                .filter(|m| match m.region {
-                    Some(region) => {
-                        let drawn = object.permutations.get(usize::from(region)).copied().flatten();
-                        drawn.is_some() && (m.permutation.is_none() || drawn == m.permutation)
-                    }
-                    None => true,
-                })
-                .take(MOST_MARKERS)
-                .map(|m| compose(&object.transform, &m.frame))
-                .collect()
-        })
-        .unwrap_or_default();
-    if frames.is_empty() && (name.is_empty() || name.eq_ignore_ascii_case("root")) {
-        frames.push(object.transform);
-    }
-    frames.into_iter().map(|frame| world_marker(name, &frame)).collect()
-}
-
-/// A world frame as a preview marker named `name` (axes unit length).
-fn world_marker(name: &str, frame: &[f32; 12]) -> RenderModelPreviewMarker {
-    let axis = |c: usize| normalize([frame[c * 3], frame[c * 3 + 1], frame[c * 3 + 2]]);
-    RenderModelPreviewMarker {
-        name: name.to_owned(),
-        node_index: 0,
-        position: [frame[9], frame[10], frame[11]],
-        axes: [axis(0), axis(1), axis(2)],
-        scale: 1.0,
-        only_under: None,
-    }
-}
-
-/// A world marker as the attach readers' frame: already in the world.
-pub(in crate::app::model_preview) fn world_frame(marker: &RenderModelPreviewMarker) -> (MarkerFrame, usize) {
-    (MarkerFrame { axes: marker.axes, position: marker.position, node: 0, bind: None }, 0)
-}
-
-/// Every marker object `index`'s attachments name, in the world: the
-/// attachment readers' marker list.
-pub(in crate::app::model_preview) fn attachment_markers(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile) -> Vec<RenderModelPreviewMarker> {
-    let mut names: Vec<String> = Vec::new();
-    for (_, _, attachment) in blam_sim::objects::object_attachments::attachment_refs(tag) {
-        let marker = blam_sim::effects::effects::marker_name(attachment, "marker");
-        let marker = if marker.is_empty() { "root".to_owned() } else { marker };
-        if !names.iter().any(|known| known.eq_ignore_ascii_case(&marker)) {
-            names.push(marker);
-        }
-    }
-    names.iter().flat_map(|name| world_markers(objects, index, name)).collect()
-}
-
-/// [`attachment_markers`] and every marker the locations of the effects
-/// object `index` attaches name, in the world: what its effects' parts
-/// resolve their locations among (`effect_build_locations`). An effect
-/// scenery's fire names its location `marker`, which no attachment does.
-pub(in crate::app::model_preview) fn effect_markers(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<RenderModelPreviewMarker> {
-    let mut markers = attachment_markers(objects, index, tag);
-    let mut names: Vec<String> = Vec::new();
-    blam_sim::effects::effects::for_each_attached_effect(reader, tag, |open| {
-        for location in &open.locations {
-            let name = blam_sim::effects::effects::marker_name(*location, "marker name");
-            if !name.is_empty() && !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
-                names.push(name);
-            }
-        }
-    });
-    for name in names {
-        if !markers.iter().any(|known| known.name.eq_ignore_ascii_case(&name)) {
-            markers.extend(world_markers(objects, index, &name));
-        }
-    }
-    markers
-}
 
 /// A lit light as the level's screen-space light (module doc); `None` for
 /// one that draws otherwise. `up` is the marker's up, which the light's
@@ -236,74 +62,26 @@ pub(in crate::app::model_preview) fn screen_light_of(lit: &ReachLitLight, up: [f
     })
 }
 
-/// Every attached light of `objects` that shines at rest (module doc).
-/// The third list: the `Inline` lights of the objects' started effects
-/// (REACH-FX-AUDIT), for the level's inline (`simple_lights`) list.
-/// `level` (its collision and active BSPs) moves a light part marked
-/// `offset origin away from geometry` off the geometry
-/// (`blam_sim::physics::collisions::level_unobstructed_point`); none leaves it where it is.
+/// Every attached light of `objects` that shines at rest (the engine's
+/// `object_lights_reach::reach_attached_lights`), as the level's
+/// screen-space lights. The third list: the `Inline` lights of the objects'
+/// started effects (REACH-FX-AUDIT), for the level's inline
+/// (`simple_lights`) list. `level` (its collision and active BSPs) moves a
+/// light part marked `offset origin away from geometry` off the geometry;
+/// none leaves it where it is.
 pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelObjects, source: &TagSource, level: Option<&blam_sim::scenario::scenario_zone_state::Level>) -> (Vec<ReachScreenLight>, AttachedLightCounts, Vec<super::lights::ReachSimpleLight>) {
     let reader = TagReader::new(source);
-    let mut counts = AttachedLightCounts::default();
+    let (lights, counts) = blam_sim::objects::object_lights_reach::reach_attached_lights(objects, &reader, level);
     let mut out = Vec::new();
     let mut inline = Vec::new();
-    for (index, object) in objects.objects.iter().enumerate() {
-        let Some(definition) = objects.definition_of(index) else { continue };
-        let Some(group) = object_group_tag(&definition.tag.group) else { continue };
-        let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
-        counts.objects += 1;
-        let markers = attachment_markers(objects, index, &tag);
-        let (lights, cheap) = read_reach_lights(&reader, &tag, 0, &markers, world_frame);
-        // RH-FX: the cheap lights it attaches (`render_object_attachments`'
-        // `gldf`, shining while their scale is on), and those its started
-        // effects' `gldf` parts place.
-        for light in &cheap {
-            let wanted: Vec<String> = light.inputs().filter(|n| !n.is_empty()).map(str::to_owned).collect();
-            let values = objects.function_values_at_rest(index, &wanted, OBJECT_FUNCTION_TIME);
-            if let Some(lit) = light.lit(Some(&values), &object.change_colors, None, OBJECT_FUNCTION_TIME) {
-                counts.cheap += 1;
-                out.push(cheap_screen_light(&lit, 0.0));
-            }
-        }
-        for made in effect_cheap_lights(objects, index, &tag, &reader) {
-            counts.effect_cheap += 1;
-            out.push(made);
-        }
-        // REACH-FX-AUDIT: the lights its started effects' `ligh` parts make.
-        for (lit, up) in effect_part_lights(objects, index, &tag, &reader, level) {
-            counts.effect_lights += 1;
-            match lit.method {
+    for light in lights {
+        match light {
+            AttachedLit::Cheap { lit, near_fading } => out.push(cheap_screen_light(&lit, near_fading)),
+            AttachedLit::EffectPart { lit, up } => match lit.method {
                 ReachLightMethod::Inline => inline.push(simple_light_of(&lit, up)),
                 _ => out.extend(screen_light_of(&lit, up)),
-            }
-        }
-        // `light_update_active_status`: a weapon lying loose.
-        let loose_weapon = object.kind == ObjectType::Weapon && object.parent.is_none();
-        for light in lights {
-            counts.placed += 1;
-            if loose_weapon && !always_on_for_weapon(&reader, &tag, light.scale_name()) {
-                counts.darken(light.scale_name());
-                continue;
-            }
-            let wanted: Vec<String> = light.inputs().filter(|n| !n.is_empty()).map(str::to_owned).collect();
-            let values = objects.function_values_at_rest(index, &wanted, OBJECT_FUNCTION_TIME);
-            let Some(lit) = light.lit(Some(&values), &object.change_colors, None, OBJECT_FUNCTION_TIME) else {
-                counts.darken(light.scale_name());
-                continue;
-            };
-            // The marker's up the reader placed the light by: the nearest
-            // world marker to the light's own position.
-            let up = markers
-                .iter()
-                .min_by(|a, b| distance2(a.position, lit.position).total_cmp(&distance2(b.position, lit.position)))
-                .map_or([0.0, 0.0, 1.0], |m| m.axes[2]);
-            match screen_light_of(&lit, up) {
-                Some(made) => {
-                    counts.shine(light.scale_name());
-                    out.push(made);
-                }
-                None => counts.other_methods += 1,
-            }
+            },
+            AttachedLit::Attached { lit, up } => out.extend(screen_light_of(&lit, up)),
         }
     }
     (out, counts, inline)
@@ -333,17 +111,6 @@ fn simple_light_of(lit: &ReachLitLight, up: [f32; 3]) -> super::lights::ReachSim
     }
 }
 
-/// How much brighter a cheap light's colour is exposed than a tag light's:
-/// `render_cheap_screenspace_lights` takes the exposure whole, a tag light
-/// `g_exposure.r` (the exposure over the HDR target's dark multiple; the
-/// GL preview's `screen_light_exposure`). The screen lights' material
-/// exposes every colour by `g_exposure.r`, so a cheap light's carries the
-/// ratio.
-pub fn cheap_exposure_ratio() -> f32 {
-    let [scaled, _, whole, _] = blam_sim::render::render_exposure::stops_exposure(0.0);
-    whole / scaled
-}
-
 /// A lit cheap light as the level's screen-space light: a sphere at its
 /// place with the GL preview's attenuation, its colour carrying
 /// [`cheap_exposure_ratio`], fading by `near_fading` (an effect's).
@@ -367,207 +134,10 @@ pub(in crate::app::model_preview) fn cheap_screen_light(lit: &ReachLitLight, nea
     }
 }
 
-/// The cheap lights object `index`'s started effects place at rest
-/// (reach_tag_test 0x140372B60, run every frame over each live effect: for
-/// each running event's `gldf` part, at each of its location's markers, a
-/// cheap screen-space light of the part's colour × intensity, radius and
-/// falloff, each function at the event's age over its duration, faded by
-/// its `closeup fading distance`). An effect starts while
-/// its attachment's primary scale is unset or on (`attachments_update`);
-/// an event effect (`once`) waits on its event, which a level at rest
-/// never sends. Markers follow Reach's rule ([`world_markers`]).
-fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<ReachScreenLight> {
-    use blam_sim::objects::object_functions::object_value;
-    let Some(object) = objects.objects.get(index) else { return Vec::new() };
-    let cheap_group = u32::from_be_bytes(*b"gldf");
-    let markers = effect_markers(objects, index, tag, reader);
-    let mut out = Vec::new();
-    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
-        if part.group != cheap_group || part.effect.once {
-            return;
-        }
-        let scale = part.effect.scale_by.as_str();
-        if !scale.is_empty() {
-            let values = objects.function_values_at_rest(index, &[scale.to_owned()], OBJECT_FUNCTION_TIME);
-            if object_value(Some(&values), scale) <= 0.0 {
-                return;
-            }
-        }
-        // The part's event is running and lasts (`*(event + 0x10) > 0`, its
-        // duration); its functions read the event's age over its duration
-        // (`*(event + 0xC) / *(event + 0x10)`), the range input 1
-        // (0x140372E0C–0x140372E1D), not the clock.
-        if part.times.duration(part.event).is_none_or(|duration| duration <= 0.0) {
-            return;
-        }
-        let Some(age) = part.times.age(part.event, OBJECT_FUNCTION_TIME) else { return };
-        let Some(light) = blam_sim::objects::object_lights_reach::read_cheap_light(reader, &part.path) else { return };
-        for marker in part.effect.locations(&markers, &part.marker, &world_frame) {
-            let placed = light.placed_at(marker.position);
-            // No object scale reaches it (`lit` takes its input as the
-            // functions' input: here the event's age).
-            if let Some(lit) = placed.lit(None, &object.change_colors, None, age) {
-                out.push(cheap_screen_light(&lit, light.near_fading));
-            }
-        }
-    });
-    out
-}
-
-/// The lights the started effects of object `index` make with their `ligh`
-/// parts (REACH-FX-AUDIT), shining at the still. `event_generate_part`'s
-/// `ligh` case (the 360's 0x82EB4FB8) makes one with `light_new_unattached`
-/// (0x82B73578) at each of the part's locations as its event's pass starts
-/// (`effect_start_event` → `event_generate_parts`), only while the event has
-/// not run already unless the part is `create even when event loops back to
-/// self` ([`EffectLightClock`], Halo 3's rule, which Reach's code shares:
-/// `effect_start_event` 0x82EB1890 sets the running bit after the parts).
-/// Each is valued by [`ReachLight::lit_effect`]; an effect starts while its
-/// attachment's primary scale is unset or on, and an event effect waits on
-/// its event, which a level at rest never sends.
-fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader, level: Option<&blam_sim::scenario::scenario_zone_state::Level>) -> Vec<(ReachLitLight, [f32; 3])> {
-    use blam_sim::effects::effects::part_frame;
-    use blam_sim::effects::effects::read_part_placement;
-    use blam_sim::objects::object_functions::object_value;
-    use blam_sim::objects::lights::EffectLightClock;
-    use blam_sim::objects::object_lights_reach::ReachLight;
-    let light_group = u32::from_be_bytes(*b"ligh");
-    let markers = effect_markers(objects, index, tag, reader);
-    let mut out = Vec::new();
-    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
-        if part.group != light_group || part.effect.once {
-            return;
-        }
-        let scale = part.effect.scale_by.as_str();
-        if !scale.is_empty() {
-            let values = objects.function_values_at_rest(index, &[scale.to_owned()], OBJECT_FUNCTION_TIME);
-            if object_value(Some(&values), scale) <= 0.0 {
-                return;
-            }
-        }
-        let Ok(effect) = reader.load(&part.effect.path, "effect", *b"effe") else { return };
-        let reuse = !blam_sim::tag_files::tag_fields::has_flag(effect.root(), "flags", "do not re-use parts when looping");
-        let every_pass = blam_sim::tag_files::tag_fields::has_flag(part.part, "flags", "create even when event loops back to self");
-        let clock = EffectLightClock { times: std::sync::Arc::clone(&part.times), event: part.event, first_only: reuse && !every_pass && part.times.loops_back_to_itself(part.event) };
-        let (offset, yaw, pitch) = read_part_placement(part.part);
-        for marker in part.effect.locations(&markers, &part.marker, &world_frame) {
-            let (place, node) = world_frame(&marker);
-            let (place, _, _) = part.placed(place, node);
-            let mut place = part_frame(&place, offset, yaw, pitch);
-            // `offset origin away from geometry`: a radius drawn from the
-            // part's `radius modifier bounds` (from the global seed: a light
-            // part makes its effect deterministic, so the preview's stand-in
-            // stream draws it), the origin moved off what that sphere meets.
-            if let Some(level) = level
-                && blam_sim::tag_files::tag_fields::has_flag(part.part, "flags", "offset origin away from geometry (lights)")
-            {
-                let bounds = part.part.read_real_bounds("radius modifier bounds");
-                let seed = blam_sim::effects::effects::effect_seed(effect.root(), &part.effect.path) ^ (part.event as u32).wrapping_mul(0x9E37_79B9);
-                let radius = blam_sim::math::random_math::Random(seed).range(bounds.lower, bounds.upper);
-                let (center, _, _) = blam_sim::physics::collisions::level_unobstructed_point(&level.collision, level.active, place.position, radius);
-                place.position = center;
-            }
-            let Some(light) = ReachLight::effect_light(reader, &part.path, &place) else { continue };
-            if light.first_person_only() {
-                continue;
-            }
-            let Some(age) = clock.age(OBJECT_FUNCTION_TIME, light.destroy_after()) else { continue };
-            let wanted: Vec<String> = light.inputs().filter(|n| !n.is_empty()).map(str::to_owned).collect();
-            let values = objects.function_values_at_rest(index, &wanted, OBJECT_FUNCTION_TIME);
-            if let Some(lit) = light.lit_effect(Some(&values), age) {
-                out.push((lit, place.axes[2]));
-            }
-        }
-    });
-    out
-}
-
-fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
-    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum()
-}
-
-/// Whether any `light` this object attaches under the scale `scale` is
-/// `always on for weapon` (the reader keeps no flags, so the tag is asked).
-fn always_on_for_weapon(reader: &TagReader, object: &blam_tags::TagFile, scale: &str) -> bool {
-    let light = u32::from_be_bytes(*b"ligh");
-    blam_sim::objects::object_attachments::attachments_of(object, light).any(|(path, attachment)| {
-        attachment.read_string_id("primary scale").unwrap_or_default() == scale
-            && reader
-                .load(&path, "light", *b"ligh")
-                .is_ok_and(|tag| blam_sim::tag_files::tag_fields::has_flag(tag.root(), "flags", "always on for weapon"))
-    })
-}
-
 #[cfg(test)]
 pub(in crate::app::model_preview) mod tests {
     use super::*;
-    use blam_sim::objects::object_placement::LevelObject;
-    use blam_sim::objects::object_definitions::{Halo3ObjectModel, ModelMarker};
-    use blam_sim::math::bounds::frame;
     
-
-    fn one_object(markers: Vec<ModelMarker>) -> Halo3LevelObjects {
-        let transform = frame([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], [10.0, 0.0, 0.0], 1.0);
-        Halo3LevelObjects::from_list(blam_sim::objects::object_placement::LevelObjects {
-            objects: vec![LevelObject {
-                created: 0,
-                placement: 0,
-                kind: ObjectType::Vehicle,
-                definition: None,
-                model: Some(0),
-                name: None,
-                variant: String::new(),
-                permutations: vec![Some(0)],
-                change_colors: [[1.0; 3]; 4],
-                transform,
-                sphere: Default::default(),
-                parent: None,
-                root: 0,
-                bsps: Default::default(),
-                cluster: None,
-                device: None,
-                light: 0,
-                casts_shadow: false,
-                cubemap: None,
-                fade: Default::default(),
-                pose: None,
-            }],
-            definitions: Vec::new(),
-            models: vec![Halo3ObjectModel { regions: vec![("hull".to_owned(), vec!["base".to_owned()])], markers, ..Halo3ObjectModel::default() }],
-            lights: Vec::new(),
-            variant_children: Vec::new(),
-            warnings: Vec::new(),
-        })
-    }
-
-    fn marker(group: &str, at: [f32; 3], region: Option<u16>, permutation: Option<u16>) -> ModelMarker {
-        ModelMarker { group: group.to_owned(), region, permutation, frame: frame([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], at, 1.0) }
-    }
-
-    /// Every marker of the name the regions draw lands in the world (the
-    /// object turned a quarter about z); one under a permutation not drawn
-    /// does not; a missing name gives nothing (Reach's rule; the control:
-    /// Halo 3's lookup gives the root node), and `root` or no name the
-    /// object's origin.
-    #[test]
-    fn markers_follow_reachs_lookup() {
-        let objects = one_object(vec![
-            marker("headlight", [1.0, 0.0, 0.0], None, None),
-            marker("headlight", [2.0, 0.0, 0.0], Some(0), Some(0)),
-            marker("headlight", [3.0, 0.0, 0.0], Some(0), Some(1)),
-        ]);
-        let found = world_markers(&objects, 0, "headlight");
-        assert_eq!(found.len(), 2, "the third's permutation is not drawn");
-        assert!((found[0].position[0] - 10.0).abs() < 1e-5 && (found[0].position[1] - 1.0).abs() < 1e-5, "{:?}", found[0].position);
-        assert!((found[1].position[1] - 2.0).abs() < 1e-5);
-        assert!(world_markers(&objects, 0, "brakelight").is_empty(), "no marker of the name: none");
-        assert!(objects.models[0].marker("brakelight", &objects.objects[0].permutations).is_some(), "the control: Halo 3's lookup gives the root node");
-        for root in ["", "root"] {
-            let at = world_markers(&objects, 0, root);
-            assert_eq!(at.len(), 1);
-            assert_eq!(at[0].position, [10.0, 0.0, 0.0]);
-        }
-    }
 
     /// A sphere keeps its attenuation and axes; a frustum's tangent and
     /// height scale come back from its rows; an inline light is no screen

@@ -51,7 +51,7 @@ use crate::app::model_preview::particles::cheap::{CheapEmitterAt, CheapField, Ch
 use blam_shade::interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
 use crate::core::source::TagSource;
 
-use super::attached_lights::{effect_markers, world_frame};
+use blam_sim::objects::object_lights_reach::{effect_markers, world_frame};
 use super::object_sprites::{CHEAP_CORNERS, CHEAP_RECORD_FLOATS, CHEAP_WGSL, cheap_state, cheap_texture_bytes};
 
 /// The cheap particles' entry: their own stage's, which draws them alone.

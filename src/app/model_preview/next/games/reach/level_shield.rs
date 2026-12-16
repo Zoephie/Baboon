@@ -79,7 +79,7 @@ pub(in crate::app::model_preview) fn effect_shield_parts(objects: &Halo3LevelObj
     use blam_sim::effects::effects::part_frame;
     use blam_sim::effects::effects::read_part_placement;
     use blam_sim::objects::object_functions::object_value;
-    use super::attached_lights::{effect_markers, world_frame};
+    use blam_sim::objects::object_lights_reach::{effect_markers, world_frame};
     let markers = effect_markers(objects, index, tag, reader);
     let mut out = Vec::new();
     blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
