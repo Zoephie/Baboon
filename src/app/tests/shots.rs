@@ -56,8 +56,8 @@ impl Harness {
         let renderer = render_state.renderer.read();
         let idle = renderer
             .callback_resources
-            .get::<crate::app::model_preview::next::host::egui::ViewportResources>()
-            .is_none_or(crate::app::model_preview::next::host::egui::ViewportResources::pipelines_idle);
+            .get::<blam_render::render::views::render_view::ViewportResources>()
+            .is_none_or(blam_render::render::views::render_view::ViewportResources::pipelines_idle);
         idle && crate::app::model_preview::next::host::object_view::last_view_settled(&self.ctx)
     }
 }
@@ -1371,10 +1371,10 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     let shot = loop {
         let shot = h.shoot_wgpu(&render_state);
         let renderer = render_state.renderer.read();
-        let resources = renderer.callback_resources.get::<host::egui::ViewportResources>();
-        let settled = failed.is_some() || resources.is_some_and(host::egui::ViewportResources::level_settled);
+        let resources = renderer.callback_resources.get::<blam_render::render::views::render_view::ViewportResources>();
+        let settled = failed.is_some() || resources.is_some_and(blam_render::render::views::render_view::ViewportResources::level_settled);
         if settled {
-            if let Some(stats) = resources.and_then(host::egui::ViewportResources::last_stats) {
+            if let Some(stats) = resources.and_then(blam_render::render::views::render_view::ViewportResources::last_stats) {
                 println!("frame: {} draws, {} instances, {} triangles", stats.draws, stats.instances, stats.triangles);
             }
             break shot;

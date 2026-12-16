@@ -2,7 +2,7 @@
 //! Sapien input (plan §2) by P1-B.
 //!
 //! The viewport fills its rect with a route A paint callback
-//! ([`super::egui::ViewCallback`]).
+//! ([`blam_render::render::views::render_view::ViewCallback`]).
 //!
 //! - The synthetic scene orbits: drag to turn, wheel to dolly, double-click
 //!   to reset. Its camera is per tab, in egui memory by tag.
@@ -25,7 +25,8 @@
 use blam_tags::game::GameId;
 use eframe::egui;
 
-use super::egui::{LevelFrame, SceneUniforms, ViewCallback, paint_callback};
+use super::egui::paint_callback;
+use blam_render::render::views::render_view::{LevelFrame, SceneUniforms, ViewCallback};
 use super::input::bindings::{HELP_ROWS, KEY_BINDINGS, LOOK_RADIANS_PER_POINT, help_text, speed_steps};
 use super::input::gestures::{FrameInput, Gesture, PressKind, Situation, WheelAction};
 use super::input::{

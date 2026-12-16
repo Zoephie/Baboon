@@ -43,8 +43,8 @@ use blam_tags::game::GameId;
 use blam_sim::scenario::scenario_constants::LevelFamily;
 use eframe::egui;
 
-use super::egui::LevelFrame;
-use super::layers::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
+use blam_render::render::views::render_view::LevelFrame;
+use blam_render::render::render_layer_filter::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
 use super::sidebar::{self, CardCx, LogLevel, PanelRequests, SidebarState};
 use super::state::{host, with_tab_state};
 use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
@@ -158,9 +158,9 @@ pub struct LevelViewInner {
     /// first while the view waits to be shown (POP-IN, `present`).
     warm: Option<((u64, LevelLayers), Arc<crate::app::model_preview::next::scene::VisibleSet>)>,
     /// The view's gate as its last frame left it, by level (`present`).
-    gate: (u64, Arc<Mutex<super::present::GateReport>>),
+    gate: (u64, Arc<Mutex<blam_render::render::views::render_view_present::GateReport>>),
     /// What went wrong drawing the level, as the paint callback last wrote
-    /// it, by level ([`LevelFrame::problems`](super::egui::LevelFrame::problems)),
+    /// it, by level ([`LevelFrame::problems`](blam_render::render::views::render_view::LevelFrame::problems)),
     /// and the last problem logged, so each is logged once.
     problems: (u64, Arc<Mutex<Option<String>>>),
     logged_problem: Option<String>,
@@ -169,7 +169,7 @@ pub struct LevelViewInner {
 impl LevelViewInner {
     /// The loaded level's gate as its last frame left it (`present`).
     #[cfg(test)]
-    pub fn gate_report(&self) -> Option<super::present::GateReport> {
+    pub fn gate_report(&self) -> Option<blam_render::render::views::render_view_present::GateReport> {
         let loaded = self.loaded.as_ref()?;
         (self.gate.0 == loaded.id).then(|| *self.gate.1.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -412,7 +412,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
             }
             // No tag count yet: `predicted_tags` waits on tag prediction.
             None => {
-                super::present::draw_loading_card(ui, view, LOADING_NOTE, &super::present::LoadingProgress::default());
+                super::present::draw_loading_card(ui, view, LOADING_NOTE, &blam_render::render::views::render_view_present::LoadingProgress::default());
             }
         }
         draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, None);

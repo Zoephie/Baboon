@@ -158,10 +158,10 @@ fn paint_on_wgpu(
         use super::next::gpu::Gpu;
         use super::next::host::snapshot::{SnapshotDraw, SnapshotDrawn, font_atlas, paint_snapshot};
         let font = font_atlas(ui.ctx());
-        Arc::new(move |cx: &mut object_view::SnapshotCx<'_>| {
+        Arc::new(move |cx: &mut blam_render::render::views::render_object_view::SnapshotCx<'_>| {
             let (draws, caches) = (cx.draws, &mut *cx.caches);
             paint_snapshot(cx.gpu, &request, Some(&font), &mut |gpu: &Gpu, draw: &SnapshotDraw<'_>, encoder: &mut wgpu::CommandEncoder| {
-                let mut stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                let mut stats = blam_render::render::views::render_object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
                 // A tile's size the view has not drawn at builds its size's
                 // shaders first: the snapshot waits for them and draws again,
                 // rather than leave out what waited (as GL drew it whole).
@@ -170,13 +170,13 @@ fn paint_on_wgpu(
                         break;
                     }
                     caches.pipelines.wait_idle();
-                    stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                    stats = blam_render::render::views::render_object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
                 }
                 // The frames' composites are at the default settings, whose
                 // zoom is 1: a tile leaves nothing out.
                 Ok(SnapshotDrawn { stats, view_scale_left: 1.0 })
             });
-        }) as object_view::SnapshotHook
+        }) as blam_render::render::views::render_object_view::SnapshotHook
     });
     let report = object_view::draw_object_view(ui, rect, frame, object_view::ObjectViewInput { view, source, snapshot, owner });
     if !report.drawing && report.building {

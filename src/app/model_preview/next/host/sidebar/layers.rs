@@ -24,7 +24,7 @@ pub const CARD: CardDef = CardDef {
 };
 
 /// The layers the loaded level has, once it has been walked.
-fn available(cx: &CardCx<'_, '_>) -> Option<crate::app::model_preview::next::host::layers::AvailableLayers> {
+fn available(cx: &CardCx<'_, '_>) -> Option<blam_render::render::render_layer_filter::AvailableLayers> {
     let loaded = cx.loaded.as_ref()?;
     cx.view.available.filter(|(id, _)| *id == loaded.id).map(|(_, available)| available)
 }
