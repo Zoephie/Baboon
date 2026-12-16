@@ -27,7 +27,7 @@ use eframe::egui;
 
 use super::egui::paint_callback;
 use blam_render::render::views::render_view::{LevelFrame, SceneUniforms, ViewCallback};
-use super::input::bindings::{HELP_ROWS, KEY_BINDINGS, LOOK_RADIANS_PER_POINT, help_text, speed_steps};
+use super::input::bindings::{HELP_ROWS, KEY_BINDINGS, LOOK_RADIANS_PER_POINT, MOVE_KEYS, help_text, speed_steps};
 use super::input::gestures::{FrameInput, Gesture, PressKind, Situation, WheelAction};
 use super::input::{
     Action, Focus, Intent, MenuTarget, Platform, Probe, RightClick, SpaceClaim, ViewportState, claim_flight, click_modifier,
@@ -341,6 +341,7 @@ pub fn level_input(
     let situation = Situation { platform: input.platform, mode, space_claimed: input.space_claim.is_some(), scroll: state.prefs.scroll };
     let gestures = if fresh { state.gestures.step(&frame, situation) } else { Vec::new() };
     let mut open_menu = None;
+    let mut flew = false;
     for gesture in gestures {
         match gesture {
             Gesture::Look(motion) => {
@@ -355,9 +356,7 @@ pub fn level_input(
             Gesture::Fly(fly) => {
                 camera.speed = state.speed.units_per_second();
                 camera.fly(fly, frame.dt);
-                if fly.turbo {
-                    claim_flight(&ctx);
-                }
+                flew = true;
                 ctx.request_repaint();
                 out.moved = true;
             }
@@ -495,6 +494,16 @@ pub fn level_input(
     out.moved |= draw_snap_camera(&ctx, rect, key, &mut state, camera);
     if state.help {
         state.help = draw_help(&ctx, rect, key, input.platform);
+    }
+    // A flight lasts while any of its movement keys stays held, over the
+    // view or not (a key repeat of W with Ctrl held is Ctrl+W to the
+    // app's shortcuts): it ends on the first frame none is.
+    if fresh {
+        let moving = frame.held.iter().any(|key| MOVE_KEYS.contains(key));
+        state.flying = flew || (state.flying && moving);
+    }
+    if state.flying {
+        claim_flight(&ctx);
     }
     with_viewport_state(&ctx, key, |stored| *stored = state);
     for line in log {
@@ -738,6 +747,20 @@ mod tests {
             grab_focus: bool,
             text: String,
             other_focused: bool,
+            /// Run the app's shortcut table before the view each pass, as
+            /// a window's frame does (`take_window_input` before the panes).
+            shortcuts: bool,
+            /// The frames (counted from the rig's first) on which the table
+            /// asked to close the tab.
+            closes: Vec<usize>,
+            /// The frames on which it asked to undo.
+            undos: Vec<usize>,
+            frames: usize,
+            /// Discard the next frame's first pass and run it again, as egui
+            /// does for a new Grid.
+            discard: bool,
+            /// Leave the view out of the next frame's passes (the tab not drawn).
+            hide_view: bool,
         }
 
         /// What else the rig's page holds.
@@ -768,6 +791,12 @@ mod tests {
                     grab_focus: false,
                     text: String::new(),
                     other_focused: false,
+                    shortcuts: false,
+                    closes: Vec::new(),
+                    undos: Vec::new(),
+                    frames: 0,
+                    discard: false,
+                    hide_view: false,
                 };
                 // Warm-up: the view exists and the pointer rests on it.
                 rig.frame(vec![egui::Event::PointerMoved(CENTRE - egui::vec2(20.0, 0.0))]);
@@ -791,7 +820,23 @@ mod tests {
                 let mut menu = None;
                 let (other, grab, text) = (self.other, std::mem::take(&mut self.grab_focus), &mut self.text);
                 let mut other_id = None;
+                let (shortcuts, discard, hide_view) = (self.shortcuts, std::mem::take(&mut self.discard), std::mem::take(&mut self.hide_view));
+                let (mut closes, mut undos) = (0, 0);
                 let output = crate::app::run_ui_test(&self.ctx, raw, |ui| {
+                    if shortcuts {
+                        use crate::app::editor::state::DeferredFileAction;
+                        use crate::app::shell::actions::AppAction;
+                        for action in crate::app::shell::actions::pressed_shortcuts(ui.ctx()) {
+                            match action {
+                                AppAction::Defer(DeferredFileAction::CloseCurrentTab) => closes += 1,
+                                AppAction::Undo => undos += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                    if discard && ui.ctx().current_pass_index() == 0 {
+                        ui.ctx().request_discard("test: a pass run again");
+                    }
                     let corner = egui::Rect::from_min_size(egui::pos2(4.0, 4.0), egui::vec2(80.0, 20.0));
                     let widget = match other {
                         Other::Nothing => None,
@@ -803,6 +848,9 @@ mod tests {
                             widget.request_focus();
                         }
                         other_id = Some(widget.id);
+                    }
+                    if hide_view {
+                        return;
                     }
                     let response = level_response(ui, rect(), KEY);
                     let mut probe = |_: [f32; 3], _: [f32; 3]| hit;
@@ -819,6 +867,13 @@ mod tests {
                     intents.extend(level_input(ui, &response, rect(), &mut *camera, &mut input).intents);
                     menu = Some(context_menu_id(&response));
                 });
+                self.frames += 1;
+                if closes > 0 {
+                    self.closes.push(self.frames);
+                }
+                if undos > 0 {
+                    self.undos.push(self.frames);
+                }
                 self.intents.extend(intents);
                 self.other_focused = other_id.is_some_and(|id| self.ctx.memory(|memory| memory.focused()) == Some(id));
                 self.commands.extend(output.viewport_output.values().flat_map(|viewport| viewport.commands.iter().cloned()));
@@ -1252,6 +1307,160 @@ mod tests {
             rig.focus = None;
             rig.frame(Vec::new());
             assert_eq!(with_viewport_state(&rig.ctx, KEY, |state| state.orbit), None);
+        }
+
+        // Ctrl+W while flying (a Discord report: "I end up holding Ctrl+W
+        // to move, which causes the whole tag to close after a few
+        // seconds"). Driven as the OS sends it: a held key repeats about
+        // 30 times a second after a delay, every repeat a pressed event with
+        // the modifiers held then; the app's shortcut table runs before the
+        // view each frame, as a window's frame runs it.
+
+        fn ctrl() -> egui::Modifiers {
+            egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE }
+        }
+
+        fn press(key: egui::Key, modifiers: egui::Modifiers, repeat: bool) -> egui::Event {
+            egui::Event::Key { key, physical_key: None, pressed: true, repeat, modifiers }
+        }
+
+        fn release(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+            egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }
+        }
+
+        /// `seconds` of 60 Hz frames with `key` held, a repeat every other
+        /// frame; `each` may change a frame first (its index given).
+        fn hold(rig: &mut Rig, key: egui::Key, seconds: f64, mut each: impl FnMut(&mut Rig, usize) -> Vec<egui::Event>) {
+            for i in 0..(seconds * 60.0) as usize {
+                let mut events = each(rig, i);
+                if i % 2 == 1 {
+                    events.push(press(key, rig.modifiers, true));
+                }
+                rig.frame(events);
+            }
+        }
+
+        fn shortcut_rig() -> Rig {
+            let mut rig = Rig::new(Platform::Other);
+            rig.shortcuts = true;
+            rig
+        }
+
+        #[test]
+        fn w_held_then_ctrl_flies_for_seconds_and_never_closes() {
+            let mut rig = shortcut_rig();
+            let before = rig.camera;
+            rig.frame(vec![press(egui::Key::W, egui::Modifiers::NONE, false)]);
+            // The OS's repeat delay, then Ctrl on a frame of its own.
+            hold(&mut rig, egui::Key::W, 0.5, |_, _| Vec::new());
+            rig.modifiers = ctrl();
+            rig.frame(Vec::new());
+            hold(&mut rig, egui::Key::W, 4.0, |_, _| Vec::new());
+            assert_eq!(rig.closes, Vec::<usize>::new(), "frames that closed the tab");
+            assert!(rig.camera.depth_of(at(&before)) < 0.0, "it flew forward");
+        }
+
+        #[test]
+        fn ctrl_pressed_on_the_frame_of_a_w_repeat_does_not_close() {
+            // Ctrl lands in the same frame as the next repeat: the frame
+            // before flew without the boost.
+            let mut rig = shortcut_rig();
+            rig.frame(vec![press(egui::Key::W, egui::Modifiers::NONE, false)]);
+            hold(&mut rig, egui::Key::W, 0.5, |_, _| Vec::new());
+            rig.modifiers = ctrl();
+            rig.frame(vec![press(egui::Key::W, ctrl(), true)]);
+            hold(&mut rig, egui::Key::W, 4.0, |_, _| Vec::new());
+            assert_eq!(rig.closes, Vec::<usize>::new(), "frames that closed the tab");
+        }
+
+        #[test]
+        fn ctrl_then_w_from_rest_closes_once_and_its_repeats_fly() {
+            // Ctrl+W from rest is the close (Baboon's tabs; muscle memory).
+            let mut rig = shortcut_rig();
+            rig.modifiers = ctrl();
+            rig.frame(Vec::new());
+            let pressed_at = rig.frames + 1;
+            rig.frame(vec![press(egui::Key::W, ctrl(), false)]);
+            hold(&mut rig, egui::Key::W, 4.0, |_, _| Vec::new());
+            assert_eq!(rig.closes, vec![pressed_at], "the press from rest closes; none of its repeats do");
+        }
+
+        #[test]
+        fn a_w_press_while_another_movement_key_flies_does_not_close() {
+            let mut rig = shortcut_rig();
+            rig.modifiers = ctrl();
+            rig.frame(vec![press(egui::Key::A, ctrl(), false)]);
+            hold(&mut rig, egui::Key::A, 0.5, |_, _| Vec::new());
+            rig.frame(vec![press(egui::Key::W, ctrl(), false)]);
+            hold(&mut rig, egui::Key::W, 3.0, |_, _| Vec::new());
+            assert_eq!(rig.closes, Vec::<usize>::new(), "frames that closed the tab");
+        }
+
+        #[test]
+        fn the_pointer_leaving_the_view_mid_flight_does_not_close() {
+            let mut rig = shortcut_rig();
+            rig.frame(vec![press(egui::Key::W, egui::Modifiers::NONE, false)]);
+            hold(&mut rig, egui::Key::W, 0.5, |_, _| Vec::new());
+            rig.modifiers = ctrl();
+            hold(&mut rig, egui::Key::W, 1.0, |_, _| Vec::new());
+            // Off the view (past the window's edge), then gone.
+            hold(&mut rig, egui::Key::W, 2.0, |_, i| match i {
+                0 => vec![egui::Event::PointerMoved(egui::pos2(900.0, 300.0))],
+                30 => vec![egui::Event::PointerGone],
+                _ => Vec::new(),
+            });
+            assert_eq!(rig.closes, Vec::<usize>::new(), "frames that closed the tab");
+        }
+
+        #[test]
+        fn discarded_passes_and_still_frames_mid_flight_do_not_close() {
+            let mut rig = shortcut_rig();
+            rig.frame(vec![press(egui::Key::W, egui::Modifiers::NONE, false)]);
+            rig.modifiers = ctrl();
+            hold(&mut rig, egui::Key::W, 4.0, |rig, i| {
+                // A pass run again every fifth frame; every seventh a frame
+                // with no time passing (a repaint at the same instant).
+                rig.discard = i % 5 == 0;
+                if i % 7 == 0 {
+                    rig.time -= 1.0 / 60.0;
+                }
+                Vec::new()
+            });
+            assert_eq!(rig.closes, Vec::<usize>::new(), "frames that closed the tab");
+        }
+
+        #[test]
+        fn after_the_movement_keys_are_let_go_ctrl_w_closes_again() {
+            let mut rig = shortcut_rig();
+            rig.modifiers = ctrl();
+            rig.frame(vec![press(egui::Key::D, ctrl(), false)]);
+            hold(&mut rig, egui::Key::D, 1.0, |_, _| Vec::new());
+            rig.frame(vec![release(egui::Key::D, ctrl())]);
+            rig.frame(Vec::new());
+            let pressed_at = rig.frames + 1;
+            rig.frame(vec![press(egui::Key::W, ctrl(), false)]);
+            assert_eq!(rig.closes, vec![pressed_at]);
+            // Control: Ctrl+Z mid-flight is still the undo's (no movement key).
+            let mut rig = shortcut_rig();
+            rig.modifiers = ctrl();
+            rig.frame(vec![press(egui::Key::W, ctrl(), false)]);
+            hold(&mut rig, egui::Key::W, 1.0, |_, _| Vec::new());
+            rig.frame(vec![press(egui::Key::Z, ctrl(), false)]);
+            assert_eq!(rig.undos, vec![rig.frames]);
+        }
+
+        #[test]
+        fn cmd_w_while_flying_on_a_mac_closes() {
+            // Cmd is never a boost: Cmd+W mid-flight is the close.
+            let mut rig = Rig::new(Platform::MacOs);
+            rig.shortcuts = true;
+            rig.frame(vec![press(egui::Key::W, egui::Modifiers::NONE, false)]);
+            hold(&mut rig, egui::Key::W, 0.5, |_, _| Vec::new());
+            rig.modifiers = egui::Modifiers { mac_cmd: true, command: true, ..egui::Modifiers::NONE };
+            rig.frame(Vec::new());
+            let repeated_at = rig.frames + 1;
+            rig.frame(vec![press(egui::Key::W, rig.modifiers, true)]);
+            assert_eq!(rig.closes, vec![repeated_at]);
         }
 
         #[test]
