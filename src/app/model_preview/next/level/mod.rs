@@ -5,7 +5,8 @@
 //! B-4 (stage 2), then B-6 and B-10.
 
 pub mod ce_compose;
-pub mod halo2_compose;
+#[cfg(test)]
+mod halo2_compose;
 pub mod halo4_compose;
 #[cfg(test)]
 mod level_shots;
