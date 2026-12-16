@@ -242,7 +242,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         let scene = super::reach_compose::build_reach_level_scene(&level, &source, &assembly);
         timings.step("scene build and dressing");
         (None, scene, None)
-    } else if crate::app::model_preview::next::games::halo4::is_halo4_engine(level.scenario.game) {
+    } else if blam_sim::game::game_rules::is_halo4_engine(level.scenario.game) {
         let scene = super::halo4_compose::build_halo4_level_scene(&level, &source);
         timings.step("scene build and dressing");
         (None, scene, None)

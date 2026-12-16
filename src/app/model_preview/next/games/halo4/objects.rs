@@ -370,13 +370,13 @@ impl<'a> H4ObjectMeshes<'a> {
     fn load_model(&mut self, path: &str) -> Result<Arc<LoadedRenderModel>, String> {
         // A placed object's cloth, as a model of its own (`effects::cloth`).
         if let Some((group, object)) = crate::app::model_preview::next::effects::cloth::cloth_object_of(path) {
-            return crate::app::model_preview::next::effects::cloth::load_cloth_preview(self.source, crate::app::model_preview::next::games::halo4::engine_game(self.source.game()), group, object).map(Arc::new);
+            return crate::app::model_preview::next::effects::cloth::load_cloth_preview(self.source, blam_sim::game::game_rules::halo4_engine_game(self.source.game()), group, object).map(Arc::new);
         }
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         use crate::core::format::TagNameIndexExt as _;
         if self.names.is_none() {
             let definitions = self.source.definitions_root().ok_or("the source names no definitions")?;
-            let names = crate::core::format::TagNameIndex::load_game(definitions, crate::app::model_preview::next::games::halo4::engine_game(self.source.game())).map_err(|error| error.to_string())?;
+            let names = crate::core::format::TagNameIndex::load_game(definitions, blam_sim::game::game_rules::halo4_engine_game(self.source.game())).map_err(|error| error.to_string())?;
             self.names = Some(Rc::new(names));
         }
         let names = self.names.clone().expect("loaded above");
