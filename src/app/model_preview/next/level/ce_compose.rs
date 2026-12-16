@@ -2358,7 +2358,8 @@ mod tests {
     fn ce_sun_glow_follows_the_flares() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use blam_sim::objects::lights_halo1::level_flare::FlarePlace;
-        use crate::app::model_preview::next::games::halo_ce::sun_glow::{SUN_GLOW_STAGE_NAMES, draws_sun_glow};
+        use crate::app::model_preview::next::games::halo_ce::sun_glow::SUN_GLOW_STAGE_NAMES;
+        use blam_sim::objects::lights_halo1::sun_glow::draws_sun_glow;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         let Some(gpu) = device::gpu_for("ce_sun_glow_follows_the_flares") else { return };
