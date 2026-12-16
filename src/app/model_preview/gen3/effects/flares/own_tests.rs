@@ -48,7 +48,7 @@ use blam_sim::effects::lens_flares::occlusion_inner_scale;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_tags::tag_function::transition_function_evaluate;
+use blam_tags::math::periodic_functions::transition_function_evaluate;
 #[allow(unused_imports)]
 use blam_sim::math::function_definitions::tag_function_at;
 #[allow(unused_imports)]
