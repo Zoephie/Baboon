@@ -26,9 +26,9 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialId;
     #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::SKINNED_STRIDE;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::SKINNED_STRIDE;
     #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::skinned_layout;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::skinned_layout;
     #[allow(unused_imports)]
     use blam_sim::models::models::RenderModelVertex;
     #[allow(unused_imports)]

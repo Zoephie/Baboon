@@ -88,11 +88,11 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialTexture;
     #[allow(unused_imports)]
-    use blam_render::render::render_mesh::VertexAttribute;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::VertexAttribute;
     #[allow(unused_imports)]
-    use blam_render::render::render_mesh::VertexFormat;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::VertexFormat;
     #[allow(unused_imports)]
-    use blam_render::render::render_mesh::VertexLayout;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::VertexLayout;
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::EntryName;
     #[allow(unused_imports)]

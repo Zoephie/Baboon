@@ -15,7 +15,7 @@ mod kit_tests {
     use blam_render::render::screen_postprocess_halo2::LINEAR_CLAMP;
     use blam_render::render::screen_postprocess_halo2::ScreenCoord;
     use blam_render::render::screen_postprocess_halo2::ScreenVertex;
-    use blam_render::render::screen_postprocess_halo2::screen_layout;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::screen_quad_layout;
     use blam_render::render::screen_postprocess_halo2::screen_stage;
     use blam_render::render::screen_postprocess_halo2::screen_state;
     use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;

@@ -14,9 +14,9 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render::camera_fx_settings::read_exposure;
     #[allow(unused_imports)]
-    use blam_render::render::render_mesh::VertexFormat;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::VertexFormat;
     #[allow(unused_imports)]
-    use blam_render::render::render_mesh::VertexLayout;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::VertexLayout;
     #[allow(unused_imports)]
     use blam_sim::decorators::decorator_bake::DecoratorGroup;
     #[allow(unused_imports)]

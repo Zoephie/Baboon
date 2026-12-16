@@ -92,14 +92,14 @@ mod tests {
         let instances: Vec<usize> = (0..sbsp.instances.len())
             .filter(|&i| {
                 let mesh = sbsp.instances[i].definition.and_then(|d| sbsp.definitions.get(d as usize)).and_then(|d| d.mesh);
-                mesh.and_then(|m| geometry.meshes.get(m as usize)).is_some_and(|m| m.parts.iter().any(|p| p.material == waterfall))
+                mesh.and_then(|m| geometry.meshes.get(m as usize)).is_some_and(|m| m.parts.iter().any(|p| p.material_index == waterfall))
             })
             .collect();
         assert_eq!(instances, vec![68, 69, 70], "the waterfall is these three instances");
         // No cluster mesh draws it.
         for c in &sbsp.clusters {
             let mesh = c.mesh.and_then(|m| geometry.meshes.get(m as usize));
-            assert!(!mesh.is_some_and(|m| m.parts.iter().any(|p| p.material == waterfall)), "a cluster draws the waterfall");
+            assert!(!mesh.is_some_and(|m| m.parts.iter().any(|p| p.material_index == waterfall)), "a cluster draws the waterfall");
         }
         for (&i, block) in instances.iter().zip([4u16, 5, 6]) {
             let record = &lightmap.instances[i];

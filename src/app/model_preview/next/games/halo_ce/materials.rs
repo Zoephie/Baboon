@@ -184,7 +184,7 @@ mod tests {
         )
         .expect("the water resolves");
         let reflection = passes.into_iter().find(|pass| pass.stage == Dx9VertexStage::Bumped).expect("a reflection pass");
-        let layout = blam_render::render_methods::render_method_submit::skinned_layout().id();
+        let layout = blam_render::rasterizer::rasterizer_vertex_definitions::skinned_layout().id();
         let made = CePassMaterial::new(reflection, blam_render::render::render_structure_halo1::TRANSPARENT_WATER, layout, false).expect("a wgpu pass");
         Some(match frame {
             Some(frame) => made.with_ripple_frame(frame),

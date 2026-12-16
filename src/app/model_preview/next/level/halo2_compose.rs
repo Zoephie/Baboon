@@ -428,7 +428,7 @@ mod tests {
                     for t in mesh.indices.as_chunks::<3>().0.iter().step_by(7) {
                         let v = |i: u32| mesh.vertices.get(i as usize);
                         let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else { continue };
-                        let p = |x: &blam_sim::geometry::geometry_definitions::LevelVertex| [x.position.x, x.position.y, x.position.z];
+                        let p = |x: &blam_tags::render_model::RenderVertex| [x.position.x, x.position.y, x.position.z];
                         let Some(n) = right_hand_normal(p(a), p(b), p(c)) else { continue };
                         let average = [a.normal.i + b.normal.i + c.normal.i, a.normal.j + b.normal.j + c.normal.j, a.normal.k + b.normal.k + c.normal.k];
                         structure_total += 1;

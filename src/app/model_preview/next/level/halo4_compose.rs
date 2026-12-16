@@ -4195,20 +4195,20 @@ mod tests {
                 let Some(mesh) = structure.instances.get(usize::from(index)).and_then(|instance| instance.definition).and_then(|d| structure.definitions.get(usize::from(d))).and_then(|d| d.mesh) else { continue };
                 let Some(level_mesh) = loaded_bsp.geometry.meshes.get(usize::from(mesh)) else { continue };
                 let falls_material = |material| structure.materials.get(usize::from(material)).is_some_and(|m| m.path.ends_with("valhalla_water_falls"));
-                if !level_mesh.parts.iter().any(|part| falls_material(part.material)) {
+                if !level_mesh.parts.iter().any(|part| falls_material(part.material_index)) {
                     continue;
                 }
                 ids.push(i as u32);
                 let transform = scene.scene.instances[i].transform;
-                for part in level_mesh.parts.iter().filter(|part| falls_material(part.material)) {
+                for part in level_mesh.parts.iter().filter(|part| falls_material(part.material_index)) {
                     let start = part.index_start as usize;
                     let end = (start + part.index_count as usize).min(level_mesh.indices.len());
                     for triangle in level_mesh.indices.get(start..end).unwrap_or(&[]).as_chunks::<3>().0 {
                         let Some(corners) = triangle.iter().map(|&v| level_mesh.vertices.get(v as usize)).collect::<Option<Vec<_>>>() else { continue };
-                        if !corners.iter().any(|v| v.color.i <= 0.0) {
+                        if !corners.iter().any(|v| v.vert_color.i <= 0.0) {
                             continue;
                         }
-                        triangles.push(std::array::from_fn(|k| (transform_point(&transform, [corners[k].position.x, corners[k].position.y, corners[k].position.z]), corners[k].color.i.clamp(0.0, 1.0))));
+                        triangles.push(std::array::from_fn(|k| (transform_point(&transform, [corners[k].position.x, corners[k].position.y, corners[k].position.z]), corners[k].vert_color.i.clamp(0.0, 1.0))));
                     }
                 }
             }
@@ -4355,7 +4355,7 @@ mod tests {
                 let structure = &loaded_bsp.structure;
                 let mesh = structure.instances.get(usize::from(index))?.definition.and_then(|d| structure.definitions.get(usize::from(d)))?.mesh?;
                 let level_mesh = loaded_bsp.geometry.meshes.get(usize::from(mesh))?;
-                level_mesh.parts.iter().any(|part| structure.materials.get(usize::from(part.material)).is_some_and(|m| m.path.ends_with("valhalla_water_falls"))).then_some(i as u32)
+                level_mesh.parts.iter().any(|part| structure.materials.get(usize::from(part.material_index)).is_some_and(|m| m.path.ends_with("valhalla_water_falls"))).then_some(i as u32)
             })
             .collect();
         assert!(!ids.is_empty(), "z11_valhalla places no waterfall instance");
@@ -4432,12 +4432,12 @@ mod tests {
                 let structure = &loaded_bsp.structure;
                 let Some(mesh) = structure.instances.get(usize::from(index)).and_then(|instance| instance.definition).and_then(|d| structure.definitions.get(usize::from(d))).and_then(|d| d.mesh) else { continue };
                 let Some(level_mesh) = loaded_bsp.geometry.meshes.get(usize::from(mesh)) else { continue };
-                let is_blend = level_mesh.parts.iter().any(|part| structure.materials.get(usize::from(part.material)).is_some_and(|m| m.path.ends_with("mp_scurve_rock_blend")));
+                let is_blend = level_mesh.parts.iter().any(|part| structure.materials.get(usize::from(part.material_index)).is_some_and(|m| m.path.ends_with("mp_scurve_rock_blend")));
                 if !is_blend {
                     continue;
                 }
                 let transform = scene.scene.instances[i].transform;
-                let cut = level_mesh.vertices.iter().filter(|v| v.color.i <= 0.0).map(|v| transform_point(&transform, [v.position.x, v.position.y, v.position.z])).collect();
+                let cut = level_mesh.vertices.iter().filter(|v| v.vert_color.i <= 0.0).map(|v| transform_point(&transform, [v.position.x, v.position.y, v.position.z])).collect();
                 found.push((i as u32, cut));
             }
             found

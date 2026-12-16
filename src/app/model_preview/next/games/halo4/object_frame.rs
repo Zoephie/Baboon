@@ -129,7 +129,7 @@ mod gate {
     #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo2::screen_instance;
     #[allow(unused_imports)]
-    use blam_render::render::screen_postprocess_halo2::screen_layout;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::screen_quad_layout;
     #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo2::screen_quad;
     #[allow(unused_imports)]

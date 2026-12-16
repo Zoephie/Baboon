@@ -26,7 +26,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render::render_instance::PickId;
     #[allow(unused_imports)]
-    use blam_render::render::render_mesh::VertexLayout;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::VertexLayout;
     #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
     #[allow(unused_imports)]
