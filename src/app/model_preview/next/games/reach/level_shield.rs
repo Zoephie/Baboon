@@ -45,8 +45,8 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
-use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use crate::app::model_preview::next::scene::{DrawableTags, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
+use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, region_mask};
+use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
 use crate::core::source::TagSource;
 
 /// The `shit` part group.
@@ -190,7 +190,7 @@ pub(in crate::app::model_preview) fn place_level_shields(
                 out.notes.push(format!("{}: dont render third person", part.path));
                 continue;
             }
-            let shape = match builder.shield_source(scene, model, &object.regions, object.pose.as_deref()) {
+            let shape = match builder.shield_source(scene, model, &region_mask(object), object.pose.as_deref()) {
                 Ok(shape) if !shape.parts.is_empty() => shape,
                 Ok(_) => {
                     out.notes.push(format!("{}: no part of {} takes a shield", part.path, model.render_model));
@@ -242,7 +242,7 @@ pub(in crate::app::model_preview) fn place_level_shields(
                 transform: object.transform,
                 lighting: InstanceLighting::None,
                 cubemap: None,
-                fade: object.fade,
+                fade: FadeRange::of_object(object.fade),
                 cluster: object.cluster,
                 tags: LEVEL_SHIELD_TAGS,
                 pick: PickId::NONE,
@@ -385,7 +385,8 @@ pub(in crate::app::model_preview) mod tests {
         scenario: &str,
         placed: &[(blam_sim::objects::object_placement::ObjectType, &str, &str)],
     ) -> Option<(Halo3LevelObjects, TagSource, Vec<usize>)> {
-        use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use crate::app::model_preview::next::games::halo3::objects::halo3_level_objects;
+        use blam_sim::objects::object_placement::Halo3ObjectInputs;
         use blam_sim::objects::object_placement::{CreationOptions, ObjectType, objects_create_from_scenario};
         use blam_sim::scenario::scenario_zone_state::level_load;
         let tags = crate::core::test_kits::kit_tags(game);
@@ -536,7 +537,7 @@ pub(in crate::app::model_preview) mod tests {
         assert_eq!((shield.tags, shield.transform), (LEVEL_SHIELD_TAGS, object.transform));
         assert!(super::super::level_frame::TRANSPARENTS_SELECT.intersects(LEVEL_SHIELD_TAGS));
         let shield_parts = scene.meshes[shield.mesh.0 as usize].desc.parts.len();
-        let drawn = builder.build(&mut scene, model, &object.regions);
+        let drawn = builder.build(&mut scene, model, &region_mask(object));
         let all_parts: usize = drawn.iter().map(|(mesh, _)| scene.meshes[mesh.0 as usize].desc.parts.len()).sum();
         eprintln!("NOTE the club hologram: {shield_parts} shield parts of {all_parts}; glows at rest {}", shields.materials[0].level_effect_glows(OBJECT_FUNCTION_TIME));
         assert!(shield_parts > 0 && shield_parts < all_parts, "control: {shield_parts} of {all_parts}");

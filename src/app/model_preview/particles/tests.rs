@@ -2357,7 +2357,7 @@ fn an_upturned_placements_world_sparks_fall_down_the_world() {
     ];
     let (gravity, friction, dt) = (1.2_f32, 1.5_f32, 1.0 / 60.0);
     let world_velocity = [0.9364663, 0.33423495, -0.10638564].map(|axis| axis * 3.5);
-    let inverse = crate::app::model_preview::next::effects::systems::affine_inverse(&transform);
+    let inverse = blam_sim::math::bounds::affine_inverse(&transform);
     let field_velocity = transform_vector(&inverse, world_velocity);
     let physics = || ParticlePhysics {
         gravity: ParticleProperty::fixed(gravity),
@@ -2428,7 +2428,8 @@ fn an_upturned_placements_world_sparks_fall_down_the_world() {
 /// side, as the user saw the streams slant past their splashes.
 #[test]
 fn a_leaning_placements_drips_land_straight_below() {
-    use crate::app::model_preview::next::effects::systems::{affine_inverse, field_world_of};
+    use crate::app::model_preview::next::effects::systems::field_world_of;
+    use blam_sim::math::bounds::affine_inverse;
     use blam_sim::math::bounds::transform_point;
     let transform = [
         -0.3919189, 0.9151457, 0.09438217, -0.91737473, -0.396483, 0.034998164, 0.06944934,

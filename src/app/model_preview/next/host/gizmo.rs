@@ -1068,7 +1068,7 @@ pub fn level_transform(loaded: &LoadedLevel, index: &PlacementIndex, markers: &[
 /// drawn marker of each placed object, in the default pose). Other
 /// families give none until their object tables are exposed.
 pub fn snap_targets(loaded: &LoadedLevel, markers: &[AnalyticSubject]) -> SnapTargets {
-    use crate::app::model_preview::next::games::halo3::objects::compose;
+    use blam_sim::math::bounds::compose;
     let mut out = SnapTargets { markers: markers.iter().map(|m| (m.subject, m.origin)).collect(), object_markers: Vec::new() };
     let placements = &loaded.level.scenario.placements;
     let Some(rig) = loaded.scene.halo3.as_ref().and_then(|part| part.rig.as_ref()) else { return out };
@@ -1080,7 +1080,7 @@ pub fn snap_targets(loaded: &LoadedLevel, markers: &[AnalyticSubject]) -> SnapTa
         for marker in &model.markers {
             let drawn = match marker.region {
                 Some(region) => {
-                    let shown = object.regions.permutations.get(usize::from(region)).copied().flatten();
+                    let shown = object.permutations.get(usize::from(region)).copied().flatten();
                     shown.is_some() && (marker.permutation.is_none() || shown == marker.permutation)
                 }
                 None => true,

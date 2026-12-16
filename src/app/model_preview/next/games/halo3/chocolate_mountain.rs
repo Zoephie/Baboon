@@ -18,7 +18,8 @@ mod level_tests {
     use blam_tags::game::GameId;
 
     use blam_sim::render::chocolate_mountain_definitions::*;
-    use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
+    use crate::app::model_preview::next::games::halo3::objects::halo3_level_objects;
+    use blam_sim::objects::object_placement::Halo3ObjectInputs;
 
     fn kit_level(game: GameId, scenario: &str) -> Option<(Level, blam_sim::tag_files::BackendTags)> {
         use blam_sim::objects::object_placement::CreationOptions;

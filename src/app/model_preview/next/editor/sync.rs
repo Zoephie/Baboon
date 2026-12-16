@@ -819,7 +819,7 @@ mod tests {
         use blam_tags::TagFile;
 
         use crate::app::model_preview::next::effects::scenery::placement_transform_of;
-        use crate::app::model_preview::next::games::halo3::objects::compose;
+        use blam_sim::math::bounds::compose;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::level::object_patch::{object_builder, placement_delta};
         use crate::app::model_preview::next::level::scene_build::aim_at_bounds;

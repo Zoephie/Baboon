@@ -345,7 +345,7 @@ mod tests {
         let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let mut warnings = Vec::new();
-        let (definition, model) = crate::app::model_preview::next::games::halo3::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("reads");
+        let (definition, model) = blam_sim::objects::object_definitions::halo3_object_definition(&provider, &tag, &mut warnings).expect("reads");
         let model = model.expect("a model");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo4);
         let reader = TagReader::new(&source);
@@ -431,7 +431,7 @@ mod tests {
                 continue;
             }
             let up = model.markers.iter().find(|m| m.group.eq_ignore_ascii_case("up")).cloned().expect("the cannon's `up` marker");
-            model.markers.push(crate::app::model_preview::next::games::halo3::objects::ModelMarker { group: "fx_gravlift".to_owned(), ..up });
+            model.markers.push(blam_sim::objects::object_definitions::ModelMarker { group: "fx_gravlift".to_owned(), ..up });
         }
         let (lights, _, counts) = h4_attached_lights(&marked, &source, &[]);
         println!("with the marker: {}; lit {:?}; dark {:?}", counts.summary(), counts.lit_scales, counts.dark_scales);

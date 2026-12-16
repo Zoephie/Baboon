@@ -62,7 +62,7 @@ use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
-use crate::app::model_preview::next::games::halo3::objects::cluster_at;
+use blam_sim::cubemaps::cubemap::cluster_at;
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};

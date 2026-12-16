@@ -58,15 +58,16 @@ use blam_tags::TagStruct;
 use blam_tags::math::{RealEulerAngles3d, RealPoint3d, RealVector3d};
 
 use blam_sim::sky_atm::atmosphere::FlockRandom;
-use crate::app::model_preview::next::games::halo3::objects::{
-    Halo3LevelObject, Halo3LevelObjects, Halo3ObjectLight, casts_lightmap_shadow, cluster_at, frame, halo3_object_definition,
-    nearest_cluster_cubemap, ObjectCubemap,
-};
+use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
+use blam_sim::objects::object_placement::LevelObject;
+use blam_sim::render::render_objects_static_lighting::{Halo3ObjectLight, casts_lightmap_shadow};
+use blam_sim::cubemaps::cubemap::{cluster_at, nearest_cluster_cubemap, ObjectCubemap};
+use blam_sim::math::bounds::frame;
+use blam_sim::objects::object_definitions::halo3_object_definition;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::max_axis_scale;
 use blam_sim::math::bounds::transform_point;
-use crate::app::model_preview::next::scene::instance::{FadeRange, PickId};
-use crate::app::model_preview::next::scene::object::{FunctionSlot, ModelId, ObjectInstance, ObjectLighting};
+use blam_sim::render::render_objects::ObjectFade;
 
 /// A flock source (`flock_source_block`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -335,7 +336,7 @@ pub fn append_flock_creatures(
         let Some((definition, model)) = entry else { continue };
         let def = &objects.definitions[definition as usize];
         let variant = def.variant("");
-        let regions = model.and_then(|m| objects.models.get(m as usize)).map(|m| m.region_mask(variant)).unwrap_or_default();
+        let permutations = model.and_then(|m| objects.models.get(m as usize)).map(|m| m.region_permutations(variant)).unwrap_or_default();
         // `object_change_colors` without a placement: each change colour's
         // first initial permutation fitting the default variant, its lower
         // bound.
@@ -348,7 +349,7 @@ pub fn append_flock_creatures(
         let t = creature.transform;
         let sphere = BoundingSphere { center: transform_point(&t, def.bounding_offset), radius: def.bounding_radius * max_axis_scale(&t) };
         let index = objects.objects.len() as u32;
-        let mut object = Halo3LevelObject {
+        let mut object = LevelObject {
             created: u32::MAX,
             placement: u32::MAX,
             kind: ObjectType::Creature,
@@ -356,7 +357,7 @@ pub fn append_flock_creatures(
             model,
             name: Some(format!("flock {} boid", creature.flock)),
             variant: def.default_variant.clone(),
-            regions,
+            permutations,
             change_colors,
             transform: t,
             sphere,
@@ -368,8 +369,7 @@ pub fn append_flock_creatures(
             light,
             casts_shadow: casts_lightmap_shadow(ObjectType::Creature, def.lightmap_shadow_mode, def.does_not_cast_shadow),
             cubemap: None,
-            fade: FadeRange::halo3_object(def.fade.0, def.fade.1),
-            instance: None,
+            fade: ObjectFade::Halo3 { begin: def.fade.0, disappear: def.fade.1 },
             pose: None,
         };
         if let Some((bsp, cluster)) = cluster_at(level, sphere.center) {
@@ -379,24 +379,10 @@ pub fn append_flock_creatures(
                 object.cubemap = Some(ObjectCubemap { bsp, cluster, bitmap_index, scenario_cubemap });
             }
         }
-        if let Some(model) = model {
-            object.instance = Some(objects.instances.len() as u32);
-            objects.instances.push(ObjectInstance {
-                model: ModelId(model),
-                transform: t,
-                pose: None,
-                regions: object.regions.clone(),
-                change_colors,
-                functions: FunctionSlot::default(),
-                lighting: ObjectLighting::Probe(light),
-                attachments: Vec::new(),
-                pick: PickId::object(index),
-                sphere,
-                fade: object.fade,
-            });
+        if model.is_some() {
             out.drawn += 1;
         }
-        objects.objects.push(object);
+        objects.push_object(object);
         out.objects += 1;
     }
     out

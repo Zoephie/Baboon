@@ -50,7 +50,8 @@ use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, compose};
+use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
+use blam_sim::math::bounds::compose;
 use blam_sim::math::bounds::cross;
 use blam_sim::math::bounds::normalize;
 use blam_sim::objects::object_lights_reach::ReachLightMethod;
@@ -125,7 +126,7 @@ pub(in crate::app::model_preview) fn world_markers(objects: &Halo3LevelObjects, 
                 .filter(|m| !name.is_empty() && m.group.eq_ignore_ascii_case(name))
                 .filter(|m| match m.region {
                     Some(region) => {
-                        let drawn = object.regions.permutations.get(usize::from(region)).copied().flatten();
+                        let drawn = object.permutations.get(usize::from(region)).copied().flatten();
                         drawn.is_some() && (m.permutation.is_none() || drawn == m.permutation)
                     }
                     None => true,
@@ -500,13 +501,15 @@ fn always_on_for_weapon(reader: &TagReader, object: &blam_tags::TagFile, scale: 
 #[cfg(test)]
 pub(in crate::app::model_preview) mod tests {
     use super::*;
-    use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObject, Halo3ObjectModel, ModelMarker, frame};
-    use crate::app::model_preview::next::scene::object::RegionMask;
+    use blam_sim::objects::object_placement::LevelObject;
+    use blam_sim::objects::object_definitions::{Halo3ObjectModel, ModelMarker};
+    use blam_sim::math::bounds::frame;
+    
 
     fn one_object(markers: Vec<ModelMarker>) -> Halo3LevelObjects {
         let transform = frame([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], [10.0, 0.0, 0.0], 1.0);
-        Halo3LevelObjects {
-            objects: vec![Halo3LevelObject {
+        Halo3LevelObjects::from_list(blam_sim::objects::object_placement::LevelObjects {
+            objects: vec![LevelObject {
                 created: 0,
                 placement: 0,
                 kind: ObjectType::Vehicle,
@@ -514,7 +517,7 @@ pub(in crate::app::model_preview) mod tests {
                 model: Some(0),
                 name: None,
                 variant: String::new(),
-                regions: RegionMask { permutations: vec![Some(0)] },
+                permutations: vec![Some(0)],
                 change_colors: [[1.0; 3]; 4],
                 transform,
                 sphere: Default::default(),
@@ -527,16 +530,14 @@ pub(in crate::app::model_preview) mod tests {
                 casts_shadow: false,
                 cubemap: None,
                 fade: Default::default(),
-                instance: None,
                 pose: None,
             }],
-            instances: Vec::new(),
             definitions: Vec::new(),
             models: vec![Halo3ObjectModel { regions: vec![("hull".to_owned(), vec!["base".to_owned()])], markers, ..Halo3ObjectModel::default() }],
             lights: Vec::new(),
             variant_children: Vec::new(),
             warnings: Vec::new(),
-        }
+        })
     }
 
     fn marker(group: &str, at: [f32; 3], region: Option<u16>, permutation: Option<u16>) -> ModelMarker {
@@ -560,7 +561,7 @@ pub(in crate::app::model_preview) mod tests {
         assert!((found[0].position[0] - 10.0).abs() < 1e-5 && (found[0].position[1] - 1.0).abs() < 1e-5, "{:?}", found[0].position);
         assert!((found[1].position[1] - 2.0).abs() < 1e-5);
         assert!(world_markers(&objects, 0, "brakelight").is_empty(), "no marker of the name: none");
-        assert!(objects.models[0].marker("brakelight", &objects.objects[0].regions).is_some(), "the control: Halo 3's lookup gives the root node");
+        assert!(objects.models[0].marker("brakelight", &objects.objects[0].permutations).is_some(), "the control: Halo 3's lookup gives the root node");
         for root in ["", "root"] {
             let at = world_markers(&objects, 0, root);
             assert_eq!(at.len(), 1);
@@ -621,7 +622,8 @@ pub(in crate::app::model_preview) mod tests {
         zone_set: Option<&str>,
         options: &blam_sim::objects::object_placement::CreationOptions,
     ) -> Option<(Halo3LevelObjects, TagSource)> {
-        use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use crate::app::model_preview::next::games::halo3::objects::halo3_level_objects;
+        use blam_sim::objects::object_placement::Halo3ObjectInputs;
         use blam_sim::scenario::scenario_zone_sets::BspSelection;
         use blam_sim::scenario::scenario_zone_state::level_load;
         let tags = crate::core::test_kits::kit_tags(game);

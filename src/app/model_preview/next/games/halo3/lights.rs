@@ -31,7 +31,9 @@ use blam_sim::render::render_objects_static_lighting::euler_basis;
 use blam_tags::TagStruct;
 use blam_tags::math::RealVector3d;
 
-use super::objects::{Halo3LevelObjects, dot3, elements, has_flag, length3, normalize3, tag_ref};
+use super::objects::Halo3LevelObjects;
+use blam_sim::math::bounds::{dot, length, normalize};
+use blam_sim::objects::object_definitions::{elements, has_flag, tag_ref};
 use blam_sim::math::function_definitions::NamedFunction;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, Mat4, look_along};
@@ -408,11 +410,11 @@ fn tag_geometry(tag: &Halo3LightTag) -> LightGeometry {
 /// tag moves the position 0.001 along `t`. Returns (position, target).
 pub fn aim(position: [f32; 3], forward: [f32; 3], target_point: [f32; 3], geometry: &LightGeometry, shadow_casting: bool) -> ([f32; 3], [f32; 3]) {
     let delta: [f32; 3] = std::array::from_fn(|i| target_point[i] - position[i]);
-    let mut t = if length3(delta) == 0.0 { forward } else { normalize3(delta) };
-    if geometry.frustum && dot3(t, forward) < 0.5 {
+    let mut t = if length(delta) == 0.0 { forward } else { normalize(delta) };
+    if geometry.frustum && dot(t, forward) < 0.5 {
         t = forward;
     }
-    let distance = if geometry.frustum { dot3(forward, t) * geometry.cutoff } else { geometry.radius };
+    let distance = if geometry.frustum { dot(forward, t) * geometry.cutoff } else { geometry.radius };
     let target = std::array::from_fn(|i| position[i] + t[i] * distance);
     let position = if shadow_casting { std::array::from_fn(|i| position[i] + t[i] * 0.001) } else { position };
     (position, target)
@@ -565,8 +567,8 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
                 if tag.first_person_only {
                     continue;
                 }
-                let forward = normalize3([at[0], at[1], at[2]]);
-                let up = normalize3([at[6], at[7], at[8]]);
+                let forward = normalize([at[0], at[1], at[2]]);
+                let up = normalize([at[6], at[7], at[8]]);
                 let position = [at[9], at[10], at[11]];
                 let geometry = tag_geometry(tag);
                 out.lights.push(Halo3Light {
@@ -600,7 +602,7 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
 fn effect_part_lights(
     objects: &Halo3LevelObjects,
     (object_index, attachment_index): (usize, usize),
-    attachment: &super::objects::ObjectAttachment,
+    attachment: &blam_sim::objects::object_definitions::ObjectAttachment,
     (table, p): (&mut TagTable, &BackendTags),
     out: &mut Halo3Lights,
 ) {
@@ -639,8 +641,8 @@ fn effect_part_lights(
             if tag.first_person_only {
                 continue;
             }
-            let forward = normalize3([at[0], at[1], at[2]]);
-            let up = normalize3([at[6], at[7], at[8]]);
+            let forward = normalize([at[0], at[1], at[2]]);
+            let up = normalize([at[6], at[7], at[8]]);
             let position = [at[9], at[10], at[11]];
             let geometry = tag_geometry(tag);
             out.lights.push(Halo3Light {
@@ -677,7 +679,7 @@ pub const OBJECT_FUNCTION_TIME: f32 = blam_sim::game::game_time::STILL_TIME;
 /// the size against Ares's `lights.cpp:2235`, which has no 2; 2-h3-placed
 /// §7.3 read G `0x18039E740`.) Returns (priority, distance fade).
 pub fn light_priority(tag: &Halo3LightTag, sphere: &BoundingSphere, eye: [f32; 3], fov_scale: f32) -> (f32, f32) {
-    let d = length3(std::array::from_fn(|i| sphere.center[i] - eye[i])).max(0.1);
+    let d = length(std::array::from_fn(|i| sphere.center[i] - eye[i])).max(0.1);
     let (near, far, transition) = tag.priority;
     let size = (sphere.radius / (d * 2.0 * fov_scale)).clamp(0.0, 1.0);
     let size = size.powf(PRIORITY_POWER.get(transition).copied().unwrap_or(1.0));
@@ -724,16 +726,16 @@ pub fn simple_light_rows(position: [f32; 3], direction: [f32; 3], color: [f32; 3
 #[cfg(test)]
 pub fn simple_light_radiance(rows: &[[f32; 4]; 5], at: [f32; 3], n: [f32; 3]) -> [f32; 3] {
     let to: [f32; 3] = std::array::from_fn(|i| rows[0][i] - at[i]);
-    let d2 = dot3(to, to);
+    let d2 = dot(to, to);
     if d2 >= rows[4][0] {
         return [0.0; 3];
     }
-    let l = normalize3(to);
+    let l = normalize(to);
     let axis = [rows[1][0], rows[1][1], rows[1][2]];
     let fx = (1.0 / (rows[0][3] + d2)) * rows[3][0] + rows[3][2];
-    let fy = dot3(l, axis) * rows[3][1] + rows[3][3];
+    let fy = dot(l, axis) * rows[3][1] + rows[3][3];
     let (fx, fy) = (fx.max(1e-4), fy.max(1e-4));
-    let lambert = dot3(l, n).max(0.0);
+    let lambert = dot(l, n).max(0.0);
     let k = fx.clamp(0.0, 1.0) * (fy.powf(rows[2][3]) + rows[1][3]).clamp(0.0, 1.0) * lambert;
     [rows[2][0] * k, rows[2][1] * k, rows[2][2] * k]
 }
@@ -1012,7 +1014,7 @@ impl Halo3Lights {
     fn expensive(&self, index: u32, light: &Halo3Light, tag: &Halo3LightTag, color: [f32; 3], scale: f32) -> ExpensiveLight {
         let g = &light.geometry;
         let delta: [f32; 3] = std::array::from_fn(|i| light.target[i] - light.position[i]);
-        let along = dot3(delta, light.forward);
+        let along = dot(delta, light.forward);
         let skew = if along.abs() > 1e-6 { delta.map(|v| v / along) } else { light.forward };
         let tangent = (g.field_of_view.max(1e-4) * 0.5).tan();
         let offset = g.near_width / (2.0 * tangent);
@@ -1031,7 +1033,7 @@ impl Halo3Lights {
         let falloff = LightFalloff { size: tag.diffusion, max_distance: g.cutoff, cone: g.field_of_view, smoothness: tag.smoothness, spherical: tag.spherical };
         ExpensiveLight {
             light: index,
-            rows: simple_light_rows(origin, normalize3(skew), color, falloff),
+            rows: simple_light_rows(origin, normalize(skew), color, falloff),
             origin,
             shadow_view,
             shadow_casting: tag.shadow_casting,
@@ -1353,7 +1355,8 @@ mod tests {
         use blam_sim::geometry::geometry_sampling::Sh9Light;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
-        use super::super::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use super::super::objects::halo3_level_objects;
+        use blam_sim::objects::object_placement::Halo3ObjectInputs;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/riverworld/riverworld.scenario");
         if !file.exists() {
@@ -1395,7 +1398,8 @@ mod tests {
         use blam_sim::geometry::geometry_sampling::Sh9Light;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
-        use super::super::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use super::super::objects::halo3_level_objects;
+        use blam_sim::objects::object_placement::Halo3ObjectInputs;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
         if !file.exists() {
@@ -1415,7 +1419,7 @@ mod tests {
         }
         let sparks = [10.702675_f32, -4.1337395, 5.98931];
         let hangar = effect_lights.iter().find(|l| lights.tags[l.tag as usize].path.ends_with("hangar_light")).expect("the sparks make their hangar light");
-        assert!(length3(std::array::from_fn(|k| hangar.position[k] - sparks[k])) < 0.5, "at the sparks: {:?}", hangar.position);
+        assert!(length(std::array::from_fn(|k| hangar.position[k] - sparks[k])) < 0.5, "at the sparks: {:?}", hangar.position);
         // The level's time 0 is the still's moment. The sparks' passes are
         // rolled from their effect's seed (0.5 to 3.5 s each, FX-AUDIT
         // `effects::rolls`): the light is on for `destroy light after`
@@ -1441,7 +1445,7 @@ mod tests {
         let view = camera.view([1280, 720]);
         let has_hangar = |rows: &SimpleLightRows| (0..rows.count as usize).any(|slot| {
             let p = rows.rows[slot * 5];
-            length3([p[0] - hangar.position[0], p[1] - hangar.position[1], p[2] - hangar.position[2]]) < 1e-3
+            length([p[0] - hangar.position[0], p[1] - hangar.position[1], p[2] - hangar.position[2]]) < 1e-3
         });
         let ground = [10.7_f32, -4.1, 0.0];
         let lit_at = |rows: &SimpleLightRows, point: [f32; 3]| -> f32 {
@@ -1587,7 +1591,7 @@ mod tests {
         let frustum = LightGeometry { frustum: true, radius: 20.0, near_width: 1.0, height_scale: 1.0, field_of_view: 1.0, falloff: 20.0, cutoff: 20.0 };
         let (position, target) = aim([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 10.0], &frustum, false);
         assert_eq!(position, [0.0; 3]);
-        let t = normalize3([0.0, 1.0, 10.0]);
+        let t = normalize([0.0, 1.0, 10.0]);
         assert!((target[2] - t[2] * t[2] * 20.0).abs() < 1e-3, "{target:?}");
         // Off by more than 60°: forward.
         let (_, behind) = aim([0.0; 3], [0.0, 0.0, 1.0], [10.0, 0.0, 1.0], &frustum, false);
@@ -1741,7 +1745,7 @@ mod tests {
         }
         assert_eq!(lights.lights.len() + lights.lightmap_only, level.scenario.light_volumes.iter().filter(|l| l.definition.is_some()).count());
         for light in &lights.lights {
-            assert!((length3(light.forward) - 1.0).abs() < 1e-3);
+            assert!((length(light.forward) - 1.0).abs() < 1e-3);
             assert!(light.geometry.radius >= 0.0);
         }
     }

@@ -44,7 +44,7 @@ use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::strips::Gen3StripField;
 use blam_sim::effects::strips::StripKind;
-use crate::app::model_preview::next::games::halo3::objects::{compose, frame};
+use blam_sim::math::bounds::{compose, frame};
 use blam_sim::effects::effects::projectiles::{Flight, ProjectilePartAt, contrail_along};
 use blam_sim::effects::particles::PRE_ROLL;
 use crate::app::model_preview::next::effects::systems::fog_corner;

@@ -291,6 +291,21 @@ impl FadeRange {
         }
     }
 
+    /// A placed object's fade by the engine's numbers
+    /// (`render::render_objects::ObjectFade`): none, Halo 3's
+    /// ([`Self::halo3_object`]) or Reach's LOD-distance rule
+    /// ([`DistanceFade::ObjectLod`]).
+    pub fn of_object(fade: blam_sim::render::render_objects::ObjectFade) -> FadeRange {
+        use blam_sim::render::render_objects::ObjectFade;
+        match fade {
+            ObjectFade::None => FadeRange::default(),
+            ObjectFade::Halo3 { begin, disappear } => FadeRange::halo3_object(begin, disappear),
+            ObjectFade::Reach { center, radius, begin, disappear } => {
+                FadeRange { distance: Some(DistanceFade::ObjectLod { center, radius, begin, disappear }), ..FadeRange::default() }
+            }
+        }
+    }
+
     /// The alpha of something bounded by `sphere` (world space) seen from
     /// `view`: 0 is not drawn, 1 whole.
     pub fn alpha(&self, view: &View, sphere: &BoundingSphere) -> f32 {

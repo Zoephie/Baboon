@@ -16,7 +16,7 @@ use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::app::model_preview::load::build_render_preview;
-use crate::app::model_preview::load::preview_skeleton_nodes;
+use blam_sim::models::render_models::skeleton_nodes as preview_skeleton_nodes;
 use crate::app::model_preview::selection::compute_variant_selection;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::editor::object_reference;

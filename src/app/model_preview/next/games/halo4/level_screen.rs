@@ -564,7 +564,8 @@ mod tests {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AssemblyOptions, halo4_level_assembly_with};
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use crate::app::model_preview::next::games::halo3::objects::halo3_level_objects;
+        use blam_sim::objects::object_placement::Halo3ObjectInputs;
         use crate::core::game::GameId;
         let scenario = "levels\\multi\\z05_cliffside\\z05_cliffside";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);

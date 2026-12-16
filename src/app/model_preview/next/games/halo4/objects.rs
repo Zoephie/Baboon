@@ -45,7 +45,8 @@ use crate::app::model_preview::h4::lighting::{H4_DEFAULT_VMF, h4_frame_value};
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
+use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
+use blam_sim::objects::object_definitions::Halo3ObjectModel;
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::gpu::SamplerState;
@@ -677,7 +678,8 @@ mod tests {
     #[test]
     fn h2amp_spawn_points_take_their_blue_change_color() {
         use crate::app::model_preview::h4::materials::submit::object_parameters;
-        use crate::app::model_preview::next::games::halo3::objects::{definition_change_colors, halo3_object_definition};
+        use blam_sim::objects::object_change_colors::definition_change_colors;
+        use blam_sim::objects::object_definitions::halo3_object_definition;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2Amp) else { return };
         let provider = crate::core::source::store::source_tags(source, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());

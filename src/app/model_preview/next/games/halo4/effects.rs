@@ -74,7 +74,7 @@ use crate::app::model_preview::next::effects::systems::ParticleSet;
 use blam_sim::game::game_time::STILL_TIME;
 use crate::app::model_preview::next::effects::weather::stand_in_object;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-use crate::app::model_preview::next::games::halo3::objects::frame;
+use blam_sim::math::bounds::frame;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use blam_sim::math::bounds::cross;

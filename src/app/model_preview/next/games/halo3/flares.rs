@@ -47,7 +47,9 @@ use super::level_volumes::LevelFlights;
 use super::lights::{Halo3Lights, OBJECT_FUNCTION_TIME};
 use crate::app::model_preview::next::scene::InstanceMotion;
 use std::sync::Arc;
-use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_definition, has_flag, normalize3, tag_ref};
+use super::objects::Halo3LevelObjects;
+use blam_sim::math::bounds::{compose, dot, normalize};
+use blam_sim::objects::object_definitions::{elements, halo3_object_definition, has_flag, tag_ref};
 use blam_sim::effects::lens_flares::OcclusionOffset;
 use blam_sim::effects::lens_flares::occlusion_inner_scale;
 use blam_sim::render::render_view::View;
@@ -364,7 +366,7 @@ impl EffectFlarePart {
             Some(placed) => (placed.point(part.position), placed.direction(part.axes[0])),
             None => (part.position, part.axes[0]),
         };
-        Some((transform_point(&to_world, position), normalize3(transform_vector(&to_world, forward))))
+        Some((transform_point(&to_world, position), normalize(transform_vector(&to_world, forward))))
     }
 }
 
@@ -507,7 +509,7 @@ fn flare_sources_with(
                     owner: FlareOwner::Object { object: object_index as u32, attachment: attachment_index as u32 },
                     tag,
                     position: [at[9], at[10], at[11]],
-                    forward: normalize3([at[0], at[1], at[2]]),
+                    forward: normalize([at[0], at[1], at[2]]),
                     tint: attachment.change_color.and_then(|c| object.change_colors.get(c).copied()).unwrap_or([1.0; 3]),
                     scale,
                 });
@@ -654,7 +656,7 @@ fn sky_flare_sources(level: &Level, table: &mut FlareTable, out: &mut Halo3Flare
         // The variant an unnamed sky object takes (`model_find_variant_by_name`:
         // the default, else the first): its regions decide which markers exist.
         let variant = definition.variant_index("").and_then(|i| definition.variants.get(i));
-        let regions = model.as_ref().map(|m| m.region_mask(variant)).unwrap_or_default();
+        let regions = model.as_ref().map(|m| m.region_permutations(variant)).unwrap_or_default();
         for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
             if !is_flare(&attachment.kind) {
                 continue;
@@ -669,7 +671,7 @@ fn sky_flare_sources(level: &Level, table: &mut FlareTable, out: &mut Halo3Flare
                 owner: FlareOwner::Sky { sky: sky_index as u32, attachment: attachment_index as u32 },
                 tag,
                 position: [at[9], at[10], at[11]],
-                forward: normalize3([at[0], at[1], at[2]]),
+                forward: normalize([at[0], at[1], at[2]]),
                 tint: [1.0; 3],
                 scale: 1.0,
             });
@@ -714,12 +716,12 @@ pub fn flare_probes(flares: &Halo3Flares, view: &View) -> Vec<FlareProbe> {
         }
         let to_eye: [f32; 3] = std::array::from_fn(|i| view.position[i] - source.position[i]);
         let offset = match tag.offset_direction {
-            FlareOffset::TowardViewer => normalize3(to_eye),
+            FlareOffset::TowardViewer => normalize(to_eye),
             FlareOffset::MarkerForward => source.forward,
             FlareOffset::None => [0.0; 3],
         };
         let center: [f32; 3] = std::array::from_fn(|i| source.position[i] + offset[i] * tag.occlusion_offset);
-        let distance = dot3(view.forward, std::array::from_fn(|i| center[i] - view.position[i]));
+        let distance = dot(view.forward, std::array::from_fn(|i| center[i] - view.position[i]));
         if distance <= 0.0 {
             continue;
         }
@@ -1297,11 +1299,11 @@ pub(super) fn add_flare_quads(rig: &mut Halo3LightingRig, layer: &mut Halo3Layer
             (layer.meshes.len() - 1) as u32
         });
         let k = s.scale.max(1e-6);
-        let f = normalize3(s.forward);
-        let f = if dot3(f, f) > 0.5 { f } else { [1.0, 0.0, 0.0] };
+        let f = normalize(s.forward);
+        let f = if dot(f, f) > 0.5 { f } else { [1.0, 0.0, 0.0] };
         let side = if f[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
-        let l = normalize3(super::objects::cross3(side, f));
-        let u = super::objects::cross3(f, l);
+        let l = normalize(blam_sim::math::bounds::cross(side, f));
+        let u = blam_sim::math::bounds::cross(f, l);
         let p = s.position;
         layer.instances.push(Instance {
             mesh: MeshId(mesh),
@@ -1594,7 +1596,7 @@ mod tests {
         assert!(table.tags[out.sources[0].tag as usize].path.ends_with("m30_settlement_sun_flare"));
         // sky_settlement's render model has no `sun_flare` marker: the game
         // falls back to the object's root node (`internal_object_get_markers_by_string_id`).
-        assert!(dot3(out.sources[0].position, out.sources[0].position) < 1e-6, "at the sky object's root: its model has no sun_flare marker");
+        assert!(dot(out.sources[0].position, out.sources[0].position) < 1e-6, "at the sky object's root: its model has no sun_flare marker");
     }
 
     /// F14-GLOW: no parked vehicle in riverworld makes a lens flare at rest.
@@ -1615,7 +1617,8 @@ mod tests {
     /// every function forced on, each of the three vehicles makes flares.
     #[test]
     fn riverworld_parked_vehicles_make_no_flares_at_rest() {
-        use super::super::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use super::super::objects::halo3_level_objects;
+        use blam_sim::objects::object_placement::Halo3ObjectInputs;
         use blam_sim::geometry::geometry_sampling::object_struct;
         use blam_sim::objects::object_placement::ObjectType;
         let Some((level, provider)) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };

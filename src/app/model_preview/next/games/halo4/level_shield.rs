@@ -47,8 +47,8 @@ use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
-use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
+use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, region_mask};
+use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
 use crate::core::source::TagSource;
 
 /// The level shields' instances: [`DrawableTags::SHIELD`], which the level's
@@ -176,7 +176,7 @@ pub(in crate::app::model_preview) fn place_h4_level_shields(
             out.notes.push(format!("{path}: dont render third person"));
             continue;
         }
-        let shape = match builder.shield_source(scene, model, &object.regions, object.pose.as_deref()) {
+        let shape = match builder.shield_source(scene, model, &region_mask(object), object.pose.as_deref()) {
             Ok(shape) if !shape.parts.is_empty() => shape,
             Ok(_) => {
                 out.notes.push(format!("{path}: no part of {} takes a shield", model.render_model));
@@ -214,7 +214,7 @@ pub(in crate::app::model_preview) fn place_h4_level_shields(
             transform: object.transform,
             lighting: InstanceLighting::None,
             cubemap: None,
-            fade: object.fade,
+            fade: FadeRange::of_object(object.fade),
             cluster: object.cluster,
             tags: LEVEL_SHIELD_TAGS,
             pick: PickId::NONE,

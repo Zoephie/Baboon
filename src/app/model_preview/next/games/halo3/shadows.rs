@@ -6,7 +6,7 @@
 //! `c_lightmap_shadows_view::render` (Ares
 //! `render/render_lightmap_shadows.cpp:1313`, G `0x1802A05F4`, 2-h3-placed
 //! §3): every visible root object that casts (`render_object_has_lightmap_
-//! shadow`, [`super::objects::casts_lightmap_shadow`]) with a shadow alpha
+//! shadow`, [`blam_sim::render::render_objects_static_lighting::casts_lightmap_shadow`]) with a shadow alpha
 //! above zero gets its own orthographic map along its lighting's shadow
 //! direction; there is no hard cap, the fade range shrinks instead. The map
 //! is then applied in screen space inside an octagonal prism round the box
@@ -14,7 +14,8 @@
 //! [`Halo3LightingRig`] draws both through `StageDesc::view` (B-9).
 
 use blam_sim::sky_atm::atmosphere::AtmosphereConstants;
-use super::objects::{Halo3LevelObjects, cross3, dot3, length3, normalize3};
+use super::objects::Halo3LevelObjects;
+use blam_sim::math::bounds::{cross, dot, length, normalize};
 use super::shaders::ShadowApplyQuality;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, Mat4, look_along};
@@ -88,7 +89,7 @@ pub fn halo3_shadow_collection(
     };
     let mut out = Vec::new();
     for (index, o) in objects.objects.iter().enumerate() {
-        if !o.casts_shadow || o.parent.is_some() || o.instance.is_none() {
+        if !o.casts_shadow || o.parent.is_some() || o.model.is_none() {
             continue;
         }
         let Some((sphere, clusters)) = listed(index as u32) else { continue };
@@ -166,8 +167,8 @@ pub fn shadow_radii(center: [f32; 3], direction: [f32; 3], radius: f32, spheres:
     let (mut frustum, mut projected) = (start, start);
     for s in spheres {
         let delta: [f32; 3] = std::array::from_fn(|i| s.center[i] - center[i]);
-        let along = dot3(delta, direction);
-        let across = length3(std::array::from_fn(|i| delta[i] - direction[i] * along));
+        let along = dot(delta, direction);
+        let across = length(std::array::from_fn(|i| delta[i] - direction[i] * along));
         frustum = frustum.max(across + s.radius);
         projected = projected.max(along.abs() + s.radius);
     }
@@ -180,8 +181,8 @@ pub fn shadow_radii(center: [f32; 3], direction: [f32; 3], radius: f32, spheres:
 /// the cutoff is not added]`. Up is `f × left` (or `f × backward` when `f`
 /// is within 0.9 of left), the box's left `up × f`.
 pub fn shadow_box(center: [f32; 3], direction: [f32; 3], frustum_radius: f32, projected_radius: f32) -> ShadowBox {
-    let mut forward = normalize3(direction);
-    if length3(forward) == 0.0 {
+    let mut forward = normalize(direction);
+    if length(forward) == 0.0 {
         forward = [0.0, 0.0, 1.0];
     }
     let falloff = FALLOFF_SCALE * projected_radius + forward[0].abs().max(forward[1].abs());
@@ -189,16 +190,16 @@ pub fn shadow_box(center: [f32; 3], direction: [f32; 3], frustum_radius: f32, pr
     let start: [f32; 3] = std::array::from_fn(|i| center[i] - forward[i] * projected_radius);
     let global_left = [0.0, 1.0, 0.0];
     let global_backward = [-1.0, 0.0, 0.0];
-    let mut up = if dot3(global_left, forward).abs() < 0.9 { cross3(forward, global_left) } else { cross3(forward, global_backward) };
-    up = normalize3(up);
-    if length3(forward) <= 0.995 || length3(up) <= 0.995 {
+    let mut up = if dot(global_left, forward).abs() < 0.9 { cross(forward, global_left) } else { cross(forward, global_backward) };
+    up = normalize(up);
+    if length(forward) <= 0.995 || length(up) <= 0.995 {
         forward = [0.0, 0.0, -1.0];
         up = [1.0, 0.0, 0.0];
     }
     let half = cutoff * 0.5;
     ShadowBox {
         forward,
-        left: cross3(up, forward),
+        left: cross(up, forward),
         up,
         center: std::array::from_fn(|i| start[i] + forward[i] * half),
         extents: [half, frustum_radius, frustum_radius],
@@ -327,8 +328,8 @@ pub fn halo3_shadow_casters(objects: &Halo3LevelObjects, view: &View, settings: 
         .objects
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.casts_shadow && o.parent.is_none() && o.instance.is_some())
-        .filter(|(_, o)| o.fade.alpha(view, &o.sphere) > 0.0)
+        .filter(|(_, o)| o.casts_shadow && o.parent.is_none() && o.model.is_some())
+        .filter(|(_, o)| FadeRange::of_object(o.fade).alpha(view, &o.sphere) > 0.0)
         .filter(|&(i, o)| match &settings.collected {
             Some(collected) => collected.binary_search(&(i as u32)).is_ok(),
             None => {
@@ -342,7 +343,7 @@ pub fn halo3_shadow_casters(objects: &Halo3LevelObjects, view: &View, settings: 
     let alpha_of = |index: usize, scale: f32| -> u8 {
         let o = &objects.objects[index];
         let reduce = objects.definition_of(index).map_or(0.0, |d| d.reduce_to_l1);
-        let distance = length3(std::array::from_fn(|i| o.sphere.center[i] - view.position[i])) * settings.fov_scale;
+        let distance = length(std::array::from_fn(|i| o.sphere.center[i] - view.position[i])) * settings.fov_scale;
         let contrast = objects.lights.get(o.light as usize).map_or(0.0, |l| l.sample.contrast);
         shadow_alpha(distance, scale, reduce, o.sphere.radius, contrast)
     };
@@ -357,13 +358,13 @@ pub fn halo3_shadow_casters(objects: &Halo3LevelObjects, view: &View, settings: 
         let direction = objects.lights.get(o.light as usize).map_or([0.0, 0.0, -1.0], |l| l.shadow_direction);
         let family: Vec<BoundingSphere> =
             objects.objects.iter().filter(|c| c.root as usize == index).map(|c| c.sphere).collect();
-        let forward = normalize3(direction);
+        let forward = normalize(direction);
         let (frustum_radius, projected_radius) = shadow_radii(o.sphere.center, forward, o.sphere.radius, &family);
         let bounds = shadow_box(o.sphere.center, forward, frustum_radius, projected_radius);
         let pixels = view.sphere_pixels(&o.sphere).trunc();
         let resolution = pixels * settings.quality_lod / SHADOW_RESOLUTION as f32;
         let (quality, map_side) = shadow_quality(resolution, settings.cinematic);
-        let blur = objects.definition_of(index).is_some_and(|d| d.lightmap_shadow_mode == super::objects::LightmapShadowMode::Blur);
+        let blur = objects.definition_of(index).is_some_and(|d| d.lightmap_shadow_mode == blam_sim::render::render_objects_static_lighting::LightmapShadowMode::Blur);
         casters.push(ShadowCaster { object: index as u32, alpha, resolution, map_side, quality, blur, bounds, view: shadow_view(&bounds, map_side) });
     }
     ShadowFrame { casters, fade_scale }
@@ -530,9 +531,9 @@ pub(super) fn volume_mesh(positions: &[[f32; 3]], triangles: &[[u32; 3]], materi
     let mut indices = Vec::with_capacity(triangles.len() * 3);
     for t in triangles {
         let [a, b, c] = t.map(|i| positions[i as usize]);
-        let n = cross3(std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
+        let n = cross(std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
         let mid: [f32; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0 - center[i]);
-        if dot3(n, mid) >= 0.0 { indices.extend(t) } else { indices.extend([t[0], t[2], t[1]]) }
+        if dot(n, mid) >= 0.0 { indices.extend(t) } else { indices.extend([t[0], t[2], t[1]]) }
     }
     let vertices: Vec<u8> = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
     let count = indices.len() as u32;
@@ -1036,8 +1037,8 @@ impl ShadowApplyFog {
 pub fn apply_inscatter(c: &AtmosphereConstants, eye: [f32; 3], b: &ShadowBox) -> ([f32; 3], [f32; 3]) {
     let near_face: [f32; 3] = std::array::from_fn(|i| b.center[i] - b.forward[i] * b.extents[0]);
     let shadow_center: [f32; 3] = std::array::from_fn(|i| near_face[i] + b.forward[i] * b.extents[2]);
-    let radius = length3(b.extents);
-    let distance = length3(std::array::from_fn(|i| shadow_center[i] - eye[i]));
+    let radius = length(b.extents);
+    let distance = length(std::array::from_fn(|i| shadow_center[i] - eye[i]));
     let biased = |bias: f32| {
         let mut constants = *c;
         constants[0][3] += bias;
@@ -1392,7 +1393,7 @@ impl Halo3LightingRig {
         let prism = prism_mesh(MaterialId(0));
         let mut boxes = HashMap::new();
         for (index, object) in objects.objects.iter().enumerate() {
-            if !object.casts_shadow || object.parent.is_some() || object.instance.is_none() {
+            if !object.casts_shadow || object.parent.is_some() || object.model.is_none() {
                 continue;
             }
             let bounds = caster_box(objects, index);
@@ -1523,7 +1524,7 @@ impl Halo3LightingRig {
 pub fn caster_box(objects: &Halo3LevelObjects, index: usize) -> ShadowBox {
     let o = &objects.objects[index];
     let direction = objects.lights.get(o.light as usize).map_or([0.0, 0.0, -1.0], |l| l.shadow_direction);
-    let forward = normalize3(direction);
+    let forward = normalize(direction);
     let family: Vec<BoundingSphere> = objects.objects.iter().filter(|c| c.root as usize == index).map(|c| c.sphere).collect();
     let (rf, rp) = shadow_radii(o.sphere.center, forward, o.sphere.radius, &family);
     shadow_box(o.sphere.center, forward, rf, rp)
@@ -1574,7 +1575,7 @@ mod tests {
         let (scale, offset) = apply_inscatter(&c, eye, &b);
         let near_face: [f32; 3] = std::array::from_fn(|i| b.center[i] - b.forward[i] * b.extents[0]);
         let center: [f32; 3] = std::array::from_fn(|i| near_face[i] + b.forward[i] * b.extents[2]);
-        let (r, d) = (length3(b.extents), length3(std::array::from_fn(|i| center[i] - eye[i])));
+        let (r, d) = (length(b.extents), length(std::array::from_fn(|i| center[i] - eye[i])));
         let at = |bias: f32| {
             let mut k = c;
             k[0][3] += bias;
@@ -1631,7 +1632,7 @@ mod tests {
         // From 1 above the centre, 3 long (2·1 + 0 + 1): its centre 0.5 below.
         assert!((b.extents[0] - 1.5).abs() < 1e-5);
         assert!((b.center[2] - 4.5).abs() < 1e-5, "{:?}", b.center);
-        assert!(dot3(b.up, b.forward).abs() < 1e-5 && dot3(b.left, b.forward).abs() < 1e-5);
+        assert!(dot(b.up, b.forward).abs() < 1e-5 && dot(b.left, b.forward).abs() < 1e-5);
         let v = shadow_view(&b, 128);
         assert!(v.position[2] > center[2], "the camera is above");
         let clip = v.clip(center);
@@ -1648,7 +1649,7 @@ mod tests {
         let past = v.clip([10.0, 20.0, 1.0]);
         assert!(past[2] / past[3] < 0.0);
         // A sideways light pushes the box out by max(|f.x|, |f.y|).
-        let side = shadow_box(center, normalize3([1.0, 0.0, -1.0]), rf, rp);
+        let side = shadow_box(center, normalize([1.0, 0.0, -1.0]), rf, rp);
         assert!(side.extents[0] > b.extents[0]);
     }
 
@@ -1667,9 +1668,9 @@ mod tests {
         assert_eq!(prism.len(), 56);
         for p in prism {
             let d: [f32; 3] = std::array::from_fn(|i| p[i] - b.center[i]);
-            assert!(dot3(d, b.forward).abs() <= b.extents[0] + 1e-4);
-            assert!(dot3(d, b.left).abs() <= b.extents[1] + 1e-4);
-            assert!(dot3(d, b.up).abs() <= b.extents[2] + 1e-4);
+            assert!(dot(d, b.forward).abs() <= b.extents[0] + 1e-4);
+            assert!(dot(d, b.left).abs() <= b.extents[1] + 1e-4);
+            assert!(dot(d, b.up).abs() <= b.extents[2] + 1e-4);
         }
     }
 
@@ -1851,9 +1852,9 @@ mod tests {
             let center = (0..count as u32).fold([0.0; 3], |a, i| std::array::from_fn(|k| a[k] + p(i)[k] / count as f32));
             for t in desc.indices.chunks(3) {
                 let [a, b, c] = [p(t[0]), p(t[1]), p(t[2])];
-                let n = cross3(std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+                let n = cross(std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
                 let mid: [f32; 3] = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0 - center[k]);
-                assert!(dot3(n, mid) >= 0.0, "an inward face");
+                assert!(dot(n, mid) >= 0.0, "an inward face");
             }
         }
         // The box transform puts the unit corners on the box.
@@ -1944,11 +1945,13 @@ mod tests {
         use blam_sim::geometry::geometry_sampling::Sh9Light;
         use blam_sim::objects::object_placement::ObjectType;
         use blam_sim::scenario::scenario_constants::BspMask;
-        use super::super::objects::{Halo3LevelObject, Halo3ObjectDefinition, Halo3ObjectLight};
-        use crate::app::model_preview::next::scene::{FadeRange, RegionMask};
+        use blam_sim::objects::object_placement::LevelObject;
+        use blam_sim::objects::object_definitions::Halo3ObjectDefinition;
+        use blam_sim::render::render_objects_static_lighting::Halo3ObjectLight;
+        
         let light = Halo3ObjectLight::new(Sh9Light { dominant_direction: [0.0, 0.0, 1.0], dominant_intensity: [1.0; 3], contrast: 8.0, ..Sh9Light::default_sample() });
-        Halo3LevelObjects {
-            objects: vec![Halo3LevelObject {
+        Halo3LevelObjects::from_list(blam_sim::objects::object_placement::LevelObjects {
+            objects: vec![LevelObject {
                 created: 0,
                 placement: 0,
                 kind: ObjectType::Biped,
@@ -1956,7 +1959,7 @@ mod tests {
                 model: Some(0),
                 name: None,
                 variant: String::new(),
-                regions: RegionMask::default(),
+                permutations: Vec::new(),
                 change_colors: [[1.0; 3]; 4],
                 transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
                 sphere: BoundingSphere { center: [0.0, 0.0, 1.0], radius: 0.87 },
@@ -1968,14 +1971,13 @@ mod tests {
                 light: 0,
                 casts_shadow: true,
                 cubemap: None,
-                fade: FadeRange::default(),
-                instance: Some(0),
+                fade: Default::default(),
                 pose: None,
             }],
             definitions: vec![Halo3ObjectDefinition { reduce_to_l1, ..Default::default() }],
             lights: vec![light],
             ..Default::default()
-        }
+        })
     }
 
     fn gate_targets() -> RigTargets {

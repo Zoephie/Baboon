@@ -50,7 +50,7 @@ use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::placement_index::{PlacementIndex, halo3_list_placements, object_pick_placements};
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::effects::scenery::placement_transform_of;
-use crate::app::model_preview::next::games::halo3::objects::{compose, inverse};
+use blam_sim::math::bounds::{compose, affine_inverse};
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::max_axis_scale;
@@ -89,7 +89,7 @@ impl PlacementPose {
 /// What moves an object's instances from `from` to `to`, in `game`'s
 /// placement matrices: `T(to) ∘ T(from)⁻¹`.
 pub fn placement_delta(game: GameId, from: &Placement, to: &Placement) -> [f32; 12] {
-    compose(&placement_transform_of(game, to), &inverse(&placement_transform_of(game, from)))
+    compose(&placement_transform_of(game, to), &affine_inverse(&placement_transform_of(game, from)))
 }
 
 /// By `PickId::object` index, the placement that made the object: the rule
@@ -401,9 +401,8 @@ impl ObjectBuilder for H3Adapter<'_> {
         use crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses;
         use crate::app::model_preview::next::games::halo3::materials::Halo3LevelObjectState;
         use crate::app::model_preview::next::games::halo3::object_frame::Halo3ObjectMeshes;
-        use crate::app::model_preview::next::games::halo3::objects::{
-            Halo3ObjectInputs, ObjectsLevel, halo3_dead_rest_poses, halo3_place_object_meshes, halo3_single_object,
-        };
+        use crate::app::model_preview::next::games::halo3::objects::{halo3_dead_rest_poses, halo3_place_object_meshes, halo3_single_object};
+        use blam_sim::objects::object_placement::{Halo3ObjectInputs, ObjectsLevel};
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
         use crate::app::model_preview::next::games::halo3::sky::sky_children;
         let level = &self.loaded.level;

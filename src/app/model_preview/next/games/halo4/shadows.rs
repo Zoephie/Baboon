@@ -81,7 +81,8 @@ use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4, look_along};
 use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, LightmapShadowMode};
+use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
+use blam_sim::render::render_objects_static_lighting::LightmapShadowMode;
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, SHADOW_GENERATE, SHADOW_MAP_FORMAT, ShadowBox, box_transform, follow_moving, invert4};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
@@ -940,7 +941,7 @@ mod tests {
         assert_eq!(h4_shadow_type(ObjectType::Biped, LightmapShadowMode::Never, false), H4ShadowType::None);
         assert_eq!(h4_shadow_type(ObjectType::Vehicle, LightmapShadowMode::Default, true), H4ShadowType::None);
         assert_eq!(h4_shadow_type(ObjectType::Scenery, LightmapShadowMode::Default, false), H4ShadowType::None);
-        let halo3 = crate::app::model_preview::next::games::halo3::objects::casts_lightmap_shadow(ObjectType::Crate, LightmapShadowMode::Default, false);
+        let halo3 = blam_sim::render::render_objects_static_lighting::casts_lightmap_shadow(ObjectType::Crate, LightmapShadowMode::Default, false);
         assert!(!halo3, "the control: Halo 3 casts no crate");
     }
 
@@ -1051,11 +1052,12 @@ mod tests {
     /// nothing.
     #[test]
     fn casters_take_mirrors_and_a_box() {
-        use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObject, Halo3ObjectDefinition};
+        use blam_sim::objects::object_placement::LevelObject;
+        use blam_sim::objects::object_definitions::Halo3ObjectDefinition;
         let mut objects = Halo3LevelObjects::default();
         let definition = |mode| Halo3ObjectDefinition { lightmap_shadow_mode: mode, ..Halo3ObjectDefinition::default() };
         objects.definitions = vec![definition(LightmapShadowMode::Default), definition(LightmapShadowMode::Never)];
-        let object = |kind, definition: u32, at: f32, root: u32| Halo3LevelObject {
+        let object = |kind, definition: u32, at: f32, root: u32| LevelObject {
             created: root,
             placement: root,
             kind,
@@ -1063,7 +1065,7 @@ mod tests {
             model: None,
             name: None,
             variant: String::new(),
-            regions: Default::default(),
+            permutations: Vec::new(),
             change_colors: [[1.0; 3]; 4],
             transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
             sphere: BoundingSphere { center: [at, 0.0, 0.0], radius: 1.0 },
@@ -1075,8 +1077,7 @@ mod tests {
             light: 0,
             casts_shadow: false,
             cubemap: None,
-            fade: FadeRange::default(),
-            instance: None,
+            fade: Default::default(),
             pose: None,
         };
         objects.objects = vec![object(ObjectType::Crate, 0, 0.0, 0), object(ObjectType::Crate, 1, 10.0, 1)];
@@ -1130,7 +1131,8 @@ mod tests {
     /// without samples every caster's direction is straight down.
     #[test]
     fn gore_valley_casters_follow_their_samples() {
-        use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use crate::app::model_preview::next::games::halo3::objects::halo3_level_objects;
+        use blam_sim::objects::object_placement::Halo3ObjectInputs;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo4::halo4_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;

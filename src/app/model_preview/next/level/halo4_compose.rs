@@ -147,7 +147,10 @@ use crate::app::model_preview::next::games::halo4::lights::{H4Gobo, H4ScreenLigh
 use crate::app::model_preview::next::games::halo4::object_imposters::{H4ObjectImposters, H4ObjectToImpose, h4_object_imposters_layer};
 use crate::app::model_preview::next::games::halo4::objects::{H4ObjectLighting, H4ObjectMeshes, H4PassLight, level_object_change_colors, level_object_lights};
 use crate::app::model_preview::next::games::halo4::shaders::{H4Shaders, H4Vertex};
-use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, Halo3ObjectModel, compose, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes};
+use crate::app::model_preview::next::games::halo3::objects::{halo3_level_objects, halo3_place_object_meshes};
+use blam_sim::objects::object_placement::Halo3ObjectInputs;
+use blam_sim::objects::object_definitions::{Halo3ObjectModel, halo3_object_definition};
+use blam_sim::math::bounds::compose;
 use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, PickId, RegionMask, Scene};
 use crate::app::model_preview::next::gpu::SamplerState;
 use crate::app::model_preview::next::scene::{EntryName, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, PartKind};
@@ -880,11 +883,11 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 .iter()
                 .enumerate()
                 .filter_map(|(k, object)| {
-                    let (Some(instance), Some(model)) = (object.instance, object.model) else { return None };
+                    let (Some(instance), Some(model)) = (objects.instance(k), object.model) else { return None };
                     let model = objects.models.get(model as usize)?;
                     let definition = object.definition.and_then(|d| objects.definitions.get(d as usize)).map(|d| (d.tag.group.clone(), d.tag.path.clone()));
                     let permutations = (0..model.regions.len())
-                        .map(|r| match object.regions.permutations.get(r) {
+                        .map(|r| match object.permutations.get(r) {
                             Some(Some(index)) => Some(usize::from(*index)),
                             Some(None) => None,
                             None => Some(0),
@@ -2448,7 +2451,7 @@ fn add_skies(
             continue;
         };
         let variant = definition.variant("");
-        let regions = model.region_mask(variant);
+        let regions = RegionMask { permutations: model.region_permutations(variant) };
         let first = scene.instances.len() as u32;
         for (part, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
             scene.instances.push(Instance {

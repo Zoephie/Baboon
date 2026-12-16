@@ -7,7 +7,7 @@
 //!
 //! - **Rest.** `device_place` (Ares `devices.cpp:932`) takes the position
 //!   from the position group, else 1 when placed `initially open`, else 0
-//!   ([`super::objects::device_rest`]), sets up the position channel by the
+//!   ([`blam_sim::devices::devices::device_rest`]), sets up the position channel by the
 //!   name `position` (`device_setup_position_animation_channel`,
 //!   `devices.cpp:1572`: the graph's `device:position`), and forces the first
 //!   update, which sets the channel to the position as a playback ratio,
@@ -34,7 +34,7 @@
 //! (`decode_held_animation`: an overlay over the model's default pose), by
 //! node name onto the model's nodes. A device whose graph has no such clip
 //! keeps its default pose. A device at rest has its pose built into its
-//! vertices (the stored-pose path: [`super::objects::Halo3LevelObject::pose`]),
+//! vertices (the stored-pose path: [`blam_sim::objects::object_placement::LevelObject::pose`]),
 //! so its shadow and picking take it too; a turning gear's pose is set per
 //! draw, its shadow caster's too (`shadows::PosedShadowGenerate`).
 //!
@@ -202,7 +202,7 @@ impl DeviceAnimation {
         let next = (whole + 1).min(self.frames.len().saturating_sub(1));
         let blend = frame - whole as f32;
         let (a, b) = (self.frames.get(whole), self.frames.get(next));
-        let rows = Arc::new(crate::app::model_preview::next::games::halo_ce::sky_animation::skin_rows(&self.nodes, |index, node| {
+        let rows = Arc::new(blam_sim::models::render_model_markers::skin_rows(&self.nodes, |index, node| {
             let at = |f: Option<&Vec<Option<PreviewNodeTransform>>>| f.and_then(|f| f.get(index).copied().flatten());
             blend_transforms(at(a).as_ref(), at(b).as_ref(), blend, node)
         }));
@@ -305,13 +305,13 @@ impl BakedGearMotion {
     /// `animation` turning the instance placed at `placement`, whose vertices
     /// hold the rest pose `rest_rows` (empty: the default pose).
     pub fn new(placement: [f32; 12], rest_rows: &[[f32; 4]], animation: DeviceAnimation) -> Self {
-        Self { placement, rest_inverse: super::objects::inverse(&node0_columns(rest_rows)), animation }
+        Self { placement, rest_inverse: blam_sim::math::bounds::affine_inverse(&node0_columns(rest_rows)), animation }
     }
 }
 
 impl crate::app::model_preview::next::scene::InstanceMotion for BakedGearMotion {
     fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
-        use super::objects::compose;
+        use blam_sim::math::bounds::compose;
         let turned = node0_columns(&self.animation.rows_at(time));
         Some(compose(&self.placement, &compose(&turned, &self.rest_inverse)))
     }
@@ -462,7 +462,7 @@ fn lays_power(source: &crate::core::source::TagSource) -> bool {
 }
 
 /// Pose `objects`' devices (module doc): each device at rest gets its pose
-/// at its rest ratio built in ([`super::objects::Halo3LevelObject::pose`]);
+/// at its rest ratio built in ([`blam_sim::objects::object_placement::LevelObject::pose`]);
 /// each powered gear machine whose velocity moves it is returned, by object
 /// index, to pose per draw. Each definition is read and decoded once; what
 /// cannot be decoded is noted and keeps the default pose.
@@ -617,7 +617,7 @@ mod tests {
         let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
         let mut warnings = Vec::new();
-        let (_, model) = super::super::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("the door reads");
+        let (_, model) = blam_sim::objects::object_definitions::halo3_object_definition(&provider, &tag, &mut warnings).expect("the door reads");
         let model = model.expect("the door has a model");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
         let clip = position_clip(&source, &tag).expect("decodes").expect("the door has a `device:position`");
@@ -647,7 +647,7 @@ mod tests {
         let (powered, _, _) = gear_rates(&provider, &tag).expect("a gear");
         assert!((powered - 1.0 / seconds).abs() < 1e-6, "{powered}");
         let mut warnings = Vec::new();
-        let (_, model) = super::super::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("the machine reads");
+        let (_, model) = blam_sim::objects::object_definitions::halo3_object_definition(&provider, &tag, &mut warnings).expect("the machine reads");
         let model = model.expect("a model");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         let clip = position_clip(&source, &tag).expect("decodes").expect("a `device:position`");
@@ -807,7 +807,7 @@ mod tests {
         let rows = |path: &str, power: bool| {
             let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
             let mut warnings = Vec::new();
-            let (_, model) = super::super::objects::halo3_object_definition(&provider, &tag, &mut warnings).expect("reads");
+            let (_, model) = blam_sim::objects::object_definitions::halo3_object_definition(&provider, &tag, &mut warnings).expect("reads");
             let model = model.expect("a model");
             let clip = device_clip(&source, &tag, power).expect("decodes").expect("a device clip");
             DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, 0.0, 0.0).rows_at(0.0)

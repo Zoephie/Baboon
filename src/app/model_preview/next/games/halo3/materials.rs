@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::sky_atm::atmosphere::AtmosphereConstants;
 use super::level_frame::{Fog, Halo3LevelState, Halo3ViewGlobals};
-use super::objects::Halo3ObjectLight;
+use blam_sim::render::render_objects_static_lighting::Halo3ObjectLight;
 
 use blam_tags::bitmap::SubresourceOrder;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode, RenderMethod};
@@ -1212,7 +1212,7 @@ pub struct Halo3ShieldDraw {
 }
 
 /// What a level object's draws read beyond the view and the probe (B-7's
-/// `Halo3LevelObject`): its change colours (the permutation it was given),
+/// `LevelObject`): its change colours (the permutation it was given),
 /// its world bounding sphere (`bound_sphere`), and its function values at
 /// rest, which the render method's animations read by name: every name its
 /// definition's functions make or read, evaluated as the game does
@@ -2349,11 +2349,12 @@ mod tests {
     /// the table takes the default.
     #[test]
     fn a_level_draw_takes_its_own_objects_values() {
-        use super::super::objects::{Halo3LevelObject, Halo3LevelObjects};
+        use super::super::objects::Halo3LevelObjects;
+        use blam_sim::objects::object_placement::LevelObject;
         use blam_sim::devices::devices::DeviceRest;
         use crate::app::model_preview::next::scene::PickId;
         use blam_sim::math::bounds::BoundingSphere;
-        let object = |colour: f32, device: Option<DeviceRest>| Halo3LevelObject {
+        let object = |colour: f32, device: Option<DeviceRest>| LevelObject {
             created: 0,
             placement: 0,
             kind: blam_sim::objects::object_placement::ObjectType::Machine,
@@ -2361,7 +2362,7 @@ mod tests {
             model: None,
             name: None,
             variant: String::new(),
-            regions: Default::default(),
+            permutations: Vec::new(),
             change_colors: [[colour, 0.0, 0.0], [1.0; 3], [1.0; 3], [1.0; 3]],
             transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
             sphere: BoundingSphere { center: [colour, 2.0, 3.0], radius: 4.0 },
@@ -2374,13 +2375,12 @@ mod tests {
             casts_shadow: false,
             cubemap: None,
             fade: Default::default(),
-            instance: None,
             pose: None,
         };
-        let objects = Halo3LevelObjects {
+        let objects = Halo3LevelObjects::from_list(blam_sim::objects::object_placement::LevelObjects {
             objects: vec![object(0.25, None), object(0.5, Some(DeviceRest { position: 0.75, power: 1.0, reversed: false }))],
             ..Default::default()
-        };
+        });
         let states = Halo3LevelObjectState::of(&objects);
         let second = Halo3LevelObjectState::for_pick(&states, Some(PickId::object(1)));
         assert_eq!(second.change_colors[0], [0.5, 0.0, 0.0]);

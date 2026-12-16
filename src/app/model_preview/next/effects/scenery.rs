@@ -76,7 +76,8 @@ use blam_tags::math::RealPoint3d;
 
 use super::layer::{add_part, corner_capacity, placeholder_mesh};
 use super::material::CornerFeed;
-use super::systems::{ParticleSet, SetFlight, affine_inverse};
+use super::systems::{ParticleSet, SetFlight};
+use blam_sim::math::bounds::affine_inverse;
 use blam_sim::render::render_view::view_frame_of;
 use blam_sim::render::render_blend_halo1::FramebufferBlend;
 use blam_sim::effects::effects_halo1::CeAdvanceTo;
@@ -99,7 +100,7 @@ use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::effects::projectiles::ProjectilePartAt;
 use blam_sim::models::models::LoadedRenderModel;
 use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
-use crate::app::model_preview::next::games::halo3::objects::placement_transform;
+use blam_sim::objects::object_placement::placement_transform;
 use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, MeshOrigin};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
@@ -1210,7 +1211,7 @@ impl LevelSurface {
 
     pub(in crate::app::model_preview) fn new(collision: Arc<blam_sim::physics::collisions::LevelCollision>, active: blam_sim::scenario::scenario_constants::BspMask, to_world: [f32; 12]) -> Self {
         let havok_layer = collision.havok_filter.is_some().then_some(blam_sim::physics::havok_environment_halo4::LAYER_PARTICLE);
-        Self { collision, active, to_world, from_world: super::systems::affine_inverse(&to_world), flags: Self::flags(), water: None, h2_media: None, h2_wind: None, objects: None, budget: None, havok_layer }
+        Self { collision, active, to_world, from_world: affine_inverse(&to_world), flags: Self::flags(), water: None, h2_media: None, h2_wind: None, objects: None, budget: None, havok_layer }
     }
 
     /// The same surface with the level's water (Halo 3, ODST), which
@@ -3424,7 +3425,7 @@ mod tests {
     fn parts_that_keep_the_worlds_axes_land_where_the_game_makes_them() {
         use blam_sim::render::render_view::PartFollow;
         let axes = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
-        let to_world = crate::app::model_preview::next::games::halo3::objects::frame(axes, [10.0, 20.0, 30.0], 2.0);
+        let to_world = blam_sim::math::bounds::frame(axes, [10.0, 20.0, 30.0], 2.0);
         let turn = PlacementTurn::of(&to_world);
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
         let laid_out = [0.0, 0.906, 0.423];

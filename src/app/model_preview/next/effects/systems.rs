@@ -20,7 +20,7 @@ use blam_sim::effects::effects::EffectOnsets;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_view::View;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use blam_sim::math::bounds::cross;
+use blam_sim::math::bounds::affine_inverse;
 use blam_sim::math::bounds::dot;
 use blam_sim::math::bounds::length;
 use blam_sim::math::bounds::max_axis_scale;
@@ -100,21 +100,6 @@ pub fn default_probe_lighting() -> [[f32; 4]; 10] {
     use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
     let probe = Sh9Light { sh: Sh9Rgb(DEFAULT_LIGHTPROBE), ..Sh9Light::default() };
     blam_sim::render::render_objects_static_lighting::ravi_constants(&probe, 1.0)
-}
-
-/// The inverse of an affine `m` (column major: the axes, then the
-/// translation), or the identity where it is singular.
-pub fn affine_inverse(m: &[f32; 12]) -> [f32; 12] {
-    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let (a, b, c) = ([m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]);
-    let det = dot(a, cross(b, c));
-    if det.abs() < 1e-20 {
-        return IDENTITY_TRANSFORM;
-    }
-    // The rows of the inverse of the matrix whose columns are a, b, c.
-    let rows = [cross(b, c), cross(c, a), cross(a, b)].map(|r| r.map(|x| x / det));
-    let t = [m[9], m[10], m[11]];
-    std::array::from_fn(|i| if i < 9 { rows[i % 3][i / 3] } else { -dot(rows[i - 9], t) })
 }
 
 /// The world's axes in the space `transform` places in the world
@@ -963,21 +948,6 @@ mod tests {
             }
             assert!(!close(view_frame_of(&mirrored).right, frame.right), "the frame reads the view's first row");
         }
-    }
-
-    /// An affine inverse undoes its matrix; a singular one gives the identity.
-    #[test]
-    fn affine_inverse_undoes_the_placement() {
-        let mut m = scale_translation(2.0, [5.0, -3.0, 1.0]);
-        // A quarter turn about z, at scale 2.
-        m[0] = 0.0;
-        m[1] = 2.0;
-        m[3] = -2.0;
-        m[4] = 0.0;
-        let inverse = affine_inverse(&m);
-        let p = [0.7, -1.2, 4.0];
-        assert!(close(transform_point(&inverse, transform_point(&m, p)), p));
-        assert_eq!(affine_inverse(&[0.0; 12]), IDENTITY_TRANSFORM);
     }
 
     /// A system sorts from its place carried into the world, with no offset

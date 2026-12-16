@@ -93,9 +93,10 @@ use crate::app::model_preview::next::games::halo3::transparents::{FrameSlot, Lay
 use crate::app::model_preview::next::games::halo3::water::{WaterFrame, WaterSetup, WaterSwitches};
 use crate::app::model_preview::next::games::reach::water::{ReachWaterSetup, reach_underwater_fog, reach_water_layer_with};
 use blam_sim::structures::structure_runtime_decals::{RuntimeDecalInputs, runtime_decal_inputs_load};
-use crate::app::model_preview::next::games::halo3::objects::{
-    Halo3ObjectInputs, Halo3ObjectModel, PlacedObjects, cluster_at, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes,
-};
+use crate::app::model_preview::next::games::halo3::objects::{PlacedObjects, halo3_level_objects, halo3_place_object_meshes};
+use blam_sim::objects::object_placement::Halo3ObjectInputs;
+use blam_sim::objects::object_definitions::{Halo3ObjectModel, halo3_object_definition};
+use blam_sim::cubemaps::cubemap::cluster_at;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::games::reach::level::{
     BspBindings, ReachPartLighting, ReachStructureBuilder, StructureBuildStats, cluster_part_lighting, instance_part_lighting, reach_level_vertices,
@@ -1849,10 +1850,10 @@ fn add_skies(level: &Level, provider: &mut blam_sim::tag_files::BackendTags, sce
             continue;
         };
         let variant = definition.variant("");
-        let regions = model.region_mask(variant);
+        let regions = RegionMask { permutations: model.region_permutations(variant) };
         let first = scene.instances.len() as u32;
         for (part, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
-            let transform = crate::app::model_preview::next::games::halo3::objects::compose(&IDENTITY_TRANSFORM, &node);
+            let transform = blam_sim::math::bounds::compose(&IDENTITY_TRANSFORM, &node);
             scene.instances.push(Instance {
                 mesh,
                 transform,

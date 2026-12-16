@@ -93,7 +93,7 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::ResolveCaches;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
-use crate::app::model_preview::next::games::halo3::objects::placement_transform;
+use blam_sim::objects::object_placement::placement_transform;
 use crate::app::model_preview::next::gpu::pipeline::CompareKey;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;

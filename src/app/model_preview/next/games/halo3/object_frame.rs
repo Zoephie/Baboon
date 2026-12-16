@@ -35,7 +35,8 @@ use std::sync::Arc;
 
 use crate::app::model_preview::next::effects::cloth::ClothPatch;
 use super::materials::{ALBEDO, Halo3CamoSortedPart, Halo3Material, Halo3MaterialExtras, Halo3NodeMaps, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, Halo3ShieldDraw, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout, vertex_color_stream};
-use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
+use blam_sim::render::render_objects_static_lighting::Halo3ObjectLight;
+use blam_sim::objects::object_definitions::Halo3ObjectModel;
 use super::self_shadow::Halo3SelfShadow;
 use super::shaders::Halo3Shaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};

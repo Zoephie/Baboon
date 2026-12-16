@@ -12,7 +12,7 @@
 //!   0 of their BSP: the engine's behaviour, never "improved" by a nearer
 //!   pick;
 //! - an object: the nearest entry of its cluster's list
-//!   ([`super::objects::nearest_cluster_cubemap`]), blend 1 when still;
+//!   ([`blam_sim::cubemaps::cubemap::nearest_cluster_cubemap`]), blend 1 when still;
 //! - the extern resolves (`render_method_submit_dynamic_cubemap`, Ares
 //!   `render_method_submit.cpp:346–385`): a valid index of an active BSP
 //!   whose reference names a cubemap bitmap with that many images → that

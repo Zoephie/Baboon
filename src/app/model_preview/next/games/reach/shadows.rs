@@ -92,7 +92,8 @@ use super::level_frame::ReachSlot;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4};
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, LightmapShadowMode};
+use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
+use blam_sim::render::render_objects_static_lighting::LightmapShadowMode;
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, ShadowBox, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh, shadow_box, shadow_radii, shadow_view};
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, DEPTH_CLEAR, DepthBiasKey, PassState, SamplerState, ShaderId, StencilKey, VertexLayoutId};
@@ -483,7 +484,7 @@ pub fn reach_shadow_objects(objects: &Halo3LevelObjects, assembly: &ReachLevelAs
     let mut out = Vec::with_capacity(objects.objects.len());
     for (index, o) in objects.objects.iter().enumerate() {
         let definition = objects.definition_of(index);
-        let casts = o.parent.is_none() && o.instance.is_some() && definition.is_some_and(|d| reach_casts(o.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow));
+        let casts = o.parent.is_none() && o.model.is_some() && definition.is_some_and(|d| reach_casts(o.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow));
         let model = match (casts, o.definition) {
             (true, Some(d)) => *models.entry(d).or_insert_with(|| {
                 let tag = &objects.definitions[d as usize].tag;
@@ -553,7 +554,7 @@ pub fn reach_shadow_casters(objects: &Halo3LevelObjects, shadow: &[ReachShadowOb
         .filter(|(i, o)| {
             shadow.get(*i).is_some_and(|s| {
                 let sphere = BoundingSphere { center: o.sphere.center, radius: s.radius };
-                s.casts && o.fade.alpha(view, &sphere) > 0.0 && sphere_test(&planes, &sphere) != SphereTest::Outside
+                s.casts && FadeRange::of_object(o.fade).alpha(view, &sphere) > 0.0 && sphere_test(&planes, &sphere) != SphereTest::Outside
             })
         })
         .map(|(i, _)| i)
@@ -1922,7 +1923,7 @@ pub fn single_pass_after(image: [f32; 3], mask: [f32; 4]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::games::halo3::objects::casts_lightmap_shadow;
+    use blam_sim::render::render_objects_static_lighting::casts_lightmap_shadow;
 
     /// Full inside the fade distance less its band, linear over
     /// `max(0.15·D, 2)`, gone past D; the camo term takes it out at 0.2; the
