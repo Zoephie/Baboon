@@ -19,10 +19,14 @@ use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::editor::selection::EditorTabState;
-use crate::app::model_preview::next::level::debug_frame::{ClusterPaletteKind, DebugColour};
+use blam_render::render::render_debug_structure::{DebugColour, PALETTE_KEY_BSP};
+use blam_sim::physics::collision_bsp::CollisionPlane;
+use blam_sim::scenario::scenario_pvs::{PvsSource, pvs_set};
+use blam_sim::structures::structure_cluster_palettes::ClusterPaletteKind;
+use blam_sim::structures::structures::cluster_at;
 use crate::app::model_preview::next::overlay::structure::{
-    COLLISION_PLANES, CollisionPlane, PALETTE_KEY_BSP, PATHFINDING, PORTALS, PVS, PvsSource, STRUCTURE_COLLISION, STRUCTURE_MARKERS, UNPAINTED_CLUSTERS,
-    cluster_at, palette_table, pathfinding, pathfinding_note, pvs_set, settings, swatch, with_settings,
+    COLLISION_PLANES, PATHFINDING, PORTALS, PVS, STRUCTURE_COLLISION, STRUCTURE_MARKERS, UNPAINTED_CLUSTERS, palette_table, pathfinding, pathfinding_note, settings, swatch,
+    with_settings,
 };
 use crate::app::model_preview::next::overlay::{CARD_CLUSTERS, card_menu, kind_toggle};
 use crate::app::ui_kit::ValueComboBox;
@@ -163,7 +167,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
         if source != current.pvs_source {
             with_settings(&cx.ctx, cx.tab_key, |s| s.pvs_source = source);
         }
-        let from = source.resolve(camera_cluster, &selection);
+        let from = source.resolve(camera_cluster, selection.subjects());
         let text = match from {
             None if source == PvsSource::Selection => "Select a cluster (click the structure) to start from.".to_owned(),
             None => "The camera is in no cluster.".to_owned(),
