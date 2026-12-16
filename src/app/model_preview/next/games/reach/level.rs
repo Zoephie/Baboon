@@ -39,7 +39,7 @@ use blam_tags::math::RealPoint2d;
 use blam_tags::render_method::RenderMethod;
 
 use super::level_frame::{ALBEDO, SINGLE_PASS, SINGLE_PASS_FAR};
-use super::lightmaps::{LightingPolicy, ReachLighting, per_pixel_compress_constant, single_pass_entry, static_entry};
+use blam_sim::render::lighting_interface_reach::{LightingPolicy, ReachLighting, per_pixel_compress_constant, single_pass_entry, static_entry};
 use super::materials::{FedSemantics, LIT, ReachLevelBindings, ReachMaterial, ReachVertexSpec, decal_entries, handedness_w};
 use super::shaders::ReachShaders;
 use blam_sim::models::models::RenderModelMaterial;

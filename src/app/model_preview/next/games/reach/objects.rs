@@ -108,7 +108,7 @@ pub(in crate::app::model_preview) fn level_object_lights(
             let analytical = record.and_then(|r| assembly.analytical_light(r.analytical_light_index)).map_or([0.0; 3], |a| a.colour);
             let (bounce_direction, bounce) = record.and_then(|r| r.bounce).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
             let data = mountain.and_then(|m| m.for_type(blam_tags::game::GameId::HaloReach, object.kind)).unwrap_or(MountainData::REACH_NONE);
-            let gel_sky = record.and_then(|r| super::gel::gel_sky(r.analytical_light_index, assembly.skies.len()));
+            let gel_sky = record.and_then(|r| blam_sim::render::lighting_interface_reach::gel_sky(r.analytical_light_index, assembly.skies.len()));
             ReachObjectLighting { mountain: Some(ReachObjectMountain { data, analytical, bounce_direction, bounce, weather: 1.0 }), gel_sky, ..light }
         })
         .collect()

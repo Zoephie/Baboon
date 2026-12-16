@@ -29,7 +29,7 @@ pub(in crate::app::model_preview) struct ReachObjectLighting {
     /// draw sets them (`0x180292B0C`); `None` binds zero.
     pub(in crate::app::model_preview) bounce: Option<([f32; 4], [f32; 3])>,
     /// The scenario sky whose cloud gel this light reads (a sky light's
-    /// `(u8)id % count`, `next::games::reach::gel::gel_sky`); `None` reads
+    /// `(u8)id % count`, `blam_sim::render::lighting_interface_reach::gel_sky`); `None` reads
     /// no gel (white).
     pub(in crate::app::model_preview) gel_sky: Option<u8>,
 }

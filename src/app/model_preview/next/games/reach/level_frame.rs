@@ -53,7 +53,7 @@ pub const SINGLE_PASS: EntryName = EntryName("reach_single_pass");
 pub const SINGLE_PASS_FAR: EntryName = EntryName("reach_single_pass_far");
 /// Stage 5: `albedo`.
 pub const ALBEDO: EntryName = EntryName("albedo");
-/// Stage 9: the part's static entry (`lightmaps::static_entry`).
+/// Stage 9: the part's static entry (`lighting_interface_reach::static_entry`).
 pub const STATIC_LIGHTING: EntryName = EntryName("reach_static_lighting");
 /// Stage 13: blended parts' static entry, as pass 2 (digest section 1a:
 /// "Transparent structure parts draw `static_*` as pass 2").

@@ -4,7 +4,8 @@
 //! matched against the GL preview ([`object_frame`]; its features in
 //! [`object_features`], the shield impact in [`object_shield`], the area
 //! screen effects' composite in [`object_screen`]), the level frame's
-//! stage table and lightmap rules ([`level_frame`], [`lightmaps`]), and a
+//! stage table ([`level_frame`]; its lightmap rules are the engine's
+//! `blam_sim::render::lighting_interface_reach`), and a
 //! level's structure ([`level`]) and placed objects ([`objects`]) for the
 //! level view (LV-R, `next/level/reach_compose.rs`), with its object
 //! shadows ([`shadows`]), `stli` screen-space lights ([`lights`]), the
@@ -23,7 +24,6 @@ pub mod instance_order;
 pub mod level_frame;
 pub mod level_screen;
 pub mod level_shield;
-pub mod lightmaps;
 pub mod lights;
 pub mod materials;
 pub mod object_frame;

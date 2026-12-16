@@ -1021,7 +1021,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                     (ReachPartLighting::Probe, Some(ReachInstanceLighting::Probe { terms, .. })) => {
                         let sun = assembly.analytical_light(analytical).map(|a| (a.vector, a.colour));
                         lights.push(ReachObjectLighting {
-                            gel_sky: crate::app::model_preview::next::games::reach::gel::gel_sky(analytical, assembly.skies.len()),
+                            gel_sky: blam_sim::render::lighting_interface_reach::gel_sky(analytical, assembly.skies.len()),
                             ..reach_pass_light(terms, sun)
                         });
                         InstanceLighting::Probe(lights.len() as u32 - 1)
@@ -1041,7 +1041,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                         };
                         light.map(|(light, directional)| {
                             lights.push(ReachObjectLighting {
-                                gel_sky: crate::app::model_preview::next::games::reach::gel::gel_sky(analytical, assembly.skies.len()),
+                                gel_sky: blam_sim::render::lighting_interface_reach::gel_sky(analytical, assembly.skies.len()),
                                 ..level_analytical_light(&lights[sky_index as usize], light, weather_sun_scale)
                             });
                             let at = lights.len() as u32 - 1;

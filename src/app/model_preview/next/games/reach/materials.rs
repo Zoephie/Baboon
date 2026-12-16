@@ -760,7 +760,7 @@ pub fn level_uniform(name: &str, level: &ReachLevelBindings, lighting: InstanceL
                 InstanceLighting::PerVertex { offset, .. } => offset as i32 as f32,
                 _ => 0.0,
             };
-            Some(Gen3Value::Floats(super::lightmaps::per_vertex_lighting_offset_signed(first, hdr)))
+            Some(Gen3Value::Floats(blam_sim::render::lighting_interface_reach::per_vertex_lighting_offset_signed(first, hdr)))
         }
         _ => None,
     }
@@ -877,7 +877,7 @@ pub struct ReachLevelBindings {
     /// `lightprobe_hdr_color_ps`: its `light intensity texture reference`
     /// (a 3-layer array).
     pub intensity: Option<MaterialTexture>,
-    /// `p_lightmap_compress_constant_0` (`lightmaps::per_pixel_compress_constant`).
+    /// `p_lightmap_compress_constant_0` (`lighting_interface_reach::per_pixel_compress_constant`).
     pub compress: [f32; 4],
     /// The per-vertex block's probes (`PerVertexBuffer::bytes`) and its hdr
     /// scale (`per_vertex_lighting_offset.y`).
@@ -1595,7 +1595,7 @@ impl ReachMaterial {
         let gel = light.and_then(|l| Some((l, l.gel_sky?))).and_then(|(l, sky)| {
             let g = level_gel.as_deref()?;
             let texture = g.texture(sky)?.clone();
-            Some((texture, super::gel::gel_xform(g.scale, g.speed, g.direction, l.direction, draw.scene.constants.view.time)))
+            Some((texture, blam_sim::render::lighting_interface_reach::gel_xform(g.scale, g.speed, g.direction, l.direction, draw.scene.constants.view.time)))
         });
         let vp = view.view_projection();
         let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
