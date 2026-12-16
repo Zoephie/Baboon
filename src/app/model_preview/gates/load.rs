@@ -150,11 +150,33 @@ fn preview_lines(out: &mut String, preview: &blam_sim::models::models::LoadedRen
     field_lines_grouped(out, "preview", preview, &GROUPS);
 }
 
+/// `preview`'s lines with the compiled passes the load keeps beside the
+/// model (`data.passes`) written where they were the model's own fields, as
+/// the baselines name them: Reach's `light_passes` after its `cheap_lights`,
+/// Halo 4's `light_passes` after its `cheap_lights` and `flare_pass` after
+/// its `flares`. Each is hashed as a field line is: its `Debug` text with
+/// the comma that ended it among the group's fields.
+fn pass_lines(out: &mut String, preview: &str, passes: &blam_render::render_methods::render_method_submit::ObjectPasses) {
+    for row in preview.lines() {
+        out.push_str(row);
+        out.push('\n');
+        let name = row.split(' ').next().unwrap_or("");
+        match name {
+            "preview.reach.cheap_lights" => line(out, "preview.reach.light_passes", &format!("{},", debug_text(&passes.reach_light_passes))),
+            "preview.h4.cheap_lights" => line(out, "preview.h4.light_passes", &format!("{},", debug_text(&passes.h4_light_passes))),
+            "preview.h4.flares" => line(out, "preview.h4.flare_pass", &format!("{},", debug_text(&passes.h4_flare_pass))),
+            _ => {}
+        }
+    }
+}
+
 /// What a load produced, without the ids that count loads.
 fn load_snapshot(data: &ModelPreviewData) -> String {
     let mut out = String::new();
     line(&mut out, "render_model_path", &data.render_model_path);
-    preview_lines(&mut out, &data.model);
+    let mut preview = String::new();
+    preview_lines(&mut preview, &data.model);
+    pass_lines(&mut out, &preview, &data.passes);
     for variant in &data.variants {
         let mut regions: Vec<_> = variant.regions.iter().collect();
         regions.sort();
