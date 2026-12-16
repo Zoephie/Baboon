@@ -31,7 +31,7 @@ use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AttachedAtFlag, Hal
 
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use crate::app::model_preview::next::games::reach::level_cheap::{CheapHost, object_hosts};
+use blam_sim::effects::cheap_attachments_reach::{CheapHost, object_hosts};
 use crate::core::source::TagSource;
 
 pub use crate::app::model_preview::next::games::reach::level_cheap::CheapExposure;
@@ -53,8 +53,8 @@ pub(in crate::app::model_preview) fn h4_cheap_hosts(
         let sample = assembly.object_lights.get(root as usize).and_then(|light| light.sample.as_ref());
         Some(effect_probe_intensity(sample))
     };
-    let mut hosts = object_hosts(objects, source, &intensity_of);
     let reader = crate::app::model_preview::load::TagReader::new(source);
+    let mut hosts = object_hosts(objects, &reader, &intensity_of);
     for flag in flags {
         let sample = assembly.effects.iter().position(|known| std::ptr::eq(known, *flag)).and_then(|at| assembly.effect_samples.get(at)).and_then(Option::as_ref);
         hosts.extend(flag_host(&reader, flag, effect_probe_intensity(sample), definitions));

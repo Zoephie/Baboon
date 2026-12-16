@@ -12,13 +12,11 @@
 //! sorted transparents (a stage of their own, [`cheap_stage`], before the
 //! rain's).
 //!
-//! Each object's started effects' emitters are read as the object view
-//! reads them (`read_reach_cheap_emitters`), at the object's markers in the
-//! world (`attached_lights::attachment_markers`, Reach's marker rule), and
-//! run by the object view's own `CheapField` (`submission`'s event, scale
-//! and distance gates, `update_particles`, `spawn_particles`) on the
-//! object's functions at rest, to the still's moment from the first view's
-//! eye. Each view's quads (`each_vertex`, facing that view) are drawn by
+//! Each object's started effects' emitters, read at its markers in the
+//! world and run by its own `CheapField` on its functions at rest, are the
+//! engine's (`blam_sim::effects::cheap_attachments_reach`: `CheapHost`,
+//! `ObjectCheap`), to the still's moment from the first view's eye. Each
+//! view's quads (`each_vertex`, facing that view) are drawn by
 //! the object view's cheap program (`object_sprites::CHEAP_WGSL`, the render
 //! texture array at the view's exposure, Reach's one exposure twice),
 //! premultiplied, tested and not written.
@@ -30,15 +28,12 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blam_sim::effects::effects::EffectOnsets;
-use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
-use blam_sim::effects::effect_scenery::object_group_tag;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use blam_sim::render::render_view::view_frame_of;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
@@ -46,12 +41,11 @@ use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, Shad
 use blam_sim::math::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
-use blam_sim::effects::particles::SimFrame;
-use crate::app::model_preview::particles::cheap::{CheapEmitterAt, CheapField, CheapRenderTexture, read_reach_cheap_emitters};
+use crate::app::model_preview::particles::cheap::CheapRenderTexture;
+use blam_sim::effects::cheap_attachments_reach::{CheapHost, ObjectCheap, object_hosts};
 use blam_shade::interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
 use crate::core::source::TagSource;
 
-use blam_sim::objects::object_lights_reach::{effect_markers, world_frame};
 use super::object_sprites::{CHEAP_CORNERS, CHEAP_RECORD_FLOATS, CHEAP_WGSL, cheap_state, cheap_texture_bytes};
 
 /// The cheap particles' entry: their own stage's, which draws them alone.
@@ -73,20 +67,6 @@ pub fn cheap_stage() -> crate::app::model_preview::next::stages::StageDesc {
 
 /// Where the particles reach: anywhere (no bounds to cull by).
 const REACH: f32 = 1.0e5;
-
-/// The load key each object's field runs for (another starts it again).
-const LOAD_BASE: u64 = 0xC4EA_0000_0000;
-/// Past every object's key: a flag effect's, by its place among the hosts.
-const FLAG_LOADS: u64 = 0x1_0000_0000;
-
-/// One object's emitters and what runs them.
-struct ObjectCheap {
-    emitters: Vec<CheapEmitterAt>,
-    values: FunctionValues,
-    field: CheapField,
-    onsets: EffectOnsets,
-    load: u64,
-}
 
 struct FeedState {
     view: Option<View>,
@@ -191,9 +171,7 @@ fn padded(mut floats: Vec<f32>) -> Vec<f32> {
 fn object_floats(object: &mut ObjectCheap, frame: &blam_sim::render::render_view::ViewFrame, time: f32) -> Vec<f32> {
     let Some(first) = object.emitters.first() else { return Vec::new() };
     let library = Arc::clone(first.library());
-    let shown = vec![true; object.emitters.len()];
-    let values = &object.values;
-    object.field.advance(&object.emitters, &shown, |_| Some(values), &mut object.onsets, SimFrame { bones: None, eye: frame.eye, time, load: object.load });
+    object.advance(frame.eye, time);
     let mut floats = Vec::new();
     object.field.each_vertex(&library, frame, |vertex| {
         let ([x, y, z], [u, v, layer]) = (vertex.place, vertex.texcoord);
@@ -279,22 +257,6 @@ pub struct ReachLevelCheap {
     pub notes: Vec<String>,
 }
 
-/// What starts cheap emitters in a level: an object, or (Halo 4) a
-/// `structure_meta` flag's effect on its stand-in object.
-pub(in crate::app::model_preview) struct CheapHost {
-    pub tag: Arc<blam_tags::TagFile>,
-    /// Its effects' markers, in the world.
-    pub markers: Vec<blam_sim::models::render_model_markers::RenderModelPreviewMarker>,
-    /// Where its part sits (the draw's sort and cull point).
-    pub origin: [f32; 3],
-    pub cluster: Option<(u8, u16)>,
-    /// Its effect lightprobe's intensity, none for 1.
-    pub intensity: Option<f32>,
-    /// Its object, for its functions at rest; none for a flag's effect,
-    /// whose scales A and B are 1 and which has no object functions.
-    pub object: Option<usize>,
-}
-
 impl ReachLevelCheap {
     /// Every object of `objects` whose started effects emit cheap
     /// particles, one part each in `scene`, at `stops` until a view gives
@@ -302,7 +264,7 @@ impl ReachLevelCheap {
     /// `intensity_of` gives object `index`'s effect lightprobe intensity
     /// (`ProbeParticleLight::intensity` of its sample), none for 1.
     pub fn attach(objects: &Halo3LevelObjects, source: &TagSource, scene: &mut Scene, stops: f32, time: f32, intensity_of: &dyn Fn(usize) -> Option<f32>) -> Option<Self> {
-        let hosts = object_hosts(objects, source, intensity_of);
+        let hosts = object_hosts(objects, &TagReader::new(source), intensity_of);
         Self::attach_hosts(objects, hosts, source, scene, stops, time, CheapExposure::Reach)
     }
 
@@ -314,28 +276,15 @@ impl ReachLevelCheap {
         let mut render: Option<(CheapRenderTexture, usize)> = None;
         let mut notes = Vec::new();
         for (at, host) in hosts.into_iter().enumerate() {
-            let mut emitters = read_reach_cheap_emitters(&reader, &host.tag, 0, &host.markers, world_frame);
-            if let Some(intensity) = host.intensity {
-                emitters.iter_mut().for_each(|at| at.intensity = intensity);
-            }
-            if host.object.is_none() {
-                emitters.iter_mut().for_each(|at| at.objectless = true);
-            }
-            let Some(first) = emitters.first() else { continue };
+            let Some(object) = ObjectCheap::read(objects, &host, at, &reader, time) else { continue };
+            let first = &object.emitters[0];
             if render.is_none() {
                 match first.library().render_texture() {
                     Some(texture) => render = Some((texture.clone(), Arc::as_ptr(first.library()) as usize)),
                     None => notes.push("cheap particles: their library has no render texture (the game draws none)".to_owned()),
                 }
             }
-            let values = match host.object {
-                Some(index) => {
-                    let wanted: Vec<String> = emitters.iter().flat_map(|at| at.scale_names()).filter(|name| !name.is_empty()).map(str::to_owned).collect();
-                    objects.function_values_at_rest(index, &wanted, time)
-                }
-                None => FunctionValues::default(),
-            };
-            held.push(ObjectCheap { emitters, values, field: CheapField::default(), onsets: EffectOnsets::default(), load: LOAD_BASE + host.object.map_or(FLAG_LOADS + at as u64, |index| index as u64) });
+            held.push(object);
             kept.push(host);
         }
         let (render, library) = render?;
@@ -371,22 +320,6 @@ impl ReachLevelCheap {
         let objects = kept.iter().filter_map(|host| host.object).collect();
         Some(Self { feed, instances, objects, clusters, emitters, notes })
     }
-}
-
-/// Every object of `objects` as a [`CheapHost`] (`intensity_of` as
-/// [`ReachLevelCheap::attach`]'s).
-pub(in crate::app::model_preview) fn object_hosts(objects: &Halo3LevelObjects, source: &TagSource, intensity_of: &dyn Fn(usize) -> Option<f32>) -> Vec<CheapHost> {
-    let reader = TagReader::new(source);
-    let mut hosts = Vec::new();
-    for index in 0..objects.objects.len() {
-        let Some(definition) = objects.definition_of(index) else { continue };
-        let Some(group) = object_group_tag(&definition.tag.group) else { continue };
-        let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
-        let markers = effect_markers(objects, index, &tag, &reader);
-        let origin = objects.objects[index].transform;
-        hosts.push(CheapHost { tag, markers, origin: [origin[9], origin[10], origin[11]], cluster: objects.objects[index].cluster, intensity: intensity_of(index), object: Some(index) });
-    }
-    hosts
 }
 
 #[cfg(test)]

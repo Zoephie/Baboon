@@ -16,7 +16,7 @@
 //!   `render_object_internal` (M 0x1408EE840) with recent and current damage
 //!   1, **the scale A where Reach passes vitality 1**, and the age as
 //!   `event_time` ([`H4EffectShieldPart`]). The walk is Reach's
-//!   (`reach::level_shield::effect_shield_parts`), which this reuses.
+//!   (`cheap_attachments_reach::effect_shield_parts`), which this reuses.
 //! - **An object's own shield** (`render always`): `get_object_values` (M
 //!   0x140657470) asks M 0x140F28760 only when the model's runtime flag 0x200
 //!   (`model can have shield impact effect`, set by the tool) is set: from
@@ -61,7 +61,7 @@ pub const LEVEL_SHIELD_TAGS: DrawableTags = DrawableTags::SHIELD;
 pub struct H4EffectShieldPart {
     /// Reach's walk's part: object, `shield_impact`, age over duration and
     /// the location's first instance.
-    pub part: crate::app::model_preview::next::games::reach::level_shield::EffectShieldPart,
+    pub part: blam_sim::effects::cheap_attachments_reach::EffectShieldPart,
     /// The effect's scale A (its attachment's primary scale at rest, 1 when
     /// it names none), which `render_object_internal` reads where Reach
     /// reads vitality 1.
@@ -72,7 +72,7 @@ pub struct H4EffectShieldPart {
 /// doc).
 pub(in crate::app::model_preview) fn h4_effect_shield_parts(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<H4EffectShieldPart> {
     use blam_sim::objects::object_functions::object_value;
-    let parts = crate::app::model_preview::next::games::reach::level_shield::effect_shield_parts(objects, index, tag, reader);
+    let parts = blam_sim::effects::cheap_attachments_reach::effect_shield_parts(objects, index, tag, reader);
     if parts.is_empty() {
         return Vec::new();
     }

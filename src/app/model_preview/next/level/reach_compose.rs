@@ -1216,7 +1216,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     {
         // What the started effects' camo parts leave (REACH-SHIELDCAMO):
         // reported; the level frame draws no active camo pass.
-        let camo = crate::app::model_preview::next::games::reach::level_shield::level_camo(&objects, &tag_source);
+        let camo = blam_sim::effects::cheap_attachments_reach::level_camo(&objects, &crate::app::model_preview::load::TagReader::new(&tag_source));
         if !camo.by_object.is_empty() {
             notes.push(format!("effect camo: {} objects take active camo at rest, not drawn (the level frame has no active camo pass): {:?}", camo.by_object.len(), camo.by_object));
         }
