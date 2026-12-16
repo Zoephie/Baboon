@@ -20,6 +20,7 @@ use super::layout::{curvature_basis, safe_area};
 use super::pass::{BITMAPS_PASS, HUD_BLOCK_BYTES, HudPass, HudVertex};
 use super::scene::{Blend, HudQuad, HudScene, Look, quad_mesh};
 use crate::app::model_preview::common::image::{Image, ImageTexels};
+use crate::app::model_preview::gen3::materials::Gen3Bitmap;
 use crate::app::model_preview::next::gpu::{Gpu, with_error_scope};
 use crate::app::model_preview::next::host::state::Host;
 use crate::core::shader_interface::{TextureKind, UniformBlock, ValueType};
@@ -146,9 +147,9 @@ struct PassGpu {
     texture_groups: HashMap<TextureGroupKey, Arc<wgpu::BindGroup>>,
 }
 
-/// A texture bind group's bitmap (`None`: the blank texture) and whether
-/// it repeats across.
-type TextureGroupKey = (Option<(String, usize)>, bool);
+/// A texture bind group's bitmap (`None`: the blank texture), whether it
+/// repeats across, and a Halo 2 shader's own bitmaps.
+type TextureGroupKey = (Option<(String, usize)>, bool, Option<Arc<str>>);
 
 /// A bitmap on the GPU, and the image it was made from.
 struct HudTexture {
@@ -228,13 +229,18 @@ impl HudResources {
     /// A quad's bitmap on the GPU, uploaded the first time it is asked for.
     fn texture(&mut self, quad: &HudQuad) -> Option<wgpu::TextureView> {
         let image = quad.image.as_ref()?;
-        let (decoded, texels, mips) = &image.bitmap;
-        let fresh = self.textures.get(&image.key).is_none_or(|known| !Arc::ptr_eq(&known.image, decoded));
+        self.texture_of(&image.key, &image.bitmap)
+    }
+
+    /// The bitmap kept under `key` on the GPU, uploaded when it's new.
+    fn texture_of(&mut self, key: &(String, usize), bitmap: &Gen3Bitmap) -> Option<wgpu::TextureView> {
+        let (decoded, texels, mips) = bitmap;
+        let fresh = self.textures.get(key).is_none_or(|known| !Arc::ptr_eq(&known.image, decoded));
         if fresh {
             let view = upload_image(&self.gpu, decoded, *texels, mips.as_deref());
-            self.textures.insert(image.key.clone(), HudTexture { image: Arc::clone(decoded), view });
+            self.textures.insert(key.clone(), HudTexture { image: Arc::clone(decoded), view });
         }
-        self.textures.get(&image.key)?.view.clone()
+        self.textures.get(key)?.view.clone()
     }
 
     fn prepare(&mut self, call: &HudCallback, screen: &ScreenDescriptor) {
@@ -353,6 +359,16 @@ impl HudResources {
             };
             let is_bitmaps = Arc::ptr_eq(source, bitmaps);
             let texture = self.texture(quad);
+            // A Halo 2 shader's own bitmaps, by sampler slot.
+            let maps: Vec<(u32, wgpu::TextureView)> = match (&quad.maps, is_bitmaps) {
+                (Some(maps), false) => maps
+                    .maps
+                    .iter()
+                    .filter_map(|map| Some((map.slot, self.texture_of(&map.key, &map.bitmap)?)))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let maps_key = quad.maps.as_ref().filter(|_| !is_bitmaps).map(|maps| Arc::clone(&maps.key));
             let wraps = quad.wraps;
             let bitmap_key = quad.image.as_ref().filter(|_| texture.is_some()).map(|image| image.key.clone());
             let target = self.target;
@@ -368,8 +384,11 @@ impl HudResources {
             };
             let textures = pass
                 .texture_groups
-                .entry((bitmap_key, wraps))
-                .or_insert_with(|| Arc::new(texture_group(&gpu, pass_texture_parts(&pass.source), &pass.texture_layout, texture.as_ref().unwrap_or(&blank), &sampler)))
+                .entry((bitmap_key, wraps, maps_key))
+                .or_insert_with(|| {
+                    let widget = texture.as_ref().unwrap_or(&blank);
+                    Arc::new(texture_group(&gpu, &pass.source, &pass.texture_layout, widget, &maps, &sampler))
+                })
                 .clone();
             // The pass's own block, then the HUD's.
             let mut offsets = Vec::with_capacity(2);
@@ -523,20 +542,33 @@ fn write_member(bytes: &mut [u8], block: &UniformBlock, name: &str, value: [f32;
     }
 }
 
-/// The pass's textures and sampler slots: (texture binding, sampler binding) pairs.
-fn pass_texture_parts(pass: &HudPass) -> (Vec<u32>, Vec<u32>) {
-    let textures = pass.interface.textures.iter().map(|texture| texture.binding).collect();
-    let samplers = pass.interface.samplers.iter().map(|sampler| sampler.binding).collect();
-    (textures, samplers)
-}
-
-/// The widget's one bitmap on every texture the pass has, and the sampler
-/// in every sampler slot.
-fn texture_group(gpu: &Gpu, (textures, samplers): (Vec<u32>, Vec<u32>), layout: &wgpu::BindGroupLayout, texture: &wgpu::TextureView, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
-    let entries: Vec<wgpu::BindGroupEntry> = textures
+/// The widget's bitmap on every texture the pass has, but where a Halo 2
+/// shader's own bitmap (`maps`) sits on the texture's sampler slot, and the
+/// sampler in every sampler slot.
+fn texture_group(
+    gpu: &Gpu,
+    pass: &HudPass,
+    layout: &wgpu::BindGroupLayout,
+    widget: &wgpu::TextureView,
+    maps: &[(u32, wgpu::TextureView)],
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let entries: Vec<wgpu::BindGroupEntry> = pass
+        .interface
+        .textures
         .iter()
-        .map(|binding| wgpu::BindGroupEntry { binding: *binding, resource: wgpu::BindingResource::TextureView(texture) })
-        .chain(samplers.iter().map(|binding| wgpu::BindGroupEntry { binding: *binding, resource: wgpu::BindingResource::Sampler(sampler) }))
+        .map(|texture| {
+            // A Halo 2 stage names its sampler by register (`s1`).
+            let slot = texture.name.strip_prefix('s').and_then(|slot| slot.parse().ok()).unwrap_or(texture.sampler_slot);
+            let view = maps.iter().find(|(map, _)| *map == slot).map_or(widget, |(_, view)| view);
+            wgpu::BindGroupEntry { binding: texture.binding, resource: wgpu::BindingResource::TextureView(view) }
+        })
+        .chain(
+            pass.interface
+                .samplers
+                .iter()
+                .map(|slot| wgpu::BindGroupEntry { binding: slot.binding, resource: wgpu::BindingResource::Sampler(sampler) }),
+        )
         .collect();
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hud textures"), layout, entries: &entries })
 }
@@ -666,6 +698,7 @@ fn blend_state(blend: Blend) -> Option<wgpu::BlendState> {
     let (source, destination) = match blend {
         Blend::Opaque => return None,
         Blend::Additive => (F::One, F::One),
+        Blend::AdditiveAlpha => (F::SrcAlpha, F::One),
         Blend::Multiply => (F::Dst, F::Zero),
         Blend::DoubleMultiply => (F::Dst, F::Src),
         Blend::PremultipliedAlpha => (F::One, F::OneMinusSrcAlpha),

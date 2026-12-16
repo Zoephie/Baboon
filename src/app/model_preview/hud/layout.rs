@@ -409,6 +409,10 @@ pub(crate) fn most_of(name: &str) -> f32 {
 /// The most grenades a count's slider reaches.
 pub(crate) const MOST_GRENADES: f32 = 4.0;
 
+/// Halo 2's game value for playing as an Elite: the Dervish's (and
+/// multiplayer Elites') colours and plates.
+pub(crate) const ELITE: &str = "hud_elite";
+
 pub(crate) fn default_external(name: &str) -> f32 {
     // A full magazine and its spares, until the weapon says.
     match name {
@@ -424,6 +428,11 @@ pub(crate) fn default_external(name: &str) -> f32 {
     const AT_REST: &[&str] = &[
         "zero", "autoaim", "error", "recent", "heat", "charge", "reload", "locking", "pickup",
         "distance", "timer", "elevation", "airstrike", "impulse", "camera",
+        // Halo 2's: playing as an Elite (the Dervish's colours), a waypoint's
+        // turn and how far off screen it is, an emblem's pieces.
+        "elite", "theta", "_os_", "emblem",
+        // Halo 2's time spent on a depleted shield or an overheat.
+        "time on",
     ];
     if AT_REST.iter().any(|word| name.contains(word)) { 0.0 } else { 1.0 }
 }
@@ -1073,6 +1082,8 @@ mod tests {
         assert_eq!(default_external("weapon barrel error scale"), 0.0);
         assert_eq!(default_external("weapon ammo loaded"), 1.0);
         assert_eq!(default_external("frag grenade count"), 2.0);
+        assert_eq!(default_external("UNIT time on dpl shld"), 0.0);
+        assert_eq!(default_external("UNIT shield"), 1.0);
     }
 
     /// Fullscreen wide's safe area: 7% in from each side and 6.5% from the

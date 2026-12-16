@@ -94,6 +94,14 @@ pub(crate) struct Equippable {
     pub(super) only_dual: bool,
 }
 
+impl Equippable {
+    /// Whether it can be dual wielded: `can be dual wielded` or `can only
+    /// be dual wielded`.
+    pub(crate) fn dual(&self) -> bool {
+        self.dual
+    }
+}
+
 /// One `mode:class:type` of a graph.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct GraphEntry {

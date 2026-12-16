@@ -207,6 +207,21 @@ float hlsl_dot(float a, float b) { return a * b; }
 float hlsl_lerp(float a, float b, float t) { return mix(a, b, t); }
 float hlsl_max(float a, float b) { return max(a, b); }
 float hlsl_pow(float a, float b) { return pow(a, b); }
+float hlsl_fmod(float a, float b) { return a - b * trunc(a / b); }
+vec2 hlsl_fmod(vec2 a, vec2 b) { return a - b * trunc(a / b); }
+vec3 hlsl_fmod(vec3 a, vec3 b) { return a - b * trunc(a / b); }
+// HLSL builds a matrix row by row and GLSL column by column, so the same
+// list is each one's transpose, and HLSL's `mul(a, b)` is GLSL's `b * a`.
+vec2 hlsl_mul(vec2 a, mat2 b) { return b * a; }
+vec2 hlsl_mul(mat2 a, vec2 b) { return b * a; }
+mat2 hlsl_mul(mat2 a, mat2 b) { return b * a; }
+vec3 hlsl_mul(vec3 a, mat3 b) { return b * a; }
+vec3 hlsl_mul(mat3 a, vec3 b) { return b * a; }
+mat3 hlsl_mul(mat3 a, mat3 b) { return b * a; }
+vec4 hlsl_mul(vec4 a, mat4 b) { return b * a; }
+vec4 hlsl_mul(mat4 a, vec4 b) { return b * a; }
+mat4 hlsl_mul(mat4 a, mat4 b) { return b * a; }
+vec4 hlsl_fmod(vec4 a, vec4 b) { return a - b * trunc(a / b); }
 ";
 
 /// `dot`, `lerp` and `max` promote scalar arguments in HLSL, in any position.
@@ -282,6 +297,17 @@ pub(crate) fn translate_statement(code: &str, alpha_test: Option<AlphaTest>) -> 
                 "float2" | "half2" => out.push_str("vec2"),
                 "half" => out.push_str("float"),
                 "frac" => out.push_str("fract"),
+                "float2x2" | "half2x2" => out.push_str("mat2"),
+                "float3x3" | "half3x3" => out.push_str("mat3"),
+                "float4x4" | "half4x4" => out.push_str("mat4"),
+                "mul" => out.push_str("hlsl_mul"),
+                // HLSL's names for GLSL's own: `atan2(y, x)` takes its
+                // arguments in GLSL's order.
+                "atan2" => out.push_str("atan"),
+                "rsqrt" => out.push_str("inversesqrt"),
+                "ddx" => out.push_str("dFdx"),
+                "ddy" => out.push_str("dFdy"),
+                "fmod" => out.push_str("hlsl_fmod"),
                 "lerp" => out.push_str("hlsl_lerp"),
                 "dot" => out.push_str("hlsl_dot"),
                 "max" => out.push_str("hlsl_max"),

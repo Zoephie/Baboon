@@ -21,10 +21,11 @@ use super::read::{
 };
 use crate::app::model_preview::common::fields::{elements, ref_path};
 use crate::app::model_preview::common::named_function::tag_function_at;
-use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9DrawPass, PASS_GLSL_VERSION};
+use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9DrawPass, Dx9TextureSource, PASS_GLSL_VERSION};
+use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_hud_bitmap};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use super::pass::HudPass;
-use crate::app::model_preview::h2::shader::{prepare_draw_pass, resolve_h2_layer_passes};
+use crate::app::model_preview::h2::shader::{h2_pass_reads_scene, prepare_draw_pass, resolve_h2_layer_passes};
 use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
 
@@ -364,15 +365,47 @@ pub(crate) struct H2Shading {
     pub(crate) draw: Dx9DrawPass,
     /// The register components the widget's fade fills (`global_alpha`).
     pub(crate) alpha: Vec<(u32, usize)>,
+    /// The shader's own bitmaps (a mask, say), each on its sampler slot;
+    /// every other slot samples the widget's bitmap.
+    pub(crate) maps: ShaderMaps,
+    /// The game values its animations read besides the widget's own
+    /// inputs (`hud_input1`, `hud_input2`).
+    pub(crate) reads: Vec<String>,
+    /// It distorts the game world behind the HUD (a scope's blur): over the
+    /// preview's plain background that looks like nothing at all, so it
+    /// isn't drawn.
+    pub(crate) reads_screen: bool,
+}
+
+/// A Halo 2 HUD shader's own bitmaps: what they're known by (the texture
+/// bind groups' key), and each with its sampler slot.
+#[derive(Clone)]
+pub(crate) struct ShaderMaps {
+    pub(crate) key: Arc<str>,
+    pub(crate) maps: Arc<[ShaderMap]>,
+}
+
+/// One of a shader's own bitmaps, on sampler slot `slot`.
+pub(crate) struct ShaderMap {
+    pub(crate) slot: u32,
+    /// Path and image index: what the texture is kept under.
+    pub(crate) key: (String, usize),
+    pub(crate) bitmap: Gen3Bitmap,
 }
 
 impl H2Shading {
     /// The pixel shader's constants at `seconds`, faded by `alpha`.
     /// The pass's constants at `seconds`, faded to `alpha`, with the
     /// widget's `inputs` as `hud_input1` and `hud_input2`.
-    pub(crate) fn constants(&self, seconds: f32, alpha: f32, inputs: [f32; 2]) -> Vec<(u32, [f32; 4])> {
+    /// The pass's constants at `seconds`, faded to `alpha`, with the
+    /// widget's `inputs` as `hud_input1` and `hud_input2` and the game
+    /// `values` for the rest it reads.
+    pub(crate) fn constants(&self, seconds: f32, alpha: f32, inputs: [f32; 2], game: &super::layout::Values) -> Vec<(u32, [f32; 4])> {
         let values: crate::app::model_preview::functions::FunctionValues =
-            [("hud_input1".to_owned(), inputs[0]), ("hud_input2".to_owned(), inputs[1])].into();
+            [("hud_input1".to_owned(), inputs[0]), ("hud_input2".to_owned(), inputs[1])]
+                .into_iter()
+                .chain(self.reads.iter().map(|name| (name.clone(), game.get(name))))
+                .collect();
         let clock = Dx9Clock { time: seconds, values: Some(&values) };
         let mut constants = self.draw.constants.clone();
         for (register, value) in &mut constants {
@@ -425,16 +458,54 @@ pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, St
             })
         })
         .collect();
-    // The pass's own vertex stage isn't drawn, so any stands in.
+    // The pass's own vertex stage isn't drawn, so any stands in. Its own
+    // bitmaps decode as the widget's do.
+    let mut loaded: Vec<(String, Gen3Bitmap)> = Vec::new();
     let draw = prepare_draw_pass(
         &pass,
         &psh,
         Default::default(),
         1.0,
-        |_, _| None,
+        |path, _| {
+            let mut bitmap = read_hud_bitmap(reader, path, 0)?;
+            // Read raw, as the widget's own (Halo 2's HUD shaders apply no
+            // sRGB curve).
+            bitmap.1 = crate::app::model_preview::common::image::ImageTexels::Linear;
+            let image = Arc::clone(&bitmap.0);
+            loaded.push((path.to_owned(), bitmap));
+            Some(image)
+        },
         |_| [1.0, 1.0],
         Some((Dx9VertexStage::Default, Arc::from(""))),
     )?;
+    let maps: Arc<[ShaderMap]> = draw
+        .textures
+        .iter()
+        .filter_map(|texture| {
+            let Dx9TextureSource::Image(Some(image)) = &texture.source else {
+                return None;
+            };
+            let (path, bitmap) = loaded.iter().find(|(_, bitmap)| Arc::ptr_eq(&bitmap.0, image))?;
+            Some(ShaderMap { slot: texture.slot, key: (path.clone(), 0), bitmap: bitmap.clone() })
+        })
+        .collect();
+    let key = maps.iter().map(|map| format!("{}={}", map.slot, map.key.0)).collect::<Vec<_>>().join(";");
     let gen3 = HudPass::flat(&draw.fragment)?;
-    Ok(H2Shading { pass: Arc::new(gen3), key: format!("h2:{}", pass.path), draw, alpha })
+    let mut reads: Vec<String> = draw
+        .function_inputs()
+        .filter(|name| !name.is_empty() && !name.starts_with("hud_input"))
+        .map(str::to_owned)
+        .collect();
+    reads.sort();
+    reads.dedup();
+    let reads_screen = h2_pass_reads_scene(&pass);
+    Ok(H2Shading {
+        pass: Arc::new(gen3),
+        key: format!("h2:{}", pass.path),
+        draw,
+        alpha,
+        maps: ShaderMaps { key: Arc::from(key), maps },
+        reads,
+        reads_screen,
+    })
 }

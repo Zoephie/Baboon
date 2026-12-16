@@ -92,9 +92,36 @@ pub(crate) fn translate_for(
     let mut in_struct = false;
     let mut brace_depth = 0usize;
     let mut widths = HashMap::new();
+    // A helper function a hand-written pass declares before `main` (Halo 2
+    // Rebalanced's scopes), and those finished.
+    let mut helper: Option<Helper> = None;
+    let mut helpers = String::new();
     for line in &lines {
         let code = line.split("//").next().unwrap_or("").trim();
         if code.is_empty() || code.starts_with(';') {
+            continue;
+        }
+        if let Some(open) = helper.as_mut() {
+            let opens = code.matches('{').count();
+            let closes = code.matches('}').count();
+            if open.in_signature {
+                open.text.push_str(&translate_statement(code, None));
+                open.text.push('\n');
+                if opens > 0 {
+                    open.in_signature = false;
+                    open.depth = opens.saturating_sub(closes);
+                }
+            } else {
+                open.depth = (open.depth + opens).saturating_sub(closes);
+                let statement = translate_statement(code, options.alpha_test);
+                open.text.push_str("    ");
+                open.text.push_str(&convert_assignments(&statement, &mut open.widths));
+                open.text.push('\n');
+            }
+            if !open.in_signature && open.depth == 0 {
+                helpers.push_str(&open.text);
+                helper = None;
+            }
             continue;
         }
         if in_struct {
@@ -115,6 +142,28 @@ pub(crate) fn translate_for(
             }
             if code.contains("main(") {
                 in_signature = true;
+                continue;
+            }
+            if is_helper_signature(code) {
+                let mut open = Helper { text: translate_statement(code, None), in_signature: true, depth: 0, widths: HashMap::new() };
+                open.text.push('\n');
+                let (opens, closes) = (code.matches('{').count(), code.matches('}').count());
+                if opens > 0 {
+                    open.in_signature = false;
+                    open.depth = opens.saturating_sub(closes);
+                }
+                if !open.in_signature && open.depth == 0 {
+                    helpers.push_str(&open.text);
+                } else {
+                    helper = Some(open);
+                }
+                continue;
+            }
+            // A constant of the file's own: `static const float scale = 1;`.
+            if let Some(constant) = code.strip_prefix("static const ").or_else(|| code.strip_prefix("const ")) {
+                uniforms.push_str("const ");
+                uniforms.push_str(&translate_statement(constant, None));
+                uniforms.push('\n');
                 continue;
             }
             if let Some(uniform) = translate_declaration(code, &mut samplers)? {
@@ -144,6 +193,7 @@ pub(crate) fn translate_for(
     glsl.push_str(&uniforms);
     glsl.push_str(HELPERS);
     glsl.push_str(&promoting_helpers());
+    glsl.push_str(&helpers);
     glsl.push_str("vec4 pixel_main() {\n");
     for input in INPUTS {
         let _ = writeln!(glsl, "    vec4 {input} = v_{input};");
@@ -159,6 +209,30 @@ pub(crate) fn translate_for(
         return Ok(TranslatedPixelShader { glsl, constants, samplers, interface: Some(interface) });
     }
     Ok(TranslatedPixelShader { glsl, constants, samplers, interface: None })
+}
+
+/// A helper function being read: its GLSL so far, whether its signature
+/// is still open, how deep its braces are, and its locals' widths.
+struct Helper {
+    text: String,
+    in_signature: bool,
+    depth: usize,
+    widths: HashMap<String, usize>,
+}
+
+/// Whether `code` opens a function's signature: a return type, a name and
+/// its parameters, and no register or semicolon (a declaration has those).
+fn is_helper_signature(code: &str) -> bool {
+    const TYPES: [&str; 11] =
+        ["void", "float", "float2", "float3", "float4", "half", "half2", "half3", "half4", "bool", "int"];
+    let mut words = code.split_whitespace();
+    let (Some(ty), Some(name)) = (words.next(), words.next()) else {
+        return false;
+    };
+    TYPES.contains(&ty)
+        && name.contains('(')
+        && !code.contains(':')
+        && !code.trim_end().ends_with(';')
 }
 
 /// Split a file into its shared header and the section `cases` selects. A
@@ -344,6 +418,47 @@ mod tests {
         \x20   return r0;\n}\n\
         #case $variant=1\n\
         float4 main()\n{\n    return 1;\n}\n";
+
+    /// A hand-written pass (Halo 2 Rebalanced's scrolling compass) may call
+    /// HLSL intrinsics GLSL spells otherwise; the control is `frac`, which
+    /// already was.
+    #[test]
+    fn hlsl_intrinsics_become_glsls() {
+        let source = FIXTURE.replacen(
+            "r0= s0tex.Sample(s0, tc0.xy/tc0.w);",
+            "float yaw = atan2(c1.g, c1.r); float s = rsqrt(fmod(yaw, 2.0)); r0= s0tex.Sample(s0, tc0.xy/tc0.w) * s;",
+            1,
+        );
+        let shader = translate(&source, "#version 330\n", &Default::default()).unwrap();
+        assert!(shader.glsl.contains("atan(c1.g, c1.r)"), "{}", shader.glsl);
+        assert!(shader.glsl.contains("inversesqrt(hlsl_fmod(yaw, 2.0))"), "{}", shader.glsl);
+        assert!(shader.glsl.contains("fract("), "{}", shader.glsl);
+        assert!(!shader.glsl.contains("atan2"), "{}", shader.glsl);
+    }
+
+    /// A hand-written pass's own constant and helper function (Halo 2
+    /// Rebalanced's scopes), declared before `main`, come across; the
+    /// control is that `main` reads them as before.
+    #[test]
+    fn a_files_own_constants_and_functions_come_across() {
+        let source = FIXTURE
+            .replacen(
+                "float4 c1 : register(C1);\n",
+                "float4 c1 : register(C1);\nstatic const float scrollScale = 2;\nfloat2 scrolled(float2 uv,\n    float amount)\n{\n    float2 moved = uv;\n    moved.x = frac(moved.x + amount * scrollScale);\n    float2x2 turn = float2x2(1, 0, 0, 1);\n    moved = mul(moved, turn);\n    return moved;\n}\n",
+                1,
+            )
+            .replacen("r0= s0tex.Sample(s0, tc0.xy/tc0.w);", "r0= s0tex.Sample(s0, scrolled(tc0.xy, c1.x));", 1);
+        let shader = translate(&source, "#version 330\n", &Default::default()).unwrap();
+        assert!(shader.glsl.contains("const float scrollScale = 2.0;"), "{}", shader.glsl);
+        assert!(shader.glsl.contains("vec2 scrolled(vec2 uv,"), "{}", shader.glsl);
+        assert!(shader.glsl.contains("fract(moved.x + amount * scrollScale)"), "{}", shader.glsl);
+        assert!(shader.glsl.contains("mat2 turn= mat2(1.0, 0.0, 0.0, 1.0);"), "{}", shader.glsl);
+        assert!(shader.glsl.contains("moved= to2(hlsl_mul(moved, turn));"), "{}", shader.glsl);
+        assert!(shader.glsl.contains("texture(s0, scrolled(tc0.xy, c1.x))"), "{}", shader.glsl);
+        assert!(!shader.glsl.contains("float2"), "{}", shader.glsl);
+        let helper = shader.glsl.find("vec2 scrolled(").unwrap();
+        assert!(helper < shader.glsl.find("vec4 pixel_main()").unwrap(), "{}", shader.glsl);
+    }
 
     #[test]
     fn the_dx11_branch_of_the_selected_case_is_translated() {

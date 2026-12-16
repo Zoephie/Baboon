@@ -214,6 +214,7 @@ struct Built {
     hud: HudDefinition,
     globals: HudGlobals,
     images: HashMap<(usize, usize), WidgetImage>,
+    elite_images: HashMap<(usize, usize), WidgetImage>,
     passes: HashMap<String, Result<Arc<super::pass::HudPass>, String>>,
     /// The text widgets' fonts and messages.
     text: HudText,
@@ -360,8 +361,16 @@ enum WeaponList {
     Unlisted,
     /// Asked for; the Weapons card starts the listing next frame.
     Wanted,
-    Listing(mpsc::Receiver<Vec<WeaponOption>>),
-    Listed(Vec<WeaponOption>),
+    Listing(mpsc::Receiver<Vec<ListedWeapon>>),
+    Listed(Vec<ListedWeapon>),
+}
+
+/// A weapon the biped can hold, and whether it can be dual wielded (its
+/// `can be dual wielded` or `can only be dual wielded` flag): only those
+/// are offered as a Secondary.
+struct ListedWeapon {
+    option: WeaponOption,
+    dual: bool,
 }
 
 /// The Weapons card's rows: the weapon in hand, the one dual wielded in
@@ -723,6 +732,14 @@ fn build(
         None => Some(resting_values(tag)),
     }
     .unwrap_or_default();
+    // An Elite's HUD (the Dervish's, multiplayer Elites') starts in its
+    // Elite colours and plates. The game sets `hud_elite` from the player's
+    // character; the preview has only the HUD's name to go by.
+    let elite_hud = kind == HudKind::H2
+        && hud_path.or(page_path).is_some_and(|path| {
+            let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+            name.contains("dervish") || name.contains("elite")
+        });
     // A biped's weapons add their own HUDs over its own.
     let mut weapon_huds = [None, None, None];
     for ((weapon, (_, layer)), weapon_hud) in weapons.iter().zip(WEAPON_SLOTS).zip(&mut weapon_huds) {
@@ -768,37 +785,50 @@ fn build(
         HudKind::Chud => read_hud_globals(&reader, skin),
     };
     let mut images = HashMap::new();
+    let mut elite_images = HashMap::new();
     let mut passes = HashMap::new();
     let mut h2_shading = HashMap::new();
     // Halo 2's shaders, read once each, for their widgets to share.
     let mut shaders: HashMap<String, Option<Arc<super::read_h2::H2Shading>>> = HashMap::new();
     let mut inputs = BTreeSet::new();
+    let mut shader_reads_of = Vec::new();
     let mut sources = Gen3Sources::new(source);
     let no_render = super::read::Render::default();
     for (collection_index, collection) in hud.collections.iter().enumerate() {
         for (widget_index, widget) in collection.widgets.iter().enumerate() {
             let shader_file = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render));
             if let WidgetKind::Bitmap { bitmap: Some(path), sequence, manual, .. } = &widget.kind
-                && let Some(mut image) = widget_image(&reader, path, *sequence, *manual)
+                && let Some(image) = widget_image(&reader, path, *sequence, *manual)
             {
-                if matches!(shader_file, Some("chud_meter" | "chud_meter_shield")) {
-                    image.meter_rounds = super::scene::meter_rounds(&image);
+                let prepare = |mut image: WidgetImage| {
+                    if matches!(shader_file, Some("chud_meter" | "chud_meter_shield")) {
+                        image.meter_rounds = super::scene::meter_rounds(&image);
+                    }
+                    // Halo 2's and CE's HUD shaders work on the texels as they
+                    // are stored, with no sRGB curve: read through one, the
+                    // last bullet of an empty meter (blue 4 of 255) fell under
+                    // the shader's cut and lit.
+                    if kind != HudKind::Chud {
+                        image.bitmap.1 = crate::app::model_preview::common::image::ImageTexels::Linear;
+                    }
+                    // CE places a sprite by its whole rectangle, the sheet's
+                    // padding included, as it does a bitmap by its whole
+                    // (power-of-two) size: that is how a meter lands inside
+                    // its outline.
+                    if widget.base.ce.is_some() {
+                        image.reach = image.size;
+                    }
+                    image
+                };
+                let key = (collection_index, widget_index);
+                images.insert(key, prepare(image));
+                if kind == HudKind::H2
+                    && let Some(elite) = super::scene::widget_frame(&reader, path, *sequence, 1, *manual)
+                {
+                    elite_images.insert(key, prepare(elite));
+                    shader_reads_of.push((key, vec![super::layout::ELITE.to_owned()]));
+                    inputs.insert(super::layout::ELITE.to_owned());
                 }
-                // Halo 2's and CE's HUD shaders work on the texels as they
-                // are stored, with no sRGB curve: read through one, the
-                // last bullet of an empty meter (blue 4 of 255) fell under
-                // the shader's cut and lit.
-                if kind != HudKind::Chud {
-                    image.bitmap.1 = crate::app::model_preview::common::image::ImageTexels::Linear;
-                }
-                // CE places a sprite by its whole rectangle, the sheet's
-                // padding included, as it does a bitmap by its whole
-                // (power-of-two) size: that is how a meter lands inside
-                // its outline.
-                if widget.base.ce.is_some() {
-                    image.reach = image.size;
-                }
-                images.insert((collection_index, widget_index), image);
             }
             if let Some(file) = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render))
                 && !passes.contains_key(file)
@@ -819,11 +849,25 @@ fn build(
                     h2_shading.insert((collection_index, widget_index), shading.clone());
                 }
             }
-            for input in widget.base.reads() {
+            let shader_reads = h2_shading.get(&(collection_index, widget_index)).map(|shading| shading.reads.clone());
+            if let Some(reads) = shader_reads {
+                shader_reads_of.push(((collection_index, widget_index), reads));
+            }
+            for input in widget.base.reads().chain(h2_shading.get(&(collection_index, widget_index)).into_iter().flat_map(|shading| shading.reads.iter())) {
                 // The datasource index is each grenade copy's own, fixed.
                 if !matches!(input.as_str(), "zero" | "datasource data index") && !inputs.contains(input) {
                     inputs.insert(input.clone());
                 }
+            }
+        }
+    }
+    // The values each widget's shader reads join its own, for the Values
+    // card to list.
+    for ((collection, widget), reads) in shader_reads_of {
+        let base = &mut hud.collections[collection].widgets[widget].base;
+        for read in reads {
+            if !base.shader_reads.contains(&read) {
+                base.shader_reads.push(read);
             }
         }
     }
@@ -843,11 +887,12 @@ fn build(
         hud,
         globals,
         images,
+        elite_images,
         passes,
         text,
         written: HashMap::new(),
         inputs: inputs.into_iter().collect(),
-        resting: resting.into_iter().collect(),
+        resting: resting.into_iter().chain(elite_hud.then(|| (super::layout::ELITE.to_owned(), 1.0))).collect(),
     }
 }
 
@@ -963,7 +1008,15 @@ fn list_weapons(ctx: &egui::Context, state: &mut HudPreviewState, source: &TagSo
                     .load(path, extension, *b"bipd")
                     .map(|biped| crate::app::model_preview::weapons::list_unit_weapons(&reader, &biped))
                     .unwrap_or_default();
-                let _ = sender.send(listed.into_iter().map(|weapon| weapon.option).collect());
+                let _ = sender.send(
+                    listed
+                        .into_iter()
+                        .map(|weapon| {
+                            let dual = weapon.dual();
+                            ListedWeapon { option: weapon.option, dual }
+                        })
+                        .collect(),
+                );
                 ctx.request_repaint();
             });
             state.weapon_list = WeaponList::Listing(receiver);
@@ -1069,8 +1122,8 @@ fn title_case(name: &str) -> String {
 
 /// The Weapons card's Primary and Backpack rows.
 fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &mut HudPreviewState) {
-    let listed: Option<Vec<&WeaponOption>> = match &state.weapon_list {
-        WeaponList::Listed(weapons) => Some(weapons.iter().collect()),
+    let listed: Option<&[ListedWeapon]> = match &state.weapon_list {
+        WeaponList::Listed(weapons) => Some(weapons),
         _ => None,
     };
     let mut wanted = false;
@@ -1080,13 +1133,21 @@ fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &
         if layer == Layer::Secondary && !dual_wield {
             continue;
         }
+        // Only a weapon that can be dual wielded goes in the left hand.
+        let offered: Option<Vec<&WeaponOption>> = listed.map(|weapons| {
+            weapons
+                .iter()
+                .filter(|weapon| layer != Layer::Secondary || weapon.dual)
+                .map(|weapon| &weapon.option)
+                .collect()
+        });
         let pick = weapon_dropdown(
             ui,
             rows,
             label,
             label_width,
             ("hud_preview_weapon", label),
-            listed.as_deref(),
+            offered.as_deref(),
             state.weapons[slot].as_deref(),
         );
         wanted |= pick.opened;
@@ -1539,6 +1600,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         hud: &built.hud,
         globals: &built.globals,
         images: &built.images,
+        elite_images: &built.elite_images,
         texts: &texts,
         passes: &built.passes,
         h2_shading: &built.h2_shading,
@@ -2598,6 +2660,8 @@ fn why_hidden(base: &super::read::Base, states: &GameStates) -> Option<String> {
 fn value_label(input: &str) -> &str {
     match input {
         "weapon barrel error scale" => "Bloom",
+        "hud_elite" => "Elite (Dervish colours)",
+        "hud_unit_shield" => "Shield (shader)",
         _ => input,
     }
 }

@@ -576,6 +576,19 @@ pub(in crate::app) fn h2_pass_needs_frame_texture(pass: &Dx9Pass, has_texaccum: 
     })
 }
 
+/// Whether a pass reads the scene already drawn behind it (the framebuffer,
+/// a copy of the frame, depth, texaccum): a HUD widget that does distorts
+/// the game world, which a HUD preview has none of.
+pub(in crate::app) fn h2_pass_reads_scene(pass: &Dx9Pass) -> bool {
+    pass.textures.iter().any(|texture| {
+        matches!(
+            &texture.value,
+            Dx9ParameterValue::Extern(name)
+                if name.starts_with("GLOBAL target") || reads_frame_copy(name)
+        )
+    })
+}
+
 /// Which channel a pass parameter's extern reads, if it is a change color.
 pub(super) fn change_color_channel(source: &str) -> Option<usize> {
     match source {

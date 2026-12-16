@@ -276,7 +276,7 @@ impl Base {
     /// Halo 2 effect follows.
     pub(crate) fn reads(&self) -> impl Iterator<Item = &String> {
         let effect = self.h2_effect.iter().flat_map(|effect| effect.reads());
-        self.external_inputs.iter().chain(effect)
+        self.external_inputs.iter().chain(effect).chain(&self.shader_reads)
     }
 }
 
@@ -301,6 +301,9 @@ pub(crate) struct Base {
     pub(crate) ce: Option<super::read_ce::CeLook>,
     /// Halo 2's `effect`: functions that scale, turn and move it.
     pub(crate) h2_effect: Option<Arc<super::read_h2::H2Effect>>,
+    /// The game values a Halo 2 widget's shader reads besides the widget's
+    /// own inputs (`hud_elite`, `hud_unit_shield`): its colours' animations.
+    pub(crate) shader_reads: Vec<String>,
     /// Halo 2's and CE's: where its fields sit in its tag.
     pub(crate) fields_at: Option<Arc<FieldsAt>>,
     pub(crate) states: States,
@@ -976,6 +979,7 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
         h2_shader: None,
         ce: None,
         h2_effect: None,
+        shader_reads: Vec::new(),
         fields_at: None,
         states: first_of(reader, base, "state", "chud_widget_state_data_template", *b"wsdt", read_states_element)
             .unwrap_or_default(),

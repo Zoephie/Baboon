@@ -76,6 +76,19 @@ pub(crate) fn widget_image(
     sequence: usize,
     manual: Option<[f32; 4]>,
 ) -> Option<WidgetImage> {
+    widget_frame(reader, path, sequence, 0, manual)
+}
+
+/// Frame `frame` of a widget's sequence, or `None` where the sequence has
+/// no such frame. Halo 2 keeps an Elite's version of a plate as a
+/// sequence's second frame, beside the Chief's.
+pub(crate) fn widget_frame(
+    reader: &TagReader,
+    path: &str,
+    sequence: usize,
+    frame: usize,
+    manual: Option<[f32; 4]>,
+) -> Option<WidgetImage> {
     let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     let definition = BitmapDefinition::from_tag(&tag);
     // A bitmap made double or triple sized, to stay sharp as it grows,
@@ -94,10 +107,13 @@ pub(crate) fn widget_image(
         1.0
     };
     let found = definition.sequences.get(sequence);
-    let sprite = found.and_then(|sequence| sequence.sprites.first());
+    if frame > 0 && found.is_none_or(|sequence| frame >= sequence.frame_count()) {
+        return None;
+    }
+    let sprite = found.and_then(|sequence| sequence.sprites.get(frame));
     let index = match (sprite, found) {
         (Some(sprite), _) => usize::try_from(sprite.bitmap_index).ok()?,
-        (None, Some(sequence)) => usize::try_from(sequence.first_bitmap_index).unwrap_or(0),
+        (None, Some(sequence)) => usize::try_from(sequence.first_bitmap_index).unwrap_or(0) + frame,
         (None, None) => 0,
     };
     let stored = Bitmap::new(&tag).ok()?;
@@ -150,6 +166,9 @@ pub(crate) enum Blend {
     DoubleMultiply,
     PremultipliedAlpha,
     Alpha,
+    /// Added only where its alpha lets it (Halo 2's `add src times
+    /// srcalpha`): a glow that keeps its mask.
+    AdditiveAlpha,
 }
 
 impl Blend {
@@ -160,6 +179,9 @@ impl Blend {
         use crate::app::model_preview::dx9::passes::Dx9BlendFactor;
         match blend {
             None => Self::Opaque,
+            Some(blend) if blend.destination == Dx9BlendFactor::One && blend.source == Dx9BlendFactor::SrcAlpha => {
+                Self::AdditiveAlpha
+            }
             Some(blend) if blend.destination == Dx9BlendFactor::One => Self::Additive,
             Some(blend) if blend.source == Dx9BlendFactor::DstColor => Self::Multiply,
             // The shield bar's: its colour as it is, over what it lets through.
@@ -206,6 +228,8 @@ pub(crate) struct HudQuad {
     pub(crate) blend: Blend,
     /// A Halo 2 pass's pixel shader constants, by register.
     pub(crate) constants: Vec<(u32, [f32; 4])>,
+    /// A Halo 2 shader's own bitmaps, on the slots they sample from.
+    pub(crate) maps: Option<super::read_h2::ShaderMaps>,
     /// `no curvature (and on top)`: drawn flat.
     pub(crate) flat: bool,
     /// Its animation slides it along its bitmap, which repeats across.
@@ -459,6 +483,9 @@ pub(crate) struct HudSources<'a> {
     pub(crate) globals: &'a HudGlobals,
     /// Each bitmap widget's image, by collection and widget.
     pub(crate) images: &'a HashMap<(usize, usize), WidgetImage>,
+    /// A Halo 2 widget's Elite version (its sequence's second frame), drawn
+    /// in its place while `hud_elite` is on.
+    pub(crate) elite_images: &'a HashMap<(usize, usize), WidgetImage>,
     /// Each text widget's string, written out, for this frame's values.
     pub(crate) texts: &'a HashMap<(usize, usize), WidgetImage>,
     /// Each shader file's pass, or why it has none.
@@ -505,9 +532,12 @@ impl HiddenLayers {
 
 /// The scene `settings` ask for.
 pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>) -> HudScene {
-    let HudSources { hud, globals, images, texts, passes, h2_shading } = *sources;
-    let image_of = |key: &(usize, usize)| images.get(key).or_else(|| texts.get(key));
+    let HudSources { hud, globals, images, elite_images, texts, passes, h2_shading } = *sources;
     let SceneSettings { mode, hidden, states, values, motion, look, curved, lowered_crosshair, background } = *settings;
+    let elite = values.get(super::layout::ELITE) >= 0.5;
+    let image_of = |key: &(usize, usize)| {
+        elite.then(|| elite_images.get(key)).flatten().or_else(|| images.get(key)).or_else(|| texts.get(key))
+    };
     let mut curvature = globals.curvature(mode);
     // ODST lowers the whole middle of its screen in its curvature (its
     // centre point sits 0.17 down, the crosshair location), so its
@@ -555,6 +585,11 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
             if look == Look::Game && shader.is_none() && !unshaded {
                 return None;
             }
+            // A distortion of the world behind, which a plain background
+            // shows as nothing.
+            if look == Look::Game && h2.is_some_and(|shading| shading.reads_screen) {
+                return None;
+            }
             Some(HudQuad {
                 collection: quad.collection,
                 widget: quad.widget,
@@ -589,10 +624,11 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                 },
                 // Halo 2's colours, as they stand once the HUD has settled.
                 constants: match (h2, ce) {
-                    (Some(shading), _) => shading.constants(0.0, quad.alpha, values.of(&widget.base)),
+                    (Some(shading), _) => shading.constants(0.0, quad.alpha, values.of(&widget.base), values),
                     (None, Some(look)) => look.constants(values.of(&widget.base)[0], quad.alpha),
                     (None, None) => Vec::new(),
                 },
+                maps: h2.filter(|shading| !shading.maps.maps.is_empty()).map(|shading| shading.maps.clone()),
                 flat: widget.base.flat || !curved,
                 wraps: quad.texture.is_some(),
                 extend: quad.extend,
