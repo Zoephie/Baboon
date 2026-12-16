@@ -404,10 +404,10 @@ pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelV
 }
 
 /// `material`'s render method as the GL preview translates it (version
-/// update and reference template: [`super::materials::reach_read_method`]).
+/// update and reference template: `blam_sim::tag_files::tag_loader::reach_read_method`).
 fn read_method(reader: &TagReader, material: &RenderModelMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
-    super::materials::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
+    blam_sim::tag_files::tag_loader::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
 }
 
 /// What the object's features hand its passes for one frame

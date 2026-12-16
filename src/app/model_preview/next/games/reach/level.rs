@@ -567,8 +567,8 @@ impl ReachStructureBuilder {
         let preview = RenderModelMaterial { shader_path: reference.path.clone(), shader_group: group, ..Default::default() };
         let resolved = crate::app::model_preview::materials::resolve_model_textures_with(reader, caches, std::slice::from_ref(&preview));
         let gen3 = resolved.first().and_then(|r| r.gen3.clone()).ok_or_else(|| format!("{}: no gen3 material", reference.path))?;
-        let method = super::materials::reach_read_method(reader, &reference.path, &reference.group, group)?;
-        let dynamic = super::materials::reach_dynamic_cubemaps(reader, &method);
+        let method = blam_sim::tag_files::tag_loader::reach_read_method(reader, &reference.path, &reference.group, group)?;
+        let dynamic = blam_sim::tag_files::tag_loader::reach_dynamic_cubemaps(reader, &method);
         Ok(Method { method, dynamic, gen3 })
     }
 
@@ -825,7 +825,7 @@ mod tests {
         let lightings = [ReachPartLighting::PerVertex { block: 0 }, ReachPartLighting::PerPixel, ReachPartLighting::Probe, ReachPartLighting::Default];
         let mut asked = Vec::new();
         for (i, (group, extension, path)) in structure.iter().enumerate() {
-            let Ok(method) = super::super::materials::reach_read_method(&reader, path, extension, *group) else { continue };
+            let Ok(method) = blam_sim::tag_files::tag_loader::reach_read_method(&reader, path, extension, *group) else { continue };
             let method = Arc::new(method);
             let request = TagRef { group: extension.clone(), path: path.clone() };
             for lighting in lightings {
@@ -848,7 +848,7 @@ mod tests {
             let preview = blam_sim::models::models::RenderModelMaterial { shader_path: path.clone(), shader_group: *group, ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, std::slice::from_ref(&preview));
             let Some(gen3) = resolved.first().and_then(|r| r.gen3.clone()) else { continue };
-            let Ok(read) = super::super::materials::reach_read_method(&reader, path, extension, *group) else { continue };
+            let Ok(read) = blam_sim::tag_files::tag_loader::reach_read_method(&reader, path, extension, *group) else { continue };
             let Ok(made) = super::super::materials::ReachMaterial::new(&mut shaders, &read, gen3, blam_sim::render::render_view::DepthConvention::Direct, false) else { continue };
             materials.push((format!("{path} (object)"), Arc::new(made), Arc::new(read)));
         }
@@ -933,7 +933,7 @@ mod tests {
             let preview = blam_sim::models::models::RenderModelMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
             let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, std::slice::from_ref(&preview));
             let gen3 = resolved.first().and_then(|r| r.gen3.clone()).unwrap_or_else(|| panic!("{path}: no gen3 material"));
-            let method = super::super::materials::reach_read_method(&reader, path, extension, group).unwrap();
+            let method = blam_sim::tag_files::tag_loader::reach_read_method(&reader, path, extension, group).unwrap();
             super::super::materials::ReachMaterial::new(&mut shaders, &method, gen3, blam_sim::render::render_view::DepthConvention::Direct, false).unwrap()
         };
         let opacity = "UserParameterTexture_opacity_texture";

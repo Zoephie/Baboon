@@ -1092,11 +1092,13 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     out.scene.materials = ReachStructureBuilder::entries(built);
     let cubemaps = Arc::new(ReachCubemapTable {
         source: Some(tag_source.clone()),
-        bsps: assembly
-            .bsps
-            .iter()
-            .map(|b| (b.index, b.cubemap_bitmap.as_ref().map(|r| r.path.clone()), (0..b.cubemaps.clusters.len()).map(|c| b.cubemaps.cluster_image(c)).collect()))
-            .collect(),
+        choices: blam_sim::cubemaps::cubemap_reach::ReachCubemapChoices {
+            bsps: assembly
+                .bsps
+                .iter()
+                .map(|b| (b.index, b.cubemap_bitmap.as_ref().map(|r| r.path.clone()), (0..b.cubemaps.clusters.len()).map(|c| b.cubemaps.cluster_image(c)).collect()))
+                .collect(),
+        },
     });
     for material in &structure_materials {
         material.set_cubemaps(Some(Arc::clone(&cubemaps)));
@@ -1721,7 +1723,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         .instances
         .iter()
         .enumerate()
-        .filter(|(_, i)| cubemaps.choice(i.cluster, i.cubemap).is_some())
+        .filter(|(_, i)| cubemaps.choices.choice(i.cluster, i.cubemap).is_some())
         .filter(|(_, i)| out.scene.meshes[i.mesh.0 as usize].desc.parts.iter().any(|p| dynamic_materials.contains(&p.material.0)))
         .map(|(index, _)| index as u32)
         .collect();
@@ -2394,7 +2396,7 @@ mod tests {
         // Cubemaps by checksum: draws on a placed cubemap, and (where the
         // level places any) the picture with every material on the default
         // cube must differ.
-        let placed_cubes = scene.scene.instances.iter().filter(|i| part.cubemaps.as_ref().is_some_and(|t| t.choice(i.cluster, i.cubemap).is_some())).count();
+        let placed_cubes = scene.scene.instances.iter().filter(|i| part.cubemaps.as_ref().is_some_and(|t| t.choices.choice(i.cluster, i.cubemap).is_some())).count();
         println!("  cubemaps: {placed_cubes} instances bind a placed cubemap");
         if expect_cubemaps {
             assert!(placed_cubes > 0, "{scenario}: no instance binds a placed cubemap");

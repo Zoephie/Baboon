@@ -184,7 +184,7 @@ impl<'a> ReachObjectMeshes<'a> {
                 .ok_or_else(|| "no gen3 shader".to_owned())
                 .and_then(|gen3| {
                     method.and_then(|method| {
-                        let dynamic = super::materials::reach_dynamic_cubemaps(&reader, &method);
+                        let dynamic = blam_sim::tag_files::tag_loader::reach_dynamic_cubemaps(&reader, &method);
                         ReachMaterial::new(shaders, &method, gen3, depth, false).map(|made| made.with_dynamic_cubemaps(dynamic))
                     })
                 });
@@ -375,7 +375,7 @@ fn names_past(vertices: &[RenderModelVertex], spare: usize) -> bool {
 /// `material`'s render method as the GL preview translates it.
 fn read_method(reader: &TagReader, material: &RenderModelMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
-    super::materials::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
+    blam_sim::tag_files::tag_loader::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
 }
 
 #[cfg(test)]

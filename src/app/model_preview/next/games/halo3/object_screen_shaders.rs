@@ -95,7 +95,7 @@ use blam_sim::render_methods::render_method_types::SCENE_LDR_TEXTURE;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::games::reach::materials::reach_read_method;
+use blam_sim::tag_files::tag_loader::reach_read_method;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 #[cfg(test)]
 use crate::app::model_preview::next::gpu::Filter;

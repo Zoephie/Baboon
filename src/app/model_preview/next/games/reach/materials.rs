@@ -40,6 +40,7 @@
 //!   `default_dynamic_light_ps`; `shadows\shadow_generate.hlsl` names the
 //!   sampler); the gel reads white.
 
+use blam_sim::cubemaps::cubemap_reach::ReachCubemapChoices;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -418,79 +419,20 @@ pub fn reach_entries(entry_points: &[String], blend: Gen3Blend) -> Option<Vec<(E
     Some(entries)
 }
 
-/// The render method at `path` as the GL preview resolves it for Reach
-/// before it translates (`materials::resolve`): `version_update` (Reach runs
-/// it on every `shader` it loads; old Spartan helmets keep a `misc` option
-/// that otherwise turns every map on them by a radian) and the `reference`
-/// template laid under it (tool's `postprocess_as_child`, 0x141166270).
-/// Reading the tag's own options alone translates another permutation than
-/// the GL preview's (the spartans gate's helmet).
-pub(in crate::app::model_preview) fn reach_read_method(reader: &crate::app::model_preview::load::TagReader, path: &str, extension: &str, group: u32) -> Result<RenderMethod, String> {
-    use crate::app::model_preview::gen3::materials::{reference_shader, shader_version_update};
-    let tag = reader.load(path, extension, group.to_be_bytes()).map_err(|error| format!("{path}: {error}"))?;
-    let mut method = RenderMethod::from_tag(&tag).map_err(|error| format!("{path}: {error:?}"))?;
-    if reader.rules().sim.reference_shaders
-        && let Some(definition) = reader.render_method_definition(&method.definition_path)
-    {
-        shader_version_update(&mut method, &definition);
-        let mut cache = HashMap::new();
-        let reference = reference_shader(reader, &method, path, &definition, &mut cache);
-        method.apply_reference_shader(&definition, reference.as_deref());
-        // After the reference merge, as the load postprocess runs it
-        // (`shader_version_update`).
-        method.specular_color_by_angle_to_components(&definition);
-    }
-    Ok(method)
-}
-
-/// The texture uniforms of `method` whose parameter is the engine's
-/// `dynamic environment map 1` / `2` extern (`UserParameterTexture_<name>`),
-/// which a level draw takes from its instance's cubemap
-/// (`render_method_submit_dynamic_cubemap`, M `0x140809250`), as B-6's
-/// `method_parameters` finds them for Halo 3.
-pub(in crate::app::model_preview) fn reach_dynamic_cubemaps(reader: &crate::app::model_preview::load::TagReader, method: &RenderMethod) -> Vec<String> {
-    use blam_tags::render_method::{ParameterSource, ResolvedRenderMethod};
-    let Some(definition) = reader.render_method_definition(&method.definition_path) else { return Vec::new() };
-    let resolved = ResolvedRenderMethod::resolve(method, &definition, |path| reader.render_method_option(path).map(|option| (*option).clone()));
-    resolved
-        .parameters
-        .iter()
-        .filter(|parameter| match &parameter.source {
-            ParameterSource::Extern(source) => {
-                let source: &'static str = source.into();
-                source.starts_with("dynamic environment map")
-            }
-            ParameterSource::Inline(_) => false,
-        })
-        .map(|parameter| format!("UserParameterTexture_{}", parameter.name))
-        .collect()
-}
-
 /// The engine's default cube (`rasterizer_globals`' default dynamic cubemap,
 /// as `gen3_extern_bitmap` binds it with no level).
 pub const DEFAULT_DYNAMIC_CUBEMAP: &str = "shaders\\default_bitmaps\\bitmaps\\default_dynamic_cube_map";
 
-/// A Reach level's cubemaps by checksum (R-E's `structure_bsp_build_cubemaps_from_scenario_reach`):
-/// per BSP its cubemap bitmap and each cluster's image. A draw's image is its
-/// instance's own (`cubemap sample 0` of a placed instance, a cluster's
-/// first list element), else its cluster's; with no bitmap or image, the
-/// default cube.
+/// A Reach level's cubemaps (the engine's `cubemap_reach::ReachCubemapChoices`:
+/// per BSP its bitmap and each cluster's image) and the source their
+/// bitmaps decode from.
 #[derive(Clone, Default)]
 pub struct ReachCubemapTable {
     pub source: Option<crate::core::source::TagSource>,
-    /// `(bsp, bitmap path, image per cluster)`.
-    pub bsps: Vec<(u8, Option<String>, Vec<Option<u16>>)>,
+    pub choices: ReachCubemapChoices,
 }
 
 impl ReachCubemapTable {
-    /// The bitmap and image `instance` binds, `None` for the default cube.
-    pub fn choice(&self, cluster: Option<(u8, u16)>, own: Option<u16>) -> Option<(&str, u16)> {
-        let (bsp, cluster) = cluster?;
-        let (_, path, clusters) = self.bsps.iter().find(|(b, _, _)| *b == bsp)?;
-        let image = own.or_else(|| clusters.get(usize::from(cluster)).copied().flatten())?;
-        Some((path.as_deref()?, image))
-    }
-
     /// The cube `instance` binds.
     pub fn texture(&self, cluster: Option<(u8, u16)>, own: Option<u16>) -> MaterialTexture {
         let sampler = crate::app::model_preview::next::gpu::SamplerState {
@@ -503,7 +445,7 @@ impl ReachCubemapTable {
         let Some(source) = &self.source else {
             return crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::Cube, [255; 4]);
         };
-        let (path, image) = self.choice(cluster, own).unwrap_or((DEFAULT_DYNAMIC_CUBEMAP, 0));
+        let (path, image) = self.choices.choice(cluster, own).unwrap_or((DEFAULT_DYNAMIC_CUBEMAP, 0));
         crate::app::model_preview::next::games::halo3::level_frame::BitmapSource { source: source.clone(), path: path.to_owned(), image: image as i16, kind: InterfaceTextureKind::Cube }.texture(sampler)
     }
 }
@@ -521,20 +463,6 @@ pub const REACH_CAMERA_FORWARD: &str = "UserParameter_global_camera_forward";
 /// (`abs(frac(offset + coeff) − 0.5)·2`), its reach scaled by the method's
 /// `animation_amplitude_horizontal`. Halo 3 and ODST name it the same.
 pub const TREE_ANIMATION_COEFF: &str = "UserParameter_g_tree_animation_coeff";
-
-/// Reach's `tree animation timer` extern at `time` seconds (REACH-WIND). MCC
-/// Reach (haloreach.dll `0x18026268A`; Sapien's extern switch
-/// `0x140B593D0`, case 29): `((N mod 0x19999) / 2¹⁶) · 0.625`, `N` the
-/// render clock's 16.16 seconds (`+= (int)(dt·65536)` a frame, dll
-/// `0x180285BFC` / Sapien `0x140B87330`, `dt` the frame's game time): a
-/// 0..1 saw that wraps every 1.6 s. The preview's `N` is its time's (the
-/// game's per-frame truncation drifts it by under 1/65536 s a frame). Left
-/// at the parameter's default 0, as before, every branch held its offset
-/// and the pines only breathed with their 40 s amplitude.
-pub fn reach_tree_animation_timer(time: f32) -> f32 {
-    let n = ((f64::from(time) * 65536.0).floor() as i64).rem_euclid(1 << 32) as u32;
-    (n % 0x19999) as f32 * (1.0 / 65536.0) * 0.625
-}
 
 /// The level stage whose draws may sample the scene depth for
 /// `compute_depth_fade`: the transparents, which hold it read-only
@@ -944,7 +872,7 @@ pub struct ReachMaterial {
     /// (`CameraFxValues::stops`), 0 until set.
     stops: AtomicU32,
     /// The texture uniforms bound to the dynamic environment maps
-    /// ([`reach_dynamic_cubemaps`]).
+    /// (`tag_loader::reach_dynamic_cubemaps`).
     dynamic: Vec<String>,
     /// A level's cubemaps; `None` binds the material's own (the default
     /// cube, as the object view does).
@@ -1406,7 +1334,7 @@ impl ReachMaterial {
             Gen3Value::Floats([r, g, b, 1.0])
         });
         // The `tree animation timer` extern, from the draw's time.
-        let tree = (name == TREE_ANIMATION_COEFF).then(|| Gen3Value::Floats([reach_tree_animation_timer(values.time), 0.0, 0.0, 0.0]));
+        let tree = (name == TREE_ANIMATION_COEFF).then(|| Gen3Value::Floats([blam_sim::render::parameter_animation_gen3::reach_tree_animation_timer(values.time), 0.0, 0.0, 0.0]));
         let mut value = change_color
             .or(tree)
             .or_else(|| values.globals.get(name).cloned())
@@ -2141,21 +2069,6 @@ mod tests {
         assert!(is_simple_lights("simple_lights") && !is_simple_lights("simple_light_count"));
     }
 
-    /// A draw takes its instance's own image, else its cluster's; another
-    /// BSP, a cluster with no list, or a BSP with no bitmap take the default
-    /// cube (the control: the cluster fallback is not the instance's image).
-    #[test]
-    fn cubemaps_follow_the_instance_then_the_cluster() {
-        let table = ReachCubemapTable { source: None, bsps: vec![(0, Some("c".to_owned()), vec![Some(4), None]), (1, None, vec![Some(2)])] };
-        assert_eq!(table.choice(Some((0, 0)), Some(7)), Some(("c", 7)));
-        assert_eq!(table.choice(Some((0, 0)), None), Some(("c", 4)));
-        assert_ne!(table.choice(Some((0, 0)), None), table.choice(Some((0, 0)), Some(7)));
-        assert_eq!(table.choice(Some((0, 1)), None), None, "no list");
-        assert_eq!(table.choice(Some((1, 0)), Some(1)), None, "no bitmap");
-        assert_eq!(table.choice(Some((5, 0)), Some(1)), None, "unknown BSP");
-        assert_eq!(table.choice(None, Some(1)), None, "no cluster");
-    }
-
     /// The halogram's depth fade reads this frame's depth back as the
     /// distance along the view (`1 / (z − d·y)`), from the free camera's
     /// view; controls: the constants as they were (all zero) read an
@@ -2225,32 +2138,6 @@ mod tests {
         assert_eq!(extern_of("depth_buffer"), "z target");
     }
 
-    /// REACH-WIND: the `tree animation timer` is MCC Reach's
-    /// `((N mod 0x19999) / 2¹⁶) · 0.625` of the 16.16 render clock, a saw
-    /// that wraps every 104857/65536 s; Halo 3's is `frac(ticks/60 · 0.6)`.
-    /// Control: the two games' saws differ.
-    #[test]
-    fn the_tree_animation_timer_is_the_games_saw() {
-        let expect = |time: f32| {
-            let n = (f64::from(time) * 65536.0).floor() as u64;
-            (n % 104_857) as f32 / 65536.0 * 0.625
-        };
-        for time in [0.0f32, 0.25, 0.8, 1.3, 1.599, 1.6, 2.4, 37.75, 1000.0] {
-            let got = reach_tree_animation_timer(time);
-            assert!((got - expect(time)).abs() < 1e-6, "{time}: {got} against {}", expect(time));
-            assert!((0.0..1.0).contains(&got), "{time}: {got}");
-        }
-        assert_eq!(reach_tree_animation_timer(0.0), 0.0);
-        assert!((reach_tree_animation_timer(0.8) - 0.5).abs() < 1e-4, "half way at 0.8 s");
-        // One period on: 104857 / 65536 s.
-        let period = 104_857.0 / 65536.0;
-        assert!((reach_tree_animation_timer(0.3 + period) - reach_tree_animation_timer(0.3)).abs() < 1e-4);
-        // Control: Halo 3's timer is another saw (0.6 a second, per tick).
-        let h3 = crate::app::model_preview::next::games::halo3::materials::halo3_tree_animation_timer;
-        assert!((h3(0.5) - 0.3).abs() < 1e-5 && (h3(1.0) - 0.6).abs() < 1e-5 && (h3(2.0) - 0.2).abs() < 1e-4);
-        assert!((reach_tree_animation_timer(1.0) - h3(1.0)).abs() > 0.01, "the games' timers differ");
-    }
-
     /// The kit's foliage options bind `g_tree_animation_coeff` to the
     /// `tree animation timer` extern (what [`TREE_ANIMATION_COEFF`]
     /// answers); control: `animation_amplitude_horizontal` is the method's
@@ -2305,7 +2192,7 @@ mod tests {
                 other => panic!("{name}: {other:?}"),
             }
         };
-        let read = reach_read_method(&reader, path, "shader", u32::from_be_bytes(*b"rmsh")).expect("the far sea's shader");
+        let read = blam_sim::tag_files::tag_loader::reach_read_method(&reader, path, "shader", u32::from_be_bytes(*b"rmsh")).expect("the far sea's shader");
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
         assert!(near(color(&read, "specular_tint"), [0.0, 0.0, 0.0]), "{:?}", color(&read, "specular_tint"));
         assert!(near(color(&read, "fresnel_color"), [5.0 / 255.0, 6.0 / 255.0, 8.0 / 255.0]), "{:?}", color(&read, "fresnel_color"));

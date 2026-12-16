@@ -15,7 +15,8 @@
 //! [`SCREEN_SHADER_LIGHT`]), after the post's (13 to 15) and the flares'
 //! result (16).
 
-use super::materials::{reach_read_method, reach_skinned_layout};
+use super::materials::reach_skinned_layout;
+use blam_sim::tag_files::tag_loader::reach_read_method;
 use super::object_sprites::put_target;
 use super::shaders::ReachShaders;
 use crate::app::model_preview::frame::ModelGpuFrame;

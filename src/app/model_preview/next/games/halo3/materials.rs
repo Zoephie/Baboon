@@ -208,23 +208,6 @@ impl Halo3MaterialExtras {
     pub const FEATURED: Self = Self { decals: true, dynamic_light: true, self_shadow: true, prt: true, camo: true, shield: true, vertex_color: false };
 }
 
-/// Game ticks a second for the tree animation timer (`game_tick_rate()`,
-/// the native 60 of Halo 3 and ODST, as `h3::leaves` reads it).
-const HALO3_TICK_RATE: f32 = 60.0;
-
-/// Halo 3's and ODST's `tree animation timer` extern at `time` seconds
-/// (REACH-WIND): `frac(game_time_get() · game_tick_length() · 0.6)`,
-/// worked out again only when the tick changes (MCC halo3_sapien
-/// `0x14081BA07`, case 49; halo3.dll `0x180289057`; ODST sapien
-/// `0x1408A5433`, case 48): a 0..1 saw that wraps every 1⅔ s, held for a
-/// tick. Unfilled, the foliage's `g_tree_animation_coeff` stayed 0 and
-/// the trees held still.
-pub fn halo3_tree_animation_timer(time: f32) -> f32 {
-    let ticks = (f64::from(time) * f64::from(HALO3_TICK_RATE)).floor();
-    let scaled = (ticks as f32) * (1.0 / HALO3_TICK_RATE) * 0.6;
-    scaled - scaled.floor()
-}
-
 /// The vertex colour stream beside the skinned vertex: `float3 vert_color :
 /// TEXCOORD3` of `static_per_vertex_color_vs` (Halo 3 `entry_points.fx`),
 /// three floats a vertex.
@@ -1866,7 +1849,7 @@ impl Halo3Material {
         });
         // The `tree animation timer` extern, from the draw's time.
         let tree = (name == crate::app::model_preview::next::games::reach::materials::TREE_ANIMATION_COEFF)
-            .then(|| Gen3Value::Floats([halo3_tree_animation_timer(values.time), 0.0, 0.0, 0.0]));
+            .then(|| Gen3Value::Floats([blam_sim::render::parameter_animation_gen3::halo3_tree_animation_timer(values.time), 0.0, 0.0, 0.0]));
         let mut value = change_color
             .or(tree)
             .or_else(|| values.globals.get(name).cloned())

@@ -1666,7 +1666,7 @@ impl MethodValues<'_> {
         }
         // The foliage's `tree animation timer` extern, from the draw's time.
         if name == crate::app::model_preview::next::games::reach::materials::TREE_ANIMATION_COEFF {
-            return Some(BlockValue::vec4([super::materials::halo3_tree_animation_timer(self.time), 0.0, 0.0, 0.0]));
+            return Some(BlockValue::vec4([blam_sim::render::parameter_animation_gen3::halo3_tree_animation_timer(self.time), 0.0, 0.0, 0.0]));
         }
         if let Some(found) = animated(param, self.animations, name, self.time) {
             return Some(found);

@@ -2304,7 +2304,8 @@ mod tests {
     /// vertex stage, no pixel stage: a full shadow) from its own mesh too.
     #[test]
     fn reach_alpha_tested_parts_cast_through_their_own_shadow_generate() {
-        use super::super::materials::{ReachMaterial, ReachVertexSpec, reach_read_method};
+        use super::super::materials::{ReachMaterial, ReachVertexSpec};
+        use blam_sim::tag_files::tag_loader::reach_read_method;
         use super::super::shaders::ReachShaders;
         use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
@@ -2397,7 +2398,8 @@ mod tests {
         use super::super::level::level_spec;
         use super::super::level_frame::ALBEDO;
         use super::super::lights::{RERENDER_SHADOW_TAGS, rerender_shadow_stage};
-        use super::super::materials::{OBJECT_SHADOW_GENERATE, ReachMaterial, reach_read_method};
+        use super::super::materials::{OBJECT_SHADOW_GENERATE, ReachMaterial};
+        use blam_sim::tag_files::tag_loader::reach_read_method;
         use super::super::shaders::ReachShaders;
         use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
