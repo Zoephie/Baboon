@@ -214,6 +214,9 @@ mod gate {
     use blam_render::render::render_stages::TargetSet;
     #[allow(unused_imports)]
     use blam_shade::interface::{
+        Attribute, SamplerBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface, sampler_binding,
+        texture_binding,
+    };
     #[allow(unused_imports)]
     use blam_tags::tag_file_backends::TagSource;
     use blam_sim::tag_files::test_kits::kit_source;
