@@ -99,7 +99,7 @@ mod gate {
     #[allow(unused_imports)]
     use blam_render::render::color_grading_halo4::h4_grading_scale_offset;
     #[allow(unused_imports)]
-    use blam_render::render::lighting_interface_halo4::H4_DARK_MULTIPLIER;
+    use blam_sim::render::camera_fx_settings_halo4::H4_DARK_MULTIPLIER;
     #[allow(unused_imports)]
     use blam_sim::render::camera_fx_settings_halo4::H4_FILMIC_CURVE;
     #[allow(unused_imports)]

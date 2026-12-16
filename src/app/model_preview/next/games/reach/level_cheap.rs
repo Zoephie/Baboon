@@ -95,7 +95,7 @@ pub enum CheapExposure {
     /// `cheap_particles_render` material shader's source): the view's
     /// `E/8` and its self-illumination's `illum·E/8`, as the level's
     /// exposure holds them per view.
-    Halo4(Arc<crate::app::model_preview::next::games::halo4::level_frame::H4Exposure>),
+    Halo4(Arc<blam_render::render::views::render_player_view_halo4::H4Exposure>),
 }
 
 impl CheapExposure {

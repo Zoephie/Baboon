@@ -726,7 +726,8 @@ pub fn compose_halo3_layers(
     };
     // The level's winds by Halo 3's rule (`games::halo3::decorators`, "Wind").
     let decorator_wind = {
-        use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
+        use blam_render::decorators::decorators_halo4::H4DecoratorWind;
+use blam_sim::scenario::wind_halo4::WindRule;
         use crate::app::model_preview::next::gpu::{Filter, SamplerState};
         use crate::app::model_preview::next::games::halo3::transparents::LayerMaterials as _;
         let bilinear = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };

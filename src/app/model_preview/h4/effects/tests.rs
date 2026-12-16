@@ -1,6 +1,6 @@
 use blam_render::gpu_particle::light_volume_gpu_halo4::H4LightVolume as _;
 use blam_render::gpu_particle::particle_block_halo4::{H4ParticleModel, read_h4_particle_render};
-use blam_sim::render_methods::material_halo4::H4EffectMaterial;
+use blam_render::render_methods::render_method_submit_halo4::H4EffectMaterial;
 use blam_sim::effects::light_volumes::Gen3VolumeInput;
 use blam_sim::effects::particles::particle_definitions_halo4::{DEPTH_FADE, LIGHTMAP_LIT, STATIC_FRAME, UNIT_QUAD};
 use blam_sim::tag_files::tag_fields::elements;

@@ -262,7 +262,7 @@ pub struct ReachPart {
     /// The view every decorator block's LOD stencil follows (set per frame).
     pub decorator_view: Option<Arc<std::sync::Mutex<Option<View>>>>,
     /// The decorators' wind, whose BSP follows the frame's camera cluster.
-    pub decorator_wind: Option<Arc<crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind>>,
+    pub decorator_wind: Option<Arc<blam_render::decorators::decorators_halo4::H4DecoratorWind>>,
     /// The rain drops' feed, whose exposure follows the view.
     pub rain_feed: Option<Arc<crate::app::model_preview::next::effects::rain_reach::RainFeed>>,
     /// The exposure the level objects' effect shields read (stops, `f32`
@@ -1240,7 +1240,8 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         // The level's winds by Reach's rule (`games::reach::decorators` docs).
         let wind = {
             use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
-            use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
+            use blam_render::decorators::decorators_halo4::H4DecoratorWind;
+use blam_sim::scenario::wind_halo4::WindRule;
             let sampler = crate::app::model_preview::next::gpu::SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..crate::app::model_preview::next::gpu::SamplerState::wrap() };
             let mut texture = |path: &str| Some(BitmapSource { source: tag_source.clone(), path: path.to_owned(), image: 0, kind: blam_shade::interface::TextureKind::D2 }.texture(sampler));
             Arc::new(H4DecoratorWind::read_gen3(&provider, &level.scenario.path, WindRule::Reach, &mut texture))

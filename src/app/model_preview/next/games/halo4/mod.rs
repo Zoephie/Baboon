@@ -1,49 +1,33 @@
-//! Halo 4 on the wgpu renderer (H4-B, docs/scenario-preview-plan.md Phase 5):
-//! its material shaders' techniques translated with the wgpu back end
-//! ([`shaders`]), its materials ([`materials`]) and object frame matched
-//! against the GL preview ([`object_frame`]), and the level frame's stage
-//! table and what a level draw reads ([`level_frame`]), and a level's
-//! placed objects and sky ([`objects`]), its decorators and the single-pass
-//! composite ([`decorators`]), its light cones ([`light_cones`]) and the
-//! objects' attached lights ([`attached_lights`]).
+//! Halo 4 on the wgpu renderer is blam-render's (`render::*_halo4`,
+//! `render::views::{render_player_view_halo4, object_view_halo4}`) and its
+//! engine halves blam-sim's. What stays here are the kit tests and gates,
+//! which read through Baboon's kit harness and tag store.
 
-pub mod attached_lights;
-pub mod bloom;
-pub mod decals;
-pub mod decorators;
-pub mod effects;
-pub mod exposure;
-pub mod flares;
-pub mod fog;
-pub mod forward_lights;
-pub mod h2a_water;
-pub mod imposters;
-pub mod level_cheap;
-pub mod level_frame;
-pub mod level_screen;
-pub mod level_shield;
-pub mod level_strips;
-pub mod light_cones;
-pub mod light_shadows;
-pub mod light_shafts;
-pub mod lights;
-pub mod materials;
-pub mod object_bloom;
-pub mod object_camo;
-pub mod object_decorators;
-pub mod object_effects;
-pub mod object_flares;
-pub mod object_frame;
-pub mod object_holograms;
-pub mod object_imposters;
-pub mod object_lights;
-pub mod object_shadow;
-pub mod object_shield;
-pub mod object_strips;
-pub mod object_tracers;
-pub mod objects;
-pub mod patchy_fog;
-pub mod shaders;
-pub mod shadows;
-pub mod volume_fog;
-pub mod water;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod attached_lights;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod decals;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod decorators;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod imposters;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod level_cheap;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod level_screen;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod level_shield;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod lights;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod object_decorators;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod object_frame;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod object_imposters;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod objects;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod shadows;
+#[cfg(test)]
+pub(in crate::app::model_preview) mod water;

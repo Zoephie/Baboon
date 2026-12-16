@@ -42,7 +42,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
     #[allow(unused_imports)]
-    use blam_shade::shader_compiler::material_shader_halo4::h4_explicit_path;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo4::h4_explicit_path;
     #[allow(unused_imports)]
     use blam_sim::tag_files::tag_loader::TagReader;
     #[allow(unused_imports)]

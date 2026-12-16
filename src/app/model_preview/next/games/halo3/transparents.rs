@@ -324,7 +324,7 @@ pub struct ExplicitMaterial {
     pub lod: Option<(f32, f32)>,
     /// A decorator's wind (`wind_data`, `wind_data2` and the gust texture,
     /// by the camera's BSP; `decorators::halo3_decorators`).
-    pub wind: Option<Arc<crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind>>,
+    pub wind: Option<Arc<blam_render::decorators::decorators_halo4::H4DecoratorWind>>,
     values: Mutex<Vec<(String, Vec<f32>)>>,
 }
 

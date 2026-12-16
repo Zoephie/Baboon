@@ -1,24 +1,17 @@
-//! Halo 4: its material shaders and what each draw submits, its objects'
-//! features (lights, flares, camo, shield, shadow, particles, tracers and
-//! holograms), and its place in the gen3 pipeline (`render.rs`): its frame
-//! values and lighting, the passes of each, its bloom and composite.
+//! Halo 4: what stays in Baboon of its objects' features, materials and
+//! frame (the code is blam-sim's and blam-render's): the load rules' shader
+//! hooks, the light passes' reads, the tracers' read through Baboon's
+//! `TagReader`, and the kit tests.
 
-// The GL preview's Halo 4 bloom settings: the wgpu bloom's tests check
-// theirs against these (`next::games::halo4::object_bloom`, `object_holograms`).
 #[cfg(test)]
-pub(in crate::app::model_preview) mod bloom_settings;
-pub(in crate::app::model_preview) mod effects;
-pub(in crate::app::model_preview) mod grading;
-pub(super) mod flares;
-pub(in crate::app::model_preview) mod holograms;
+mod effects;
+#[cfg(test)]
+mod flares;
 #[cfg(test)]
 mod ik;
 pub(in crate::app::model_preview) mod light_programs;
-pub(super) mod lighting;
 #[cfg(test)]
 mod lights;
-pub(in crate::app::model_preview) mod matrices;
-pub(in crate::app::model_preview) mod materials;
 pub(in crate::app::model_preview) mod rules;
 #[cfg(test)]
 mod shadow;

@@ -64,7 +64,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::render_methods::render_method_types::Gen3Value;
     #[allow(unused_imports)]
-    use blam_sim::render::render_objects_static_lighting_halo4::H4_DEFAULT_VMF;
+    use blam_sim::scenario::scenario_lightmap_halo4::DEFAULT_LIGHTING as H4_DEFAULT_VMF;
     #[allow(unused_imports)]
     use blam_render::render::lighting_interface_halo4::h4_frame_value;
     #[allow(unused_imports)]

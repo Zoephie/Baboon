@@ -139,7 +139,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render::render_lights_halo4::forward::H4ForwardLights;
     #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::forward::H4ForwardSpot;
+    use blam_sim::structures::structure_lighting_info_halo4::H4ForwardSpot;
     #[allow(unused_imports)]
     use blam_render::render::render_lights_halo4::forward::forward_gobo_textures;
     #[allow(unused_imports)]
@@ -223,7 +223,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render::render_lights_halo4::shadows::H4LightShadows;
     #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::shadows::gobo_aspect;
+    use blam_sim::render::render_lights_halo4::gobo_aspect;
     #[allow(unused_imports)]
     use blam_render::render::render_lights_halo4::shadows::h4_light_shadows_layer;
     #[allow(unused_imports)]
@@ -1740,7 +1740,7 @@ mod tests {
         let mut bare = blam_render::render::render_structure::build_level_scene(&level);
         let control = dress_halo4(&level, &mut bare, &source, None, &BaboonH4Host);
         assert!(control.camera_fx.is_none());
-        assert_eq!(control.lighting.exposure.stops(), blam_render::render::lighting_interface_halo4::H4_PREVIEW_STOPS);
+        assert_eq!(control.lighting.exposure.stops(), blam_sim::render::camera_fx_settings_halo4::H4_OBJECT_VIEW_STOPS);
     }
 
     /// With the Halo 4 kit: `z05_cliffside`'s instances whose `Lbsp` records
@@ -3571,7 +3571,7 @@ mod tests {
     #[test]
     fn rattler_forward_spots_reach_what_they_light() {
         use blam_render::render::render_lights_halo4::forward::FORWARD_SELECT;
-        use blam_render::render::render_lights_halo4::forward::H4ForwardSpot;
+        use blam_sim::structures::structure_lighting_info_halo4::H4ForwardSpot;
         use blam_sim::structures::structure_lighting_info_halo4::draws_forward;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;

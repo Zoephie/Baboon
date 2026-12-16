@@ -99,7 +99,7 @@ use blam_sim::tag_files::BackendTags;
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
 use super::level_frame::reach_stencil_mode;
-use crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind;
+use blam_render::decorators::decorators_halo4::H4DecoratorWind;
 use super::shaders::{ReachExplicit, ReachShaders};
 use super::stipple::{FadeDraw, MODE_FADE, MODE_FADE_INVERTED, SINGLE_PASS_BITS, fade_byte, set_fade_byte};
 use blam_sim::render::render_exposure::stops_exposure;
@@ -450,7 +450,7 @@ impl ReachDecoratorMaterial {
         }
         // The object preview's lens where the draws have one (an object
         // preview's view is no `1 / [1][1]` projection: `decorator_tan_half_fov`).
-        let fov = crate::app::model_preview::next::games::halo4::decorators::decorator_tan_half_fov(self.wind.lens, view).max(0.001);
+        let fov = blam_sim::decorators::decorator_draw_halo4::decorator_tan_half_fov(self.wind.lens, view).max(0.001);
         let lod = reach_lod_distance(distance, self.radius, fov, self.throttle);
         reach_lod_draw(self.level, reach_lod_choice(&self.levels, lod))
     }
@@ -1001,7 +1001,7 @@ mod tests {
     /// [`wind_moves_decorators`](crate::app::model_preview::next::games::halo4::decorators::wind_moves_decorators).
     #[test]
     fn reach_decorators_sway_in_the_levels_wind() {
-        use crate::app::model_preview::next::games::halo4::decorators::{WindRule, wind_moves_decorators};
+        use blam_sim::scenario::wind_halo4::WindRule; use crate::app::model_preview::next::games::halo4::decorators::wind_moves_decorators;
         let _ = wind_moves_decorators(crate::core::game::GameId::HaloReach, "levels\\multi\\forge_halo\\forge_halo", WindRule::Reach);
     }
 
@@ -1017,7 +1017,8 @@ mod tests {
     /// other constants.
     #[test]
     fn forge_halo_wind_constants_follow_the_game() {
-        use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WIND_STEP, WindRule};
+        use blam_render::decorators::decorators_halo4::H4DecoratorWind;
+        use blam_sim::scenario::wind_halo4::{WIND_STEP, WindRule};
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let scenario = "levels\\multi\\forge_halo\\forge_halo";

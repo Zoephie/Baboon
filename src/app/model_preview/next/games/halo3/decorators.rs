@@ -78,7 +78,7 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind};
 
 use super::level_frame::Halo3LevelState;
-use crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind;
+use blam_render::decorators::decorators_halo4::H4DecoratorWind;
 use super::shaders::{Halo3Decorator, Halo3Explicit, Halo3Shaders};
 use super::transparents::{ExplicitMaterial, FrameSlot, Layer, LayerMaterials, LayerOutput, LayerStage, LayerTargets, attribute, pick_kind, push_f32s};
 
@@ -883,7 +883,7 @@ mod tests {
     /// writes reaches them.
     #[test]
     fn halo3_decorators_sway_in_the_levels_wind() {
-        use crate::app::model_preview::next::games::halo4::decorators::{WindRule, wind_moves_decorators};
+        use blam_sim::scenario::wind_halo4::WindRule; use crate::app::model_preview::next::games::halo4::decorators::wind_moves_decorators;
         use crate::core::game::GameId;
         if wind_moves_decorators(GameId::Halo3, "levels\\multi\\riverworld\\riverworld", WindRule::Halo3).is_none() {
             return;
@@ -907,7 +907,7 @@ mod tests {
     /// ODST's hub decorators sway in its wind, by Halo 3's rule.
     #[test]
     fn odst_decorators_sway_in_the_levels_wind() {
-        use crate::app::model_preview::next::games::halo4::decorators::{WindRule, wind_moves_decorators};
+        use blam_sim::scenario::wind_halo4::WindRule; use crate::app::model_preview::next::games::halo4::decorators::wind_moves_decorators;
         let _ = wind_moves_decorators(crate::core::game::GameId::Halo3Odst, "levels\\atlas\\h100\\h100", WindRule::Halo3);
     }
 
