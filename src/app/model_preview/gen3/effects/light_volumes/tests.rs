@@ -38,7 +38,7 @@ use blam_sim::effects::strips::EPSILON;
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 #[allow(unused_imports)]
-use blam_sim::render::render_blend::Gen3Blend;
+use blam_tags::render_method::AlphaBlendMode;
 #[allow(unused_imports)]
 use blam_sim::render_methods::render_method_types::read_gen3_definition as read_h3_definition;
 #[allow(unused_imports)]
@@ -238,7 +238,7 @@ pub(in crate::app::model_preview) fn definition(reach: bool, alpha: Gen3VolumePr
         alpha,
         intensity: fixed(2.0),
         brightness_ratio: 1.0,
-        blend: Gen3Blend::AddSrcTimesSrcAlpha,
+        blend: AlphaBlendMode::AddSrcTimesSrcAlpha,
         bitmap: None,
         sampler: None,
         sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Normal,
@@ -408,7 +408,7 @@ fn a_profile_colour_takes_intensity_on_alpha_and_each_games_exposure() {
         "a baked row's alpha is the ratio over the overdraw"
     );
     let multiply = Gen3VolumeDefinition {
-        blend: Gen3Blend::Multiply,
+        blend: AlphaBlendMode::Multiply,
         ..definition(true, fixed(0.5))
     };
     assert_eq!(

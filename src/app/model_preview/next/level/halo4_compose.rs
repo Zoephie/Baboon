@@ -69,7 +69,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     #[allow(unused_imports)]
-    use blam_sim::render::render_blend::Gen3Blend;
+    use blam_tags::render_method::AlphaBlendMode;
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::Gen3Material;
     #[allow(unused_imports)]
@@ -2243,7 +2243,7 @@ mod tests {
         use blam_sim::render::render_view::View;
         use blam_render::render::render_visibility::VisibleSet;
         use blam_render::render::render_stages::TargetRef;
-        use blam_sim::render::render_blend::Gen3Blend;
+        use blam_tags::render_method::AlphaBlendMode;
         use blam_render::render::render_stages::ClearValues;
         use blam_render::render::render_stages::StageDesc;
         use blam_render::render::render_stages::StageKind;
@@ -2251,7 +2251,7 @@ mod tests {
         use blam_render::render::render_stages::TargetSet;
         /// Both decal stages in `RenderDecals`' state for `blend`, but depth
         /// Always and no stencil (a diagnostic).
-        fn override_decal_state(frame: &mut FrameDesc, blend: Gen3Blend) {
+        fn override_decal_state(frame: &mut FrameDesc, blend: AlphaBlendMode) {
             use blam_render::effects::decals_halo4::h4_decal_state;
             use blam_render::rasterizer::rasterizer_states::CompareKey;
             use blam_render::rasterizer::rasterizer_states::StencilKey;
@@ -2583,8 +2583,8 @@ mod tests {
             // where blended does not puts the loss in the decal's alpha;
             // neither changing it, in its fragments (the texcoord clip) or
             // its vertices.
-            let blended = level_shot(&loaded, camera, &|frame, _| override_decal_state(frame, Gen3Blend::AlphaBlend), &all, &mut caches, SIZE);
-            let opaque = level_shot(&loaded, camera, &|frame, _| override_decal_state(frame, Gen3Blend::Opaque), &all, &mut caches, SIZE);
+            let blended = level_shot(&loaded, camera, &|frame, _| override_decal_state(frame, AlphaBlendMode::AlphaBlend), &all, &mut caches, SIZE);
+            let opaque = level_shot(&loaded, camera, &|frame, _| override_decal_state(frame, AlphaBlendMode::Opaque), &all, &mut caches, SIZE);
             println!(
                 "    probe: the decal stages with depth Always and no stencil change {} px alpha blended, {} px opaque",
                 differing(&blended, &without),
@@ -2613,7 +2613,7 @@ mod tests {
             };
             let into_hdr = |frame: &mut FrameDesc, override_state: bool| {
                 if override_state {
-                    override_decal_state(frame, Gen3Blend::Opaque);
+                    override_decal_state(frame, AlphaBlendMode::Opaque);
                 }
                 if let Some(at) = frame.stages.iter().position(|s| s.name == "decals") {
                     frame.stages[at].targets.color[0] = TargetRef::Hdr;
@@ -2664,7 +2664,7 @@ mod tests {
                 &loaded,
                 camera,
                 &|frame, _| {
-                    override_decal_state(frame, Gen3Blend::Opaque);
+                    override_decal_state(frame, AlphaBlendMode::Opaque);
                     cut_after_lighting(frame);
                 },
                 &mut caches,

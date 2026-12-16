@@ -497,7 +497,7 @@ fn sweep_template_routing(game: GameId, limit: usize) -> Option<(usize, BTreeMap
                 let (pixel_textures, pixel_values) = user_names(&pixel);
                 textures.extend(pixel_textures);
                 values.extend(pixel_values);
-                let routed = |range: blam_tags::render_method::TagBlockIndex, table: &[String]| -> Vec<String> {
+                let routed = |range: blam_tags::render_method::TagBlockRange, table: &[String]| -> Vec<String> {
                     rmt2.routing_info.get(range.range()).unwrap_or_default().iter().filter_map(|routing| table.get(routing.source_index as usize).cloned()).collect()
                 };
                 let routed_textures: std::collections::BTreeSet<String> = routed(pass.bitmaps, &rmt2.textures).into_iter().collect();

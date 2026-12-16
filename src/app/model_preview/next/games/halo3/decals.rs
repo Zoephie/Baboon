@@ -44,7 +44,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialId;
     #[allow(unused_imports)]
-    use blam_sim::render::render_blend::Gen3Blend;
+    use blam_tags::render_method::AlphaBlendMode;
     #[allow(unused_imports)]
     use blam_sim::structures::structure_runtime_decals::DecalMesh;
     #[allow(unused_imports)]
@@ -90,28 +90,28 @@ mod tests {
     #[test]
     fn decal_blend_and_state_follow_the_options() {
         let options = |mode: &str| vec![("albedo".to_owned(), "diffuse_only".to_owned()), ("blend_mode".to_owned(), mode.to_owned())];
-        assert_eq!(decal_blend(&options("alpha_blend")), Gen3Blend::AlphaBlend);
-        assert_eq!(decal_blend(&options("pre_multiplied_alpha")), Gen3Blend::PreMultiplied);
-        assert_eq!(decal_blend(&options("add_src_times_srcalpha")), Gen3Blend::AddSrcTimesSrcAlpha);
-        assert_eq!(decal_blend(&[]), Gen3Blend::Opaque);
-        let albedo = decal_state(Gen3Blend::Multiply, DecalPass::PostAlbedo, false);
+        assert_eq!(decal_blend(&options("alpha_blend")), AlphaBlendMode::AlphaBlend);
+        assert_eq!(decal_blend(&options("pre_multiplied_alpha")), AlphaBlendMode::PreMultipliedAlpha);
+        assert_eq!(decal_blend(&options("add_src_times_srcalpha")), AlphaBlendMode::AddSrcTimesSrcAlpha);
+        assert_eq!(decal_blend(&[]), AlphaBlendMode::Opaque);
+        let albedo = decal_state(AlphaBlendMode::Multiply, DecalPass::PostAlbedo, false);
         assert!(!albedo.depth_write && albedo.cull == CullKey::NONE);
         assert_eq!(albedo.write_mask[1], 0, "the normal target is not written");
         assert_eq!(albedo.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8);
-        assert_eq!(decal_state(Gen3Blend::Multiply, DecalPass::PostAlbedo, true).write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
-        assert_ne!(albedo.blend[0], decal_state(Gen3Blend::Additive, DecalPass::PostAlbedo, false).blend[0]);
+        assert_eq!(decal_state(AlphaBlendMode::Multiply, DecalPass::PostAlbedo, true).write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
+        assert_ne!(albedo.blend[0], decal_state(AlphaBlendMode::Additive, DecalPass::PostAlbedo, false).blend[0]);
         let stencil = albedo.stencil.state();
         assert_eq!((stencil.read_mask, stencil.write_mask, stencil.front.compare), (32, 0, wgpu::CompareFunction::Equal));
         assert!(albedo.bias.state().slope_scale > 0.0, "toward the camera under reversed depth");
         // Specular: the alpha goes to the blend factor, the colour keeps the
         // method's blend (replace for opaque); a lit decal has no such draw.
-        let specular = decal_state(Gen3Blend::Multiply, DecalPass::PostAlbedo, true).blend[0].state().expect("blended");
+        let specular = decal_state(AlphaBlendMode::Multiply, DecalPass::PostAlbedo, true).blend[0].state().expect("blended");
         assert_eq!(specular.alpha, TO_CONSTANT);
         assert_eq!(Some(specular.color), albedo.blend[0].state().map(|b| b.color));
-        let opaque = decal_state(Gen3Blend::Opaque, DecalPass::PostAlbedo, true).blend[0].state().expect("blended");
+        let opaque = decal_state(AlphaBlendMode::Opaque, DecalPass::PostAlbedo, true).blend[0].state().expect("blended");
         assert_eq!((opaque.color, opaque.alpha), (wgpu::BlendComponent::REPLACE, TO_CONSTANT));
-        assert_eq!(decal_state(Gen3Blend::Opaque, DecalPass::PostAlbedo, false).blend[0], BlendKey::NONE);
-        assert_eq!(decal_state(Gen3Blend::Opaque, DecalPass::PostStaticLighting, true).blend[0], BlendKey::NONE);
+        assert_eq!(decal_state(AlphaBlendMode::Opaque, DecalPass::PostAlbedo, false).blend[0], BlendKey::NONE);
+        assert_eq!(decal_state(AlphaBlendMode::Opaque, DecalPass::PostStaticLighting, true).blend[0], BlendKey::NONE);
         assert_eq!(specular_blend_constant(0.5), [128.0 / 255.0; 4]);
         // Bump: the normal target only, alpha blended.
         let bump = decal_bump_state();

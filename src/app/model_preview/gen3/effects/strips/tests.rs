@@ -55,7 +55,7 @@ use blam_sim::render::render_exposure::stops_exposure;
 use blam_tags::tag_file_backends::TagSource;
 use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-use blam_sim::render::render_blend::Gen3Blend;
+use blam_tags::render_method::AlphaBlendMode;
 use blam_sim::effects::strips::contrail::RunningContrail;
 use blam_sim::effects::strips::geometry::*;
 use crate::app::model_preview::harness::kit::kit_source;
@@ -436,7 +436,7 @@ fn a_reach_beam_fades_its_sides_seen_edge_on() {
 /// `particle_exposure`'s rule, at the stops: Halo 3's at its own.
 #[test]
 fn a_reach_strip_is_exposed_by_its_blend_and_the_stops() {
-    let blended = |blend: Gen3Blend, reach: bool| {
+    let blended = |blend: AlphaBlendMode, reach: bool| {
         let mut shader = SpriteShader::blank();
         shader.blend = blend;
         StripLook {
@@ -446,17 +446,17 @@ fn a_reach_strip_is_exposed_by_its_blend_and_the_stops() {
         }
     };
     let red = |look: &StripLook, stops: f32| exposed(look, [1.0, 0.0, 0.0], 1.0, 1.0, stops)[0];
-    let additive = blended(Gen3Blend::Additive, true);
+    let additive = blended(AlphaBlendMode::Additive, true);
     assert_eq!(red(&additive, 0.0), stops_alt_exposure(0.0)[1]);
     assert_eq!(red(&additive, 1.0), stops_alt_exposure(1.0)[1]);
     assert_ne!(red(&additive, 1.0), red(&additive, 0.0));
     assert_eq!(
-        red(&blended(Gen3Blend::AlphaBlend, true), 1.0),
+        red(&blended(AlphaBlendMode::AlphaBlend, true), 1.0),
         stops_exposure(1.0)[0]
     );
-    assert_eq!(red(&blended(Gen3Blend::Multiply, true), 1.0), 1.0);
+    assert_eq!(red(&blended(AlphaBlendMode::Multiply, true), 1.0), 1.0);
     assert_eq!(
-        red(&blended(Gen3Blend::Additive, false), 1.0),
+        red(&blended(AlphaBlendMode::Additive, false), 1.0),
         FIXED_EXPOSURE,
         "Halo 3's ignore the stops"
     );

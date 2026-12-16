@@ -40,7 +40,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::visibility::visibility_collection::CameraClusterState;
 use blam_tags::TagFile;
 use blam_tags::game::GameId;
-use blam_sim::scenario::scenario_constants::LevelFamily;
+use blam_tags::game::GameFamily;
 use eframe::egui;
 
 use blam_render::render::views::render_view::LevelFrame;
@@ -891,7 +891,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let weak = ui.visuals().weak_text_color();
     if visible.start.is_none()
         && !inner.all_clusters
-        && matches!(loaded.level.scenario.family, LevelFamily::Halo1 | LevelFamily::Halo2)
+        && matches!(loaded.level.scenario.family, GameFamily::Halo1 | GameFamily::Halo2)
     {
         centre_note(
             ui,

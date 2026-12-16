@@ -42,7 +42,7 @@ use std::f32::consts::TAU;
 use blam_sim::render::render_objects_static_lighting_halo2::rotate_euler;
 use blam_sim::physics::collision_bsp::CollisionTestFlags;
 use blam_sim::render::render_objects_static_lighting::euler_basis;
-use blam_sim::scenario::scenario_constants::LevelFamily;
+use blam_tags::game::GameFamily;
 use blam_sim::scenario::scenario_subjects::SubjectOrientation;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::scenario::structure_meta_halo4::rotation_to_angles;
@@ -395,21 +395,21 @@ fn position_text(p: V3) -> String {
 /// `euler_basis` (H3 G `0x1800A1540`) for every family. Halo 2's placement
 /// matrix is the same (Sapien `0x5C3F60`, through `rotate_euler`, which
 /// the level build places its objects with).
-pub fn basis_of(family: LevelFamily, rotation: RealEulerAngles3d) -> [V3; 3] {
+pub fn basis_of(family: GameFamily, rotation: RealEulerAngles3d) -> [V3; 3] {
     match family {
-        LevelFamily::Halo2 => WORLD_AXES.map(|axis| rotate_euler(rotation, axis)),
+        GameFamily::Halo2 => WORLD_AXES.map(|axis| rotate_euler(rotation, axis)),
         _ => euler_basis(rotation),
     }
 }
 
 /// The yaw, pitch and roll whose [`basis_of`] is `basis` (forward, left,
 /// up): `matrix4x3_rotation_to_angles` (M `0x1401EBC60`), every family.
-pub fn angles_of(_family: LevelFamily, basis: [V3; 3]) -> RealEulerAngles3d {
+pub fn angles_of(_family: GameFamily, basis: [V3; 3]) -> RealEulerAngles3d {
     rotation_to_angles(basis)
 }
 
 /// `rotation` turned `angle` about the world `axis`.
-pub fn turned(family: LevelFamily, rotation: RealEulerAngles3d, axis: V3, angle: f32) -> RealEulerAngles3d {
+pub fn turned(family: GameFamily, rotation: RealEulerAngles3d, axis: V3, angle: f32) -> RealEulerAngles3d {
     angles_of(family, basis_of(family, rotation).map(|row| rotate_about(row, axis, angle)))
 }
 
@@ -703,7 +703,7 @@ fn slope_degrees(normal: V3) -> f32 {
 /// What a drag's update needs beyond the drag.
 pub struct DragInputs<'a> {
     pub eye: Eye<'a>,
-    pub family: LevelFamily,
+    pub family: GameFamily,
     pub options: &'a GizmoOptions,
     /// Local axes (the option, or Tab held).
     pub local: bool,
@@ -769,7 +769,7 @@ pub fn drag_edits(drag: &Drag, now: [f32; 2], inputs: &DragInputs<'_>) -> Option
                 _ => (now[0] - drag.origin_px[0]) / eye.points(AXIS_LENGTH_PT) * std::f32::consts::PI,
             };
             let angle = if options.angle_snap { quantize(angle, options.angular_nudge()) } else { angle };
-            let decals = matches!(inputs.family, LevelFamily::Halo3)
+            let decals = matches!(inputs.family, GameFamily::Halo3)
                 && drag.start.iter().all(|(s, _)| s.block_id() == Some(SubjectBlockId::Decal));
             let angle = if decals { decal_snap(angle, inputs.alt) } else { angle };
             drag.start
@@ -880,7 +880,7 @@ pub fn reset_z(t: &SubjectTransform, params: ResetZParams, collision: &dyn Fn(V3
 
 /// Turn `t` so its up is the collision surface's normal below it, its
 /// forward kept as near as it can be (Snap to normal, N, button 1037).
-pub fn snap_to_normal(family: LevelFamily, t: &SubjectTransform, collision: &dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>) -> Result<SubjectTransform, String> {
+pub fn snap_to_normal(family: GameFamily, t: &SubjectTransform, collision: &dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>) -> Result<SubjectTransform, String> {
     let rotation = t.rotation.ok_or_else(|| "it has no orientation".to_owned())?;
     let (_, hit) = drop_to_ground(t, collision)?;
     let up = normalize(hit.normal).ok_or_else(|| "the surface below has no normal".to_owned())?;
@@ -941,7 +941,7 @@ pub fn apply_nudge(
     nudge: Nudge,
     start: &[(SubjectRef, SubjectTransform)],
     origin: V3,
-    family: LevelFamily,
+    family: GameFamily,
     options: &GizmoOptions,
     gravity: bool,
     collision: &dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>,
@@ -985,7 +985,7 @@ pub fn apply_nudge(
     Ok(out)
 }
 
-fn nudge_axes(start: &[(SubjectRef, SubjectTransform)], family: LevelFamily, local: bool) -> [V3; 3] {
+fn nudge_axes(start: &[(SubjectRef, SubjectTransform)], family: GameFamily, local: bool) -> [V3; 3] {
     match start.first().and_then(|(_, t)| t.rotation) {
         Some(rotation) if local => basis_of(family, rotation),
         _ => WORLD_AXES,
@@ -1039,8 +1039,8 @@ pub fn level_collision(level: &Level) -> impl Fn(V3, V3, Faces) -> Option<Surfac
 
 /// A placement's P3-C pose (the document's value as the live sync holds
 /// it) as the gizmo edits it: Halo CE's placements hold no scale.
-pub fn pose_transform(family: LevelFamily, pose: PlacementPose) -> SubjectTransform {
-    SubjectTransform { position: pose.position, rotation: Some(pose.rotation), scale: (family != LevelFamily::Halo1).then_some(pose.scale) }
+pub fn pose_transform(family: GameFamily, pose: PlacementPose) -> SubjectTransform {
+    SubjectTransform { position: pose.position, rotation: Some(pose.rotation), scale: (family != GameFamily::Halo1).then_some(pose.scale) }
 }
 
 /// The P3-C drag override for a previewed transform; `None` for a subject
@@ -1057,7 +1057,7 @@ pub fn pose(t: &SubjectTransform) -> Option<PlacementPose> {
 pub fn level_transform(loaded: &LoadedLevel, index: &PlacementIndex, markers: &[AnalyticSubject], subject: &SubjectRef) -> Option<SubjectTransform> {
     if let Some(i) = index.placement_of(subject) {
         let p = loaded.level.scenario.placements.get(i as usize)?;
-        let scale = (loaded.level.scenario.family != LevelFamily::Halo1).then_some(p.scale);
+        let scale = (loaded.level.scenario.family != GameFamily::Halo1).then_some(p.scale);
         return Some(SubjectTransform { position: [p.position.x, p.position.y, p.position.z], rotation: Some(p.rotation), scale });
     }
     markers.iter().find(|m| m.subject == *subject).map(|m| SubjectTransform { position: m.origin, rotation: None, scale: None })
@@ -1119,7 +1119,7 @@ pub struct GizmoCx<'a> {
     pub ctx: &'a egui::Context,
     pub tab_key: &'a str,
     pub game: Option<GameId>,
-    pub family: LevelFamily,
+    pub family: GameFamily,
     /// The loaded level's id.
     pub level: u64,
     pub camera: &'a FlyingCamera,
@@ -1195,7 +1195,7 @@ fn frame_origin(start: &[(SubjectRef, SubjectTransform)]) -> Option<V3> {
     }
 }
 
-fn local_axes_of(family: LevelFamily, start: &[(SubjectRef, SubjectTransform)]) -> [V3; 3] {
+fn local_axes_of(family: GameFamily, start: &[(SubjectRef, SubjectTransform)]) -> [V3; 3] {
     nudge_axes(start, family, true)
 }
 
@@ -1786,7 +1786,7 @@ mod tests {
         }
     }
 
-    fn inputs_with<'a>(eye: Eye<'a>, family: LevelFamily, options: &'a GizmoOptions, collision: &'a dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>, snap: &'a SnapTargets) -> DragInputs<'a> {
+    fn inputs_with<'a>(eye: Eye<'a>, family: GameFamily, options: &'a GizmoOptions, collision: &'a dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>, snap: &'a SnapTargets) -> DragInputs<'a> {
         DragInputs { eye, family, options, local: false, alt: false, collision, snap }
     }
 
@@ -1843,7 +1843,7 @@ mod tests {
         let start = SubjectTransform { position: [1.0, 2.0, 3.0], rotation: Some(RealEulerAngles3d::default()), scale: Some(1.0) };
         let options = GizmoOptions::default();
         let snap = SnapTargets::default();
-        let inputs = inputs_with(eye(&camera), LevelFamily::Halo3, &options, &no_collision, &snap);
+        let inputs = inputs_with(eye(&camera), GameFamily::Halo3, &options, &no_collision, &snap);
         // The press on the gizmo's origin, the release over a point off
         // every axis: the pointer moves along X, Y and Z on screen at once.
         let press = screen(&inputs.eye, start.position);
@@ -1882,11 +1882,11 @@ mod tests {
         let release = screen(&eye(&camera), [1.3, 0.4, 0.2]);
         let drag = drag_of(Handle::Axis(0), press, start);
         let snapped = GizmoOptions { grid_snap: true, grid_step: 0.5, ..GizmoOptions::default() };
-        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), LevelFamily::Halo3, &snapped, &no_collision, &snap)).unwrap()[0].after.position[0];
+        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &snapped, &no_collision, &snap)).unwrap()[0].after.position[0];
         assert!(((x / 0.5).round() * 0.5 - x).abs() < 1e-5 && x != 0.0, "a multiple of the step: {x}");
         // Control: without the snap the same drag lands between steps.
         let free = GizmoOptions::default();
-        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), LevelFamily::Halo3, &free, &no_collision, &snap)).unwrap()[0].after.position[0];
+        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &free, &no_collision, &snap)).unwrap()[0].after.position[0];
         assert!(((x / 0.5).round() * 0.5 - x).abs() > 1e-3, "{x}");
     }
 
@@ -1908,7 +1908,7 @@ mod tests {
         let start = SubjectTransform { position: [0.0, 0.0, 0.0], rotation: Some(RealEulerAngles3d::default()), scale: None };
         let options = GizmoOptions::for_game(Some(GameId::HaloCe));
         let snap = SnapTargets::default();
-        let inputs = inputs_with(eye(&camera), LevelFamily::Halo1, &options, &ground, &snap);
+        let inputs = inputs_with(eye(&camera), GameFamily::Halo1, &options, &ground, &snap);
         let press = screen(&inputs.eye, [0.0; 3]);
         let (o, d) = inputs.eye.ray(press);
         let mut drag = drag_of(Handle::Center, press, start);
@@ -1931,11 +1931,11 @@ mod tests {
         let release = screen(&eye(&camera), [0.0, 1.45, 0.0]);
         let drag = drag_of(Handle::Axis(1), press, start);
         let on = GizmoOptions { snap_to_markers: true, ..GizmoOptions::default() };
-        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), LevelFamily::Halo3, &on, &no_collision, &snap)).unwrap()[0].after.position[1];
+        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &on, &no_collision, &snap)).unwrap()[0].after.position[1];
         assert!((y - 1.5).abs() < 1e-4, "snapped onto the marker: {y}");
         // Control: with the option off it stays where the pointer put it.
         let off = GizmoOptions::default();
-        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), LevelFamily::Halo3, &off, &no_collision, &snap)).unwrap()[0].after.position[1];
+        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &off, &no_collision, &snap)).unwrap()[0].after.position[1];
         assert!((y - 1.45).abs() < 1e-3, "{y}");
     }
 
@@ -1945,7 +1945,7 @@ mod tests {
         let start = SubjectTransform { position: [0.0; 3], rotation: Some(RealEulerAngles3d::default()), scale: Some(1.0) };
         let options = GizmoOptions::default();
         let snap = SnapTargets::default();
-        let inputs = inputs_with(eye(&camera), LevelFamily::Halo3, &options, &no_collision, &snap);
+        let inputs = inputs_with(eye(&camera), GameFamily::Halo3, &options, &no_collision, &snap);
         let r = 2.0;
         let press = screen(&inputs.eye, [r, 0.0, 0.0]);
         let drag = drag_of(Handle::Ring(2), press, start);
@@ -1960,18 +1960,18 @@ mod tests {
     #[test]
     fn orientation_round_trips_per_family() {
         let e = RealEulerAngles3d { yaw: 0.7, pitch: -0.3, roll: 1.1 };
-        for family in [LevelFamily::Halo1, LevelFamily::Halo2, LevelFamily::Halo3, LevelFamily::Reach, LevelFamily::Halo4] {
+        for family in [GameFamily::Halo1, GameFamily::Halo2, GameFamily::Halo3, GameFamily::Reach, GameFamily::Halo4] {
             let back = angles_of(family, basis_of(family, e));
             assert!((back.yaw - e.yaw).abs() < 1e-4 && (back.pitch - e.pitch).abs() < 1e-4 && (back.roll - e.roll).abs() < 1e-4, "{family:?}: {back:?}");
         }
         // Halo 2's placement matrix (Sapien `0x5C3F60`) is Halo 3's.
-        let h2 = basis_of(LevelFamily::Halo2, e);
-        let h3 = basis_of(LevelFamily::Halo3, e);
+        let h2 = basis_of(GameFamily::Halo2, e);
+        let h3 = basis_of(GameFamily::Halo3, e);
         for (a, b) in h2.iter().zip(&h3) {
             assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5), "{h2:?} vs {h3:?}");
         }
         // A yaw turn about up adds to yaw in both.
-        for family in [LevelFamily::Halo2, LevelFamily::Halo3] {
+        for family in [GameFamily::Halo2, GameFamily::Halo3] {
             let t = turned(family, RealEulerAngles3d { yaw: 0.2, pitch: 0.0, roll: 0.0 }, [0.0, 0.0, 1.0], 0.5);
             assert!((t.yaw - 0.7).abs() < 1e-5, "{family:?}: {t:?}");
         }
@@ -2054,8 +2054,8 @@ mod tests {
         // The P3-C pose: a marker has none; Halo CE's placements take no scale back.
         assert_eq!(pose(&SubjectTransform { rotation: None, ..before }), None);
         let p = pose(&before).unwrap();
-        assert_eq!(pose_transform(LevelFamily::Halo1, p).scale, None);
-        assert_eq!(pose_transform(LevelFamily::Halo3, p).scale, Some(1.0));
+        assert_eq!(pose_transform(GameFamily::Halo1, p).scale, None);
+        assert_eq!(pose_transform(GameFamily::Halo3, p).scale, Some(1.0));
     }
 
     /// F15 (the user's report: a move reset on release). A release commits
@@ -2085,7 +2085,7 @@ mod tests {
                 ctx: &ctx,
                 tab_key: key,
                 game: Some(GameId::Halo3),
-                family: LevelFamily::Halo3,
+                family: GameFamily::Halo3,
                 level: 1,
                 camera: &camera,
                 size: [800, 600],
@@ -2149,7 +2149,7 @@ mod tests {
     fn snap_to_normal_stands_the_object_on_the_surface() {
         let ground = plane_at(0.0);
         let t = SubjectTransform { position: [0.0, 0.0, 1.0], rotation: Some(RealEulerAngles3d { yaw: 0.3, pitch: 0.0, roll: 0.0 }), scale: None };
-        for family in [LevelFamily::Halo2, LevelFamily::Halo3] {
+        for family in [GameFamily::Halo2, GameFamily::Halo3] {
             let snapped = snap_to_normal(family, &t, &ground).unwrap();
             let [forward, _, up] = basis_of(family, snapped.rotation.unwrap());
             let n = normalize([0.0, 0.3, 1.0]).unwrap();
@@ -2158,7 +2158,7 @@ mod tests {
             assert_eq!(snapped.position, t.position, "it does not move");
         }
         // Control: a marker with no orientation is refused.
-        assert!(snap_to_normal(LevelFamily::Halo3, &SubjectTransform { rotation: None, ..t }, &ground).is_err());
+        assert!(snap_to_normal(GameFamily::Halo3, &SubjectTransform { rotation: None, ..t }, &ground).is_err());
     }
 
     #[test]
@@ -2184,14 +2184,14 @@ mod tests {
         let ground = plane_at(0.0);
         let start = [(subject(0), SubjectTransform { position: [0.0, 0.0, 0.0], rotation: Some(RealEulerAngles3d::default()), scale: None })];
         let options = GizmoOptions { gravity: true, ..GizmoOptions::for_game(Some(GameId::HaloCe)) };
-        let sideways = apply_nudge(Nudge::Move([0.5, 0.0, 0.0]), &start, [0.0; 3], LevelFamily::Halo1, &options, true, &ground).unwrap();
+        let sideways = apply_nudge(Nudge::Move([0.5, 0.0, 0.0]), &start, [0.0; 3], GameFamily::Halo1, &options, true, &ground).unwrap();
         let p = sideways[0].after.position;
         assert!((p[0] - 0.5).abs() < 1e-6 && p[1] == 0.0 && p[2].abs() < 1e-4, "{p:?}");
-        let up = apply_nudge(Nudge::Move([0.0, 0.0, 0.5]), &start, [0.0; 3], LevelFamily::Halo1, &options, true, &ground).unwrap();
+        let up = apply_nudge(Nudge::Move([0.0, 0.0, 0.5]), &start, [0.0; 3], GameFamily::Halo1, &options, true, &ground).unwrap();
         assert_eq!(up[0].after.position, [0.0, 0.0, 0.5], "gravity is suspended for a vertical nudge");
         // Control: a slope past the limit refuses the nudge.
         let steep = |p: V3, v: V3, f: Faces| plane_at(0.0)(p, v, f).map(|h| SurfaceHit { normal: normalize([1.0, 0.0, 0.1]).unwrap(), ..h });
-        assert!(apply_nudge(Nudge::Move([0.5, 0.0, 0.0]), &start, [0.0; 3], LevelFamily::Halo1, &options, true, &steep).is_err());
+        assert!(apply_nudge(Nudge::Move([0.5, 0.0, 0.0]), &start, [0.0; 3], GameFamily::Halo1, &options, true, &steep).is_err());
     }
 
     #[test]
