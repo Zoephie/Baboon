@@ -14,8 +14,4 @@ pub mod object_location;
 pub mod object_patch;
 pub mod picking;
 mod pop_in;
-pub mod reach_compose;
-mod reach_falls;
-mod riverworld_cannon;
-mod riverworld_spawns;
 pub mod scene_build;
