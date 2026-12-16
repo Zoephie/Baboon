@@ -2026,7 +2026,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         use crate::app::model_preview::next::effects::scenery::runs_at_rest;
         use crate::app::model_preview::next::games::halo2::decals::{DECAL_SAMPLER, H2DecalMaterial, decal_mesh};
         use blam_sim::objects::lights_halo2::place::attachment_value;
-        use crate::app::model_preview::next::games::halo2::effect_decals::{H2DecalPartAt, place_effect_decals};
+        use blam_sim::structures::structure_runtime_decals_halo2::{H2DecalPartAt, place_effect_decals};
         use blam_sim::render::render_lens_flares_halo2::OBJECT_FLARE_TIME;
         let mut parts = Vec::new();
         let mut colonies = 0usize;
