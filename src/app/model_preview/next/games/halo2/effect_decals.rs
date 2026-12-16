@@ -1,7 +1,7 @@
 //! Halo 2 effects' decals in a level (H2-FX-AUDIT) are the engine's
 //! (`structures::structure_runtime_decals_halo2::{place_effect_decals,
 //! H2LevelEffectDecal, MOST_DECALS, EFFECT_DECAL_HORIZON}`), drawn as the
-//! scenario's decals are (`super::decals`); this keeps the kit test.
+//! scenario's decals are (`blam_render::effects::decals_halo2`); this keeps the kit test.
 
 #[cfg(test)]
 mod tests {
