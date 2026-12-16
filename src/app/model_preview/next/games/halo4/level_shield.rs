@@ -11,7 +11,7 @@ mod tests {
     use blam_render::render::render_objects_halo4::shield_impact::{LEVEL_SHIELD_TAGS, place_h4_level_shields};
     use blam_render::render::render_scene::Scene;
     use blam_sim::effects::cheap_attachments_halo4::{h4_always_shield, h4_effect_shield_parts};
-    use blam_sim::effects::effect_scenery::object_group_tag;
+    use blam_sim::objects::object_types::object_group_tag;
     use blam_render::render::render_objects::Halo3LevelObjects;
 
     /// With the Halo 4 kit: the drop shield's bubble shows its live
@@ -81,7 +81,7 @@ mod tests {
             let mut found = Vec::new();
             for index in 0..objects.objects.len() {
                 let Some(definition) = objects.definition_of(index) else { continue };
-                let Some(group) = object_group_tag(&definition.tag.group) else { continue };
+                let Some(group) = object_group_tag(blam_tags::game::GameId::Halo4, &definition.tag.group) else { continue };
                 let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
                 found.extend(h4_effect_shield_parts(objects, index, &tag, &reader));
             }
