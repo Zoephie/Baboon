@@ -45,8 +45,6 @@ pub(in crate::app::model_preview) use model::*;
 mod transparent;
 pub(in crate::app::model_preview) use transparent::*;
 mod camo;
-mod numeric;
-pub(in crate::app::model_preview) use numeric::*;
 mod glass;
 mod special;
 #[cfg(test)]

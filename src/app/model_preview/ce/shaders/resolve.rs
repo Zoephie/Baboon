@@ -1,7 +1,8 @@
 //! Halo CE's shaders resolved to the textures and passes the preview draws.
 
+use blam_sim::render::pass_animation_halo1::CeNumeric;
 use super::{
-    CeNumeric, ce_camo_pass, ce_model_passes, ce_transparent_passes, read_ce_camo_settings,
+    ce_camo_pass, ce_model_passes, ce_transparent_passes, read_ce_camo_settings,
 };
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;

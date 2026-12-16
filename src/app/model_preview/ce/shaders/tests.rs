@@ -327,52 +327,6 @@ fn only_a_decal_shader_takes_the_depth_bias() {
 }
 
 #[test]
-fn a_numeric_pass_shows_its_digit_of_its_place() {
-    use blam_sim::render::pass_animation_dx9::PassVisibility as _;
-    let digit = |digit, place| CeNumeric {
-        map: String::new(),
-        count: 10,
-        limit: 60,
-        digit,
-        place,
-        timer: false,
-    };
-    let digit_at = |value| digit(value, 1);
-    // Half of 60 is 30, read off the first output for ten images.
-    let outputs = [0.5, 0.0, 0.0, 0.0];
-    assert!(digit(0, 0).shows(&outputs));
-    assert!(digit(3, 1).shows(&outputs));
-    assert!(!digit(3, 0).shows(&outputs));
-    assert!(digit(0, 2).shows(&outputs));
-    // Eight images read the fourth output instead.
-    let octal = CeNumeric {
-        count: 8,
-        ..digit(1, 0)
-    };
-    assert!(octal.shows(&[0.0, 0.0, 0.0, 1.0 / 60.0]));
-    assert!(!octal.shows(&[1.0 / 60.0, 0.0, 0.0, 0.0]));
-    // A countdown ignores the object, and with no script stays at zero.
-    let timer = |digit| CeNumeric {
-        timer: true,
-        ..digit_at(digit)
-    };
-    assert!(timer(0).shows(&outputs));
-    assert!(!timer(3).shows(&outputs));
-    // The limit is a byte to 255: half of it rounds to 128.
-    let wide = |value, place| CeNumeric {
-        limit: 255,
-        ..digit(value, place)
-    };
-    assert!(wide(8, 0).shows(&outputs) && wide(2, 1).shows(&outputs) && wide(1, 2).shows(&outputs));
-    // One read as signed, 255 as -1, counts nothing rather than panicking.
-    let signed = CeNumeric {
-        limit: -1,
-        ..digit(0, 0)
-    };
-    assert!(signed.shows(&outputs) && signed.shows(&[1.0, 0.0, 0.0, 0.0]));
-}
-
-#[test]
 fn a_chicago_stage_reads_the_engine_tables() {
     // Add: next map, then the current map through the second product.
     let add = chicago_color_table(ChicagoFunction::Add);

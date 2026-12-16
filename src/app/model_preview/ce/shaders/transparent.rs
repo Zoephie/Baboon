@@ -21,8 +21,9 @@ use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
 use super::glass::{decal_bias, glass_passes};
 use super::model::layer_extension;
 use super::special::{meter_pass, plasma_pass, water_passes};
+use blam_sim::render::pass_animation_halo1::CeNumeric;
 use super::{
-    CeNumeric, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage,
+    Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage,
     FramebufferBlend, Image, SamplerKind, TagReader, argb, has_flag,
 };
 use blam_sim::tag_files::tag_fields as fields;
