@@ -638,7 +638,7 @@ impl H4ObjectFeatures {
 fn shows_holograms(frame: &ModelGpuFrame) -> bool {
     let Some(textures) = frame.textures.as_ref() else { return false };
     frame.visible_batches.iter().filter_map(|&batch| frame.preview.batches.get(batch)).any(|batch| {
-        textures.get(usize::from(batch.material_index)).and_then(|resolved| resolved.gen3.as_deref()).is_some_and(crate::app::model_preview::h4::holograms::draws_as_hologram)
+        textures.get(usize::from(batch.material_index)).and_then(|resolved| resolved.gen3.as_deref()).is_some_and(blam_render::render::render_holograms_halo4::draws_as_hologram)
     })
 }
 
@@ -723,7 +723,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
         let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
             continue;
         };
-        let hologram = features.holograms && crate::app::model_preview::h4::holograms::draws_as_hologram(&gen3);
+        let hologram = features.holograms && blam_render::render::render_holograms_halo4::draws_as_hologram(&gen3);
         let built = material_shader(&reader, &preview.shader_path).and_then(|shader| {
             let material = if hologram { H4Material::hologram(shaders, &shader, gen3, depth, frame.show_backfaces) } else { H4Material::object(shaders, &shader, gen3, depth, frame.show_backfaces) };
             material.map(|material| (shader, material))
@@ -963,7 +963,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
 
     // The holograms' targets after the flares' result.
     let hologram_base = camo_target_index.map_or(next_target, |at| at + 1) + u32::from(flares.is_some());
-    let holograms = if hologram_materials.is_empty() { None } else { H4ObjectHolograms::attach(source, frame, &mut scene, shaders, hologram_base, &hologram_materials, &mut notes) };
+    let holograms = if hologram_materials.is_empty() { None } else { H4ObjectHolograms::attach(&crate::app::model_preview::load::TagReader::new(source), frame, &mut scene, shaders, hologram_base, &hologram_materials, &mut notes) };
     if let Some(holograms) = &holograms {
         extra.extend(holograms.instances);
     } else if features.holograms {
@@ -2051,7 +2051,7 @@ mod gate {
             on: |_, _, _| {},
             off: |features| H4ObjectFeatures { holograms: false, ..features },
             holds: |features| features.holograms,
-            own_stages: &[super::super::object_holograms::COMBINE_STAGE],
+            own_stages: &[blam_render::render::render_holograms_halo4::COMBINE_STAGE],
         });
     }
 

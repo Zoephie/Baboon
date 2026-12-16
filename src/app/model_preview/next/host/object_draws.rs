@@ -61,7 +61,7 @@ use crate::app::model_preview::next::games::halo3::object_volumes::Halo3ObjectVo
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
 use crate::app::model_preview::next::games::halo4::object_decorators::h4_decorator_set_draw;
 use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};
-use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
+use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
 use crate::app::model_preview::next::games::halo_ce::object_detail_objects::{ce_collection, ce_detail_set_draw};
 use crate::app::model_preview::next::games::halo_ce::object_frame::{CeObjectScene, ce_object_frame, ce_object_scene_after};
 use crate::app::model_preview::next::games::reach::object_decorators::reach_decorator_set_draw;
@@ -422,7 +422,7 @@ const HALO3_BLOOM: &[BloomSite] = &[BloomSite { key: "halo3 bloom", is_chain: cr
 const REACH_BLOOM: &[BloomSite] = &[BloomSite { key: "reach bloom", is_chain: crate::app::model_preview::next::games::reach::level_frame::is_bloom_stage, per_pixel: true }];
 const H4_BLOOM: &[BloomSite] = &[
     BloomSite { key: "halo4 bloom", is_chain: crate::app::model_preview::next::games::halo4::bloom::is_bloom_stage, per_pixel: true },
-    BloomSite { key: "halo4 hologram bloom", is_chain: crate::app::model_preview::next::games::halo4::object_holograms::is_hologram_bloom_stage, per_pixel: false },
+    BloomSite { key: "halo4 hologram bloom", is_chain: blam_render::render::render_holograms_halo4::is_hologram_bloom_stage, per_pixel: false },
 ];
 const H2_BLOOM: &[BloomSite] = &[BloomSite { key: "halo2 bloom", is_chain: crate::app::model_preview::next::games::halo2::object_screen::is_bloom_build_stage, per_pixel: false }];
 

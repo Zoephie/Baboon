@@ -180,7 +180,7 @@ pub fn hologram_state(entry: EntryName, blend: Option<Gen3Blend>, two_sided: boo
 /// layer-3 hologram whose own blend is opaque (it draws nothing).
 pub fn h4_hologram_entries(gen3: &Gen3Material) -> Result<Vec<(EntryName, &'static str)>, String> {
     let submit = gen3.h4().ok_or("not a Halo 4 material")?;
-    if !crate::app::model_preview::h4::holograms::draws_as_hologram(gen3) {
+    if !blam_render::render::render_holograms_halo4::draws_as_hologram(gen3) {
         return Err("not a hologram drawn through `RenderHolograms`".to_owned());
     }
     let blend = submit.hologram_blend();
