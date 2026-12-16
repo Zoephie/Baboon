@@ -15,7 +15,7 @@
 //!   age at +16, point, scale A at +32); its callback (M 0x1408EE610) draws
 //!   `render_object_internal` (M 0x1408EE840) with recent and current damage
 //!   1, **the scale A where Reach passes vitality 1**, and the age as
-//!   `event_time` ([`H4EffectShieldPart`]). The walk is Reach's
+//!   `event_time` (`H4EffectShieldPart`). The walk is Reach's
 //!   (`cheap_attachments_reach::effect_shield_parts`), which this reuses.
 //! - **An object's own shield** (`render always`): `get_object_values` (M
 //!   0x140657470) asks M 0x140F28760 only when the model's runtime flag 0x200
@@ -25,7 +25,7 @@
 //!   `starts inactive` disables) gives its first rendering's third-person
 //!   parameters, shown with no damage only under `render always` (bit 0):
 //!   Reach's rule (MCC `haloreach.dll` 0x18049DFE4), as
-//!   `gen3::shield::shield_impact_path` reads it ([`h4_always_shield`]).
+//!   `gen3::shield::shield_impact_path` reads it (`h4_always_shield`).
 //!
 //! In the kit's 21 Halo 4 levels no attachment starts a `shit` or `cmoe`
 //! part at rest (H4-FX-AUDIT's census), and the only models whose live
@@ -48,65 +48,13 @@ use blam_sim::render::render_view::DepthConvention;
 use blam_sim::effects::effect_scenery::object_group_tag;
 use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, region_mask};
+use blam_sim::effects::cheap_attachments_halo4::{h4_always_shield, h4_effect_shield_parts};
 use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
 use crate::core::source::TagSource;
 
 /// The level shields' instances: [`DrawableTags::SHIELD`], which the level's
 /// transparents select (`level_frame::TRANSPARENTS_SELECT`).
 pub const LEVEL_SHIELD_TAGS: DrawableTags = DrawableTags::SHIELD;
-
-/// One started effect's `shit` part on a Halo 4 level object, as M
-/// 0x1408EDD00 keeps it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct H4EffectShieldPart {
-    /// Reach's walk's part: object, `shield_impact`, age over duration and
-    /// the location's first instance.
-    pub part: blam_sim::effects::cheap_attachments_reach::EffectShieldPart,
-    /// The effect's scale A (its attachment's primary scale at rest, 1 when
-    /// it names none), which `render_object_internal` reads where Reach
-    /// reads vitality 1.
-    pub scale: f32,
-}
-
-/// The `shit` parts object `index`'s started effects submit at rest (module
-/// doc).
-pub(in crate::app::model_preview) fn h4_effect_shield_parts(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<H4EffectShieldPart> {
-    use blam_sim::objects::object_functions::object_value;
-    let parts = blam_sim::effects::cheap_attachments_reach::effect_shield_parts(objects, index, tag, reader);
-    if parts.is_empty() {
-        return Vec::new();
-    }
-    // Each part's effect's primary scale, by the shield it names.
-    let mut scales = Vec::new();
-    blam_sim::effects::effects::for_each_attached_part(reader, tag, |part| {
-        if part.group == u32::from_be_bytes(*b"shit") {
-            scales.push((part.path.clone(), part.effect.scale_by.clone()));
-        }
-    });
-    parts
-        .into_iter()
-        .map(|part| {
-            let name = scales.iter().find(|(path, _)| *path == part.path).map(|(_, name)| name.clone()).unwrap_or_default();
-            let scale = if name.is_empty() {
-                1.0
-            } else {
-                let values = objects.function_values_at_rest(index, std::slice::from_ref(&name), OBJECT_FUNCTION_TIME);
-                object_value(Some(&values), &name)
-            };
-            H4EffectShieldPart { part, scale }
-        })
-        .collect()
-}
-
-/// The object's own third-person shield where it renders always at rest
-/// (module doc): its settings and path.
-pub(in crate::app::model_preview) fn h4_always_shield(reader: &TagReader, tag: &blam_tags::TagFile) -> Option<(blam_sim::render::render_shield_reach::ShieldSettings, String)> {
-    let model = blam_sim::tag_files::tag_fields::object_block(tag, "model")?.read_tag_ref_path("model").filter(|path| !path.is_empty())?;
-    let model = reader.load(&model, "model", *b"hlmt").ok()?;
-    let path = blam_sim::render::render_shield_reach::shield_impact_path(&model)?;
-    let settings = blam_sim::render::render_shield_reach::ShieldSettings::read(reader, &path)?;
-    settings.showing(0.0).then_some((settings, path))
-}
 
 /// The level's shields: their materials (which take the level's globals at
 /// [`H4ShieldMaterial::set_level`]), their instances and what was left out.
