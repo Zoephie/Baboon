@@ -289,7 +289,7 @@ impl H2TranslatedMaterial {
                 decorator_bank(view, transform, *rigid, &rows, own, *fade)
             }
             TranslatedUse::Water { water, z_far, .. } => {
-                let placed = super::water::water_transform(water, &super::water::WaterCamera::of(view));
+                let placed = blam_sim::render::render_water_halo2::water_transform(water, &blam_sim::render::render_water_halo2::WaterCamera::of(view));
                 let mut bank = decorator_bank(view, &placed, true, &rows, None, fade_row(None));
                 // The node matrix is the grid's; no model rows.
                 bank[203..208].fill([0.0; 4]);

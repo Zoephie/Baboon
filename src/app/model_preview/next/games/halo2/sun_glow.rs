@@ -80,7 +80,7 @@ use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 
 use super::materials::H2_TARGET_FORMAT;
 use super::screen::{H2_SCREEN, LINEAR_CLAMP};
-use blam_sim::math::real_math::dot;
+use blam_sim::render::render_lens_flares_halo2::{SUN_GLOW_SIZE, SunGlowSquare, sun_glow_fade, sun_glow_square};
 
 /// The mask pass (`clear_alpha` is the stage's clear).
 pub const SUN_GLOW_MASK_ENTRY: EntryName = EntryName("h2 sun glow mask");
@@ -101,8 +101,6 @@ pub const SUN_GLOW_MASK: TargetRef = TargetRef::Frame(SUN_GLOW_INDEX as u32);
 /// The game's targets 16 and 17.
 pub const SUN_GLOW_PRIMARY: TargetRef = TargetRef::Frame(SUN_GLOW_INDEX as u32 + 1);
 pub const SUN_GLOW_SECONDARY: TargetRef = TargetRef::Frame(SUN_GLOW_INDEX as u32 + 2);
-/// `sub_937170`'s size argument (`0xEBC954`).
-pub const SUN_GLOW_SIZE: f32 = 64.0;
 /// Targets 16 and 17's side over the screen height (`dword_E95378`).
 pub const SUN_GLOW_SIDE_SCALE: f32 = 0.133_333_34;
 /// Quads the halo adds.
@@ -115,93 +113,6 @@ pub const GLOW_BITMAP: &str = "rasterizer\\glow";
 /// Targets 16 and 17's side for a screen `height` pixels tall.
 pub fn sun_glow_side(height: u32) -> u32 {
     ((height as f32 * SUN_GLOW_SIDE_SCALE) as u32).max(1)
-}
-
-/// The square as `sub_952F70` works it out for a view, in the game's NDC
-/// (y up).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SunGlowSquare {
-    pub centre: [f32; 2],
-    /// Half its width and height.
-    pub extent: [f32; 2],
-    /// The far plane's depth in the view's depth (wgpu's `0..1`).
-    pub depth: f32,
-    /// [`sun_glow_fade`] (before the sky fog).
-    pub fade: f32,
-}
-
-impl SunGlowSquare {
-    /// `[l, r, b, t]`.
-    pub fn sides(&self) -> [f32; 4] {
-        let ([x, y], [ex, ey]) = (self.centre, self.extent);
-        [x - ex, x + ex, y - ey, y + ey]
-    }
-
-    /// The square's pixels (`v64`: left, top, right, bottom; y down) in a
-    /// `size` view.
-    pub fn pixels(&self, size: [u32; 2]) -> [i32; 4] {
-        let [w, h] = size.map(|side| side.max(1) as f32);
-        let [l, r, b, t] = self.sides();
-        let (hw, hh) = ((size[0] / 2) as f32, (size[1] / 2) as f32);
-        [(w * l * 0.5 + hw) as i32, (h - (h * t * 0.5 + hh)) as i32, (w * r * 0.5 + hw) as i32, (h - (h * b * 0.5 + hh)) as i32]
-    }
-}
-
-fn unit(v: [f32; 3]) -> [f32; 3] {
-    let length = dot(v, v).sqrt();
-    if (length - 0.0).abs() < 0.0001 { v } else { v.map(|c| c / length) }
-}
-
-/// `sub_442A20`: the fixed 35° (`qword_BB2F40`) worked through the 4:3 and
-/// 0.85 conversions, a full angle.
-fn reference_angle() -> f32 {
-    let four_thirds = 4.0f32 / 3.0;
-    let a = (35f32.to_radians().tan() / four_thirds).atan() * 2.0 * 0.785 * 0.5;
-    let b = (a.tan() / 0.85).atan();
-    (b.tan() * four_thirds).atan() * 2.0
-}
-
-/// The fade of a sun in direction `to_sun` from the eye (module doc), the
-/// view's own fields of view standing for the render camera's.
-pub fn sun_glow_fade(view: &View, to_sun: [f32; 3]) -> f32 {
-    let four_thirds = 4.0f32 / 3.0;
-    let [w, h] = view.size.map(|side| side.max(1) as f32);
-    let aspect = w / h;
-    let cosine = dot(unit(to_sun), unit(view.forward)).clamp(-1.0, 1.0);
-    let angle = cosine.acos();
-    let half_v = (1.0 / view.projection[1][1].abs().max(1e-6)).atan();
-    let half_h = (half_v.tan() * aspect).atan();
-    let a = reference_angle() * 0.5;
-    let p = (a.tan() / four_thirds).atan() * 2.0 * 0.785 * 0.5;
-    let q = (p.tan() * four_thirds).atan();
-    let reference = (q.sin().powi(2) + p.sin().powi(2)).sqrt();
-    let viewed = (half_h.sin().powi(2) + half_v.sin().powi(2)).sqrt();
-    let ratio = (reference / viewed * four_thirds / aspect).min(1.0);
-    let x = (ratio * angle.sin()).clamp(-1.0, 1.0);
-    let cos45 = std::f32::consts::FRAC_PI_4.cos();
-    ((x.asin().cos() - cos45) / (1.0 - cos45)).clamp(0.0, 1.0)
-}
-
-/// The square of a sun in direction `to_sun` from `view`'s eye, the far
-/// plane `z_far` away; `None` where the game draws none.
-pub fn sun_glow_square(view: &View, to_sun: [f32; 3], z_far: f32) -> Option<SunGlowSquare> {
-    let d = unit(to_sun);
-    let along = dot(d, unit(view.forward));
-    if along <= 0.0 {
-        return None;
-    }
-    let point: [f32; 3] = std::array::from_fn(|k| view.position[k] + d[k] * (z_far / along));
-    let c = view.clip(point);
-    if c[3] <= 0.0 {
-        return None;
-    }
-    let centre = [c[0] / c[3], c[1] / c[3]];
-    let extent = [view.projection[0][0].abs() * SUN_GLOW_SIZE / c[3], view.projection[1][1].abs() * SUN_GLOW_SIZE / c[3]];
-    let z = c[2] / c[3];
-    let depth = if view.depth == DepthConvention::GlFixup { (z + 1.0) * 0.5 } else { z }.clamp(0.0, 1.0);
-    let square = SunGlowSquare { centre, extent, depth, fade: sun_glow_fade(view, to_sun) };
-    let [l, r, b, t] = square.sides();
-    (l < 1.0 && b < 1.0 && r > -1.0 && t > -1.0).then_some(square)
 }
 
 /// Halo quad `i`: `[l, r, t, b]` grown by `((i/16 × 80) − 4)/32` of the
@@ -704,26 +615,6 @@ mod tests {
             forward,
             depth: DepthConvention::Direct,
         }
-    }
-
-    /// A sun straight ahead: its square is centred, `P₀₀·64/1024` by
-    /// `P₁₁·64/1024` in NDC, at full fade, its depth the far plane's (the
-    /// near over 1024 on the reversed infinite depth). Behind the eye, or
-    /// wholly off screen, there is none (the controls).
-    #[test]
-    fn a_sun_ahead_is_centred_at_full_fade() {
-        let v = view([1.0, 0.0, 0.0], [2460, 1568]);
-        let s = sun_glow_square(&v, [1.0, 0.0, 0.0], 1024.0).expect("ahead");
-        assert!(s.centre[0].abs() < 1e-5 && s.centre[1].abs() < 1e-5, "{s:?}");
-        assert!((s.extent[0] - v.projection[0][0] * 64.0 / 1024.0).abs() < 1e-6, "{s:?}");
-        assert!((s.extent[1] - v.projection[1][1] * 64.0 / 1024.0).abs() < 1e-6, "{s:?}");
-        assert!((s.fade - 1.0).abs() < 1e-5, "{}", s.fade);
-        assert!((s.depth - 0.05 / 1024.0).abs() < 1e-6, "{}", s.depth);
-        assert!(sun_glow_square(&v, [-1.0, 0.0, 0.0], 1024.0).is_none(), "behind the eye");
-        assert!(sun_glow_square(&v, [1.0, 3.0, 0.0], 1024.0).is_none(), "off screen to the left");
-        // The square's pixels: centred, y down.
-        let [l, t, r, b] = s.pixels(v.size);
-        assert!(l < 1230 && r > 1230 && t < 784 && b > 784, "{:?}", [l, t, r, b]);
     }
 
     /// The fade falls off the view axis (θ = 19°, the user's 03a view, keeps
