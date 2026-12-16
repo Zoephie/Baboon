@@ -75,17 +75,7 @@ pub(super) fn read_object_features(
     } = *object;
     match reader.source().game() {
         Some(GameId::Halo3 | GameId::Halo3Odst) => object.read_h3_features(&mut data.object, notes),
-        // Reach's attachments, lights and effects read differently, and wait
-        // on their own readers; what the object's shaders read does not.
-        Some(GameId::HaloReach) => {
-            object.read_colors_and_functions(&mut data.object, notes);
-            let preview = std::sync::Arc::make_mut(&mut data.model);
-            feature_into(notes, "its flares and lights", preview, |preview| {
-                crate::app::model_preview::reach::object::read_reach_object_features(
-                    reader, model_tag, model, preview,
-                );
-            });
-        }
+        Some(GameId::HaloReach) => object.read_reach_features(&mut data.object, notes),
         // Halo 4's functions and switches feed its materials' functions; its
         // attachments, lights and effects wait on their own readers.
         Some(GameId::Halo4 | GameId::Halo2Amp) => {
@@ -109,25 +99,6 @@ pub(super) fn read_object_features(
 /// Reach's own (`Game::of` calls them `Halo3` too, and they read their
 /// attachments, lights and held weapons differently), the Halo 3 family's
 /// with the unit's extension weapons, or Halo 2's.
-/// What Halo 4's and Reach's own-object loads start from: the unit's markers
-/// its IK sets and chains place (set on `preview`), then a copy of its
-/// markers and `object_get_bounding_sphere`'s middle, as the leaves take it.
-pub(in crate::app::model_preview) fn own_load_start(
-    preview: &mut LoadedRenderModel,
-) -> (Vec<RenderModelPreviewMarker>, [f32; 3]) {
-    let own = |frame: &MarkerFrame| (frame.axes, frame.position);
-    preview.gen3.ik_markers = blam_sim::animations::animation_ik::solve::ik_markers(
-        &preview.markers,
-        blam_sim::animations::animation_ik::solve::IkHolder::Unit,
-        own,
-        None,
-    );
-    (
-        preview.markers.clone(),
-        crate::app::model_preview::common::camera::preview_center(preview),
-    )
-}
-
 pub(in crate::app::model_preview) fn read_attached_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
@@ -141,7 +112,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
             crate::app::model_preview::h4::attached::read_h4_attached_features(cx, center(), preview);
         }
         Some(GameId::HaloReach) => {
-            crate::app::model_preview::reach::attached::read_reach_attached_features(cx, center(), preview);
+            blam_sim::objects::object_attachments_reach::read_reach_attached_features(cx, center(), preview);
         }
         _ if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 => {
             blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);

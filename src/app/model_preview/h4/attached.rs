@@ -1,7 +1,7 @@
 //! What hangs on a Halo 4 object attached to another.
 
 use blam_sim::objects::cloth::ClothGame;
-use crate::app::model_preview::gen3::attached::{read_reach_antennas, read_reach_cheap_emitters};
+use blam_sim::objects::object_attachments_reach::{read_reach_antennas, read_reach_cheap_emitters};
 use blam_sim::objects::object_attachments::{cloth_alone, read_gen3_light_volumes};
 use crate::app::model_preview::load::LoadCx;
 use blam_sim::models::models::LoadedRenderModel;

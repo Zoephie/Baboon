@@ -55,7 +55,7 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
         preview.h4.shadow_caster = blam_sim::render::render_lightmap_shadows_halo4::h4_shadow_caster(model_tag);
     }
     // The unit's markers its IK sets and chains place.
-    let (markers, center) = crate::app::model_preview::load::own_load_start(preview);
+    let (markers, center) = blam_sim::objects::objects::own_load_start(preview);
     let frame = |marker: &RenderModelPreviewMarker| own_marker_frame(marker);
     feature_into(notes, "its antennas and cloth", preview, |preview| {
         let cx = LoadCx::own(reader, model_tag, &markers, &frame);

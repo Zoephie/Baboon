@@ -389,7 +389,7 @@ fn kit_reach_hides_body_damage_and_reads_its_noise_map() {
         )
         .is_empty()
     );
-    let (image, ..) = crate::app::model_preview::reach::screen_noise::read_reach_screen_noise(
+    let (image, ..) = blam_sim::render::screen_postprocess_reach::read_reach_screen_noise(
         &crate::app::model_preview::load::TagReader::new(&source),
     )
     .expect("monochrome_random");

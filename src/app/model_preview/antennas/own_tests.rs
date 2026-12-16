@@ -297,7 +297,7 @@ fn kit_reach_takes_half_a_pixel_off_an_antenna_sprite() {
     let reach = antenna_sprite(
         &bitmap,
         0,
-        crate::app::model_preview::reach::antennas::REACH_ANTENNA_TRIM,
+        blam_sim::objects::antennas::antenna_reach::REACH_ANTENNA_TRIM,
     )
     .unwrap();
     assert_eq!(reach.width, 128.0);

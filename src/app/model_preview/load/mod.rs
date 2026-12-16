@@ -41,7 +41,7 @@ use games::{load_own_object, load_unreal_model};
 use blam_sim::tag_files::object_load::{ObjectLoadName, ObjectLoadOptions, load_geometry_tag};
 pub(in crate::app::model_preview) use games::{
     decode_own_animation, has_vertex_stream, list_own_animations,
-    OwnClip, own_clip_after_listing, own_load_start, own_shield_gates, own_state_moves, own_view_settings,
+    OwnClip, own_clip_after_listing, own_shield_gates, own_state_moves, own_view_settings,
     read_pose_solvers,
     resolve_own_shader, rules, shadow_passes,
 };

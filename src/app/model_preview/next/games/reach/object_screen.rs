@@ -56,9 +56,7 @@ use crate::app::model_preview::next::scene::material::{DrawContext, MaterialText
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId, Scene, VertexKind};
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
 use blam_sim::render::render_exposure::REACH_DARK_MULTIPLIER;
-use crate::app::model_preview::reach::screen_noise::reach_composite_gamma;
-use crate::app::model_preview::reach::screen_noise::reach_noise_offset;
-use crate::app::model_preview::reach::screen_noise::reach_noise_params;
+use blam_sim::render::screen_postprocess_reach::{reach_composite_gamma, reach_noise_offset, reach_noise_params};
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 
 /// The composite's entry.
