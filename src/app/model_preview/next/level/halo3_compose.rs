@@ -693,7 +693,7 @@ pub fn compose_halo3_layers(
     let ripples = crate::app::model_preview::next::games::halo3::ripples::load_ripples(&mut effect_loader, level, &provider, &water_setup.volumes, &mut out.notes, blam_sim::effects::ripples::RippleRules::Halo3);
     if let Some(ripples) = &ripples {
         let first = RigTargets::halo3().base + RigTargets::descs().len() as u32 + 1;
-        crate::app::model_preview::next::games::halo3::ripples::wire_ripples(&ripples, &mut water_setup, &provider, &tag_source, TargetRef::Frame(first), TargetRef::Frame(first + 1));
+        crate::app::model_preview::next::games::halo3::ripples::wire_ripples(ripples, &mut water_setup, &provider, &tag_source, TargetRef::Frame(first), TargetRef::Frame(first + 1));
     }
     out.frame.ripples = ripples.map(Arc::new);
     add(scene, halo3_water_layer_with(level, &water, &mut materials, &targets, water_setup, Some(&mut explicit)), &mut out.notes);
