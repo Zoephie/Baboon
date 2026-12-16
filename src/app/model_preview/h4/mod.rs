@@ -23,7 +23,6 @@ pub(in crate::app::model_preview) mod rules;
 #[cfg(test)]
 mod shadow;
 pub(in crate::app::model_preview) mod tracers;
-pub(super) mod weapons;
 
 #[cfg(test)]
 mod camo_tests;
