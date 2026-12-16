@@ -95,6 +95,7 @@ use crate::app::model_preview::next::effects::weather::CeWeatherLayer;
 use crate::app::model_preview::next::games::halo_ce::detail_objects::{CeDetailObjects, ce_detail_stage, ce_place_detail_objects};
 use crate::app::model_preview::next::games::halo_ce::level_view::CeViewValues;
 use crate::app::model_preview::next::games::halo_ce::flares::{CeFlares, ce_flare_stage, ce_place_flares};
+use blam_sim::visibility::visibility_portal_traversal_halo1::visible_mirror;
 use crate::app::model_preview::next::games::halo_ce::fog_screen::{PlacedFogScreen, ce_fog_screen_stage, ce_place_fog_screen};
 use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeLightReceivers, LIGHT_DIFFUSE, LIGHT_RECEIVER, ce_place_light_receivers};
 use crate::app::model_preview::next::games::halo_ce::shadows::{CeShadows, casts_in, ce_place_shadows, ce_shadow_stages};
@@ -421,29 +422,6 @@ impl MaterialPasses for CeDebugEntries {
     fn sort_offset(&self) -> f32 {
         self.inner.sort_offset()
     }
-}
-
-/// The mirror `view` sees (`structure_visibility_find_mirror` MCC
-/// `0x896110`): the last mirror whose polygon is not wholly outside one of
-/// the view's frustum planes. The game walks the camera cluster's PVS; this
-/// takes every cluster of the active BSPs (a mirror behind a wall still
-/// renders its view, which only costs time: the reflection pass draws only
-/// where a mirror surface is drawn).
-pub fn visible_mirror(assembly: &Halo1LevelAssembly, view: &View) -> Option<[f32; 4]> {
-    let frustum = view.frustum();
-    let mut found = None;
-    for cluster in assembly.bsps.iter().flat_map(|bsp| bsp.clusters.iter()) {
-        for mirror in &cluster.mirrors {
-            if mirror.vertices.is_empty() {
-                continue;
-            }
-            let outside = frustum.iter().any(|p| mirror.vertices.iter().all(|v| p[0] * v[0] + p[1] * v[1] + p[2] * v[2] - p[3] > 0.0));
-            if !outside {
-                found = Some(mirror.plane);
-            }
-        }
-    }
-    found
 }
 
 /// The mirrored camera of `view` in `plane` (`render_camera_mirror` MCC
