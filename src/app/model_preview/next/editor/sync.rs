@@ -434,7 +434,7 @@ impl LiveSync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_sim::tag_files::TagRef;
+    use blam_tags_definitions::runtime::TagReference;
     use blam_sim::objects::object_placement::ObjectType;
     use blam_sim::scenario::scenario::PlacementSource;
     use blam_tags::math::RealPoint3d;
@@ -442,7 +442,7 @@ mod tests {
     fn placement() -> Placement {
         Placement {
             kind: ObjectType::Scenery,
-            definition: Some(TagRef { group: "scenery".to_owned(), path: "a".to_owned() }),
+            definition: Some(TagReference { group: Some(u32::from_be_bytes(*b"scen")), path: "a".to_owned() }),
             name: Some(3),
             position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 },
             rotation: Default::default(),

@@ -361,6 +361,7 @@ dependencies = [
  "blam-shade",
  "blam-sim",
  "blam-tags",
+ "blam-tags-definitions",
  "bytemuck",
  "image",
  "naga",

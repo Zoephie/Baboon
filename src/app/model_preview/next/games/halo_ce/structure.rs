@@ -224,7 +224,7 @@ mod tests {
         let mut builder = CeStructureBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source).expect("a loose kit").with_fog(fog);
         let mut part = CeLevelPart::new();
         ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), None, &mut part);
-        let environments = structure.materials.iter().filter(|m| m.group == "shader_environment").count();
+        let environments = structure.materials.iter().filter(|m| m.group == Some(u32::from_be_bytes(*b"senv"))).count();
         let fogged = part.structure.iter().filter(|material| material.pass_links().any(|(entry, _)| entry == FOG)).count();
         eprintln!("NOTE a10a: {fogged} of {} built environments carry the fog pass", part.structure.len());
         assert_eq!(fogged, part.structure.len(), "every environment gets the fog pass when the builder has a fog source");

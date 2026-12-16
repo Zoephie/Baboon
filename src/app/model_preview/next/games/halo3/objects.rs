@@ -13,7 +13,7 @@ mod stored_pose_tests {
     #[allow(unused_imports)]
     use blam_sim::objects::object_definitions::Halo3ObjectModel;
     #[allow(unused_imports)]
-    use blam_sim::tag_files::TagRef;
+    use blam_tags_definitions::runtime::TagReference;
     #[allow(unused_imports)]
     use std::collections::HashMap;
     #[allow(unused_imports)]
@@ -311,7 +311,7 @@ mod stored_pose_tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let source = TagSource::LooseFolder { root: tags, game: Some(GameId::Halo3), definitions_root: definitions.clone() };
         let names = TagNameIndex::load_game(&definitions, GameId::Halo3).expect("tag names");
-        let marine = TagRef { group: "biped".into(), path: "objects\\characters\\marine\\marine".into() };
+        let marine = TagReference { group: Some(u32::from_be_bytes(*b"bipd")), path: "objects\\characters\\marine\\marine".into() };
         let rows = dead_rest_rows(&crate::app::model_preview::load::render_host::render_host(), &source, &names, &marine, &halo3_dead_rest_clip()).unwrap_or_else(|why| panic!("the marine keeps its default pose: {why}"));
         assert!(rows.len() >= 3 && rows.len().is_multiple_of(3), "{} rows", rows.len());
         let moved = rows.iter().enumerate().any(|(i, row)| (0..4).any(|c| (row[c] - if c == i % 3 { 1.0 } else { 0.0 }).abs() > 0.05));

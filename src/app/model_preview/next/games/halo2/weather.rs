@@ -85,7 +85,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod kit_tests {
         // 06a's snow_light, as the tag reads (its kit test in blam-sim).
         let wind = WeatherWind { turbulence_scale: [1.0, 1.0, 0.0], turbulence_rate: 1.0, gravity: 9.8, ..WeatherWind::default() };
         let system = WeatherParticleSystem {
-            sprites: Some(blam_sim::tag_files::TagRef { group: "bitmap".to_owned(), path: "scenarios\\bitmaps\\solo\\sentinelhq\\snow_flake_dark".to_owned() }),
+            sprites: Some(blam_tags_definitions::runtime::TagReference { group: Some(u32::from_be_bytes(*b"bitm")), path: "scenarios\\bitmaps\\solo\\sentinelhq\\snow_flake_dark".to_owned() }),
             view_box: [5.0; 3],
             max_velocity: 0.9,
             mass: (0.5, 1.0),

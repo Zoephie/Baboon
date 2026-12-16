@@ -20,7 +20,7 @@ mod tests {
     fn a_turning_gears_attached_light_follows_its_position() {
         use blam_sim::objects::object_functions::DeviceRestValues;
         use blam_sim::objects::object_functions::halo3_rest_inputs;
-        use blam_sim::tag_files::TagRef;
+        use blam_tags_definitions::runtime::TagReference;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
         let path = "environments\\solo\\m80_delta\\device_machines\\m80_ar_machine\\m80_ar_machine";
@@ -31,7 +31,7 @@ mod tests {
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo4, &definitions);
-        let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
+        let tag = TagReference { group: Some(u32::from_be_bytes(*b"mach")), path: path.to_owned() };
         let mut warnings = Vec::new();
         let (definition, model) = blam_sim::objects::object_definitions::halo3_object_definition(&provider, &tag, &mut warnings).expect("reads");
         let model = model.expect("a model");
@@ -139,11 +139,11 @@ mod tests {
     #[test]
     fn warhouse_grav_lift_effect_adds_its_cheap_light() {
         use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
-        use blam_sim::tag_files::TagRef;
+        use blam_tags_definitions::runtime::TagReference;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo4) else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let objects = Halo3LevelObjects::default();
-        let flag = |path: &str, position: [f32; 3]| Halo4AttachedAtFlag { bsp: 0, position, facing: [0.0; 3], tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } };
+        let flag = |path: &str, position: [f32; 3]| Halo4AttachedAtFlag { bsp: 0, position, facing: [0.0; 3], tag: TagReference { group: Some(u32::from_be_bytes(*b"effe")), path: path.to_owned() } };
         let lift = flag("levels\\multi\\ca_warhouse\\fx\\ca_gravlift_warhouse_01a", [10.0, 20.0, 3.0]);
         let lights = h4_effect_cheap_lights(&objects, &[&lift], &TagReader::new(&source), &definitions);
         println!("grav lift cheap lights: {lights:?}");
@@ -171,11 +171,11 @@ mod tests {
     #[test]
     fn warhouse_burner_effect_adds_its_marker_light() {
         use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
-        use blam_sim::tag_files::TagRef;
+        use blam_tags_definitions::runtime::TagReference;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo4) else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let objects = Halo3LevelObjects::default();
-        let flag = |path: &str, position: [f32; 3], facing: [f32; 3]| Halo4AttachedAtFlag { bsp: 0, position, facing, tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } };
+        let flag = |path: &str, position: [f32; 3], facing: [f32; 3]| Halo4AttachedAtFlag { bsp: 0, position, facing, tag: TagReference { group: Some(u32::from_be_bytes(*b"effe")), path: path.to_owned() } };
         let burner = flag("levels\\multi\\ca_warhouse\\fx\\ca_burner_01a", [10.0, 20.0, 3.0], [0.0; 3]);
         let lights = h4_effect_marker_lights(&objects, &[&burner], &TagReader::new(&source), &definitions);
         println!("burner marker lights: {lights:?}");

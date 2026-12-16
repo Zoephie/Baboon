@@ -53,7 +53,7 @@ mod kit_tests {
         eprintln!("NOTE weather.rain_snow slots {:?} rows {}", stage.texture_slots, stage.rows);
         assert_eq!((stage.texture_slots.clone(), stage.rows), (vec![0, 1, 2, 3], 6));
         let source = TagSource::LooseFolder { root: crate::core::test_kits::h2ek_tags(), game: Some(blam_tags::game::GameId::Halo2), definitions_root: crate::core::bundled::locate_definitions_root() };
-        let reference = |path: &str| Some(blam_sim::tag_files::TagRef { group: "bitmap".to_owned(), path: path.to_owned() });
+        let reference = |path: &str| Some(blam_tags_definitions::runtime::TagReference { group: Some(u32::from_be_bytes(*b"bitm")), path: path.to_owned() });
         let plate = WeatherBackgroundPlate {
             textures: [reference("scenarios\\bitmaps\\solo\\sentinelhq\\snow_a_4"), reference("scenarios\\bitmaps\\solo\\sentinelhq\\snow_a_4"), reference("scenarios\\bitmaps\\solo\\sentinelhq\\snow_c_4")],
             plate_z: (5.0, 50.0),

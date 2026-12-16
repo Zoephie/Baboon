@@ -53,11 +53,11 @@ mod tests {
     #[test]
     fn decal_records_carry_rgba() {
         use blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalVertex;
-        use blam_sim::tag_files::TagRef;
+        use blam_tags_definitions::runtime::TagReference;
         let mesh = Halo1DecalMesh {
             runtime_decal: 0,
             scenario_decal: 0,
-            definition: TagRef { group: "decal".to_owned(), path: "d".to_owned() },
+            definition: TagReference { group: Some(u32::from_be_bytes(*b"deca")), path: "d".to_owned() },
             bsp: 0,
             cluster: 2,
             layer: 0,

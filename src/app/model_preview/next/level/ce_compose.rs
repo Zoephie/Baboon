@@ -1720,7 +1720,7 @@ mod tests {
                     continue;
                 }
                 let Some(definition) = placement.definition.as_ref() else { continue };
-                let Ok(tag) = provider.read_tag(&definition.group, &definition.path) else { continue };
+                let Ok(tag) = provider.read_reference(definition) else { continue };
                 let names = input_names(&tag);
                 let device = placement.device.as_ref();
                 for (slot, input) in names.iter().enumerate() {

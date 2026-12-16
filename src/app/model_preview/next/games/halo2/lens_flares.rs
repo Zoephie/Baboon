@@ -67,7 +67,7 @@ mod kit_tests {
         assert_eq!(stage.texture_slots.len(), 1);
         assert_eq!(stage.rows, 18);
         let definition = Arc::new(LensFlareDefinition {
-            bitmap: Some(blam_sim::tag_files::TagRef { group: "bitmap".to_owned(), path: "effects\\bitmaps\\lens_flares\\flares_generic".to_owned() }),
+            bitmap: Some(blam_tags_definitions::runtime::TagReference { group: Some(u32::from_be_bytes(*b"bitm")), path: "effects\\bitmaps\\lens_flares\\flares_generic".to_owned() }),
             bitmap_images: 1,
             reflections: vec![blam_sim::render::render_lens_flares_halo2::LensFlareReflection { radius: (1.0, 1.0), brightness: (1.0, 1.0), ..Default::default() }],
             ..LensFlareDefinition::default()
@@ -128,7 +128,7 @@ mod kit_tests {
 
     fn light_ahead() -> LensFlareSubmit {
         blam_sim::render::render_lens_flares_halo2::light_lens_flare_submit(
-            &blam_sim::tag_files::TagRef { group: "lens_flare".to_owned(), path: "test".to_owned() },
+            &blam_tags_definitions::runtime::TagReference { group: Some(u32::from_be_bytes(*b"lens")), path: "test".to_owned() },
             [10.0, 0.0, 0.0],
             [-1.0, 0.0, 0.0],
             [1.0; 3],
@@ -170,7 +170,7 @@ mod kit_tests {
         let library = blam_shade::dxbc::scan::cached(&root);
         let source = TagSource::LooseFolder { root: crate::core::test_kits::h2ek_tags(), game: Some(blam_tags::game::GameId::Halo2), definitions_root: crate::core::bundled::locate_definitions_root() };
         let mut d = definition(0, 0);
-        d.bitmap = Some(blam_sim::tag_files::TagRef { group: "bitmap".to_owned(), path: "effects\\bitmaps\\lens_flares\\flares_generic".to_owned() });
+        d.bitmap = Some(blam_tags_definitions::runtime::TagReference { group: Some(u32::from_be_bytes(*b"bitm")), path: "effects\\bitmaps\\lens_flares\\flares_generic".to_owned() });
         d.bitmap_images = 7;
         d.reflections.truncate(1);
         let d = Arc::new(d);

@@ -2221,7 +2221,7 @@ mod shadow_selection_tests {
             ((p.x - grunt_at[0]).powi(2) + (p.y - grunt_at[1]).powi(2) + (p.z - grunt_at[2]).powi(2)).sqrt()
         };
         let grunt = (0..level.objects.len())
-            .filter(|&o| placement_of(o).definition.as_ref().is_some_and(|d| d.group.eq_ignore_ascii_case("biped")))
+            .filter(|&o| placement_of(o).definition.as_ref().is_some_and(|d| d.group == Some(u32::from_be_bytes(*b"bipd"))))
             .min_by(|&a, &b| near(a).total_cmp(&near(b)))
             .expect("a biped");
         let placement = placement_of(grunt);
@@ -2232,7 +2232,7 @@ mod shadow_selection_tests {
         assert!(placement.flags.dead, "the grunt is placed dead");
         let casting = castings[grunt].as_ref().expect("the grunt's shadow values");
         // The control: alive, the same placement would cast.
-        assert!(halo2_casts_at_rest(casting.mode, &definition.group, placement.parent.is_some(), false), "the control: the grunt alive casts");
+        assert!(halo2_casts_at_rest(casting.mode, definition.group, placement.parent.is_some(), false), "the control: the grunt alive casts");
         assert!(!casters.iter().any(|c| c.object == grunt), "the dead grunt is no caster");
         let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FlyingCamera { position: RealPoint3d { x, y, z }, yaw, pitch, ..FlyingCamera::default() }.view([1230, 784]);
         let on = |alphas: &[f32]| -> Vec<usize> { alphas.iter().enumerate().filter(|(_, a)| **a > 0.0).map(|(k, _)| k).collect() };
@@ -2244,7 +2244,7 @@ mod shadow_selection_tests {
         // The control: live casters remain, and one casts from 4 units
         // behind it, looking at it.
         assert!(!casters.is_empty(), "06a's live units still cast");
-        assert!(casters.iter().all(|c| !(placement_of(c.object).flags.dead && placement_of(c.object).definition.as_ref().is_some_and(|d| d.group.eq_ignore_ascii_case("biped")))), "no dead biped casts");
+        assert!(casters.iter().all(|c| !(placement_of(c.object).flags.dead && placement_of(c.object).definition.as_ref().is_some_and(|d| d.group == Some(u32::from_be_bytes(*b"bipd"))))), "no dead biped casts");
         let live = &casters[0];
         let c = live.light.center;
         let view = at(c[0] - 4.0, c[1], c[2] + 1.0, 0.0, -0.24);

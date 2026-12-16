@@ -173,7 +173,7 @@ mod tests {
         use blam_tags::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2Amp) else { return };
         let provider = crate::core::source::store::source_tags(source, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
-        let reference = blam_sim::tag_files::TagRef { group: "scenery".into(), path: "objects\\multi\\spawning\\initial_spawn_point".into() };
+        let reference = blam_tags_definitions::runtime::TagReference { group: Some(u32::from_be_bytes(*b"scen")), path: "objects\\multi\\spawning\\initial_spawn_point".into() };
         let (definition, _) = halo3_object_definition(&provider, &reference, &mut Vec::new()).expect("the spawn point reads");
         assert_eq!(definition.change_colors.len(), 1);
         let colors = definition_change_colors(Some(&definition), "", None);

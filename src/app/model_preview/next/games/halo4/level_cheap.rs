@@ -18,13 +18,13 @@ mod tests {
         use blam_sim::effects::cheap_attachments_reach::CheapHost;
         use blam_render::render::render_objects::Halo3LevelObjects;
         use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
-        use blam_sim::tag_files::TagRef;
+        use blam_tags_definitions::runtime::TagReference;
         use std::sync::Arc;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo4) else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let reader = crate::app::model_preview::load::TagReader::new(&source);
         let objects = Halo3LevelObjects::default();
-        let flag = |path: &str| Halo4AttachedAtFlag { bsp: 0, position: [1.0, 2.0, 3.0], facing: [0.0; 3], tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } };
+        let flag = |path: &str| Halo4AttachedAtFlag { bsp: 0, position: [1.0, 2.0, 3.0], facing: [0.0; 3], tag: TagReference { group: Some(u32::from_be_bytes(*b"effe")), path: path.to_owned() } };
         let attach = |hosts: Vec<CheapHost>| {
             let mut scene = blam_render::render::render_scene::Scene::default();
             let exposure = CheapExposure::Halo4(Arc::new(blam_render::render::views::render_player_view_halo4::H4Exposure::preview()));

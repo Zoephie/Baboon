@@ -12,7 +12,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::decorators::decorator_bake_halo4::{Halo4BspDecorators, Halo4DecoratorBlock};
     #[allow(unused_imports)]
-    use blam_sim::tag_files::TagRef;
+    use blam_tags_definitions::runtime::TagReference;
     #[allow(unused_imports)]
     use blam_render::decorators::decorators_halo4::H4DecoratorWind;
     #[allow(unused_imports)]

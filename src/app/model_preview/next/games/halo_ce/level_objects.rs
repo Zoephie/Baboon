@@ -238,7 +238,7 @@ mod tests {
         let pods: Vec<usize> = (0..level.objects.len())
             .filter(|&i| {
                 let p = &level.scenario.placements[level.objects[i].placement as usize];
-                p.definition.as_ref().is_some_and(|d| d.path == "levels\\a10\\devices\\cryotube\\cryotube" && d.group == "vehicle")
+                p.definition.as_ref().is_some_and(|d| d.path == "levels\\a10\\devices\\cryotube\\cryotube" && d.group == Some(u32::from_be_bytes(*b"vehi")))
                     && (p.position.x + 56.32).abs() < 0.1
             })
             .collect();

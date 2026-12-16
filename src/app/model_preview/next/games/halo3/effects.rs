@@ -10,7 +10,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::scenario::scenario_zone_state::Level;
     #[allow(unused_imports)]
-    use blam_sim::tag_files::TagRef;
+    use blam_tags_definitions::runtime::TagReference;
     #[allow(unused_imports)]
     use blam_sim::tag_files::BackendTags;
     #[allow(unused_imports)]
@@ -63,6 +63,6 @@ mod tests {
             loaded.level.scenario.placements[placement].kind
         };
         assert!(scenery.attachments.iter().all(|a| kind_of(a.object) == ObjectType::EffectScenery));
-        assert!(boids.iter().all(|b| b.creature.group == "creature"), "boid creatures come from the creature palette");
+        assert!(boids.iter().all(|b| b.creature.group == Some(u32::from_be_bytes(*b"crea"))), "boid creatures come from the creature palette");
     }
 }

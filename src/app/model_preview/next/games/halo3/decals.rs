@@ -64,7 +64,7 @@ mod tests {
     use blam_render::render_methods::render_method_submit::PassRef;
     use blam_render::render_methods::render_method_submit::VertexKind;
     use blam_sim::structures::structure_runtime_decals::{DecalDefinition, DecalSystemFlags, DecalVertex};
-    use blam_sim::tag_files::TagRef;
+    use blam_tags_definitions::runtime::TagReference;
     use blam_tags::math::RealPoint3d;
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
         let v = |x: f32, y: f32| DecalVertex { position: RealPoint3d { x, y, z: 0.0 }, texcoord: [x, y], normal: [0.0, 0.0, 1.0], ..Default::default() };
         DecalMesh {
             scenario_decal: u32::from(index) * 10,
-            definition: TagRef { group: "decal_system".into(), path: path.into() },
+            definition: TagReference { group: Some(u32::from_be_bytes(*b"decs")), path: path.into() },
             decal_index: index,
             bsp: 1,
             cluster,
@@ -259,7 +259,7 @@ mod tests {
     fn facing(x: f32, h: f32, bump: bool) -> (DecalMesh, RuntimeDecalInputs) {
         let v = |y: f32, z: f32| DecalVertex { position: RealPoint3d { x, y, z }, texcoord: [0.5, 0.5], normal: [-1.0, 0.0, 0.0], ..Default::default() };
         let mesh = DecalMesh {
-            definition: TagRef { group: "decal_system".into(), path: "gate".into() },
+            definition: TagReference { group: Some(u32::from_be_bytes(*b"decs")), path: "gate".into() },
             vertices: vec![v(-h, -h), v(-h, h), v(h, -h), v(h, h)],
             indices: vec![0, 1, 2, 3],
             ..Default::default()
