@@ -48,7 +48,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::materials::{H4Material, NORMAL_TARGET, normal_axis};
 #[cfg(test)]
 use super::materials::H4LevelGlobals;
-use super::shadows::{SHADOW_SIDE, across_source, down_source};
+use super::shadows::{across_source, down_source};
+use blam_sim::render::render_lightmap_shadows_halo4::SHADOW_SIDE;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 #[cfg(test)]

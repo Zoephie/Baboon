@@ -25,7 +25,7 @@
 //! down; times the light colour's brightness (`0.299 r + 0.587 g + 0.114
 //! b`, Ares `real_rgb_color_brightness`); the vMF's lobe direction
 //! (`s_dual_vmf_basis::GetLobeDirection` X `0x8299BF20`: both lobes, each
-//! times its colour's brightness, [`lobe_direction`]) moved toward it by the
+//! times its colour's brightness, `lobe_direction`) moved toward it by the
 //! analytic visibility (`[1].w`), normalized and negated: the way from the
 //! light to the object ([`shadow_direction`]).
 //! With no sample, the default lighting's lobe gives straight down (the GL
@@ -74,12 +74,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::render::render_objects_static_lighting_halo4::{Halo4ObjectLight, ShadowType, halo4_shadow_type};
+use blam_sim::render::render_lightmap_shadows_halo4::{FADE, SHADOW_SIDE, VSM, caster_view, knockout, shadow_direction, shadow_reach};
 
 use super::level_frame::{NORMAL_TARGET, SHADOW_MASK_TARGET};
 use super::materials::normal_axis;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use blam_sim::render::render_view::View;
-use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4, look_along};
+use blam_sim::render::render_view::{MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
@@ -103,20 +104,10 @@ use crate::app::model_preview::next::stages::{ClearValues, PassFilter, Select, S
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::dot;
 
-/// The map's side (`CalculateShadowMode` mode 8 at resolution 1:
-/// `ceil((0.5 · 512 + 1) / 8) · 8`).
-pub const SHADOW_SIDE: u32 = 264;
 /// Casters a view draws, nearest first (module doc: a preview budget).
 pub const MAX_CASTERS: usize = 32;
 /// The blurred moments' format.
 pub const VARIANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
-/// `ps_shadow_parameters`: `VSMEpsilon`, `VSMDPow`, `VSMAttenuationPow`
-/// (X `0x86E3EAD4`, M `0x142498294`; the GL preview's `h4::shadow::VSM`).
-pub const VSM: [f32; 3] = [0.002, 1.51, 4.0];
-/// `FADE_RESCALE`, `FADE_REOFFSET` (the GL preview's `h4::shadow::FADE`).
-pub const FADE: [f32; 2] = [2.0, -0.5];
-/// `object_shadow_visible`'s 1.2 on a biped's reach ([`shadow_reach`]).
-pub const BOX_DIAMETERS: f32 = 1.2;
 
 /// The mirrors' own bit (the generate stage selects it), and the apply
 /// boxes' (the apply stage selects it); each with a rig bit so the frame's
@@ -154,105 +145,6 @@ impl ShadowApplyProbe {
     /// Every checkpoint, in fragment order.
     #[cfg(test)]
     pub const CHECKPOINTS: [Self; 5] = [Self::Rasterized, Self::PastDepth, Self::PastSides, Self::PastEnds, Self::PastDarkness];
-}
-
-fn normalize(v: [f32; 3]) -> Option<[f32; 3]> {
-    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    (l > 1e-6).then(|| v.map(|c| c / l))
-}
-
-/// `s_dual_vmf_basis::GetLobeDirection` (X `0x8299BF20`): each lobe's
-/// direction (coefficients 0 and 2) weighted by its colour's brightness
-/// (coefficients 1 and 3), summed, not normalized.
-pub fn lobe_direction(vmf: &[[f32; 4]; 4]) -> [f32; 3] {
-    let brightness = |c: [f32; 4]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-    let (first, second) = (brightness(vmf[1]), brightness(vmf[3]));
-    std::array::from_fn(|k| vmf[0][k] * first + vmf[2][k] * second)
-}
-
-/// `calculate_shadow_direction` (module doc) for one object's light.
-pub fn shadow_direction(light: &Halo4ObjectLight) -> [f32; 3] {
-    let vmf = light.sample.as_ref().map_or(light.vmf, |s| s.vmf);
-    let lobe = lobe_direction(&vmf);
-    let visibility = vmf[1][3];
-    let towards = light.sample.as_ref().and_then(|sample| {
-        let analytic = sample.analytic?;
-        let to = if analytic.is_sun {
-            normalize(analytic.vector)?
-        } else {
-            let p = [sample.position.x, sample.position.y, sample.position.z];
-            normalize(std::array::from_fn(|k| analytic.vector[k] - p[k]))?
-        };
-        let to = if to[2] < 0.0 { [0.0, 0.0, 1.0] } else { to };
-        let [r, g, b] = analytic.colour;
-        let brightness = 0.299 * r + 0.587 * g + 0.114 * b;
-        Some(to.map(|c| c * brightness))
-    });
-    let towards = towards.unwrap_or([0.0; 3]);
-    let mixed: [f32; 3] = std::array::from_fn(|k| lobe[k] + (towards[k] - lobe[k]) * visibility);
-    normalize(mixed).map_or([0.0, 0.0, -1.0], |d| d.map(|c| -c))
-}
-
-/// The knockout (module doc): the sun visibility / 0.95 in a BSP with a sun,
-/// the vMF's analytic visibility where the occlusion query did not run
-/// `[inferred]`; 0 without a sun.
-pub fn knockout(light: &Halo4ObjectLight) -> f32 {
-    if light.sun.is_none() {
-        return 0.0;
-    }
-    let sample = light.sample.as_ref();
-    let visibility = sample.and_then(|s| s.sun_visibility).unwrap_or_else(|| sample.map_or(light.vmf, |s| s.vmf)[1][3]);
-    (visibility / 0.95).clamp(0.0, 1.0)
-}
-
-/// The light frame `object_shadow_visible` (X `0x83A98470`) builds about
-/// `d` (from the light): `up = normalize(d × left3d)`, `d × backward3d`
-/// when `|left3d · d| ≥ 0.9`; and `up × d`.
-fn light_axes(d: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let side = if dot(d, [0.0, 1.0, 0.0]).abs() >= 0.9 { [-1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-    let up = normalize(cross(d, side)).unwrap_or([0.0, 0.0, 1.0]);
-    (up, cross(up, d))
-}
-
-/// How far past its centre, along the light, a caster's box reaches
-/// (`object_shadow_visible` X `0x83A98470`, the light geometry's far
-/// distance): 3 radii, or for a biped 1.2 times the way along the light
-/// from its highest point across the light frame (`c.z + |(up × d).z|·r`)
-/// down to the plane of its lowest (`c.z − r`). The game takes the biped's
-/// rule also when the call's last flag is clear `[inferred: the
-/// third-person call sets it]`; a light that does not fall takes 3 radii
-/// `[guard: the game divides by −d.z]`.
-pub fn shadow_reach(biped: bool, direction: [f32; 3], radius: f32) -> f32 {
-    let r = radius.max(2e-4);
-    let d = normalize(direction).unwrap_or([0.0, 0.0, -1.0]);
-    let fall = -d[2];
-    if !biped || fall <= 1e-4 {
-        return 3.0 * r;
-    }
-    let (_, across) = light_axes(d);
-    BOX_DIAMETERS * (across[2].abs() * r + r) / fall
-}
-
-/// The generate's orthographic view (direct reversed depth: 1 at the light
-/// plane, 0 at the far end) and the apply's box: `direction` from the
-/// light, the sphere at `center`. The map runs from the light plane at the
-/// sphere's near side to `reach` past the centre; the box, as the game's
-/// (`object_shadow_visible`: centred `reach / 2` along the light, half
-/// lengths `reach / 2`, `r`, `r`), from the centre to `reach` past it.
-pub fn caster_view(direction: [f32; 3], center: [f32; 3], radius: f32, reach: f32) -> (View, ShadowBox) {
-    let d = normalize(direction).unwrap_or([0.0, 0.0, -1.0]);
-    let r = radius.max(2e-4);
-    let (up, left) = light_axes(d);
-    let reach = reach.max(r);
-    let depth = r + reach;
-    // The eye 1 wu behind the light plane; near = 1, far = 1 + depth.
-    let eye: [f32; 3] = std::array::from_fn(|k| center[k] - d[k] * (r + 1.0));
-    let (near, far) = (1.0, 1.0 + depth);
-    let projection: Mat4 = [[1.0 / r, 0.0, 0.0, 0.0], [0.0, 1.0 / r, 0.0, 0.0], [0.0, 0.0, 1.0 / (far - near), 0.0], [0.0, 0.0, far / (far - near), 1.0]];
-    let view = View { position: eye, view: look_along(eye, d, up), projection, size: [SHADOW_SIDE; 2], forward: d, depth: DepthConvention::Direct };
-    let half = reach * 0.5;
-    let bounds = ShadowBox { forward: d, left, up, center: std::array::from_fn(|k| center[k] + d[k] * half), extents: [half, r, r] };
-    (view, bounds)
 }
 
 /// One caster.
@@ -879,103 +771,12 @@ pub fn h4_object_shadows_layer(
 mod tests {
     use super::*;
     use blam_sim::render::render_objects_static_lighting::LightmapShadowMode;
-    use blam_sim::scenario::scenario_lightmap_halo4::DEFAULT_LIGHTING;
-    use blam_sim::structures::structure_lighting_info_halo4::Halo4AnalyticLight;
 
     fn validate(label: &str, source: &str) {
         let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(source)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{label}: {e:?}"));
-    }
-
-    fn light(analytic: Option<Halo4AnalyticLight>, visibility: f32) -> Halo4ObjectLight {
-        let mut vmf = DEFAULT_LIGHTING;
-        vmf[0] = [1.0, 0.0, 0.0, 0.1];
-        vmf[1][3] = visibility;
-        let mut sample = blam_sim::geometry::geometry_sampling_halo4::Halo4Sample::cleared(blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 });
-        sample.vmf = vmf;
-        sample.analytic = analytic;
-        Halo4ObjectLight {
-            source: blam_sim::render::render_objects_static_lighting_halo4::Halo4LightingSource::DefaultLighting,
-            sample: Some(sample),
-            vmf,
-            sh: [[0.0; 9]; 3],
-            sh_normal: [0.0, 0.0, -1.0],
-            sh_gate: false,
-            confidence: 1.0,
-            sun: analytic.filter(|a| a.is_sun).map(|a| ([-a.vector[0], -a.vector[1], -a.vector[2]], a.colour)),
-            analytic: None,
-            minimum_direct: 0.3,
-        }
-    }
-
-    /// Full visibility of a sun overhead casts straight down; none casts
-    /// along the lobe (the control); default lighting casts down.
-    #[test]
-    fn the_direction_follows_calculate_shadow_direction() {
-        let sun = Halo4AnalyticLight { vector: [0.0, 0.0, 1.0], colour: [1.0; 3], is_sun: true, index: 0xFFFF };
-        let down = shadow_direction(&light(Some(sun), 1.0));
-        assert!((down[2] + 1.0).abs() < 1e-5, "{down:?}");
-        // No visibility: the lobes' way, the first (1, 0, 0) times its
-        // brightness 3 plus the second (0, 0, −0.8) times 0.92991.
-        let lobe = shadow_direction(&light(Some(sun), 0.0));
-        let summed = [3.0f32, 0.0, -0.8 * (0.299 + 0.587 * 0.9 + 0.114 * 0.9)];
-        let length = (summed[0] * summed[0] + summed[2] * summed[2]).sqrt();
-        assert!((lobe[0] + summed[0] / length).abs() < 1e-5 && (lobe[2] + summed[2] / length).abs() < 1e-5, "the control: no visibility, the lobes' way: {lobe:?}");
-        let default_lobe = lobe_direction(&DEFAULT_LIGHTING);
-        assert!((default_lobe[2] - (3.0 - 0.8 * (0.299 + 0.587 * 0.9 + 0.114 * 0.9))).abs() < 1e-4, "both lobes, each by its brightness: {default_lobe:?}");
-        let below = Halo4AnalyticLight { vector: [0.0, 0.0, -1.0], ..sun };
-        assert!((shadow_direction(&light(Some(below), 1.0))[2] + 1.0).abs() < 1e-5, "a light from below is taken from above");
-        let default = Halo4ObjectLight { sample: None, vmf: DEFAULT_LIGHTING, ..light(None, 0.0) };
-        assert_eq!(shadow_direction(&default), [0.0, 0.0, -1.0]);
-        assert_eq!(knockout(&light(Some(sun), 0.5)), 0.5 / 0.95);
-        assert_eq!(knockout(&light(None, 1.0)), 0.0, "no sun, no knockout");
-    }
-
-    /// The game's reach: 3 radii for anything but a biped; a biped's from
-    /// its height along the light, 1.2 r straight down and longer as the
-    /// light slants. The control: a crate and a biped under a slanting
-    /// light differ.
-    #[test]
-    fn the_reach_is_object_shadow_visibles() {
-        let down = [0.0, 0.0, -1.0];
-        assert!((shadow_reach(false, down, 0.5) - 1.5).abs() < 1e-6);
-        assert!((shadow_reach(true, down, 0.5) - 0.6).abs() < 1e-6, "{}", shadow_reach(true, down, 0.5));
-        let slant = [0.0, 0.6, -0.8];
-        let biped = shadow_reach(true, slant, 0.5);
-        // |left3d · d| = 0.6 < 0.9: up = normalize(d × left3d) = (1, 0, 0), up × d = (0, 0.8, 0.6).
-        assert!((biped - 1.2 * (0.6 * 0.5 + 0.5) / 0.8).abs() < 1e-4, "{biped}");
-        assert!(biped > shadow_reach(true, down, 0.5), "a slanting light reaches further");
-        assert_ne!(biped, shadow_reach(false, slant, 0.5), "the control: the biped's rule is its own");
-        assert_eq!(shadow_reach(true, [1.0, 0.0, 0.0], 0.5), 1.5, "a level light: 3 radii");
-    }
-
-    /// The map holds the sphere from the light plane down: its top at t =
-    /// 0, its middle at the map's centre, its bottom inside; the box runs
-    /// from the centre to the reach (a crate's 3 radii).
-    #[test]
-    fn the_box_holds_the_sphere_from_the_light_plane_down() {
-        let center = [1.0, 2.0, 3.0];
-        let (view, bounds) = caster_view([0.0, 0.0, -1.0], center, 0.5, shadow_reach(false, [0.0, 0.0, -1.0], 0.5));
-        let vp = view.view_projection();
-        let clip = |p: [f32; 3]| -> [f32; 3] {
-            let h: [f32; 4] = std::array::from_fn(|r| vp[0][r] * p[0] + vp[1][r] * p[1] + vp[2][r] * p[2] + vp[3][r]);
-            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
-        };
-        let top = clip([1.0, 2.0, 3.5]);
-        assert!((top[2] - 1.0).abs() < 1e-5, "the light plane is t = 0: {top:?}");
-        let middle = clip(center);
-        assert!(middle[0].abs() < 1e-5 && middle[1].abs() < 1e-5, "{middle:?}");
-        let bottom = clip([1.0, 2.0, 2.5]);
-        assert!(bottom[2] > 0.0 && bottom[2] < 1.0, "{bottom:?}");
-        let side = clip([1.5, 2.0, 3.0]);
-        assert!((side[0].abs().max(side[1].abs()) - 1.0).abs() < 1e-4, "the sphere's width spans the map: {side:?}");
-        assert!((bounds.center[2] - (3.0 - 0.75)).abs() < 1e-5 && (bounds.extents[0] - 0.75).abs() < 1e-5, "{bounds:?}");
-        let ground = clip([1.0, 2.0, 1.6]);
-        assert!(ground[2] > 0.0 && ground[2] < 1.0, "1.4 below the centre is inside the reach: {ground:?}");
-        let past = clip([1.0, 2.0, 1.4]);
-        assert!(past[2] < 0.0, "the control: past the reach is outside the map: {past:?}");
     }
 
     /// The blurs and the apply parse and validate; the cube faces out.
