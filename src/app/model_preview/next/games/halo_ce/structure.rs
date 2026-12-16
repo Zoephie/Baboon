@@ -31,7 +31,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::geometry::geometry_definitions::LevelGeometry;
     #[allow(unused_imports)]
-    use blam_sim::geometry::geometry_definitions::LevelVertex;
+    use blam_tags::render_model::RenderVertex;
     #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
     #[allow(unused_imports)]
@@ -67,12 +67,12 @@ mod tests {
     #[test]
     fn structure_records_interleave_both_streams() {
         use blam_tags::math::{RealPoint2d, RealPoint3d, RealVector3d};
-        let v = LevelVertex {
+        let v = RenderVertex {
             position: RealPoint3d { x: 1.0, y: 0.0, z: 0.0 },
             texcoord: RealPoint2d { x: 0.0, y: 0.25 },
-            color: RealVector3d { i: 0.0, j: 0.0, k: 0.5 },
+            vert_color: RealVector3d { i: 0.0, j: 0.0, k: 0.5 },
             lightmap_texcoord: RealPoint2d { x: 0.75, y: 0.0 },
-            ..LevelVertex::default()
+            ..RenderVertex::default()
         };
         let bytes = structure_vertices(&[v]);
         assert_eq!(bytes.len(), STRUCTURE_STRIDE as usize);
