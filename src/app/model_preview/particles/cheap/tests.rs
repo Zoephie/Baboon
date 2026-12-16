@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use blam_sim::effects::effects::{EffectOnsets, EffectTimes};
 #[allow(unused_imports)]
-use blam_sim::math::real_math::{clamped_unit, cross, dot, minus};
+use blam_tags::math::real_math::{clamped_unit, cross, dot, minus};
 #[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
@@ -1316,7 +1316,7 @@ fn kit_space_junk_emits_from_its_up_vector() {
     );
 }
 
-use blam_tags::math::half_to_f32;
+use blam_tags::math::floating_point_tools::half_to_f32;
 
 #[test]
 fn a_half_reads_its_infinities_and_nans_apart() {

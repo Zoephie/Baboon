@@ -26,8 +26,8 @@ mod kit_tests {
     use blam_render::effects::effect_scenery_halo1::local_frame;
     use blam_render::effects::particle_emitter::pack_corners;
     use blam_sim::render::render_view::view_frame_of;
-    use blam_sim::math::bounds::Aabb;
-    use blam_sim::math::bounds::transform_point;
+    use blam_tags::math::real_math::Aabb;
+    use blam_tags::math::matrix_math::transform_point;
     use blam_render::render_methods::render_method_submit::StorageData;
     use blam_render::render_methods::render_method_submit::MaterialEntry;
     use blam_render::render_methods::render_method_submit::MaterialId;
@@ -53,7 +53,7 @@ mod kit_tests {
         let warthog = kit_preview(&root, GameId::Halo2, "objects\\vehicles\\warthog\\warthog", "vehicle", *b"vehi");
         let antennas = warthog.model.antennas.clone();
         assert!(!antennas.is_empty(), "the warthog has an antenna");
-        let mut to_world = blam_sim::math::bounds::IDENTITY_TRANSFORM;
+        let mut to_world = blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
         to_world[9] = 100.0;
         let source = |to_world: [f32; 12]| Arc::new(LevelSpriteSource { to_world, values: None, change_colors: [[1.0; 3]; 4], rows: None, time: 0.0, cluster: None });
         let mut scene = Scene::default();
@@ -62,7 +62,7 @@ mod kit_tests {
         let camera = |x: f32| FlyingCamera { position: blam_tags::math::RealPoint3d { x, y: -6.0, z: 1.5 }, yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let moved = placed.feed.corners_from(&camera(100.0).view([640, 360]));
         let mut own_scene = Scene::default();
-        let own = Halo2LevelSprites::attach(vec![(source(blam_sim::math::bounds::IDENTITY_TRANSFORM), Vec::new(), Vec::new(), antennas)], &mut own_scene).expect("the antenna draws");
+        let own = Halo2LevelSprites::attach(vec![(source(blam_tags::math::matrix_math::IDENTITY_TRANSFORM), Vec::new(), Vec::new(), antennas)], &mut own_scene).expect("the antenna draws");
         let at_origin = own.feed.corners_from(&camera(0.0).view([640, 360]));
         assert!(!moved[0].is_empty() && moved[0].len() == at_origin[0].len());
         for (a, b) in moved[0].iter().zip(&at_origin[0]) {

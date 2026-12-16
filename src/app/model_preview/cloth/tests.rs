@@ -14,13 +14,14 @@ use blam_sim::effects::effects::marker_name;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
+use blam_tags::math::real_math::distance;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::minus;
+use blam_tags::math::real_math::minus;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::unit_or_unchanged;
+use blam_tags::math::real_math::unit_or_unchanged;
 #[allow(unused_imports)]
 use blam_sim::math::random_math::lcg_step;
 #[allow(unused_imports)]

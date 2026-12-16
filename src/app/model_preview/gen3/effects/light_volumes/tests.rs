@@ -48,11 +48,11 @@ use blam_sim::bitmaps::bitmap_images::Sampler;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::clamped_unit;
+use blam_tags::math::real_math::clamped_unit;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::length;
+use blam_tags::math::real_math::length;
 #[allow(unused_imports)]
 use blam_sim::math::random_math::high16_over_65535;
 #[allow(unused_imports)]

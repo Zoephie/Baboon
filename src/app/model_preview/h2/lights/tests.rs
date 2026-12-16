@@ -1,6 +1,6 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use blam_sim::math::color_math::rgb_colors_interpolate;
+use blam_tags::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
@@ -32,7 +32,7 @@ use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
-use blam_sim::math::color_math::RgbInterpolation;
+use blam_tags::math::color_math::RgbInterpolation;
 #[allow(unused_imports)]
 use blam_sim::effects::lens_flares::FlareSprite;
 #[allow(unused_imports)]
@@ -40,13 +40,13 @@ use blam_sim::effects::lens_flares::OcclusionOffset;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::UNSET;
+use blam_tags::math::real_math::UNSET;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::lerp;
+use blam_tags::math::real_math::lerp;
 #[allow(unused_imports)]
 use blam_sim::math::random_math::lcg_step;
 #[allow(unused_imports)]
@@ -593,7 +593,7 @@ fn halo2_effect_lights_follow_the_level_clock() {
     let mut made = point(lasting.clone());
     made.effect = Some(effect);
     assert!(made.effect_made() && !point(light()).effect_made());
-    let moved = blam_sim::math::bounds::scale_translation(1.0, [10.0, 0.0, 0.0]);
+    let moved = blam_tags::math::matrix_math::scale_translation(1.0, [10.0, 0.0, 0.0]);
     let level = |point: H2PointLight| H2LevelEffectLight {
         point,
         values: Some(Arc::new(values(1.0))),

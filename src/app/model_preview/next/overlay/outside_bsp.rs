@@ -60,7 +60,7 @@ pub use blam_render::render::render_debug_structure::outside_bsp::{compose, geom
 pub use blam_render::render::render_debug_structure::outside_bsp::{EDGE_COLOUR, WORLD_BOUNDS_COLOUR};
 #[cfg(test)]
 use blam_render::render::views::render_player_view::LevelSource;
-use blam_sim::math::bounds::Aabb;
+use blam_tags::math::real_math::Aabb;
 #[cfg(test)]
 use blam_sim::scenario::scenario_zone_state::Level;
 pub use blam_sim::structures::structures::{active_structures, camera_lost, world_bounds};

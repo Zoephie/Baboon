@@ -16,7 +16,7 @@ pub mod selection;
 pub mod sync;
 
 use blam_render::render::render_picking::AnalyticSubject;
-use blam_sim::math::bounds::Aabb;
+use blam_tags::math::real_math::Aabb;
 use blam_render::render::render_scene::Scene;
 use blam_render::render::render_debug::{HOVER_COLOUR, OverlayInput, OverlayLines, PLACEMENT_COLOUR, SELECTION_COLOUR};
 use blam_render::render::render_picking_placements::PlacementIndex;

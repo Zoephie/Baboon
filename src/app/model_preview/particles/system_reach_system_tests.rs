@@ -50,13 +50,13 @@ use blam_sim::bitmaps::bitmap_images::Sampler;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::clamped_unit;
+use blam_tags::math::real_math::clamped_unit;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::minus;
+use blam_tags::math::real_math::minus;
 #[allow(unused_imports)]
 use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]

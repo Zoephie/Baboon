@@ -194,7 +194,7 @@ mod tests {
         let unturned = blam_sim::scenario::structure_meta_halo4::flag_transform(burner.position, [0.0; 3]);
         let local: [f32; 3] = std::array::from_fn(|c| (0..3).map(|i| unturned[3 * c + i] * lights[0].forward[i]).sum());
         let to_world = blam_sim::scenario::structure_meta_halo4::flag_transform(burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
-        let expected = blam_sim::math::bounds::transform_vector(&to_world, local);
+        let expected = blam_tags::math::matrix_math::transform_vector(&to_world, local);
         assert!((0..3).any(|k| (expected[k] - lights[0].forward[k]).abs() > 1e-2), "the control: the quarter turn moves this forward");
         assert!((0..3).all(|k| (turned[0].forward[k] - expected[k]).abs() < 1e-3), "the light turns with its flag: {:?} vs {expected:?}", turned[0].forward);
         let lift = flag("levels\\multi\\ca_warhouse\\fx\\ca_gravlift_warhouse_01a", [0.0; 3], [0.0; 3]);

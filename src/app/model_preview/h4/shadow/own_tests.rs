@@ -8,11 +8,11 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::object_block;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::unit_or_unchanged;
+use blam_tags::math::real_math::unit_or_unchanged;
 
 #[allow(unused_imports)]
 use blam_sim::render::render_lightmap_shadows_halo4::*;

@@ -7,7 +7,8 @@ use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::animations::animation_playback::sampled_frames;
 use blam_sim::animations::animation_pose::blend_transforms;
-use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion, RealVector3d};
+use blam_tags::math::matrix_math::Matrix4;
+use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 
 /// Which nodes a variant's `muted nodes` hold: each named node and its whole
 /// subtree (`model_postprocess_muted_nodes`, X360 0x82D96890, through
@@ -296,7 +297,7 @@ pub(in crate::app::model_preview) fn skin_point(
         let Some(matrix) = node_rows(rows, (index + 0.5) as usize) else {
             continue;
         };
-        let placed = blam_sim::math::real_math::transform_point(matrix, position);
+        let placed = blam_tags::math::matrix_math::rows_transform_point(matrix, position);
         for axis in 0..3 {
             result[axis] += weight * placed[axis];
         }

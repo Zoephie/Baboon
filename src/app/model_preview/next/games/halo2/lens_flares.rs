@@ -144,7 +144,7 @@ mod kit_tests {
     #[test]
     fn a_wall_hides_a_flare_and_the_open_view_shows_it() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use blam_sim::math::bounds::Aabb;
+        use blam_tags::math::real_math::Aabb;
         use blam_render::render::render_instance::DrawableTags;
         use blam_sim::visibility::visibility_collection::FadeRange;
         use blam_render::render::render_instance::Instance;

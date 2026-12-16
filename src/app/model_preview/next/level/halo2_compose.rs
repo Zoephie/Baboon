@@ -421,7 +421,7 @@ mod tests {
             use blam_sim::physics::collision_bsp::CollisionTestFlags;
             use blam_render::effects::decals_halo2::decal_normal;
             use blam_render::effects::decals_halo2::right_hand_normal;
-            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            use blam_tags::math::real_math::dot;
             let (mut structure, mut structure_total) = (0, 0);
             'meshes: for bsp in &level.bsps {
                 for mesh in &bsp.geometry.meshes {
@@ -1122,13 +1122,10 @@ mod tests {
             use blam_sim::physics::collision_bsp::CollisionTestFlags;
             use blam_sim::render::render_lens_flares_halo2::SKY_FLARE_DISTANCE;
             const REACH: f32 = 30.0;
-            let normalize = |v: [f32; 3]| {
-                let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-                v.map(|x| x / length)
-            };
+            use blam_tags::math::real_math::unit_unchecked as normalize;
             let d = normalize(direction);
             let right = if d[2].abs() > 0.99 { [1.0, 0.0, 0.0] } else { normalize([d[1], -d[0], 0.0]) };
-            let up = [right[1] * d[2] - right[2] * d[1], right[2] * d[0] - right[0] * d[2], right[0] * d[1] - right[1] * d[0]];
+            let up = blam_tags::math::real_math::cross(right, d);
             let spread = 1.5 * radius / SKY_FLARE_DISTANCE;
             let flags = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
             let mut distances = Vec::with_capacity(9);
@@ -1808,7 +1805,7 @@ mod tests {
             let framing = |instance: u32| {
                 let placed = &scene.scene.instances[instance as usize];
                 let bounds = scene.scene.meshes[placed.mesh.0 as usize].desc.bounds;
-                let centre = blam_sim::math::bounds::transform_point(&placed.transform, bounds.center());
+                let centre = blam_tags::math::matrix_math::transform_point(&placed.transform, bounds.center());
                 let look = [3.0f32, 0.0, -1.5];
                 let length = (look[0] * look[0] + look[2] * look[2]).sqrt();
                 (centre, FlyingCamera { position: point3d([centre[0] - 3.0, centre[1], centre[2] + 1.5]), yaw: 0.0, pitch: (look[2] / length).asin(), fov_y: 0.0, speed: 1.0 })

@@ -23,9 +23,9 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo1::materials::CeLighting;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
     #[allow(unused_imports)]
     use blam_sim::objects::lights_halo1::dynamic_light::CeDynamicLight;
     #[allow(unused_imports)]
@@ -44,7 +44,7 @@ mod tests {
     use std::sync::Arc;
     use blam_render::render::render_objects_halo1::*;
     use blam_render::render_methods::render_method_submit_halo1::materials::sky_transform;
-    use blam_sim::math::bounds::transform_point;
+    use blam_tags::math::matrix_math::transform_point;
     use blam_render::render::views::render_player_view::LevelSource;
     use blam_sim::scenario::scenario::Placement;
 
@@ -321,7 +321,7 @@ mod tests {
         use blam_render::render::render_picking::pick;
         use blam_render::render::render_picking::skinned_vertex_position;
         use blam_render::render::render_structure::mesh_vertex_position;
-        use blam_sim::math::bounds::transform_point;
+        use blam_tags::math::matrix_math::transform_point;
         let Some((level, _source, built)) = a10() else { return };
         let ce = built.ce.as_ref().expect("a CE part");
         let scene = &built.scene;

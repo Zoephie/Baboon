@@ -4,11 +4,11 @@
 #[allow(unused_imports)]
 use std::sync::Arc;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::Rows;
+use blam_tags::math::matrix_math::Rows;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::rows4_scaling;
+use blam_tags::math::matrix_math::rows4_scaling;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::rows_product;
+use blam_tags::math::matrix_math::rows_product;
 #[allow(unused_imports)]
 use blam_tags::{TagFile, TagFunction, TagStruct};
 #[allow(unused_imports)]

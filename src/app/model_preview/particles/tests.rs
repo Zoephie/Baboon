@@ -48,13 +48,13 @@ use blam_sim::bitmaps::bitmap_images::Sampler;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::clamped_unit;
+use blam_tags::math::real_math::clamped_unit;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::minus;
+use blam_tags::math::real_math::minus;
 #[allow(unused_imports)]
 use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
@@ -1768,7 +1768,7 @@ fn a_shape_draws_from_the_generator_the_game_does() {
 #[test]
 fn halo4_orbits_head_around_their_centre() {
     use blam_sim::math::random_math::Random;
-    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    use blam_tags::math::real_math::dot;
     for seed in 1..20 {
         let mut system = Random(seed);
         let mut local = Random(seed * 7 + 3);
@@ -1960,8 +1960,8 @@ fn s3d_turf_steam_probe() {
 /// shader's sine of that is NaN, and so was every corner.
 #[test]
 fn s3d_turf_vent_steam_is_drawn() {
-    use blam_sim::math::real_math::cross;
-    use blam_sim::math::real_math::dot;
+    use blam_tags::math::real_math::cross;
+    use blam_tags::math::real_math::dot;
     use blam_sim::game::game_time::STILL_TIME;
     use blam_render::effects::effect_scenery::EffectSceneryLoader;
     use blam_render::render::views::render_player_view::HALO3_EFFECT_OBJECTS;
@@ -1999,8 +1999,8 @@ fn s3d_turf_vent_steam_is_drawn() {
     for frame in 1..=180 {
         set.advance_to(STILL_TIME + frame as f32 / 60.0, eye);
     }
-    let forward = blam_sim::math::real_math::unit_or_unchanged([origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]]);
-    let right = blam_sim::math::real_math::unit_or_unchanged(cross(forward, [0.0, 0.0, 1.0]));
+    let forward = blam_tags::math::real_math::unit_or_unchanged([origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]]);
+    let right = blam_tags::math::real_math::unit_or_unchanged(cross(forward, [0.0, 0.0, 1.0]));
     let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
     let quads = set.quads(&view);
     let corners: Vec<_> = quads.iter().flat_map(|q| q.corners.iter()).collect();
@@ -2350,14 +2350,14 @@ fn a_world_oriented_system_on_its_own_marker_moves_by_the_node_origin() {
 #[test]
 fn an_upturned_placements_world_sparks_fall_down_the_world() {
     use blam_render::effects::particle_system::field_world_of;
-    use blam_sim::math::bounds::transform_vector;
+    use blam_tags::math::matrix_math::transform_vector;
     let transform = [
         0.9364663, 0.33423495, -0.10638564, 0.20005822, -0.75809395, -0.62070143, -0.2881104,
         0.55998266, -0.7767959, 10.702675, -4.1337395, 5.98931,
     ];
     let (gravity, friction, dt) = (1.2_f32, 1.5_f32, 1.0 / 60.0);
     let world_velocity = [0.9364663, 0.33423495, -0.10638564].map(|axis| axis * 3.5);
-    let inverse = blam_sim::math::bounds::affine_inverse(&transform);
+    let inverse = blam_tags::math::matrix_math::affine_inverse(&transform);
     let field_velocity = transform_vector(&inverse, world_velocity);
     let physics = || ParticlePhysics {
         gravity: ParticleProperty::fixed(gravity),
@@ -2429,8 +2429,8 @@ fn an_upturned_placements_world_sparks_fall_down_the_world() {
 #[test]
 fn a_leaning_placements_drips_land_straight_below() {
     use blam_render::effects::particle_system::field_world_of;
-    use blam_sim::math::bounds::affine_inverse;
-    use blam_sim::math::bounds::transform_point;
+    use blam_tags::math::matrix_math::affine_inverse;
+    use blam_tags::math::matrix_math::transform_point;
     let transform = [
         -0.3919189, 0.9151457, 0.09438217, -0.91737473, -0.396483, 0.034998164, 0.06944934,
         -0.07286737, 0.9949207, 10.333533, -5.2124267, 4.84061,

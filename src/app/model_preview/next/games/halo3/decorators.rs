@@ -162,7 +162,7 @@ mod tests {
         use blam_render::main::main_game::LevelRequest;
         use blam_render::main::main_game::load_level;
         use blam_tags::game::GameId;
-        use blam_sim::decorators::decorator_bake::decode_rgbe;
+        use blam_tags::math::floating_point_tools::decode_rgbe;
         const SPAWN: [f32; 3] = [78.09, -56.76, 2.18];
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let scenario = tags.join("levels/multi/riverworld/riverworld.scenario");
@@ -280,7 +280,7 @@ mod tests {
     /// radius, unscaled (the control).
     #[test]
     fn decorator_distances_follow_mccs_scale() {
-        use blam_sim::math::bounds::BoundingSphere;
+        use blam_tags::math::real_math::BoundingSphere;
         assert_eq!(mcc_decorator_throttle(1.0, 2), 8.0, "3 · 3 clamped to 8");
         // ODST draws at the tag's 1: its fades taken in by 1/8, so a set
         // ending at 12 culls where Halo 3's ending at 1.5 would.

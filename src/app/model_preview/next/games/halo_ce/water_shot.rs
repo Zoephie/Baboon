@@ -79,7 +79,7 @@ mod tests {
     }
 
     fn luma(p: [u8; 4]) -> f32 {
-        0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])
+        blam_tags::math::color_math::luma_601([p[0], p[1], p[2]].map(f32::from))
     }
 
     /// Under the water the sea floor is fogged to one colour (the frame

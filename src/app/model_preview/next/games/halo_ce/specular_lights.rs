@@ -6,7 +6,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render::render_structure_halo1::CeStructureBuilder;
     #[allow(unused_imports)]
-    use blam_sim::render::render_objects_static_lighting_halo1::brightness;
+    use blam_tags::math::color_math::rgb_brightness_halo1;
     use blam_render::render::render_lights_halo1::specular::*;
 
     /// The pixel constants the game sets per surface: brightness ×
@@ -21,7 +21,7 @@ mod tests {
         assert_eq!(specular_brightness(white, 0.0, 0.5), 0.0, "no radius: dropped");
         assert_eq!(specular_brightness([0.0; 3], 3.0, 0.5), 0.0, "black: dropped");
         let lit = specular_brightness(white, 3.0, 0.5);
-        assert!(lit > 0.0 && (lit - brightness(white) * 0.5).abs() < 1e-6, "{lit}");
+        assert!(lit > 0.0 && (lit - rgb_brightness_halo1(white) * 0.5).abs() < 1e-6, "{lit}");
         assert_eq!(specular_multiplier(true), 4.0);
         assert_eq!(specular_multiplier(false), 2.0);
         assert_eq!(specular_files(false, false), (POINT_VERTEX, BUMPED_PIXEL, POINT_ENTRY));

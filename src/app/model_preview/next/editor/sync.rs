@@ -523,12 +523,12 @@ mod tests {
         use blam_tags::TagFile;
 
         use blam_sim::effects::effect_scenery::placement_transform_of;
-        use blam_sim::math::bounds::compose;
+        use blam_tags::math::matrix_math::compose;
         use blam_render::main::main_game::{LevelRequest, load_level};
         use blam_render::render::render_scene_patch::{object_builder, placement_delta};
         use blam_render::render::render_structure::aim_at_bounds;
         use blam_render::render::render_visibility::cull;
-        use blam_sim::math::bounds::Aabb;
+        use blam_tags::math::real_math::Aabb;
         use blam_render::render::render_instance::DrawableTags;
         use crate::core::document::TagDocument;
         use crate::core::document::apply::{DeferredOps, apply_deferred_ops, apply_field_edit_in_game};

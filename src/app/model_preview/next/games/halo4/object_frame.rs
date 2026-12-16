@@ -151,7 +151,7 @@ mod gate {
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_textures::TextureKind;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialTexture;
     #[allow(unused_imports)]

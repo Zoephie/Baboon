@@ -4,7 +4,7 @@
 #[allow(unused_imports)]
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 #[allow(unused_imports)]
-use blam_sim::math::color_math::hsv_interpolate;
+use blam_tags::math::color_math::hsv_interpolate;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]

@@ -6,7 +6,7 @@ use std::sync::Arc;
 #[allow(unused_imports)]
 use blam_tags::animation::AnimationGroup;
 #[allow(unused_imports)]
-use blam_tags::math::Matrix4;
+use blam_tags::math::matrix_math::Matrix4;
 #[allow(unused_imports)]
 use blam_tags::{TagFile, TagStruct};
 #[allow(unused_imports)]
@@ -26,7 +26,7 @@ use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::holder_of;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::rigid_inverse;
+use blam_tags::math::matrix_math::rigid_inverse;
 
 use crate::core::format::TagNameIndexExt as _;
 use blam_sim::animations::ik_sets_halo4::H4IkSet;
@@ -102,7 +102,7 @@ fn marker_world(
         marker.bind.m[1][3],
         marker.bind.m[2][3],
     ];
-    blam_sim::math::real_math::transform_point(skin, at)
+    blam_tags::math::matrix_math::rows_transform_point(skin, at)
 }
 
 /// With `BLAM_TEST_H4EK` (the kit's tags): the Chief holding the AR in

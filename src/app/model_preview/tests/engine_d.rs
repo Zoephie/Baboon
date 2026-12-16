@@ -1677,7 +1677,7 @@ pub(in crate::app::model_preview) mod h4_particle_gate {
     use blam_sim::render::render_view::DepthConvention;
     use blam_render::render_methods::render_method_submit_halo4::H4ObjectValues;
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
-    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
     use blam_render::render_methods::render_method_submit::MaterialEntry;
     use blam_render::render_methods::render_method_submit::MaterialId;
     use blam_render::render::render_scene::Scene;
@@ -1800,7 +1800,7 @@ pub(in crate::app::model_preview) mod h4_particle_gate {
     /// brighter): one layer right and N layers off by N·δ is a per-layer
     /// blend difference. The worst pixels print with our HDR accumulation.
     fn layer_report(model: &str, gl: &[u8], ours: &[u8], hdr: &[u16], alones: &[Vec<u8>], background: [u8; 3]) {
-        use blam_tags::math::half_to_f32;
+        use blam_tags::math::floating_point_tools::half_to_f32;
         let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
         let tolerance = (TOLERANCE * 255.0).floor() as u8;
         let pixels = gl.len() / 4;
@@ -2188,7 +2188,7 @@ pub(in crate::app::model_preview) mod particle_system_gate {
     use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
     use blam_render::harness::device;
     use blam_render::harness::shot::shoot_into;
-    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
     use blam_render::render::render_scene::Scene;
     use blam_render::render::render_visibility::VisibleSet;
     use blam_render::render::render_stages::TargetRef;

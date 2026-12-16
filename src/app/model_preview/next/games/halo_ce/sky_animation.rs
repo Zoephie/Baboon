@@ -59,7 +59,7 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot_into;
-        use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+        use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
         use blam_render::render::render_instance::DrawableTags;
         use blam_sim::visibility::visibility_collection::FadeRange;
         use blam_render::render::render_instance::Instance;

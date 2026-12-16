@@ -24,7 +24,9 @@ use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
 #[allow(unused_imports)]
-use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion};
+use blam_tags::math::matrix_math::Matrix4;
+#[allow(unused_imports)]
+use blam_tags::math::{RealPoint3d, RealQuaternion};
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 

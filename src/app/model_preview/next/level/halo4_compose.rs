@@ -273,7 +273,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::objects::object_definitions::{Halo3ObjectModel, halo3_object_definition};
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::compose;
+    use blam_tags::math::matrix_math::compose;
     #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
     #[allow(unused_imports)]
@@ -1003,7 +1003,7 @@ mod tests {
             caches.pipelines.wait_idle();
         }
         let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
-        bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
+        bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
     }
 
     /// [`level_hdr`] with only the visible instances `keep` passes.
@@ -1036,10 +1036,10 @@ mod tests {
             caches.pipelines.wait_idle();
         }
         let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
-        bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
+        bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
     }
 
-    use blam_tags::math::half_to_f32 as half;
+    use blam_tags::math::floating_point_tools::half_to_f32;
 
     /// One frame of `loaded` from `camera` (edited by `edit`), its frame
     /// target `target` (an `Rg16Float` one) read back after the last stage
@@ -1080,7 +1080,7 @@ mod tests {
         let nth = frame.target_ordinals(size)[target as usize];
         let texture = caches.meshes.frame.target_nth(gpu, desc.format, desc.size_at(size), nth);
         let bytes = read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0);
-        bytes.as_chunks::<4>().0.iter().map(|t| [half(u16::from_le_bytes([t[0], t[1]])), half(u16::from_le_bytes([t[2], t[3]]))]).collect()
+        bytes.as_chunks::<4>().0.iter().map(|t| [half_to_f32(u16::from_le_bytes([t[0], t[1]])), half_to_f32(u16::from_le_bytes([t[2], t[3]]))]).collect()
     }
 
     /// Vertex `v`'s position (three floats at the record's start).
@@ -1377,7 +1377,7 @@ mod tests {
         use blam_render::render::render_instance::fade_band;
         use blam_render::render::render_instance::path_pops;
         use blam_render::render::render_instance::straight_path;
-        use blam_sim::math::bounds::Aabb;
+        use blam_tags::math::real_math::Aabb;
         use blam_render::render::render_instance::DrawableTags;
         use blam_tags::game::GameId;
         const SIZE: [u32; 2] = [1920, 1080];
@@ -3019,7 +3019,7 @@ mod tests {
         use blam_render::render::render_structure_halo4::vertex_alpha_control::set_forced;
         use blam_render::render_methods::render_method_submit_halo4::H4_SKINNED_STRIDE;
         use blam_sim::structures::cluster_partitions::engine_point;
-        use blam_sim::math::bounds::transform_point;
+        use blam_tags::math::matrix_math::transform_point;
         use blam_render::render::render_instance::DrawableTags;
         use blam_render::render::render_mesh::PartKind;
         use std::collections::HashMap;
@@ -4172,7 +4172,7 @@ mod tests {
         use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render_structure::InstanceOrigin;
-        use blam_sim::math::bounds::transform_point;
+        use blam_tags::math::matrix_math::transform_point;
         use blam_render::render::render::run_frame;
         const SCENARIO: &str = "levels\\multi\\z11_valhalla\\z11_valhalla";
         const SIZE: [u32; 2] = [738, 473];
@@ -4240,7 +4240,7 @@ mod tests {
                     caches.pipelines.wait_idle();
                 }
                 let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
-                bytes.as_chunks::<8>().0.iter().map(|t| half(u16::from_le_bytes([t[2], t[3]]))).collect()
+                bytes.as_chunks::<8>().0.iter().map(|t| half_to_f32(u16::from_le_bytes([t[2], t[3]]))).collect()
             };
             let (black, white) = (over(0.0), over(1.0));
             // The background took: most of the picture (no falls) reads white
@@ -4417,7 +4417,7 @@ mod tests {
         use blam_render::render::render_structure_halo4::vertex_alpha_control::set_opaque;
         use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_structure::InstanceOrigin;
-        use blam_sim::math::bounds::transform_point;
+        use blam_tags::math::matrix_math::transform_point;
         const SCENARIO: &str = "environments\\solo\\m020\\m020";
         const SIZE: [u32; 2] = [737, 472];
         let luminance = |t: &[f32; 4]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];

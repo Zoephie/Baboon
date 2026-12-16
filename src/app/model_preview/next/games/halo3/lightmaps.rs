@@ -6,7 +6,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::render::render_objects_static_lighting::ravi_constants;
     #[allow(unused_imports)]
-    use blam_tags::math::half_to_f32;
+    use blam_tags::math::floating_point_tools::half_to_f32;
     #[allow(unused_imports)]
     use blam_sim::scenario::scenario_lightmap::{LightmapBsp, LightmapKind, LightmapRecordKind, PerVertexBlock, PerVertexEncoding};
 

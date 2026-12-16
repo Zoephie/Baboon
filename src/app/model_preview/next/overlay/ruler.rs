@@ -14,6 +14,7 @@
 //! the line to the pointer while one point is set (dynamic: it reads the
 //! pointer), and the length as a label at the middle.
 
+use blam_tags::math::real_math::distance;
 use eframe::egui;
 
 use super::{CARD_MEASURE, LabelRole, OverlayCx, OverlayKey, OverlayKind, OverlayOut};
@@ -81,10 +82,6 @@ impl RulerState {
         self.a = None;
         self.b = None;
     }
-}
-
-pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    (0..3).map(|k| (b[k] - a[k]).powi(2)).sum::<f32>().sqrt()
 }
 
 /// Sapien's label: `%.2f`, or `%.5f` under 0.25.

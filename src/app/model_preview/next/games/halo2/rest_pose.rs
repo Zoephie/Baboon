@@ -44,7 +44,7 @@ use crate::app::model_preview::animation::decode_overlays_at_rest;
 use crate::app::model_preview::animation::list_model_animations;
 use crate::app::model_preview::animation::skin_point;
 use blam_sim::tag_files::tag_fields::holder_of;
-use blam_sim::math::real_math::rotate_by_rows;
+use blam_tags::math::matrix_math::rotate_by_rows;
 use blam_sim::game::game_time::TICKS_PER_SECOND;
 use crate::app::model_preview::data::{ModelPreviewData};
 use blam_sim::models::models::RenderModelVertex;
@@ -410,7 +410,7 @@ mod tests {
         let suspensions = object_graph(&source, &tag).map(|graph| halo2_suspensions(&graph)).unwrap_or_default();
         println!("{path}: {} suspensions: {suspensions:?}", suspensions.len());
         let mut no_ground = |_: [f32; 3], _: [f32; 3]| GroundRay { hit: None, start_in_solid: false };
-        let skinning = vehicle_rest_skinning(&source, &entry, &tag, &data, &mut state, &rest, &blam_sim::math::bounds::IDENTITY_TRANSFORM, &mut no_ground)
+        let skinning = vehicle_rest_skinning(&source, &entry, &tag, &data, &mut state, &rest, &blam_tags::math::matrix_math::IDENTITY_TRANSFORM, &mut no_ground)
             .unwrap_or_else(|why| panic!("{path}: keeps its default pose: {why}"));
         let moved = |rows: &[[f32; 4]]| {
             let (posed, _, _) = skin_vertices(&data.model.vertices, rows);

@@ -84,7 +84,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_sampler_state_cache::SamplerState;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialTexture;
     #[allow(unused_imports)]

@@ -58,7 +58,7 @@ mod tests {
     use blam_render::render::render::LayerMaterials;
     use blam_render::effects::decals::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use blam_sim::math::bounds::BoundingSphere;
+    use blam_tags::math::real_math::BoundingSphere;
     use blam_render::render_methods::render_method_submit::MaterialTexture;
     use blam_render::render_methods::render_method_submit::MaterialPasses;
     use blam_render::render_methods::render_method_submit::PassRef;

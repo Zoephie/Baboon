@@ -888,7 +888,7 @@ use blam_render::render_methods::render_method_submit::VertexKind;
     /// A camera a few units from scene instance `index`, looking at it.
     fn camera_at_instance(loaded: &LoadedLevel, index: usize) -> blam_sim::camera::flying_camera::FlyingCamera {
         use blam_render::render::render_structure::aim_at_bounds;
-        use blam_sim::math::bounds::Aabb;
+        use blam_tags::math::real_math::Aabb;
         let scene = &loaded.scene.scene;
         let instance = &scene.instances[index];
         let bounds = scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform);

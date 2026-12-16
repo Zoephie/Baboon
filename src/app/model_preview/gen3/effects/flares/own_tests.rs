@@ -62,11 +62,11 @@ use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
 #[allow(unused_imports)]
 use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::SMALLEST;
+use blam_tags::math::real_math::SMALLEST;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::unit_by_reciprocal;
+use blam_tags::math::real_math::unit_by_reciprocal;
 #[allow(unused_imports)]
 use blam_tags::bitmap::SamplerKind;
 
