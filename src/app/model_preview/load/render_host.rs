@@ -8,12 +8,12 @@ use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Once};
 
-use blam_render::host::{HostObject, RenderHost, RestSkinning};
+use blam_render::host::{RenderHost, RestSkinning};
 use blam_sim::game::game_rules_gen3::Gen3Rules;
 use blam_sim::models::models::{LoadedObject, RenderModelVertex};
 use blam_sim::objects::object_rest_pose_halo2::{GroundRay, Halo2RestPose};
 use blam_sim::tag_files::BackendTags;
-use blam_sim::tag_files::object_load::ObjectLoadSettings;
+use blam_sim::tag_files::object_load::{HostObject, ObjectLoadSettings};
 use blam_sim::tag_files::tag_loader::TagLoader;
 use blam_sim::tag_files::tag_reads::TagReads;
 use blam_tags::TagFile;
