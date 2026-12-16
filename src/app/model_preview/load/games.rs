@@ -143,7 +143,7 @@ pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPr
     }) {
         // Just built: no other handle shares it, so this does not copy.
         Arc::make_mut(&mut data.model).h4.color_grading =
-            crate::app::model_preview::h4::lighting::read_h4_color_grading(reader);
+            blam_sim::render::camera_fx_settings_halo4::read_h4_color_grading(reader);
     }
 }
 

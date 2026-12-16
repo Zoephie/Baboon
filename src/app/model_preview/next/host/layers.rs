@@ -36,7 +36,7 @@ use blam_sim::visibility::visibility_collection::CameraClusterState;
 use eframe::egui;
 
 use blam_sim::camera::flying_camera::FlyingCamera;
-use crate::app::model_preview::next::games::halo4::light_cones::LIGHT_CONE_PICK_KIND;
+use blam_render::render::render_light_cones_halo4::LIGHT_CONE_PICK_KIND;
 use crate::app::model_preview::next::level::debug_frame::{DebugColour, VisibleLevel, visible_level};
 use crate::app::model_preview::next::level::halo2_compose::H2FrameToggles;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
