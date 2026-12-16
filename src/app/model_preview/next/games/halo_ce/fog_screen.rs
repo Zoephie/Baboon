@@ -230,7 +230,7 @@ impl CeFogScreen {
                 images
             })
             .collect();
-        let density = match super::structure::read_fog_maps(reader) {
+        let density = match blam_sim::render::render_fog_halo1::read_fog_maps(reader) {
             Ok([_, planar]) => Some(planar),
             Err(why) => {
                 notes.push(format!("fog screen: {why}"));

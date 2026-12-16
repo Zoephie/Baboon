@@ -69,7 +69,6 @@ use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
 use crate::app::model_preview::ce::shaders::ShaderFlags;
 use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
 use crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader;
-use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::ref_path;
 use blam_sim::tag_files::tag_fields::rgb;
 use blam_sim::tag_files::tag_fields::scale_or_one;
@@ -696,19 +695,6 @@ pub fn mirror_targets() -> [TargetDesc; 2] {
     ]
 }
 
-/// `globals\\globals`' `rasterizer data` `atmospheric fog density` and
-/// `planar fog density` maps.
-pub(super) fn read_fog_maps(reader: &TagReader) -> Result<[Arc<Image>; 2], String> {
-    let globals = reader.load("globals\\globals", "globals", *b"matg").map_err(|error| error.to_string())?;
-    let data = elements(globals.root(), "rasterizer data");
-    let first = data.first().ok_or("globals has no rasterizer data")?;
-    let map = |name: &str| -> Result<Arc<Image>, String> {
-        let path = first.read_tag_ref_path(name).filter(|path| !path.is_empty()).ok_or_else(|| format!("rasterizer data has no {name}"))?;
-        decode_game_image(reader, &path, SamplerKind::Texture2D, 0).ok_or_else(|| format!("{path} did not decode"))
-    };
-    Ok([map("atmospheric fog density")?, map("planar fog density")?])
-}
-
 /// Where a transparent structure material draws, from its shader's facts
 /// (1-ce §8.1–§8.2): `decal`-flagged shaders and water with `draw before
 /// fog` at submission (pass 14), `draw before water` and water in pass 18
@@ -787,7 +773,7 @@ impl CeStructureBuilder {
         if let Some(known) = &self.fog_maps {
             return known.clone();
         }
-        let read = read_fog_maps(&self.reader);
+        let read = blam_sim::render::render_fog_halo1::read_fog_maps(&self.reader);
         self.fog_maps = Some(read.clone());
         read
     }
