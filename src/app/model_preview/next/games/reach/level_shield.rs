@@ -44,7 +44,7 @@ use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
-use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
+use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, region_mask};
 use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
 use crate::core::source::TagSource;

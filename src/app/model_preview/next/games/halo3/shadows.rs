@@ -901,10 +901,10 @@ pub struct RigStats {
 /// What one frame asks of the rig.
 pub struct RigFrame<'a> {
     pub objects: &'a Halo3LevelObjects,
-    pub lights: &'a super::lights::Halo3Lights,
+    pub lights: &'a blam_sim::objects::lights::Halo3Lights,
     pub view: &'a View,
     pub shadows: &'a ShadowSettings,
-    pub caps: &'a super::lights::LightCaps,
+    pub caps: &'a blam_sim::render::render_lights::LightCaps,
     pub flares: bool,
 }
 
@@ -937,7 +937,7 @@ impl Halo3LightingRig {
     pub fn new(
         scene: &Scene,
         objects: &Halo3LevelObjects,
-        lights: &super::lights::Halo3Lights,
+        lights: &blam_sim::objects::lights::Halo3Lights,
         flares: &super::flares::Halo3Flares,
         source: &crate::core::source::TagSource,
         targets: RigTargets,
@@ -954,7 +954,7 @@ impl Halo3LightingRig {
         scene: &Scene,
         objects: &Halo3LevelObjects,
         devices: Option<&super::device_animation::DeviceAnimations>,
-        lights: &super::lights::Halo3Lights,
+        lights: &blam_sim::objects::lights::Halo3Lights,
         flares: &super::flares::Halo3Flares,
         source: &crate::core::source::TagSource,
         targets: RigTargets,
@@ -1666,7 +1666,7 @@ mod tests {
         base: u32,
     }
 
-    fn gate(objects: &Halo3LevelObjects, lights: &super::super::lights::Halo3Lights, flares: &super::super::flares::Halo3Flares) -> Gate {
+    fn gate(objects: &Halo3LevelObjects, lights: &blam_sim::objects::lights::Halo3Lights, flares: &super::super::flares::Halo3Flares) -> Gate {
         let scene = scenes::ground_and_cube();
         let mut rig = Halo3LightingRig::new(&scene, objects, lights, flares, &missing_source(), gate_targets());
         let mut level = super::super::level_frame::Halo3Scene { scene, ..Default::default() };
@@ -1688,7 +1688,7 @@ mod tests {
         assert_eq!((g.rig.stats.mirrored_instances, g.rig.stats.shadow_boxes), (2, 1));
         let view = gate_view();
         let settings = ShadowSettings::default();
-        let caps = super::super::lights::LightCaps::default();
+        let caps = blam_sim::render::render_lights::LightCaps::default();
         let frame_in = RigFrame { objects: &objects, lights: &Default::default(), view: &view, shadows: &settings, caps: &caps, flares: false };
         let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
         assert_eq!(stages.len(), 2, "one caster: generate and apply");
@@ -1731,7 +1731,8 @@ mod tests {
     /// lights under the cube too.
     #[test]
     fn an_expensive_light_lights_the_ground_and_its_shadow_map_keeps_the_cube_s_shadow() {
-        use super::super::lights::{Halo3Light, Halo3LightTag, Halo3Lights, LightCaps, LightGeometry, LightSource};
+        use blam_sim::render::render_lights::LightCaps;
+        use blam_sim::objects::lights::{Halo3Light, Halo3LightTag, Halo3Lights, LightGeometry, LightSource};
         let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("an_expensive_light_lights_the_ground_and_its_shadow_map_keeps_the_cube_s_shadow") else { return };
         let lights_with = |casting: bool| {
             let tag = Halo3LightTag {
@@ -1835,7 +1836,7 @@ mod tests {
         assert_eq!(g.rig.stats.flares, 2);
         let view = gate_view();
         let settings = ShadowSettings::default();
-        let caps = super::super::lights::LightCaps::default();
+        let caps = blam_sim::render::render_lights::LightCaps::default();
         let frame_in = RigFrame { objects: &objects, lights: &Default::default(), view: &view, shadows: &settings, caps: &caps, flares: true };
         let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
         assert_eq!(stages.len(), 2, "resolve and draw");
@@ -2002,7 +2003,7 @@ mod tests {
         level.add_layer(rig.take_layer());
         let view = gate_view();
         let settings = ShadowSettings::default();
-        let caps = super::super::lights::LightCaps::default();
+        let caps = blam_sim::render::render_lights::LightCaps::default();
         let frame = RigFrame { objects: &objects, lights: &Default::default(), view: &view, shadows: &settings, caps: &caps, flares: false };
         let stages: Vec<StageDesc> = rig.frame_stages(base, &frame).into_iter().map(|(_, s)| s).collect();
         assert_eq!(stages.len(), 2, "one caster: generate and apply");

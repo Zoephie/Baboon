@@ -80,7 +80,8 @@ use crate::app::model_preview::next::games::halo3::objects::{PlacedObjects, halo
 use blam_sim::objects::object_placement::Halo3ObjectInputs;
 use blam_sim::objects::object_definitions::Halo3ObjectModel;
 use crate::app::model_preview::next::games::halo3::flares::{Halo3Flares, halo3_flare_sources};
-use crate::app::model_preview::next::games::halo3::lights::{Halo3Lights, LightCaps, halo3_level_lights, structure_marker_light_palettes_load};
+use blam_sim::render::render_lights::LightCaps;
+use blam_sim::objects::lights::{Halo3Lights, halo3_level_lights, structure_marker_light_palettes_load};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
 use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets};
@@ -416,7 +417,7 @@ impl LevelRig {
 /// The simple lights `view` draws of `lights` (`Halo3Lights::for_view`'s
 /// pick, ordered and capped as `fade_and_process_highest_priority_visible_lights`),
 /// as the lit passes read them.
-pub fn view_simple_lights(lights: &Halo3Lights, view: &View, caps: &LightCaps) -> crate::app::model_preview::next::games::halo3::lights::SimpleLightRows {
+pub fn view_simple_lights(lights: &Halo3Lights, view: &View, caps: &LightCaps) -> blam_sim::render::render_lights::SimpleLightRows {
     lights.for_view(view, caps).simple_rows()
 }
 

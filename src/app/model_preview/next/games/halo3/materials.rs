@@ -1251,8 +1251,8 @@ impl Halo3LevelObjectState {
                 let own = objects.definition_of(index).is_some_and(|d| d.functions.is_some());
                 let device = blam_sim::devices::devices::DeviceFunctions::of(objects, index);
                 let functions = match (&device, o.device) {
-                    (Some(device), Some(d)) => Some(device.values_at(d.position, super::lights::OBJECT_FUNCTION_TIME)),
-                    _ => own.then(|| objects.function_values_at_rest(index, &[], super::lights::OBJECT_FUNCTION_TIME)),
+                    (Some(device), Some(d)) => Some(device.values_at(d.position, blam_sim::objects::lights::OBJECT_FUNCTION_TIME)),
+                    _ => own.then(|| objects.function_values_at_rest(index, &[], blam_sim::objects::lights::OBJECT_FUNCTION_TIME)),
                 };
                 let animation = animations.get(index).cloned().flatten();
                 Self {
@@ -1273,7 +1273,7 @@ impl Halo3LevelObjectState {
     /// else the rest values.
     pub fn functions_at(&self, time: f32) -> Option<FunctionValues> {
         match (&self.device, &self.animation) {
-            (Some(device), Some(animation)) => Some(device.values_at(animation.position_at(time), super::lights::OBJECT_FUNCTION_TIME)),
+            (Some(device), Some(animation)) => Some(device.values_at(animation.position_at(time), blam_sim::objects::lights::OBJECT_FUNCTION_TIME)),
             _ => self.functions.clone(),
         }
     }

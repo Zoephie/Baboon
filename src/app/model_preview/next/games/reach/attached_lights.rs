@@ -49,7 +49,7 @@ use blam_sim::objects::object_markers::MarkerFrame;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
-use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
+use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::math::bounds::compose;
 use blam_sim::math::bounds::cross;
@@ -429,7 +429,7 @@ fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags
     use blam_sim::effects::effects::part_frame;
     use blam_sim::effects::effects::read_part_placement;
     use blam_sim::objects::object_functions::object_value;
-    use crate::app::model_preview::next::games::halo3::lights::EffectLightClock;
+    use blam_sim::objects::lights::EffectLightClock;
     use blam_sim::objects::object_lights_reach::ReachLight;
     let light_group = u32::from_be_bytes(*b"ligh");
     let markers = effect_markers(objects, index, tag, reader);

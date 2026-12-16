@@ -790,7 +790,7 @@ mod tests {
     /// (`light_update`); the man cannon's effect attachment is on (control).
     #[test]
     fn riverworld_warthogs_carry_their_turrets_and_banshees_rest_dark() {
-        use super::super::lights::{LightSource, OBJECT_FUNCTION_TIME, halo3_level_lights};
+        use blam_sim::objects::lights::{LightSource, OBJECT_FUNCTION_TIME, halo3_level_lights};
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;

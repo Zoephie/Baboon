@@ -39,7 +39,7 @@ use blam_sim::tag_files::BackendTags;
 use super::level_frame::H4Slot;
 use super::light_cones::cone_forward;
 use crate::app::model_preview::next::games::halo3::flares::{FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares, halo3_flare_sources};
-use crate::app::model_preview::next::games::halo3::lights::Halo3Lights;
+use blam_sim::objects::lights::Halo3Lights;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::reach::flares::reach_flare_tag;
 #[cfg(test)]

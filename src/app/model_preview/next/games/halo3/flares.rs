@@ -44,7 +44,7 @@ use blam_tags::TagStruct;
 use blam_tags::tag_function::transition_function_evaluate;
 
 use super::level_volumes::LevelFlights;
-use super::lights::{Halo3Lights, OBJECT_FUNCTION_TIME};
+use blam_sim::objects::lights::{Halo3Lights, OBJECT_FUNCTION_TIME};
 use crate::app::model_preview::next::scene::InstanceMotion;
 use std::sync::Arc;
 use super::objects::Halo3LevelObjects;

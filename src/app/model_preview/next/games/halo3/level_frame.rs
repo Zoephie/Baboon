@@ -674,7 +674,7 @@ pub struct Halo3ViewGlobals {
     /// The view's simple lights (`simple_light_count`, `simple_lights`):
     /// the rig's pick of this view's lights
     /// ([`Halo3LevelState::set_simple_lights`]), which every lit pass reads.
-    pub simple_lights: super::lights::SimpleLightRows,
+    pub simple_lights: blam_sim::render::render_lights::SimpleLightRows,
 }
 
 impl Default for Halo3ViewGlobals {
@@ -687,7 +687,7 @@ impl Default for Halo3ViewGlobals {
             sky: None,
             cluster: None,
             reach_exposure: false,
-            simple_lights: super::lights::SimpleLightRows::default(),
+            simple_lights: blam_sim::render::render_lights::SimpleLightRows::default(),
         }
     }
 }
@@ -827,7 +827,7 @@ pub struct Halo3LevelState {
     /// The view's simple lights, kept apart from [`Self::view`]'s other
     /// values, which `update_view` replaces: the rig sets them for each view
     /// it draws ([`Self::set_simple_lights`]).
-    simple_lights: RwLock<super::lights::SimpleLightRows>,
+    simple_lights: RwLock<blam_sim::render::render_lights::SimpleLightRows>,
     /// The level view's last camera view.
     frame_view: RwLock<Option<View>>,
     /// The root objects the view's visibility collection keeps for the
@@ -877,7 +877,7 @@ impl Halo3LevelState {
     /// The simple lights the view's lit passes read (`simple_light_count`,
     /// `simple_lights`): the rig's pick of the lights the view draws
     /// (`Halo3Lights::for_view`'s simple ones), set for each view.
-    pub fn set_simple_lights(&self, rows: super::lights::SimpleLightRows) {
+    pub fn set_simple_lights(&self, rows: blam_sim::render::render_lights::SimpleLightRows) {
         if let Ok(mut simple) = self.simple_lights.write() {
             *simple = rows;
         }
@@ -1071,7 +1071,7 @@ impl Halo3LevelState {
             sky,
             cluster: camera,
             reach_exposure: false,
-            simple_lights: super::lights::SimpleLightRows::default(),
+            simple_lights: blam_sim::render::render_lights::SimpleLightRows::default(),
         }
     }
 
@@ -2952,7 +2952,7 @@ mod tests {
     /// Control: with none set they read none.
     #[test]
     fn the_view_globals_carry_the_simple_lights() {
-        use super::super::lights::SimpleLightRows;
+        use blam_sim::render::render_lights::SimpleLightRows;
         let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
         let state = Halo3LevelState::default();
         assert_eq!(halo3_global("simple_light_count", &view, &state.view()), Some(BlockValue::Int(0)), "control: none set");

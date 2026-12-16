@@ -46,7 +46,7 @@ use super::objects::H4ObjectMeshes;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::scenery::object_group_tag;
-use crate::app::model_preview::next::games::halo3::lights::OBJECT_FUNCTION_TIME;
+use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, region_mask};
 use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
 use crate::core::source::TagSource;
