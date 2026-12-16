@@ -75,6 +75,11 @@ impl TagReads for BaboonRenderHost {
 }
 
 impl RenderHost for BaboonRenderHost {
+    /// The tag store's shared parse: the renderer's bitmap reads share it.
+    fn read_shared_tag(&self, source: &TagSource, reference: &str, extension: &str, group: [u8; 4]) -> Result<Arc<TagFile>, String> {
+        crate::app::export::load_referenced_tag_shared(source, reference, extension, group).map_err(|error| format!("{error:#}"))
+    }
+
     fn loader(&self, source: &TagSource, game_shaders: bool) -> TagLoader {
         TagLoader::new(
             Arc::new(source.clone()),

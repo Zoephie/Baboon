@@ -91,6 +91,9 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
     // The app decodes textures off the UI thread (LOAD-PERF H); the
     // harnesses' `install_on` keeps decoding where a frame asks, so their
     // single frames draw whole.
+    // The renderer's bitmap reads share the tag store's parse (the app's
+    // render host), the host passed before the decoders take it.
+    resources.read_tags_through(crate::app::model_preview::load::render_host::render_host());
     resources.decode_textures_on_workers(blam_render::cache::texture_cache::app_decoders());
     render_state.renderer.write().callback_resources.insert(resources);
     if let Some(host) = host(ctx) {
