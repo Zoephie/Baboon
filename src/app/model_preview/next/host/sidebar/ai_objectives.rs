@@ -35,7 +35,8 @@ use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::overlay::ai::{CUES, OBJECTIVE_FIRING_POINTS, ObjectiveHighlight, PERFORMANCES, field_text};
+use blam_sim::scenario::scenario_ai_shapes::field_text;
+use crate::app::model_preview::next::overlay::ai::{CUES, OBJECTIVE_FIRING_POINTS, ObjectiveHighlight, PERFORMANCES};
 use crate::app::model_preview::next::overlay::{self, CARD_AI_OBJECTIVES, OverlayKind, count_line, with_overlay_state};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
 use crate::app::ui_kit::style::subtle_dark;

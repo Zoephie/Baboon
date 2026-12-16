@@ -16,8 +16,8 @@ use super::{FrameOverlay, LabelRole, WorldLabel};
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::selection::project_to_screen;
 
-/// The most labels drawn in one view.
-pub const MAX_LABELS: usize = 300;
+/// The most labels drawn in one view (the occlusion probe's capacity).
+pub use blam_render::render::render_debug_label_occlusion::MAX_LABELS;
 /// Labels farther from the eye than this (world units) are not drawn.
 pub const MAX_LABEL_DISTANCE: f32 = 120.0;
 /// A body label (a comment's text) wraps at this width (points).

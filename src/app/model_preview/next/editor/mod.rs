@@ -2,27 +2,24 @@
 //! selected (`blam_sim::scenario::scenario_subjects::SubjectRef`), the selection with Sapien's click rules and the
 //! tab's editor state ([`selection`]), the navigation history
 //! ([`history`]), the map from what the scene drew to what the scenario
-//! stores ([`placement_index`]), and the per-game hierarchy ([`catalog`],
+//! stores (`blam_render::render::render_picking_placements`), and the per-game hierarchy ([`catalog`],
 //! P1-D). Owned by P1-C (`catalog` by P1-D).
 
 pub mod catalog;
 pub mod clipboard;
 pub mod edit;
 pub mod history;
-pub mod placement_index;
+#[cfg(test)]
+mod placement_index_tests;
 pub mod pvs;
 pub mod selection;
 pub mod sync;
 
-use crate::app::model_preview::next::level::picking::AnalyticSubject;
+use blam_render::render::render_picking::AnalyticSubject;
 use blam_sim::math::bounds::Aabb;
 use blam_render::render::render_scene::Scene;
-use blam_render::render::render_debug::HOVER_COLOUR;
-use blam_render::render::render_debug::OverlayInput;
-use blam_render::render::render_debug::OverlayLines;
-use blam_render::render::render_debug::PLACEMENT_COLOUR;
-use blam_render::render::render_debug::SELECTION_COLOUR;
-use placement_index::PlacementIndex;
+use blam_render::render::render_debug::{HOVER_COLOUR, OverlayInput, OverlayLines, PLACEMENT_COLOUR, SELECTION_COLOUR};
+use blam_render::render::render_picking_placements::PlacementIndex;
 use selection::Selection;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 
@@ -81,7 +78,7 @@ pub fn selection_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::level::picking::MarkerShape;
+    use blam_render::render::render_picking::MarkerShape;
     use blam_sim::scenario::scenario_subjects::SubjectSource;
     use blam_sim::scenario::scenario_subjects::ElementIndex;
     use blam_sim::scenario::scenario_subjects::SubjectBlockId;

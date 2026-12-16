@@ -28,8 +28,9 @@ use eframe::egui::{Rect, Ui};
 
 use super::sidebar::{self, CardCx, CardDef, CardId, LogLevel, SidebarState, level};
 use crate::app::model_preview::next::editor::clipboard;
+use blam_sim::scenario::scenario_edit::MassTransform;
 use crate::app::model_preview::next::editor::edit::{
-    self, AiPicks, DialogKind, EDIT_BINDINGS, EditAction, EditCommand, MassTransform, RenameScheme, ResetZDirection, ResetZParams, ToolRequest,
+    self, AiPicks, DialogKind, EDIT_BINDINGS, EditAction, EditCommand, RenameScheme, ResetZDirection, ResetZParams, ToolRequest,
 };
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_subjects::object_type_key;

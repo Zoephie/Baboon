@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::egui_wgpu;
 
-use super::egui::ViewportResources;
-use super::object_draws::build_object_draws;
+use blam_render::render::views::render_view::ViewportResources;
+use blam_render::render::views::render_object_view_draws::build_object_draws;
 use super::object_view::{ObjectViewReport, PreviewSource, last_view, model_view_notes, report, set_preview_source};
 use super::state::install_on;
 use crate::app::model_preview::data::{ModelPreviewData, model_preview_data};

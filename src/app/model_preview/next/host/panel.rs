@@ -43,27 +43,28 @@ use blam_tags::game::GameId;
 use blam_sim::scenario::scenario_constants::LevelFamily;
 use eframe::egui;
 
-use super::egui::LevelFrame;
-use super::layers::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
+use blam_render::render::views::render_view::LevelFrame;
+use blam_render::render::render_layer_filter::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
 use super::sidebar::{self, CardCx, LogLevel, PanelRequests, SidebarState};
 use super::state::{host, with_tab_state};
 use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
 use super::input::{Focus, HistoryStep, Intent, Platform, Probe};
 use super::readouts::{StripValues, draw_status_strip as draw_readouts};
 use super::viewport::{LevelInput, add_level_callback, level_input, level_response, size_px, view_rect};
-use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use blam_sim::objects::object_placement::ObjectType;
 use crate::app::model_preview::next::editor::{band_candidates, selection_overlay};
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::level::picking::pick_subject_in;
-use crate::app::model_preview::next::level::debug_frame::{
-    DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,
-};
+use blam_render::render::render::{LevelClock, advance_level, level_animates};
+use blam_render::render::render_debug_structure::DebugColour;
+use blam_render::render::render_visibility::{VisibleLevel, camera_ray};
 use blam_sim::camera::flying_camera::FlyingCamera;
-use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel};
-use crate::app::model_preview::next::level::picking::{Picked, pick_in};
-use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene};
+use crate::app::model_preview::next::level::load::LevelJob;
+use blam_render::main::main_game::{LevelRequest, LoadedLevel};
+use blam_render::render::render_picking::{PickHit, pick_in};
+use blam_render::render::render_structure::{InstanceOrigin, LevelScene};
 use crate::app::editor::FieldEditContext;
 
 /// How long a newly shown level keeps repainting while its pipelines build.
@@ -138,7 +139,7 @@ pub struct LevelViewInner {
     pub cluster_state: CameraClusterState,
     /// The walk of the last frame drawn, and what it was walked for.
     pub visible: Option<(VisibleKey, Arc<VisibleLevel>)>,
-    pub picked: Option<Picked>,
+    pub picked: Option<PickHit>,
     /// When the loaded level was first shown (egui time), by level.
     shown_since: Option<(u64, f64)>,
     /// The level's clock (module doc), restarted for each level loaded.
@@ -157,9 +158,9 @@ pub struct LevelViewInner {
     /// first while the view waits to be shown (POP-IN, `present`).
     warm: Option<((u64, LevelLayers), Arc<blam_render::render::render_visibility::VisibleSet>)>,
     /// The view's gate as its last frame left it, by level (`present`).
-    gate: (u64, Arc<Mutex<super::present::GateReport>>),
+    gate: (u64, Arc<Mutex<blam_render::render::views::render_view_present::GateReport>>),
     /// What went wrong drawing the level, as the paint callback last wrote
-    /// it, by level ([`LevelFrame::problems`](super::egui::LevelFrame::problems)),
+    /// it, by level ([`LevelFrame::problems`](blam_render::render::views::render_view::LevelFrame::problems)),
     /// and the last problem logged, so each is logged once.
     problems: (u64, Arc<Mutex<Option<String>>>),
     logged_problem: Option<String>,
@@ -168,7 +169,7 @@ pub struct LevelViewInner {
 impl LevelViewInner {
     /// The loaded level's gate as its last frame left it (`present`).
     #[cfg(test)]
-    pub fn gate_report(&self) -> Option<super::present::GateReport> {
+    pub fn gate_report(&self) -> Option<blam_render::render::views::render_view_present::GateReport> {
         let loaded = self.loaded.as_ref()?;
         (self.gate.0 == loaded.id).then(|| *self.gate.1.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -320,7 +321,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     if let (Some(loaded), Some(stamp)) = (inner.loaded.clone(), stamp) {
         use crate::app::model_preview::next::editor::sync::SyncResponse;
         let creation = crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key);
-        let mut builder = crate::app::model_preview::next::level::object_patch::object_builder(&loaded);
+        let mut builder = blam_render::render::render_scene_patch::object_builder(&loaded);
         let provider = || {
             let mut provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
@@ -411,7 +412,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
             }
             // No tag count yet: `predicted_tags` waits on tag prediction.
             None => {
-                super::present::draw_loading_card(ui, view, LOADING_NOTE, &super::present::LoadingProgress::default());
+                super::present::draw_loading_card(ui, view, LOADING_NOTE, &blam_render::render::views::render_view_present::LoadingProgress::default());
             }
         }
         draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, None);
@@ -574,7 +575,7 @@ pub fn selection_label(level: &Level, selection: Option<BspSelection>) -> String
 }
 
 /// What a pick names, for the panel.
-pub fn describe_pick(level: &Level, scene: &LevelScene, picked: &Picked) -> String {
+pub fn describe_pick(level: &Level, scene: &LevelScene, picked: &PickHit) -> String {
     let bsp_of = |index: u8| level.bsps.iter().find(|b| b.index == index);
     let cluster = picked.cluster.map_or("no cluster".to_owned(), |c| format!("cluster {} of BSP {}", c.cluster, c.bsp));
     let what = match picked.origin {

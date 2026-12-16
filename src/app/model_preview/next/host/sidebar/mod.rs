@@ -64,7 +64,7 @@ pub use super::toolbar::{ToolMode, ToolbarMenu};
 pub use self::log::LogLevel;
 use crate::app::editor::FieldEditContext;
 use crate::app::editor::fields::{BoxPart, draw_foundation_box_opened};
-use crate::app::model_preview::next::level::load::LoadedLevel;
+use blam_render::main::main_game::LoadedLevel;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, icon_menu_button, selectable_icon_button};
 use crate::app::ui_kit::dock::{SidebarLimits, SidebarSplit, draw_sidebar_resize_handle, split_sidebar};
 use crate::app::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};

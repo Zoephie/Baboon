@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use eframe::egui;
 use eframe::egui_wgpu;
 
-use super::egui::ViewportResources;
-use blam_render::rasterizer::Gpu;
+use blam_render::render::views::render_view::ViewportResources;
+use crate::app::model_preview::next::gpu::Gpu;
 
 /// The renderer as installed: egui's device, and the format egui's own pass
 /// draws into, which the viewport's last pipeline is built for.

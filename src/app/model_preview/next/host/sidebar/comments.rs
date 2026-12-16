@@ -8,7 +8,7 @@ use blam_sim::scenario::scenario_subjects::SubjectBlockId;
 use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::overlay::markers::comment_text;
+use blam_render::render::old_render_debug::comment_text;
 use crate::app::model_preview::next::overlay::{self, CARD_COMMENTS, card_subjects, count_line, element_list, element_text};
 use crate::app::ui_kit::button_icons::ButtonIcon;
 use crate::app::ui_kit::style::subtle_dark;

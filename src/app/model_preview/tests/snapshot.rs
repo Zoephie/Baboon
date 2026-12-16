@@ -635,7 +635,7 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
             // Where the differences are: on the tiles' seams, or anywhere.
             // The margin is the snapshot's own at 2× (32 points, an eighth of
             // the limit at most).
-            let tiles = crate::app::model_preview::next::host::snapshot::snapshot_tiles(size, 1024, 64).unwrap();
+            let tiles = blam_render::main::screenshot::snapshot_tiles(size, 1024, 64).unwrap();
             let on_seam = |x: i32, y: i32| {
                 tiles.iter().any(|tile| {
                     let [kx, ky, kw, kh] = tile.kept;
