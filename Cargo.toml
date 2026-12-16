@@ -54,7 +54,7 @@ uuid = { version = "1", features = ["v4"] }
 # The preview's renderer (docs/scenario-preview-build.md): wgpu, with naga's
 # GLSL and WGSL front ends, and the engine's level readers. No GL anywhere:
 # DX12 (with DXC linked in, as the Windows CI gates), Metal and Vulkan.
-blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798" }
+blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798", features = ["iostore"] }
 blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798" }
 blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798" }
 blam-tags-definitions = { git = "https://github.com/camden-smallwood/blam-tags", rev = "bdbd57b7d31a3359cf4e2c898dc2e3d239c6d798" }
