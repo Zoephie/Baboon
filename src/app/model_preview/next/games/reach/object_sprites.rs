@@ -61,7 +61,7 @@
 //! [`STRIP_CORNERS`] draws what fits; the strips' stops are those at build
 //! (`ParticleMaterial` holds them).
 
-use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
+use blam_render::gpu_particle::light_volume_gpu_halo4::H4LightVolume as _;
 use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

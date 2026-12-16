@@ -12,10 +12,10 @@ use crate::app::model_preview::load::GameRules;
 const fn with_material_hooks(sim: SimRules) -> SimRules {
     SimRules {
         particles: ParticleRules {
-            read_material: Some(super::effects::particles::read_h4_particle_material),
+            read_material: Some(blam_render::gpu_particle::particle_block_halo4::read_h4_particle_material),
             ..sim.particles
         },
-        light_volume_reader: Some(super::effects::light_volumes::read_h4_definition),
+        light_volume_reader: Some(blam_render::gpu_particle::light_volume_gpu_halo4::read_h4_definition),
         ..sim
     }
 }

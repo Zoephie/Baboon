@@ -31,7 +31,6 @@ pub mod distortion;
 pub mod flare_occlusion;
 pub mod flare_resolve;
 pub mod flocks;
-pub mod halo4_material;
 pub mod held_bloom;
 pub mod layer;
 pub mod rain_reach;

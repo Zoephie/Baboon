@@ -62,7 +62,7 @@ use blam_sim::render::render_shield_reach::{OSCILLATION, PLASMA, ShieldSettings,
 use crate::app::model_preview::next::scene::MeshPart;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::effects::halo4_material::{bound_texture, fade_constants};
+use blam_render::gpu_particle::particle_emitter_gpu_halo4::{bound_texture, fade_constants};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, patch_stage, write_member};
 use blam_render::render::render_objects_halo4::shield_impact::shield_parts;
 use crate::app::model_preview::next::games::reach::materials::mapped_pose;

@@ -19,7 +19,7 @@ use blam_sim::objects::widgets_halo1::glow::glow_sprite;
 use blam_sim::objects::widgets_halo1::light_volume::sequence_first_image;
 use blam_sim::effects::particles_halo2::read_h2_frames;
 use blam_sim::effects::leaves_halo3::leaf_plate_sprites;
-use crate::app::model_preview::h4::effects::particles::sprite_placement;
+use blam_sim::effects::particles::particle_definitions_halo4::sprite_placement;
 use crate::app::model_preview::harness::kit::kit_source;
 use blam_sim::effects::particles::look::plate_frames;
 use blam_sim::effects::particles::look::sprite_corner;

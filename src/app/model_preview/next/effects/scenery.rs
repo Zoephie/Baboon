@@ -267,7 +267,7 @@ struct LoadedScenery {
     beams: Vec<Arc<blam_sim::effects::strips::Gen3StripAt>>,
     /// Halo 4: its started attachments' point-to-point tracers (`trac`
     /// parts, RH-FX); a trailing one on a still object draws nothing.
-    tracers: Vec<crate::app::model_preview::h4::tracers::H4TracerAt>,
+    tracers: Vec<blam_sim::effects::tracers_halo4::H4TracerAt>,
     ce: Option<Arc<LoadedRenderModel>>,
     ground: f32,
     /// The gen3 games: what decides, per placement, which of its effect
@@ -887,7 +887,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// `time`, each with its `Level::objects` index, its placement and the
     /// object's own function values.
     #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
-    pub fn effect_tracers(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::h4::tracers::H4TracerAt, [f32; 12], Option<Arc<blam_sim::objects::object_functions::FunctionValues>>)> {
+    pub fn effect_tracers(&mut self, level: &Level, time: f32) -> Vec<(usize, blam_sim::effects::tracers_halo4::H4TracerAt, [f32; 12], Option<Arc<blam_sim::objects::object_functions::FunctionValues>>)> {
         let game = self.game;
         let mut out = Vec::new();
         for Placed { index, placement, loaded, values, .. } in self.placed(level, time, None) {
@@ -3585,7 +3585,7 @@ mod tests {
     #[test]
     fn halo4_watchtower_lifts_start_material_light_volumes() {
         use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
-        use crate::app::model_preview::next::games::halo4::level_strips::{H4LevelStrip, H4PlacedStrip};
+        use blam_render::effects::tracers_halo4::level_strips::{H4LevelStrip, H4PlacedStrip};
         let Some((level, source)) = kit_level(GameId::Halo4, "levels\\firefight\\ff87_chopperbowl\\ff87_chopperbowl") else { return };
         let mut loader = EffectSceneryLoader::new(&source, GameId::Halo4);
         let parts = loader.effect_parts(&level, STILL_TIME);
@@ -3598,7 +3598,7 @@ mod tests {
             .collect();
         println!("ff87_chopperbowl: {} light volumes", volumes.len());
         assert!(volumes.len() >= 4, "the watchtowers' lifts start light volumes");
-        use crate::app::model_preview::h4::effects::light_volumes::H4LightVolume as _;
+        use blam_render::gpu_particle::light_volume_gpu_halo4::H4LightVolume as _;
         assert!(volumes.iter().all(|volume| volume.at.h4_material().is_some()), "each draws through its Halo 4 material");
         let mut drawn = 0;
         for volume in volumes {
