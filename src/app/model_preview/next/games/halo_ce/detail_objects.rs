@@ -29,7 +29,8 @@ use std::sync::Arc;
 
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1DetailCollection, Halo1LevelAssembly};
 
-use super::materials::{clamp_bilinear, image_texture, put, solid, view_axes};
+use super::materials::{clamp_bilinear, image_texture, put, solid};
+use blam_sim::objects::lights_halo1::level_flare::view_axes;
 use super::structure::{CeLinkedPass, CeStructureBuilder, put_view};
 use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::structures::structure_detail_objects_halo1::{camera_cell, cell_drawn};

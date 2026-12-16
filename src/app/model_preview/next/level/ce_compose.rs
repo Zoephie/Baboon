@@ -2090,7 +2090,7 @@ mod tests {
     #[test]
     fn ce_lens_flares_draw() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::games::halo_ce::flares::{FlarePlace, FlareSource};
+        use blam_sim::objects::lights_halo1::level_flare::{FlarePlace, FlareSource};
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         let Some(gpu) = device::gpu_for("ce_lens_flares_draw") else { return };
@@ -2215,7 +2215,7 @@ mod tests {
     #[test]
     fn ce_object_light_flares_draw_and_walls_hide_them() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::games::halo_ce::flares::FlarePlace;
+        use blam_sim::objects::lights_halo1::level_flare::FlarePlace;
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         use blam_sim::physics::collision_bsp::CollisionTestFlags;
@@ -2357,7 +2357,7 @@ mod tests {
     #[test]
     fn ce_sun_glow_follows_the_flares() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::games::halo_ce::flares::FlarePlace;
+        use blam_sim::objects::lights_halo1::level_flare::FlarePlace;
         use crate::app::model_preview::next::games::halo_ce::sun_glow::{SUN_GLOW_STAGE_NAMES, draws_sun_glow};
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;

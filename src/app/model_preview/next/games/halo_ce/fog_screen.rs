@@ -101,7 +101,7 @@ fn normalize2(v: [f32; 2]) -> [f32; 2] {
 
 impl ViewFrame {
     pub fn of(view: &View) -> Self {
-        Self { axes: super::materials::view_axes(view), eye: view.position }
+        Self { axes: blam_sim::objects::lights_halo1::level_flare::view_axes(view), eye: view.position }
     }
 
     /// The map applied to a world vector.

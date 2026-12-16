@@ -36,7 +36,7 @@
 //! (`dynamic_lights`) and the two that reach it light it (c15–c20); a
 //! shadow caster gets a mirror mesh for its shadow map (`shadows`). G-CE3:
 //! its lights with a `lens flare` (dynamic or not) submit a flare at every
-//! instance of their marker (`flares::ce_object_light_flares`).
+//! instance of their marker (`level_flare::ce_object_light_flares`).
 //!
 //! P3-F1: each object is built by [`ce_build_level_object`], alone or in
 //! the level's loop (the same call), from a placement and its creation
@@ -64,7 +64,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
 
 use blam_sim::objects::lights_halo1::dynamic_light::{CeDynamicLight, CeLightLooks, ce_object_lights, ce_object_point_lights};
-use super::flares::{CeLightFlare, ce_object_light_flares};
+use blam_sim::objects::lights_halo1::level_flare::{CeLightFlare, ce_object_light_flares};
 use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctionState;
 use super::sky_animation::{CeSkyAnimation, SkyAnimationRead, animation_weights, scenery_draw, scenery_permutation};
 use crate::app::model_preview::next::level::picking::skinned_vertex_position;
@@ -140,7 +140,7 @@ pub struct CeLevelObjects {
     /// The placed objects' dynamic lights, in the world.
     pub(in crate::app::model_preview) lights: Vec<Arc<CeDynamicLight>>,
     /// The lens flares the placed objects' lights submit, one per marker
-    /// instance (`flares::ce_object_light_flares`; G-CE3), which
+    /// instance (`level_flare::ce_object_light_flares`; G-CE3), which
     /// `flares::ce_place_flares` takes.
     pub(in crate::app::model_preview) light_flares: Vec<CeLightFlare>,
     /// The shadow casters' inputs (`shadows::ce_place_shadows` places them).

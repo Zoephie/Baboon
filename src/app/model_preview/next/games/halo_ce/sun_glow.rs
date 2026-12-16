@@ -57,7 +57,7 @@
 
 use std::sync::Arc;
 
-use super::flares::{CeFlareTag, FlareCamera, FlareSource, FlareTable, occlusion_square};
+use blam_sim::objects::lights_halo1::level_flare::{CeFlareTag, FlareCamera, FlareSource, FlareTable, occlusion_square};
 use super::materials::image_texture;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
@@ -749,7 +749,7 @@ pub fn ce_sun_glow_stages(entry: &SunGlowEntry, view: &View) -> Vec<StageDesc> {
 mod tests {
     use super::*;
     use blam_sim::render::render_view::{look_along, reversed_infinite_projection};
-    use crate::app::model_preview::next::games::halo_ce::flares::{CeCoronaRotation, CeOcclusionOffset, FlarePlace};
+    use blam_sim::objects::lights_halo1::level_flare::{CeCoronaRotation, CeOcclusionOffset, FlarePlace};
 
     fn view(forward: [f32; 3]) -> View {
         View {

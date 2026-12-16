@@ -19,6 +19,7 @@ use blam_tags::bitmap::SubresourceOrder;
 use super::stages::{LinkedStages, PIXEL_VARYINGS, link, object_vertex_stage};
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctionState;
+use blam_sim::objects::lights_halo1::level_flare::view_axes;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
 use crate::app::model_preview::dx9::passes::Dx9Address;
@@ -41,8 +42,6 @@ use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::next_level;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey, PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
-use blam_sim::math::bounds::cross;
-use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
@@ -522,18 +521,6 @@ pub(super) fn put_register(bytes: &mut [u8], block: &UniformBlock, register: u32
     if !put(bytes, block, &format!("c{register}"), 0, &value) {
         put(bytes, block, blam_shade::translate::translate_halo1::REGISTER_ARRAY, register, &value);
     }
-}
-
-/// The view's right, up and back axes, world space: right is the first
-/// row of the view matrix (scaled under the GL preview's camera), back the
-/// opposite of where it looks, up their cross product (both conventions'
-/// views give the GL preview's `unrotate_view_vector` axes).
-pub fn view_axes(view: &blam_sim::render::render_view::View) -> [[f32; 3]; 3] {
-    let m = view.view;
-    let right = normalize([m[0][0], m[1][0], m[2][0]]);
-    let forward = normalize(view.forward);
-    let up = cross(right, forward);
-    [right, up, forward.map(|x| -x)]
 }
 
 /// The rows `u_object` takes from a scene transform (three columns then
