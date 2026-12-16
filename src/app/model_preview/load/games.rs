@@ -71,18 +71,14 @@ pub(super) fn read_object_features(
     let ObjectLoad {
         reader,
         object: model_tag,
-        model,
+        ..
     } = *object;
     match reader.source().game() {
         Some(GameId::Halo3 | GameId::Halo3Odst) => object.read_h3_features(&mut data.object, notes),
         Some(GameId::HaloReach) => object.read_reach_features(&mut data.object, notes),
-        // Halo 4's functions and switches feed its materials' functions; its
-        // attachments, lights and effects wait on their own readers.
         Some(GameId::Halo4 | GameId::Halo2Amp) => {
-            object.read_colors_and_functions(&mut data.object, notes);
-            crate::app::model_preview::h4::object::read_h4_object_features(
-                reader, model_tag, model, data, notes,
-            );
+            let tracer_material = crate::app::model_preview::h4::tracers::h4_tracer_material(reader);
+            object.read_h4_features(&mut data.object, notes, &tracer_material);
         }
         Some(GameId::Halo2) => object.read_h2_features(&mut data.object, notes),
         _ => {}
@@ -103,7 +99,8 @@ pub(in crate::app::model_preview) fn read_attached_features<
     let center = || crate::app::model_preview::common::camera::preview_center(attached);
     match cx.reader.source().game() {
         Some(GameId::Halo4 | GameId::Halo2Amp) => {
-            crate::app::model_preview::h4::attached::read_h4_attached_features(cx, center(), preview);
+            let tracer_material = crate::app::model_preview::h4::tracers::h4_tracer_material(cx.reader);
+            blam_sim::objects::object_attachments_halo4::read_h4_attached_features(cx, center(), preview, &tracer_material);
         }
         Some(GameId::HaloReach) => {
             blam_sim::objects::object_attachments_reach::read_reach_attached_features(cx, center(), preview);
