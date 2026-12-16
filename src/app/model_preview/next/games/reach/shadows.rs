@@ -95,7 +95,8 @@ use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::render::render_objects_static_lighting::LightmapShadowMode;
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
-use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, ShadowBox, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh, shadow_box, shadow_radii, shadow_view};
+use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh};
+use blam_sim::render::render_lightmap_shadows::{ShadowBox, shadow_box, shadow_radii, shadow_view};
 use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, DEPTH_CLEAR, DepthBiasKey, PassState, SamplerState, ShaderId, StencilKey, VertexLayoutId};
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
@@ -1940,7 +1941,7 @@ mod tests {
         // A smaller scale pulls it in.
         assert_eq!(shadow_alpha_byte(10.0, 20.0, 0.5, 0.0), 0);
         assert_eq!(shadow_alpha_byte(10.0, 20.0, 1.0, 0.2), 0, "5k saturates at 0.2");
-        let halo3 = crate::app::model_preview::next::games::halo3::shadows::shadow_alpha(18.5, 1.0, 20.0, 1.0, 8.0);
+        let halo3 = blam_sim::render::render_lightmap_shadows::shadow_alpha(18.5, 1.0, 20.0, 1.0, 8.0);
         assert_ne!(halo3, shadow_alpha_byte(18.5, 20.0, 1.0, 0.0), "Halo 3's rule must disagree here");
         assert!(shadow_alpha_byte(19.9, 20.0, 1.0, 0.0) <= ALPHA_BYTE_MIN, "a sliver of fade is not drawn");
     }
@@ -2024,7 +2025,7 @@ mod tests {
         let count = |s: f32| (1..=20).filter(|&d| (d as f32) < 10.0 * s).count();
         let s = settle_fade_scale(5, 2000, count);
         assert!(s < 1.0 && count(s) <= 5, "{} cast at {s}", count(s));
-        let halo3 = crate::app::model_preview::next::games::halo3::shadows::settle_fade_scale(5, 1000, |s| (1..=20).filter(|&d| (d as f32) * s < 10.0).count());
+        let halo3 = blam_sim::render::render_lightmap_shadows::settle_fade_scale(5, 1000, |s| (1..=20).filter(|&d| (d as f32) * s < 10.0).count());
         assert!(halo3 > 1.0, "Halo 3's scale divides: the control");
     }
 

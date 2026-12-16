@@ -50,7 +50,8 @@ use crate::app::model_preview::next::games::halo3::flares::{FLARE, FlareOwner, F
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3Layer, Halo3Slot};
 use crate::app::model_preview::next::games::halo3::lights::{Halo3Lights, LightCaps};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets, ShadowSettings};
+use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets};
+use blam_sim::render::render_lightmap_shadows::ShadowSettings;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::{StageDesc, StageView, TargetDesc, TargetRef};
 

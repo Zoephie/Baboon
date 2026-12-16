@@ -2748,8 +2748,8 @@ mod tests {
     }
 
     /// Halo 3's shadow camera for `b` at `side` (the generate stage's view).
-    fn shadow_view_of(b: &crate::app::model_preview::next::games::halo3::shadows::ShadowBox, side: u32) -> View {
-        crate::app::model_preview::next::games::halo3::shadows::shadow_view(b, side)
+    fn shadow_view_of(b: &blam_sim::render::render_lightmap_shadows::ShadowBox, side: u32) -> View {
+        blam_sim::render::render_lightmap_shadows::shadow_view(b, side)
     }
 
     /// The shadow mask (frame target 2) after `frame` drew: texels under 1

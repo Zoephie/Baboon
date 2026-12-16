@@ -18,6 +18,7 @@
 //! linked source), which the renderer's shader cache turns into modules.
 
 use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
+use blam_sim::render::render_lightmap_shadows::ShadowApplyQuality;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -94,20 +95,6 @@ pub const PATCHY_FOG_LAYOUT: VertexLayoutId = VertexLayoutId(0x0314);
 /// corners come from `SV_VertexID` (`water_ripple_hlsl`'s
 /// `s_ripple_vertex_input` under DX11).
 pub const RIPPLE_LAYOUT: VertexLayoutId = VertexLayoutId(0x0315);
-
-/// `shadow_apply`'s variants, by the quality the engine picks
-/// (2-h3-placed.md section 3: explicit shaders 76–79).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ShadowApplyQuality {
-    /// One tap (76).
-    Point,
-    /// A 3×3 block with bilinear edges (77).
-    Bilinear,
-    /// 2×2 (79).
-    Faster,
-    /// 4×4, cinematics and screenshots (78).
-    Fancy,
-}
 
 /// The decorator shaders the kit ships (`shaders\decorator_*`), each a
 /// variant of `decorators.hlsl`.

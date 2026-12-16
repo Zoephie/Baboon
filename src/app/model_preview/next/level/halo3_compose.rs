@@ -83,7 +83,8 @@ use crate::app::model_preview::next::games::halo3::flares::{Halo3Flares, halo3_f
 use crate::app::model_preview::next::games::halo3::lights::{Halo3Lights, LightCaps, halo3_level_lights, structure_marker_light_palettes_load};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets, ShadowSettings};
+use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets};
+use blam_sim::render::render_lightmap_shadows::ShadowSettings;
 use crate::app::model_preview::next::games::halo3::sky;
 use crate::app::model_preview::next::games::halo3::transparents::{
     Layer, PATCHY_FOG_WORLD, PatchyFog, PatchyFogGlobals, PatchyFogSetting, PatchyFogWeighted, patchy_fog_constants, patchy_fog_layer,
@@ -2018,7 +2019,8 @@ mod tests {
         /// (Shadows off). `BABOON_TOWER_OUT=<dir>` writes both pictures.
         #[test]
         fn riverworld_antennae_mast_casts_its_shadow() {
-            use crate::app::model_preview::next::games::halo3::shadows::{ShadowSettings, halo3_shadow_casters};
+            use blam_sim::render::render_lightmap_shadows::ShadowSettings;
+            use crate::app::model_preview::next::games::halo3::shadows::halo3_shadow_casters;
             let Some((loaded, gpu)) = kit_level("levels\\multi\\riverworld\\riverworld", "riverworld_antennae_mast_casts_its_shadow") else { return };
             let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
             let rig = halo3.rig.as_ref().expect("riverworld composes its rig");
@@ -2123,7 +2125,8 @@ mod tests {
         /// control must show a larger fade scale than the collection's.
         #[test]
         fn deadlock_flag_stand_casts_no_shadow_into_the_room_below() {
-            use crate::app::model_preview::next::games::halo3::shadows::{ShadowFrame, ShadowSettings, halo3_shadow_casters};
+            use blam_sim::render::render_lightmap_shadows::{ShadowFrame, ShadowSettings};
+            use crate::app::model_preview::next::games::halo3::shadows::halo3_shadow_casters;
             let Some((loaded, _gpu)) = kit_level("levels\\multi\\deadlock\\deadlock", "deadlock_flag_stand_casts_no_shadow_into_the_room_below") else { return };
             let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
             let objects = &halo3.rig.as_ref().expect("deadlock composes its rig").objects;

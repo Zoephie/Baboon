@@ -1218,7 +1218,7 @@ impl MaterialPasses for LightApplyMaterial {
         let mut values: Vec<f32> = mat4_floats(&inverse).chain(mat4_floats(&self.shadow_view_proj)).collect();
         values.extend(self.rows.iter().flatten());
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
-        values.extend([flag(self.shadow_casting), flag(self.targets.albedo.is_some()), flag(self.targets.normal.is_some()), super::shadows::SHADOW_RESOLUTION as f32]);
+        values.extend([flag(self.shadow_casting), flag(self.targets.albedo.is_some()), flag(self.targets.normal.is_some()), blam_sim::render::render_lightmap_shadows::SHADOW_RESOLUTION as f32]);
         block(&values)
     }
 }
@@ -1278,7 +1278,7 @@ pub(super) fn light_stages(rig: &Halo3LightingRig, instance_base: u32, frame: &R
         if e.shadow_casting {
             let planes = e.shadow_view.frustum();
             let casters: Vec<(u32, f32)> = rig.mirrors_in(&planes).into_iter().map(|local| (instance_base + local, 1.0)).collect();
-            out.push((Halo3Slot::Lights, rig.generate_stage("halo3 light shadow", rig.targets.light_shadow(), e.shadow_view, casters, super::shadows::SHADOW_RESOLUTION)));
+            out.push((Halo3Slot::Lights, rig.generate_stage("halo3 light shadow", rig.targets.light_shadow(), e.shadow_view, casters, blam_sim::render::render_lightmap_shadows::SHADOW_RESOLUTION)));
         }
         let color = vec![rig.targets.lit.first().copied().unwrap_or(TargetRef::Hdr)];
         out.push((Halo3Slot::Lights, rig.volume_stage("halo3 light apply", (LIGHT_VOLUME, LIGHT_APPLY), frame.view, vec![(instance_base + volume, e.scale)], color)));
