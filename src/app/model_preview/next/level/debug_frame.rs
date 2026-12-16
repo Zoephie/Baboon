@@ -568,7 +568,7 @@ pub fn advance_level(scene: &LevelScene, camera: &FlyingCamera, size: [u32; 2], 
         feeds.extend(halo2.effect_feeds.iter());
         // Objects' light volumes and liquids on the same clock (H2-FX-AUDIT).
         if let Some(sprites) = &halo2.sprites {
-            sprites.feed.advance_to(crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME + moment.time);
+            sprites.feed.advance_to(blam_sim::render::render_lens_flares_halo2::OBJECT_FLARE_TIME + moment.time);
         }
         // The lightmap shadow tracker steps on the same clock (a still settles).
         halo2.shadows.set_moment(moment.time, moment.dt);

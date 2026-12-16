@@ -135,7 +135,7 @@ use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use blam_sim::render::render_view::View;
 use blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR;
 use crate::app::model_preview::next::games::halo2::level::{
-    DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2ObjectState, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
+    DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
     structure_vertex_bytes,
 };
 use crate::app::model_preview::next::games::halo2::dynamic_lights::{
@@ -148,8 +148,11 @@ use crate::app::model_preview::next::games::halo2::object_frame::layer_entry;
 use crate::app::model_preview::next::games::halo2::patchy_fog::{H2PatchyShared, H2PatchyView, PATCHY_LAYERS_INDEX, PATCHY_LAYERS_TARGET, layers_size, patchy_entries, patchy_materials};
 use crate::app::model_preview::next::games::halo2::screen::{LINEAR_CLAMP, screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo2::shadows::H2ShadowShared;
-use crate::app::model_preview::next::games::halo2::rest_pose::{GroundRay, rest_skinning, skin_vertices, vehicle_rest_skinning};
-use crate::app::model_preview::next::games::halo2::objects::{H2ObjectFlare, object_flares, posed_markers};
+use crate::app::model_preview::next::games::halo2::rest_pose::{rest_skinning, skin_vertices, vehicle_rest_skinning};
+use blam_sim::objects::object_rest_pose_halo2::GroundRay;
+use blam_sim::render::render_lens_flares_halo2::{H2ObjectFlare, object_flares};
+use blam_sim::objects::object_rest_pose_halo2::posed_markers;
+use blam_sim::objects::objects_halo2::H2ObjectState;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use blam_sim::math::bounds::Aabb;
@@ -1529,7 +1532,7 @@ pub(in crate::app::model_preview) fn h2_cloth_encoder() -> crate::app::model_pre
 /// in a level build, the document's placement and its creation after an
 /// edit (nothing else of them is read from `level`). `light` is its
 /// object-lighting record: the assembly's (`object_lights[index]`) in a
-/// level build, a fresh `games::halo2::objects::H2ObjectLighting::sample`
+/// level build, a fresh `render_objects_static_lighting_halo2::H2ObjectLighting::sample`
 /// after an edit.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app::model_preview) fn h2_build_level_object(
@@ -2024,7 +2027,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         use crate::app::model_preview::next::games::halo2::decals::{DECAL_SAMPLER, H2DecalMaterial, decal_mesh};
         use blam_sim::objects::lights_halo2::place::attachment_value;
         use crate::app::model_preview::next::games::halo2::effect_decals::{H2DecalPartAt, place_effect_decals};
-        use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
+        use blam_sim::render::render_lens_flares_halo2::OBJECT_FLARE_TIME;
         let mut parts = Vec::new();
         let mut colonies = 0usize;
         for record in &object_records {
@@ -2481,7 +2484,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let sprites = {
         use crate::app::model_preview::next::effects::scenery::{name_layer_origins, object_cluster, runs_at_rest};
         use crate::app::model_preview::next::games::halo2::level_volumes::{Halo2LevelSprites, LevelSpriteSource};
-        use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
+        use blam_sim::render::render_lens_flares_halo2::OBJECT_FLARE_TIME;
         let mut sources = Vec::new();
         for record in &object_records {
             let (volumes, liquids, antennas) = (&record.light.volumes, &record.light.liquids, &record.light.antennas);
@@ -2726,7 +2729,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 }
             }
         }
-        // Objects' flares at rest (G-H2d, `games::halo2::objects`): their
+        // Objects' flares at rest (G-H2d, `render_lens_flares_halo2::object_flares`): their
         // `lens_flare` attachments (`render_submit.cpp` S 0x8208A0), their
         // lights' (`light_submit_lens_flares` S 0x9F7E00) and their effects'
         // `lens_flare` parts, at the rest pose's markers; fixed in the world.
@@ -3114,7 +3117,7 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
     for record in records {
         use crate::app::model_preview::next::effects::scenery::runs_at_rest;
         use crate::app::model_preview::next::games::halo2::dynamic_lights::H2LevelEffectLight;
-        use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
+        use blam_sim::render::render_lens_flares_halo2::OBJECT_FLARE_TIME;
         if record.light.effect_lights.is_empty() {
             continue;
         }
@@ -6144,7 +6147,7 @@ mod tests {
 #[cfg(test)]
 mod object_builder_tests {
     use super::*;
-    use crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting;
+    use blam_sim::render::render_objects_static_lighting_halo2::H2ObjectLighting;
     use crate::app::model_preview::next::scene::instance::Picked;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};

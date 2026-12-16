@@ -274,7 +274,7 @@ struct H2Adapter<'l> {
     provider: blam_sim::tag_files::BackendTags,
     /// The object-lighting context, made on the first rebuild (the load
     /// drops the assembly's).
-    lighting: Option<crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting>,
+    lighting: Option<blam_sim::render::render_objects_static_lighting_halo2::H2ObjectLighting>,
     /// The last build's instance data, for [`ObjectBuilder::commit`].
     pending: Option<crate::app::model_preview::next::games::halo2::level::H2InstanceData>,
     /// The last build's cloth (its preview and rest pose), for
@@ -298,7 +298,7 @@ impl<'l> H2Adapter<'l> {
 
 impl ObjectBuilder for H2Adapter<'_> {
     fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String> {
-        use crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting;
+        use blam_sim::render::render_objects_static_lighting_halo2::H2ObjectLighting;
         use super::halo2_compose::{H2ObjectBuilder, h2_build_level_object};
         let level = &self.loaded.level;
         let part = self.loaded.scene.halo2.as_ref().ok_or("not a Halo 2 level")?;
