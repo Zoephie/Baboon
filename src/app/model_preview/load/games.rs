@@ -18,13 +18,13 @@ use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::models::models::RenderModelMaterial;
 use super::jobs::PreviewLoadSettings;
 use blam_sim::objects::objects::ObjectLoad;
-use super::{GameRules, LoadCx, TagReader, feature_into};
+use super::{GameRules, LoadCx, TagReader};
 use crate::app::model_preview::panel::games::OwnViewSettings;
 use std::sync::Arc;
 
 /// What the engine's object readers read through: the load's loader, its
 /// game's load rules, and the per-game readers of what an attached object
-/// brings, by game (Halo 3's and ODST's the engine's own).
+/// brings, by game (every game's but Halo 4's the engine's own).
 impl blam_sim::objects::objects::ObjectReader for TagReader {
     fn load_rules(&self) -> &blam_sim::game::game_rules::LoadRules {
         &self.rules().load
@@ -84,13 +84,7 @@ pub(super) fn read_object_features(
                 reader, model_tag, model, data, notes,
             );
         }
-        Some(GameId::Halo2) => {
-            object.read_colors_and_functions(&mut data.object, notes);
-            let preview = std::sync::Arc::make_mut(&mut data.model);
-            feature_into(notes, "its lights and effects", preview, |preview| {
-                crate::app::model_preview::h2::attached::read_h2_object_features(reader, model_tag, preview);
-            });
-        }
+        Some(GameId::Halo2) => object.read_h2_features(&mut data.object, notes),
         _ => {}
     }
 }
@@ -118,7 +112,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
             blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);
             blam_sim::objects::objects::read_extension_weapons(cx, preview);
         }
-        _ => crate::app::model_preview::h2::attached::read_h2_features(cx, preview),
+        _ => blam_sim::objects::object_attachments_halo2::read_h2_attached_features(cx, preview),
     }
 }
 
@@ -134,7 +128,7 @@ pub(in crate::app::model_preview) fn read_extension_weapon_features<
     if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 {
         blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);
     } else {
-        crate::app::model_preview::h2::attached::read_h2_extension_weapon_features(cx, preview);
+        blam_sim::objects::object_attachments_halo2::read_h2_extension_weapon_features(cx, preview);
     }
 }
 
