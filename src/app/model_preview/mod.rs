@@ -11,7 +11,6 @@ pub(crate) mod cloth;
 mod common;
 mod data;
 mod decorators;
-pub(in crate::app) mod dx9;
 #[cfg(test)]
 mod effects;
 mod frame;

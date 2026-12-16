@@ -18,7 +18,6 @@
 // `host` is wired.
 
 pub mod camera;
-pub mod effects;
 pub mod editor;
 pub mod games;
 #[cfg(test)]
