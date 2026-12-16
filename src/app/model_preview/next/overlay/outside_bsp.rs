@@ -56,7 +56,7 @@ use std::sync::{Arc, OnceLock};
 
 use blam_render::main::main_game::LoadedLevel;
 pub use blam_render::render::render_debug_structure::outside_bsp::{compose, geometry_out};
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub use blam_render::render::render_debug_structure::outside_bsp::{EDGE_COLOUR, WORLD_BOUNDS_COLOUR};
 #[cfg(test)]
 use blam_render::render::views::render_player_view::LevelSource;
@@ -64,7 +64,7 @@ use blam_tags::math::real_math::Aabb;
 #[cfg(test)]
 use blam_sim::scenario::scenario_zone_state::Level;
 pub use blam_sim::structures::structures::{active_structures, camera_lost, world_bounds};
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub use blam_sim::structures::structures::fills_invisible_surfaces;
 use eframe::egui;
 

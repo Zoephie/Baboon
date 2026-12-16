@@ -3740,7 +3740,7 @@ pub mod render_player_view_object_picture_tests {
 
 // moved from blam-render src/rasterizer/rasterizer_shader_definitions_halo2.rs (it builds its frames with the
 // object view's kit_frame, which is Baboon's)
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod rasterizer_shader_definitions_halo2_kit {
     use blam_render::rasterizer::rasterizer_shader_definitions_halo2::{pass_stages, refused_stage, validate_h2_stages as validate};
 

@@ -23,6 +23,7 @@ mod tests {
     use blam_sim::decorators::decorator_placement_reach::Layout;
     use blam_sim::decorators::decorator_bake::{decode_position, decode_scale};
     use blam_sim::decorators::decorator_placement::Placement;
+    #[cfg(any(target_os = "macos", windows))]
     use blam_tags::game::GameId;
 
     /// A set of two types: a triangle and a quad (two triangles).

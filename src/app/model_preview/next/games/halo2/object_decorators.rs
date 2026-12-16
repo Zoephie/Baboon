@@ -2,14 +2,13 @@
 //! (`decorators::decorators_halo2`, `h2_decorator_set_draw`); its kit test
 //! loads the set as the panel does, so it stays with the panel's state.
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod kit_tests {
     use blam_render::decorators::decorators_halo2::h2_decorator_set_draw;
 
     /// With `BLAM_TEST_H2EK`: a kit decorator set, loaded as the panel loads
     /// it, builds parts and placements and routes to this draw with Game
     /// Shaders on. The control: Game Shaders off draws plainly.
-    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_kit_halo2_set_builds_its_object_draw() {
         use crate::app::model_preview::frame::build_frame;

@@ -7,6 +7,7 @@
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     use blam_tags::math::real_math::unit_or_unchanged as normalize;
 
     /// Object flares in kit levels (G-H2d): of levels whose scenery palette

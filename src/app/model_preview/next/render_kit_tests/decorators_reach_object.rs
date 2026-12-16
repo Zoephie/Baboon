@@ -1,7 +1,7 @@
 //! Kit tests of `blam_render::decorators::decorators_reach` that read through Baboon (its preview state and
 //! selection), so they stay here; moved from `src/app/model_preview/next/games/reach/object_decorators.rs`.
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     use blam_render::decorators::decorators_reach::*;
     use blam_tags::game::GameId;
@@ -10,7 +10,6 @@ mod tests {
     /// it, builds as its object draw: blocks placed, a material and mesh per
     /// block and level, its shader's stages; the object view routes it with
     /// Game Shaders on. The control: Game Shaders off draws plainly.
-    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_kit_reach_set_builds_its_object_draw() {
         use crate::app::model_preview::frame::build_frame;
