@@ -408,7 +408,7 @@ fn frame_cost_h2_layer_passes() {
         let start = Instant::now();
         for layer in Dx9Layer::ALL {
             let read = |path: &str, extension: &str, group: &[u8; 4]| reader.load(path, extension, *group).ok();
-            match h2::shader::resolve_h2_layer_passes(&shader, read, layer.tag_name(), layer.implementation()) {
+            match blam_sim::render_methods::render_method_definitions_halo2::passes::resolve_h2_layer_passes(&shader, read, layer.tag_name(), layer.implementation()) {
                 Ok(found) => passes += found.len(),
                 Err(_) => refused += 1,
             }
