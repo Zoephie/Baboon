@@ -109,7 +109,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
             return None;
         }
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
+        let source = LevelSource { host: crate::app::model_preview::load::render_host::render_host(), tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("the level loads");
         let assembly = halo1_level_assembly(&level, &provider);
@@ -1707,7 +1707,7 @@ mod tests {
             let Some((level, scene)) = compose(scenario) else { continue };
             levels += 1;
             let ce = scene.ce.as_ref().expect("a CE part");
-            let source = LevelSource { tags_root: crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
+            let source = LevelSource { host: crate::app::model_preview::load::render_host::render_host(), tags_root: crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
             let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             let mut with_functions = 0;
             for (index, object) in level.objects.iter().enumerate() {
@@ -2140,7 +2140,7 @@ mod tests {
         let moved = elsewhere.join("tags");
         std::os::unix::fs::symlink(&tags, &moved).expect("the tags linked");
         let build = |kit_root: Option<std::path::PathBuf>| {
-            let source = LevelSource { tags_root: moved.clone(), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root };
+            let source = LevelSource { host: crate::app::model_preview::load::render_host::render_host(), tags_root: moved.clone(), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root };
             let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("the level loads");
             let assembly = halo1_level_assembly(&level, &provider);

@@ -24,7 +24,7 @@ mod tests {
             eprintln!("halo4_gobo_light_techniques_validate_in_naga: kit skipped (no Halo 4 kit)");
             return;
         };
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let reader = TagReader::new(&source);
         for index in [GOBO_SPECULAR, POINT_PHYSICALLY_CORRECT] {
             for technique in [0usize, 1, 4, 5, 8, 9, 12, 13] {
@@ -64,7 +64,7 @@ mod tests {
             eprintln!("halo4_shadow_light_techniques_bind_the_map: kit skipped (no Halo 4 kit)");
             return;
         };
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let reader = TagReader::new(&source);
         for index in [GOBO_SPECULAR, POINT_PHYSICALLY_CORRECT] {
             for technique in [2usize, 3, 6, 7, 14, 15] {

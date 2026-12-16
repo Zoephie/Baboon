@@ -32,7 +32,7 @@ mod tests {
             let water = halo4_water_load(&provider, &level, &mut warnings);
             let path = |bsp: u8, material: u16| level.bsps.iter().find(|b| b.index == bsp).and_then(|b| b.structure.materials.get(usize::from(material))).map(|m| m.path.clone());
             let mut scene = Scene::default();
-            let mut shaders = H4Shaders::new(&source);
+            let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
             let (made, built) = h4_water_layer(&mut scene, &water, &path, &source, &mut shaders, None);
             let skipped: usize = water.iter().map(|b| b.skipped).sum();
             println!("{scenario}: {} BSPs with water, {built:?}, {skipped} skipped; warnings {:?}", water.len(), warnings.iter().take(6).collect::<Vec<_>>());

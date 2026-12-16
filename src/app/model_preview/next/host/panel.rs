@@ -273,7 +273,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     let merged_docs = crate::app::model_preview::next::editor::edit::merged_documents(edit.as_ref().and_then(|edit| edit.open_tags), inner.loaded.as_deref());
     let stamp = edit.as_ref().map(|edit| crate::app::model_preview::next::editor::edit::level_stamp(edit.document_revision, &merged_docs));
     let request = |selection: Option<BspSelection>| -> Option<LevelRequest> {
-        Some(LevelRequest {
+        Some(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tag.tags_root?.to_path_buf(),
             kit_root: tag.kit_root.map(Path::to_path_buf),
             game: tag.game?,

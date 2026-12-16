@@ -161,7 +161,7 @@ mod tests {
             eprintln!("halo4_object_imposter_pass_and_geometry: kit skipped (no Halo 4 kit)");
             return;
         };
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let (pass, interface, stages, path) = h4_object_imposter_pass(&mut shaders, &source, "_default").unwrap_or_else(|e| panic!("_default: {e}"));
         let members: Vec<&str> = interface.block.as_ref().map(|b| b.members.iter().map(|m| m.name.as_str()).collect()).unwrap_or_default();
         eprintln!("NOTE explicit {OBJECT_IMPOSTER_EXPLICIT}: {path}; members {members:?}; textures {:?}", interface.textures.iter().map(|t| t.name.as_str()).collect::<Vec<_>>());

@@ -221,7 +221,7 @@ mod tests {
         // With a fog source every environment also gets the fog pass, whose
         // stages are checked with the rest.
         let fog = Arc::new(CeLevelView::new(Arc::new(blam_sim::scenario::scenario_level_assembly_halo1::Halo1LevelAssembly::default())));
-        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit").with_fog(fog);
+        let mut builder = CeStructureBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source).expect("a loose kit").with_fog(fog);
         let mut part = CeLevelPart::new();
         ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), None, &mut part);
         let environments = structure.materials.iter().filter(|m| m.group == "shader_environment").count();
@@ -289,7 +289,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("a10a_diffuse_lands_on_the_lightmap_depth") else {
             return;
         };
-        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
+        let mut builder = CeStructureBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source).expect("a loose kit");
         let mut part = CeLevelPart::new();
         ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), None, &mut part);
         let size = [640, 480];

@@ -28,8 +28,8 @@ fn a_reflecting_load_keeps_the_reflection_alone() {
     templates.sort();
     let options: Vec<usize> = templates[0].split('_').filter_map(|digit| digit.parse().ok()).collect();
     for entry in ["albedo", "static_sh"] {
-        let outside = Gen3Sources::new(&source).pass(&definition, &options, entry, false).expect(entry);
-        let (reflected, _) = with_level_memo(true, || Gen3Sources::new(&source).pass(&definition, &options, entry, false).expect(entry));
+        let outside = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source).pass(&definition, &options, entry, false).expect(entry);
+        let (reflected, _) = with_level_memo(true, || Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source).pass(&definition, &options, entry, false).expect(entry));
         assert!(reflected.vertex.is_empty() && reflected.pixel.is_empty(), "{entry}: a reflection has no text");
         assert_eq!(reflected.uniforms, outside.uniforms, "{entry}");
         assert_eq!(reflected.textures, outside.textures, "{entry}");
@@ -123,7 +123,7 @@ fn untranslated_binds(game: crate::core::game::GameId, bsp: &str, limit: usize) 
             && let Some(definition) = blam_sim::render_methods::render_method_types::read_gen3_definition(&reader, &method.definition_path)
         {
             let options: Vec<usize> = method.options.iter().map(|o| (*o).max(0) as usize).collect();
-            let mut sources = blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources::new(&source);
+            let mut sources = blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
             for entry in ["albedo", "static_per_pixel", "static_per_vertex", "static_sh"] {
                 if !definition.entry_points.iter().any(|e| e == entry) {
                     continue;

@@ -136,7 +136,7 @@ mod tests {
         let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let found = instance_imposters_load(&provider, &level);
         let mut scene = Scene::default();
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let (imposters, built) = h4_imposters_layer(&mut scene, &found, &source, &mut shaders);
         println!("ca_warhouse imposters: {:?}; notes {:?}", built.placed, built.notes);
         assert!(built.placed.imposters > 100 && built.placed.notes.is_empty(), "{:?}", built.placed);
@@ -171,7 +171,7 @@ mod tests {
             eprintln!("halo4_instance_imposter_passes_validate_in_naga: kit skipped (no Halo 4 kit)");
             return;
         };
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         for technique in ["_default", "albedo"] {
             let (pass, interface, stages, path) = h4_imposter_pass(&mut shaders, &source, technique).unwrap_or_else(|e| panic!("{technique}: {e}"));
             eprintln!("NOTE explicit {INSTANCE_IMPOSTER_EXPLICIT} {technique}: {path}, {} block bytes, {} textures", interface.block.as_ref().map_or(0, |b| b.size), interface.textures.len());
@@ -223,7 +223,7 @@ mod tests {
             return;
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("ca_sanctuary_imposters_draw_their_own_colours") else { return };
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game,

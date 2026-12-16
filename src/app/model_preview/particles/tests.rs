@@ -1914,7 +1914,7 @@ fn s3d_turf_steam_probe() {
     let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
     let level = level_load(&provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
     let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
-    let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
+    let mut loader = EffectSceneryLoader::new(&crate::app::model_preview::load::render_host::render_host(), &source, GameId::Halo3);
     let set = loader.sets(&level, 2.0, None).into_iter().find(|set| set.name.contains("steam_slow_heavy_large")).expect("a steam set");
     let system = Arc::clone(&set.systems()[0]);
     let mut field = ParticleField::default();
@@ -1978,7 +1978,7 @@ fn s3d_turf_vent_steam_is_drawn() {
     let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
     let level = level_load(&provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
     let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
-    let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+    let mut loader = EffectSceneryLoader::new(&crate::app::model_preview::load::render_host::render_host(), &source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
     let mut sets = loader.sets(&level, STILL_TIME, None);
     let vent = level.objects.iter().position(|o| o.placement == 606).expect("placement 606 is created") as u32;
     let set = sets.iter_mut().find(|s| s.object == Some(vent)).expect("the vent's set");

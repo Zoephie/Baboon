@@ -39,7 +39,7 @@ mod tests {
             eprintln!("the_detail_stages_validate_in_naga: kit skipped (no Halo CE kit)");
             return;
         };
-        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
+        let mut builder = CeStructureBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source).expect("a loose kit");
         for file in ["detail_object_type0.vsh", "detail_object_type1.vsh"] {
             let linked = builder.shaders.pass_writing(file, DETAIL_PIXEL).unwrap_or_else(|why| panic!("{file}: {why}"));
             for (stage, kind) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {

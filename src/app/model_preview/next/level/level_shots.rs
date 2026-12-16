@@ -339,7 +339,7 @@ mod level_shot {
             use blam_render::render::render_layer_filter::visible_level_layered;
             let (first_game, first_scenario) = first.split_once(':').expect("BABOON_LEVEL_FIRST=<game id>:<scenario path>");
             let first_game = GameId::ALL.iter().copied().find(|g| format!("{g:?}") == first_game).expect("a game id such as Halo2");
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: crate::core::test_kits::kit_tags(first_game),
                 kit_root: None,
                 game: first_game,
@@ -360,7 +360,7 @@ mod level_shot {
             println!("first level {first}: {} draws, {} textures cached", first_stats.draws, caches.textures.store.len());
             drop(first_loaded);
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(game),
             kit_root: None,
             game,
@@ -876,7 +876,7 @@ mod level_shot {
             let wants = |kinds: &[OverlayKind]| keys.contains(&"all") || kinds.iter().any(|kind| keys.contains(&kind.key.0));
             let (want_lights, want_sound) = (wants(lights::KINDS), wants(sound::KINDS));
             if want_lights || want_sound {
-                let request = LevelRequest {
+                let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                     tags_root: crate::core::test_kits::kit_tags(game),
                     kit_root: None,
                     game,
@@ -1159,7 +1159,7 @@ mod start_stills {
     /// The level's start still, every layer on (the app's default), read back
     /// raw (the frame's own alpha kept).
     fn start_still(game: GameId, scenario: &str, gpu: &blam_render::rasterizer::rasterizer::Gpu) -> Vec<u8> {
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(game),
             kit_root: None,
             game,
@@ -1277,7 +1277,7 @@ mod start_stills {
             return;
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("ca_zanzibar_sky_reads_blue_away_from_the_sun") else { return };
-        let loaded = load_level(LevelRequest {
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo2Amp),
             kit_root: None,
             game: GameId::Halo2Amp,

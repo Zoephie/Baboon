@@ -1,4 +1,5 @@
-//! Baboon as blam-render's host (`blam_render::host::RenderHost`): loads read
+//! Baboon as blam-render's host (`blam_render::host::RenderHost`, handed to
+//! the renderer as [`render_host`]): loads read
 //! through the tag store's instance table (open documents and all) with the
 //! preview's rules; objects load as the object view loads them (materials
 //! resolve as the renderer resolves them); Halo 2 objects pose at rest
@@ -6,7 +7,7 @@
 
 use std::any::Any;
 use std::path::Path;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use blam_render::host::{RenderHost, RestSkinning};
 use blam_sim::game::game_rules_gen3::Gen3Rules;
@@ -25,11 +26,10 @@ use crate::app::model_preview::state::ModelPreviewState;
 use crate::core::game::GameId;
 use crate::core::source::{TagEntry, TagSource};
 
-/// Install Baboon as blam-render's host, once (startup, and before any
-/// preview load: tests make readers without the app).
-pub(crate) fn install_render_host() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| blam_render::host::install(Box::new(BaboonRenderHost)));
+/// Baboon as blam-render's host: the handle every load and draw Baboon
+/// starts passes to the renderer.
+pub(in crate::app) fn render_host() -> blam_render::host::Host {
+    blam_render::host::Host::new(BaboonRenderHost)
 }
 
 struct BaboonRenderHost;

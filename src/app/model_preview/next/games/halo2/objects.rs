@@ -99,7 +99,7 @@ mod tests {
             let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions);
             let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions, kit_root: None };
+            let source = LevelSource { host: crate::app::model_preview::load::render_host::render_host(), tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             let attachments = part.object_flare_sources.iter().filter(|f| f.attachment).count();

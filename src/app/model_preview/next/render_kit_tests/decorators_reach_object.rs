@@ -27,12 +27,12 @@ mod tests {
         crate::app::model_preview::selection::reset_model_preview_selection(&mut state, &data, crate::app::model_preview::selection::default_variant_index(&data));
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(400.0, 300.0));
         let frame = build_frame(&data, &state, rect, 1.0, [0.1, 0.2, 0.3], &[]);
-        let built = reach_decorator_set_draw(&source, &frame).expect("a decorator set").expect("it builds");
+        let built = reach_decorator_set_draw(&crate::app::model_preview::load::render_host::render_host(), &source, &frame).expect("a decorator set").expect("it builds");
         eprintln!("{} blocks, {} instances, notes {:?}", built.built.blocks, built.built.instances, built.built.notes);
         assert!(built.built.blocks > 0 && !built.scene.instances.is_empty(), "{:?}", built.built.notes);
         assert_eq!(built.scene.materials.len(), built.scene.instances.len(), "a material per block and level");
         assert!(!built.built.stages.is_empty());
-        let (draws, notes) = build_object_draws(Some(&source), &frame, &[]).expect("the draws build");
+        let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(&source), &frame, &[]).expect("the draws build");
         assert_eq!(draws[0].name(), "Reach decorators", "{notes:?}");
         let off_state = {
             let mut off_state = ModelPreviewState { game_shaders: false, ..ModelPreviewState::default() };
@@ -40,7 +40,7 @@ mod tests {
             off_state
         };
         let off = build_frame(&data, &off_state, rect, 1.0, [0.1, 0.2, 0.3], &[]);
-        let (plain, _) = build_object_draws(Some(&source), &off, &[]).expect("the draws build");
+        let (plain, _) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(&source), &off, &[]).expect("the draws build");
         assert_eq!(plain[0].name(), "plain", "the control: Game Shaders off");
     }
 }

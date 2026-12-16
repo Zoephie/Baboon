@@ -581,7 +581,7 @@ mod tests {
                 let provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
                 provider.read_tag("scenario", scenario).unwrap_or_else(|e| panic!("{scenario} reads: {e:?}"))
             };
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: kit.tags.clone(),
                 kit_root: None,
                 game,

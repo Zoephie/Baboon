@@ -125,7 +125,7 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
     let root = kit_root(game)?;
     let source = kit_source_at(&root, game);
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     let mut tally = Tally::default();
     for family in tags_under(&root, &root.join("shaders"), "render_method_definition") {
         let Some(definition) = read_h3_definition(&reader, &family) else {
@@ -361,7 +361,7 @@ fn reach_zero_fill_touches_only_truly_unwritten_inputs() {
     };
     let source = kit_source_at(&root, GameId::HaloReach);
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     let unwritten = |sources: &mut Gen3Sources, family: &str, template: &str, entry: &str, vertex_type: usize| -> Vec<String> {
         let definition = read_h3_definition(&reader, family).expect("the definition reads");
         let options: Vec<usize> = template.split('_').filter_map(|digit| digit.parse().ok()).collect();
@@ -450,7 +450,7 @@ fn sweep_template_routing(game: GameId, limit: usize) -> Option<(usize, BTreeMap
     let root = kit_root(game)?;
     let source = kit_source_at(&root, game);
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     let mut notes: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut note = |key: String, example: String| {
         notes.entry(key).or_insert_with(|| (0, example)).0 += 1;

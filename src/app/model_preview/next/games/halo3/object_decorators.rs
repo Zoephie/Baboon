@@ -195,13 +195,13 @@ mod tests {
         crate::app::model_preview::selection::reset_model_preview_selection(&mut state, &data, crate::app::model_preview::selection::default_variant_index(&data));
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(400.0, 300.0));
         let frame = build_frame(&data, &state, rect, 1.0, [0.1, 0.2, 0.3], &[]);
-        let built = halo3_decorator_set_draw(&source, &frame).expect("a decorator set").expect("it builds");
+        let built = halo3_decorator_set_draw(&crate::app::model_preview::load::render_host::render_host(), &source, &frame).expect("a decorator set").expect("it builds");
         eprintln!("{} instances, notes {:?}", built.scene.instances.len(), built.notes);
         assert!(!built.scene.instances.is_empty(), "the groups are placed: {:?}", built.notes);
         assert!(built.notes.is_empty(), "{:?}", built.notes);
         assert_eq!(built.scene.materials.len(), built.scene.instances.len(), "a material per group");
         assert!(built.layer_stages().iter().any(|stage| stage.name == "halo3 decorators"));
-        let (draws, notes) = build_object_draws(Some(&source), &frame, &[]).expect("the draws build");
+        let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(&source), &frame, &[]).expect("the draws build");
         assert_eq!(draws[0].name(), "Halo 3 decorators", "{notes:?}");
         let off_state = {
             let mut off_state = ModelPreviewState { game_shaders: false, ..ModelPreviewState::default() };
@@ -209,11 +209,11 @@ mod tests {
             off_state
         };
         let off = build_frame(&data, &off_state, rect, 1.0, [0.1, 0.2, 0.3], &[]);
-        let (plain, _) = build_object_draws(Some(&source), &off, &[]).expect("the draws build");
+        let (plain, _) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(&source), &off, &[]).expect("the draws build");
         assert_eq!(plain[0].name(), "plain", "the control: Game Shaders off");
         let mut bare = (*frame.preview).clone();
         bare.decorators = None;
         let bare_frame = blam_render::render::render::ModelGpuFrame { preview: Arc::new(bare), ..frame.clone() };
-        assert!(halo3_decorator_set_draw(&source, &bare_frame).is_none(), "the control: no set, no decorator draw");
+        assert!(halo3_decorator_set_draw(&crate::app::model_preview::load::render_host::render_host(), &source, &bare_frame).is_none(), "the control: no set, no decorator draw");
     }
 }

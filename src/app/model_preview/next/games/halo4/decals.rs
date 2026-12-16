@@ -168,7 +168,7 @@ mod tests {
             eprintln!("halo4_decal_shaders_validate_in_naga: kit skipped (no Halo 4 kit)");
             return;
         };
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         for shader in ["shaders\\material_shaders\\decals\\base", "shaders\\material_shaders\\decals\\normal", "shaders\\material_shaders\\decals\\palette_alpha"] {
             for pass in ["world", "flat_world"] {
                 let (stages, _, _, interface) = translated_pass(&mut shaders, shader, shader, "_default", (pass, "_default"), &[], &|_: &str| 0, "halo4 decal test").unwrap_or_else(|e| panic!("{shader} {pass}: {e}"));
@@ -201,7 +201,7 @@ mod tests {
             eprintln!("valhalla_crack_decal_writes_the_worldspace_normal_axis: kit skipped (no Halo 4 kit)");
             return;
         };
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let definition = read_definition(&mut shaders, &source, "environments\\shared\\decals\\weathering\\cracks_tough_valhalla", 0, false, 0.000_1).expect("the crack decal builds");
         let material = H4DecalMaterial { definition: Arc::new(definition), exposure: Arc::new(H4Exposure::preview()) };
         let member = material.definition.interface.block.as_ref().and_then(|b| b.members.iter().find(|m| m.name == "ps_worldspace_normal_axis")).cloned().expect("the normal-output decal reads the normal axis");
@@ -255,7 +255,7 @@ mod tests {
             let level = level_load(&provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
             let (inputs, decals) = halo4_decals_load(&provider, &level);
             let mut scene = Scene::default();
-            let mut shaders = H4Shaders::new(&source);
+            let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
             let built = h4_decals_layer(&mut scene, &decals, &inputs, &source, &mut shaders, &exposure);
             println!("{scenario}: engine {:?}; built {} decals ({} albedo, {} lit), {} triangles, {} materials, {} left out", decals.counts, built.decals, built.albedo, built.post_lighting, built.triangles, built.materials, built.left_out);
             for note in built.notes.iter().take(10) {

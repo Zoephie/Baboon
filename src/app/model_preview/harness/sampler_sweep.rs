@@ -227,7 +227,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
     let source = kit_source_at(&root, game);
     let reader = TagReader::new(&source);
     let mut caches = resolve_caches(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     // Layer passes (transparents, Reach's water) draw through
     // `Halo3LayerMaterials` in every gen3 game, grouped by the method's bitmaps.
     let level_layers = true;
@@ -450,7 +450,7 @@ fn reach_water_bindings(paths: &[&str], entry: &str) -> Vec<(String, Vec<(String
     let Some(root) = kit_root(GameId::HaloReach) else { return Vec::new() };
     let source = kit_source_at(&root, GameId::HaloReach);
     let definitions = crate::core::bundled::locate_definitions_root();
-    let mut materials = Halo3LayerMaterials::new(&source, &definitions, Arc::new(Halo3LevelState::default()));
+    let mut materials = Halo3LayerMaterials::new(&crate::app::model_preview::load::render_host::render_host(), &source, &definitions, Arc::new(Halo3LevelState::default()));
     paths
         .iter()
         .map(|path| {

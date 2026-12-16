@@ -282,7 +282,7 @@ fn print_pose_cost(game: GameId, source: &TagSource, data: &ModelPreviewData, st
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport_size());
     let size = [rect.width() as u32, rect.height() as u32];
     let frame = build_frame(data, state, rect, 0.0, [0.1, 0.1, 0.1], &[]);
-    let Ok((draws, _)) = build_object_draws(Some(source), &frame, &[]) else {
+    let Ok((draws, _)) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(source), &frame, &[]) else {
         eprintln!("NOTE {game:?}: pose cost not measured: the draws did not build");
         return;
     };

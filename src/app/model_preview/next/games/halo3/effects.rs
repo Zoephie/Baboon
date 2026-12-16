@@ -36,7 +36,7 @@ mod tests {
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let scenario = "levels\\multi\\guardian\\guardian".to_owned();
-        let request = LevelRequest { tags_root: tags.clone(), kit_root: None, game: GameId::Halo3, definitions_root: definitions.clone(), scenario: scenario.clone(), document: None, selection: None };
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(), tags_root: tags.clone(), kit_root: None, game: GameId::Halo3, definitions_root: definitions.clone(), scenario: scenario.clone(), document: None, selection: None };
         let loaded = load_level(request).expect("guardian loads");
         let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let scenery = effect_scenery(&loaded.level, &provider);

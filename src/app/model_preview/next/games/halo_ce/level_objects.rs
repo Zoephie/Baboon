@@ -105,7 +105,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
             return None;
         }
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
+        let source = LevelSource { host: crate::app::model_preview::load::render_host::render_host(), tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
         let assembly = halo1_level_assembly(&level, &provider);
@@ -131,12 +131,12 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
             return;
         }
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
+        let source = LevelSource { host: crate::app::model_preview::load::render_host::render_host(), tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
         let assembly = halo1_level_assembly(&level, &provider);
         let tag_source = source.tag_source();
-        let mut builder = CeObjectBuilder::new(&tag_source);
+        let mut builder = CeObjectBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &tag_source);
         let mut caches = CeObjectCaches::default();
         let mut scene = Scene::default();
         let mut notes = Vec::new();
@@ -175,7 +175,7 @@ mod tests {
         let full_lights: Vec<CeDynamicLight> = ce.objects.lights.iter().map(|l| (**l).clone()).collect();
         let tag_source = source.tag_source();
         let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-        let mut builder = CeObjectBuilder::new(&tag_source);
+        let mut builder = CeObjectBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &tag_source);
         builder.fog = Some(Arc::clone(&ce.view));
         let mut caches = CeObjectCaches::default();
         let mut scratch = Scene::default();
@@ -411,7 +411,7 @@ mod tests {
         // The document's placement of the first drawn object, moved 2 units
         // along x (the level itself is left as loaded).
         let tag_source = source.tag_source();
-        let mut builder = CeObjectBuilder::new(&tag_source);
+        let mut builder = CeObjectBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &tag_source);
         let mut caches = CeObjectCaches::default();
         let mut scratch = Scene::default();
         let mut notes = Vec::new();

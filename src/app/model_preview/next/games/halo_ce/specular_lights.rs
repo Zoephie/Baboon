@@ -46,7 +46,7 @@ mod tests {
             eprintln!("the_specular_light_stages_validate_in_naga: kit skipped (no Halo CE kit)");
             return;
         };
-        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
+        let mut builder = CeStructureBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source).expect("a loose kit");
         for (spot, mask) in [(false, false), (false, true), (true, false), (true, true)] {
             let (vertex, pixel, entry) = specular_files(spot, mask);
             let linked = builder.shaders.pass_entry(vertex, pixel, entry).unwrap_or_else(|why| panic!("{vertex} + {pixel}#{entry}: {why}"));

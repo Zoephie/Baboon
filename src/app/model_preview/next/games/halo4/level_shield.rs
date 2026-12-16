@@ -48,9 +48,9 @@ mod tests {
         let Some((objects, source, added)) = kit_objects_placing(blam_tags::game::GameId::Halo4, scenario, &[(ObjectType::Equipment, "equipment", bubble)]) else { return };
         assert_eq!(added.len(), 1, "the placed bubble is created");
         let place = |objects: &Halo3LevelObjects| {
-            let mut shaders = blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders::new(&source);
+            let mut shaders = blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
             let mut scene = Scene::default();
-            let mut builder = H4ObjectMeshes::new(&source, &mut shaders);
+            let mut builder = H4ObjectMeshes::new(&crate::app::model_preview::load::render_host::render_host(), &source, &mut shaders);
             let shields = place_h4_level_shields(&mut scene, objects, &mut builder, &TagReader::new(&source), blam_render::render::views::render_player_view_halo4::TRANSPARENT);
             (scene, shields)
         };

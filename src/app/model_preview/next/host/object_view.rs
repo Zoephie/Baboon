@@ -159,7 +159,7 @@ static NEXT_DRAWS_ID: AtomicU64 = AtomicU64::new(1);
 
 /// `frame`'s draws built for `key` over `previous`.
 fn build(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<dyn ObjectDraw>], key: ObjectSceneKey) -> Result<Built, String> {
-    let (draws, notes) = build_object_draws(source, frame, previous)?;
+    let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), source, frame, previous)?;
     Ok(Built {
         id: NEXT_DRAWS_ID.fetch_add(1, Ordering::Relaxed),
         key,

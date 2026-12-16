@@ -23,7 +23,7 @@ mod tests {
             eprintln!("the_x10_sky_turns_over_its_period: kit skipped (no Halo CE kit)");
             return;
         };
-        let mut builder = blam_render::render::render_objects_halo1::CeObjectBuilder::new(&source);
+        let mut builder = blam_render::render::render_objects_halo1::CeObjectBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let model = "sky\\sky_x10\\sky_x10";
         let nodes = builder.nodes(model).expect("the x10 sky model loads");
         let read = CeSkyAnimation::read(builder.reader(), model, model, &[(0, 200.0)], &nodes).expect("the graph reads");
@@ -83,7 +83,7 @@ mod tests {
             return;
         };
         let Some(gpu) = device::gpu_for("the_x10_sky_moves_on_the_gpu") else { return };
-        let mut builder = blam_render::render::render_objects_halo1::CeObjectBuilder::new(&source);
+        let mut builder = blam_render::render::render_objects_halo1::CeObjectBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let model = "sky\\sky_x10\\sky_x10";
         let mut scene = Scene::default();
         let mesh = builder.mesh(&mut scene, model, true).expect("the x10 sky meshes");

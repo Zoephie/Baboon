@@ -289,7 +289,7 @@ mod card_on_screen {
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("the_level_view_is_the_loading_card_until_its_picture_is_whole") else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags.clone(),
             kit_root: None,
             game: GameId::Halo3,

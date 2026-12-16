@@ -99,7 +99,7 @@ mod tests {
             eprintln!("the_decal_stages_validate_in_naga: kit skipped (no Halo CE kit)");
             return;
         };
-        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
+        let mut builder = CeStructureBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &source).expect("a loose kit");
         let linked = builder.shaders.pass(DECAL_VERTEX, DECAL_PIXEL).expect("the decal pair links");
         for (stage, kind) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL stages") };

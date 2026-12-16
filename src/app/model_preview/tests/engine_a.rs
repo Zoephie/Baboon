@@ -158,7 +158,7 @@ mod halo3_screen_shader_gate {
     /// screen shaders when `shaders` (turned 0.3 rad when asked): the
     /// picture, the stats and notes.
     fn ours(source: &TagSource, gpu: &Gpu, frame: &ModelGpuFrame, shaders_on: bool, turned: bool) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
-        let mut shaders = Halo3Shaders::new(source);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let mut built = halo3_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, Halo3MaterialExtras::FEATURED)?;
         let attached = if shaders_on { Halo3ScreenShaders::attach(source, &mut shaders, &mut built.scene, frame, DepthConvention::GlFixup) } else { None };
         let mut notes: Vec<String> = attached.iter().flat_map(|own| own.shaders.notes.iter().cloned()).collect();
@@ -335,7 +335,7 @@ mod reach_object_post_gate {
     /// and `post` (turned 0.3 rad when asked): the picture, the stats, and
     /// notes (the post's, the screen shaders left undrawn).
     fn ours(source: &TagSource, gpu: &Gpu, frame: &ModelGpuFrame, switches: ObjectFeatureSwitches, post: Post, turned: bool) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
-        let mut shaders = ReachShaders::new(source);
+        let mut shaders = ReachShaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let mut built = reach_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup)?;
         let mut features = ReachObjectFeatures::build(&mut built, frame, switches);
         match post {
@@ -763,7 +763,7 @@ mod halo4_object_flares_kit {
     /// `frame`'s object frame, its flares on when `flared`, as the host
     /// draws it; redrawn while pipelines build.
     fn picture(source: &TagSource, gpu: &'static blam_render::rasterizer::rasterizer::Gpu, frame: &ModelGpuFrame, flared: bool) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
-        let mut shaders = H4Shaders::new(source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let features = H4ObjectFeatures { flares: flared && H4ObjectFeatures::of(frame).flares, ..H4ObjectFeatures::of(frame) };
         let built = object_scene(source, frame, &mut shaders, features)?;
         let draw = Arc::new(FlaredDraw { built });

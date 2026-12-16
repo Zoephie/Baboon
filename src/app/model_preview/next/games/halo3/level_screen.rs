@@ -53,7 +53,7 @@ mod tests {
         let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("the level loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
-        let mut loader = EffectSceneryLoader::new(&source, game);
+        let mut loader = EffectSceneryLoader::new(&crate::app::model_preview::load::render_host::render_host(), &source, game);
         let placements = loader.screen_effects(&level, STILL_TIME);
         let screen = Halo3LevelScreen::new(placements, None).expect("descent's gravlifts place screen effects");
         println!("descent: {} screen effects; notes {:?}", screen.len(), loader.notes);

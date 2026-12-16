@@ -237,7 +237,7 @@ pub mod features_gate {
         }
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
-        let mut shaders = Halo3Shaders::new(source);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let extras = Halo3MaterialExtras::FEATURED;
         let built = halo3_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, extras).map_err(|why| format!("{model}: the scene did not build: {why}"))?;
         let lights = halo3_frame_lights(frame);
@@ -680,7 +680,7 @@ pub mod object_view_gate {
             options.no_prt = true;
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
-            let mut shaders = Halo3Shaders::new(&source);
+            let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
             let built = match halo3_object_scene(&source, frame, &mut shaders, DepthConvention::GlFixup) {
                 Ok(built) => built,
                 Err(why) => {
@@ -960,7 +960,7 @@ pub mod object_view_reach_gate {
             options.dropped = vec!["reach.lights".to_owned(), "reach.cheap_lights".to_owned()];
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
-            let mut shaders = ReachShaders::new(&source);
+            let mut shaders = ReachShaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
             let built = match reach_object_scene(&source, frame, &mut shaders, DepthConvention::GlFixup) {
                 Ok(built) => built,
                 Err(why) => {
@@ -1168,7 +1168,7 @@ pub mod object_view_reach_features_gate {
     /// The object drawn by this frame with `switches`, from `frame` (and the
     /// frame turned 0.3 radians when `turned`).
     fn ours(source: &blam_tags::tag_file_backends::TagSource, gpu: &Gpu, frame: &ModelGpuFrame, switches: ObjectFeatureSwitches, turned: bool) -> Result<(Vec<u8>, FrameStats, usize), String> {
-        let mut shaders = ReachShaders::new(source);
+        let mut shaders = ReachShaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let mut built = reach_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup)?;
         for note in built.notes.iter().filter(|note| note.starts_with("PRT") || note.contains("shield")) {
             eprintln!("NOTE {note}");
@@ -3703,7 +3703,7 @@ pub mod render_player_view_object_picture_tests {
             };
             let Some(gpu) = gpu_for("the_motion_suck_smears_away_from_the_centre") else { return };
             let mut frame = rookie(&source);
-            let reader = blam_render::host::loader(&source);
+            let reader = blam_render::host::loader(&crate::app::model_preview::load::render_host::render_host(), &source);
             let looking = camera_view_frame(&frame.camera);
             let ahead = std::array::from_fn(|k| looking.eye[k] + looking.forward[k] * 0.25);
             let effect = blam_sim::effects::screen_effect::Gen3ScreenEffectAt::sucking_at(&reader, "objects\\characters\\odst_recon\\fx\\stamina_effect\\stamina_effect", ahead).expect("the stamina effect sucks");

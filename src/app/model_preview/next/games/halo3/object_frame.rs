@@ -119,8 +119,8 @@ mod tests {
             eprintln!("object_meshes_build_once_per_render_method: kit skipped");
             return;
         };
-        let mut shaders = Halo3Shaders::new(&source);
-        let mut meshes = Halo3ObjectMeshes::new(&source, &mut shaders, DepthConvention::Direct, None);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
+        let mut meshes = Halo3ObjectMeshes::new(&crate::app::model_preview::load::render_host::render_host(), &source, &mut shaders, DepthConvention::Direct, None);
         let model = Halo3ObjectModel {
             render_model: "objects\\characters\\masterchief\\masterchief".to_owned(),
             lod_render_model: None,
@@ -198,8 +198,8 @@ mod tests {
         let render_model = "objects\\gear\\human\\industrial\\crate_tech_semi_short_closed\\crate_tech_semi_short_closed".to_owned();
         let regions = vec![("default".to_owned(), vec!["default".to_owned()])];
         let model = Halo3ObjectModel { render_model, lod_render_model: None, regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
-        let mut shaders = Halo3Shaders::new(&source);
-        let mut meshes = Halo3ObjectMeshes::new(&source, &mut shaders, DepthConvention::Direct, None);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
+        let mut meshes = Halo3ObjectMeshes::new(&crate::app::model_preview::load::render_host::render_host(), &source, &mut shaders, DepthConvention::Direct, None);
         let mut scene = Scene::default();
         assert_eq!(meshes.build(&mut scene, &model, &RegionMask::default()).len(), 1, "{:?}", meshes.notes);
         assert!(!meshes.notes.iter().any(|note| note.contains("panel_logo_decal")), "the logo is refused: {:?}", meshes.notes);
@@ -246,8 +246,8 @@ mod tests {
             })
             .collect();
         let model = Halo3ObjectModel { render_model, lod_render_model: None, regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
-        let mut shaders = Halo3Shaders::new(&source);
-        let mut meshes = Halo3ObjectMeshes::new(&source, &mut shaders, DepthConvention::Direct, None);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
+        let mut meshes = Halo3ObjectMeshes::new(&crate::app::model_preview::load::render_host::render_host(), &source, &mut shaders, DepthConvention::Direct, None);
         let mut scene = Scene::default();
         let built = meshes.build(&mut scene, &model, &RegionMask::default());
         for note in &meshes.notes {

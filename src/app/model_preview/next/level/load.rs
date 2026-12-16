@@ -104,7 +104,7 @@ mod tests {
     /// missing scenario with another error).
     #[test]
     fn a_cancelled_load_stops_before_it_reads() {
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: PathBuf::from("/nonexistent-kit/tags"),
             kit_root: None,
             game: GameId::Halo3,
@@ -131,7 +131,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3,
@@ -167,7 +167,7 @@ mod tests {
         assert!(scene.scene.instances.iter().any(|i| i.cluster.is_some()));
         assert!(!scene.scene.bounds.is_empty());
         // A scenario that is not there fails, rather than loading nothing.
-        let missing = LevelRequest {
+        let missing = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo3),
             kit_root: None,
             game: GameId::Halo3,
@@ -333,7 +333,7 @@ mod tests {
             eprintln!("skip: no wgpu adapter");
             return;
         };
-        let request = |selection| LevelRequest {
+        let request = |selection| LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags.clone(),
             kit_root: None,
             game,
@@ -444,7 +444,7 @@ use blam_render::render::render_visibility::visible_level;
                 crate::core::test_kits::skip_missing(var, &file);
                 return None;
             }
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags,
                 kit_root: None,
                 game,
@@ -606,7 +606,7 @@ use blam_render::render::render_visibility::visible_level;
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3,
@@ -650,7 +650,7 @@ use blam_render::render::render_visibility::visible_level;
                 crate::core::test_kits::skip_missing("the kit", &file);
                 continue;
             }
-            let request = || LevelRequest {
+            let request = || LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -919,7 +919,7 @@ use blam_render::render::render_visibility::VisibleSet;
             eprintln!("skip: no wgpu adapter");
             return;
         };
-        let request = |selection| LevelRequest {
+        let request = |selection| LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags.clone(),
             kit_root: None,
             game: GameId::Halo3,
@@ -1052,7 +1052,7 @@ use blam_render::render::render_visibility::VisibleSet;
             crate::core::test_kits::skip_missing("BLAM_TEST_ODSTEK", &file);
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3Odst,
@@ -1179,7 +1179,7 @@ use blam_render::render::render_visibility::VisibleSet;
             crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
             return;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo2,
@@ -1258,7 +1258,7 @@ mod tag_store_tests {
                 translation_cache::set_enabled(cache);
                 let (hits, misses) = translation_cache::stats();
                 let started = Instant::now();
-                let loaded = load_level_in_store(LevelRequest {
+                let loaded = load_level_in_store(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                     tags_root: tags.clone(),
                     kit_root: None,
                     game,
@@ -1327,7 +1327,7 @@ mod tag_store_tests {
                 store::set_enabled(on);
                 let before = store::stats();
                 let started = Instant::now();
-                let loaded = load_level_in_store(LevelRequest {
+                let loaded = load_level_in_store(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                     tags_root: tags.clone(),
                     kit_root: None,
                     game,

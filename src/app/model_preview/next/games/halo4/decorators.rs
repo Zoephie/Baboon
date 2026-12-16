@@ -135,7 +135,7 @@ mod tests {
             eprintln!("halo4_decorator_passes_build: kit skipped (no Halo 4 kit)");
             return;
         };
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let reader = TagReader::new(&source);
         let mut built = 0;
         let mut failures = Vec::new();

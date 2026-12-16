@@ -361,7 +361,7 @@ mod gate {
             options.dropped = PLAIN_DROPPED.map(str::to_owned).to_vec();
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
-            let mut shaders = H4Shaders::new(&source);
+            let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
             let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
                 Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
                 _ => None,
@@ -493,7 +493,7 @@ mod gate {
         use blam_render::render::render_plain_object::clear_stage;
         use blam_render::render::render_plain_object::grid_stage;
         use blam_render::render::render_plain_object::plain_object_scene;
-        let mut shaders = H4Shaders::new(source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let settings = composite_settings(frame);
         let built = h4_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, &settings, features)?;
         built.register(&mut caches.shaders);

@@ -63,8 +63,7 @@ impl TagReader {
         // Before anything translates through this reader (Halo 4's passes,
         // now blam-render's, no longer install it themselves).
         crate::app::model_preview::common::shader_cache_policy::install();
-        super::render_host::install_render_host();
-        Self(blam_render::host::loader_for(source, game_shaders))
+        Self(blam_render::host::loader_for(&super::render_host::render_host(), source, game_shaders))
     }
 
     /// The source the load reads ([`PreviewLoader::source`]).

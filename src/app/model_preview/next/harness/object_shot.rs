@@ -91,7 +91,7 @@ impl ObjectRig {
     /// `frame`'s draws from the kit `source` (as the panel gives it), their
     /// shaders registered.
     pub(in crate::app::model_preview) fn build(gpu: &Gpu, source: Option<&TagSource>, frame: &ModelGpuFrame) -> Result<Self, String> {
-        let (draws, notes) = build_object_draws(source, frame, &[])?;
+        let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), source, frame, &[])?;
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         for draw in &draws {
             draw.register(&mut caches.shaders);

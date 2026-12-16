@@ -28,7 +28,7 @@ mod tests {
         let attach = |hosts: Vec<CheapHost>| {
             let mut scene = blam_render::render::render_scene::Scene::default();
             let exposure = CheapExposure::Halo4(Arc::new(blam_render::render::views::render_player_view_halo4::H4Exposure::preview()));
-            ReachLevelCheap::attach_hosts(&objects, hosts, &source, &mut scene, 0.0, blam_sim::game::game_time::STILL_TIME, exposure)
+            ReachLevelCheap::attach_hosts(&crate::app::model_preview::load::render_host::render_host(), &objects, hosts, &source, &mut scene, 0.0, blam_sim::game::game_time::STILL_TIME, exposure)
         };
         let sparks = flag("levels\\multi\\z05_cliffside\\fx\\sparks\\spark_burst");
         let host = h4_flag_host(&reader, &sparks, 1.0, &definitions).expect("the flag's stand-in");

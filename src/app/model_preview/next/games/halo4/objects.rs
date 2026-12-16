@@ -215,7 +215,7 @@ mod tests {
             return;
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("h2amp_relic_scorpion_is_lit_like_sapien") else { return };
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo2Amp,

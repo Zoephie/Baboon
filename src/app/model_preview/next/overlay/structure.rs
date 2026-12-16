@@ -400,7 +400,7 @@ mod tests {
                 crate::core::test_kits::skip_missing(var, &file);
                 return None;
             }
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,

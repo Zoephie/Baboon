@@ -59,7 +59,7 @@ mod cloth_flag_tests {
     }
 
     fn draws_for(source: &blam_tags::tag_file_backends::TagSource, frame: &ModelGpuFrame, caches: &mut ResourceCaches) -> Vec<Arc<dyn ObjectDraw>> {
-        let (draws, notes) = build_object_draws(Some(source), frame, &[]).unwrap_or_else(|why| panic!("{why}"));
+        let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(source), frame, &[]).unwrap_or_else(|why| panic!("{why}"));
         assert!(!notes.iter().any(|note| note.contains("drawn plainly")), "{notes:?}");
         for draw in &draws {
             draw.register(&mut caches.shaders);

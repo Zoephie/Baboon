@@ -28,7 +28,7 @@ mod tests {
             eprintln!("kit_lightmap_passes_read_their_shaders_specular_brightness: kit skipped (no Halo 2 kit)");
             return;
         };
-        let mut resolver = H2LevelResolver::new(&source);
+        let mut resolver = H2LevelResolver::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         for (shader, brightness) in [
             ("scenarios\\shaders\\solo\\deltatemple\\cliff_walls", 0.1f32),
             ("scenarios\\shaders\\solo\\deltatemple\\rock_a", 0.0),
@@ -59,7 +59,7 @@ mod tests {
             eprintln!("kit_level_flipbooks_follow_the_bitmap_index: kit skipped (no Halo 2 kit)");
             return;
         };
-        let mut resolver = H2LevelResolver::new(&source);
+        let mut resolver = H2LevelResolver::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let pool = resolver.shader("scenarios\\shaders\\multi\\halo\\coagulation\\coag_water_pool", H2LevelUse::Structure, H2LightmapMode::PerPixel);
         let flipbook = pool.passes.iter().flat_map(|p| &p.flipbooks).next().unwrap_or_else(|| panic!("no flipbook ({:?})", pool.notes));
         assert_eq!(flipbook.slot, 0);
@@ -88,7 +88,7 @@ mod tests {
             eprintln!("kit_template_flags_gate_the_shaders_bitmap_scales: kit skipped (no Halo 2 kit)");
             return;
         };
-        let mut resolver = H2LevelResolver::new(&source);
+        let mut resolver = H2LevelResolver::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let shader = "scenarios\\shaders\\multi\\zanzibar\\zanzibar_ground_beach";
         let resolved = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
         let pass = resolved.passes.iter().find(|p| p.layer == Dx9Layer::Texaccum).unwrap_or_else(|| panic!("{shader}: no texture pass ({:?})", resolved.notes));
@@ -113,7 +113,7 @@ mod tests {
             eprintln!("kit_gondola_resolves_a_prt_pass: kit skipped (no Halo 2 kit)");
             return;
         };
-        let mut resolver = H2LevelResolver::new(&source);
+        let mut resolver = H2LevelResolver::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let shader = "scenarios\\objects\\solo\\deltatemple\\gondola\\shaders\\gondola_wall";
         let object = resolver.shader(shader, H2LevelUse::Object, H2LightmapMode::Dynamic);
         let prt: Vec<&H2LevelPass> = object.passes.iter().filter(|p| p.layer == Dx9Layer::Prt).collect();
@@ -147,13 +147,13 @@ mod tests {
         };
         let written = Dx9VertexStage::Water.source("#version 330\n");
         assert!(written.contains("gl_Position.xy / gl_Position.w"), "the control reads the screen position");
-        let mut resolver = H2LevelResolver::new(&source);
+        let mut resolver = H2LevelResolver::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let shader = "scenarios\\shaders\\solo\\earthcity\\new_mombassa\\nm_nonrefrac_water";
         let water = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
         let pass = water.passes.iter().find(|p| p.layer == Dx9Layer::Transparent).unwrap_or_else(|| panic!("no transparent pass: {:?}", water.notes));
         let vertex = "rasterizer\\vertex_shaders_dx9\\water_pool_static";
         let slot = blam_sim::decorators::decorators_halo2::DecoratorSlot::World;
-        let direct = blam_render::host::loader(&source)
+        let direct = blam_render::host::loader(&crate::app::model_preview::load::render_host::render_host(), &source)
             .load(vertex, "vertex_shader", *b"vrtx")
             .map_err(|error| format!("{vertex}: {error}"))
             .and_then(|tag| blam_shade::translate::decorator_vertex_shaders_halo2::decorator_vertex_source(&tag, vertex, slot.classification(), &slot));
@@ -202,7 +202,7 @@ mod tests {
             eprintln!("kit_05a_bridge_passes_carry_the_shaders_values: kit skipped (no Halo 2 kit)");
             return;
         };
-        let mut resolver = H2LevelResolver::new(&source);
+        let mut resolver = H2LevelResolver::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let shader = "scenarios\\objects\\solo\\deltatemple\\bridge\\shaders\\delta_bridge";
         let object = resolver.shader(shader, H2LevelUse::Object, H2LightmapMode::Dynamic);
         eprintln!("delta_bridge layers {:?} notes {:?}", object.passes.iter().map(|p| p.layer).collect::<Vec<_>>(), object.notes);
@@ -262,7 +262,7 @@ mod tests {
             eprintln!("kit_structure_shaders_resolve_per_mode: kit skipped (no Halo 2 kit)");
             return;
         };
-        let mut resolver = H2LevelResolver::new(&source);
+        let mut resolver = H2LevelResolver::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         // Ascension's sbsp materials 1, 3 and 4.
         let alternatives = [
             "scenarios\\shaders\\multi\\ascension\\ascension_cliff",

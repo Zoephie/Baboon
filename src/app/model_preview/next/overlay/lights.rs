@@ -220,7 +220,7 @@ static LIGHTING: ReadStore<LightingData> = ReadStore::new();
 /// from the tab's edit context; the bundled definitions when it names
 /// none).
 pub fn request_for(loaded: &LoadedLevel, tags_root: Option<&std::path::Path>, definitions_root: Option<&std::path::Path>, document: &TagFile) -> Option<LevelRequest> {
-    Some(LevelRequest {
+    Some(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
         tags_root: tags_root?.to_path_buf(),
         kit_root: loaded.source.kit_root.clone(),
         game: loaded.level.scenario.game,
@@ -418,7 +418,7 @@ mod tests {
                 crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("kit"), &file);
                 continue;
             }
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,

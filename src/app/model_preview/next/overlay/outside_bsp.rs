@@ -162,7 +162,7 @@ mod tests {
             eprintln!("skip {scenario}: {var} not set");
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(game),
             kit_root: None,
             game,
@@ -339,7 +339,7 @@ mod tests {
             eprintln!("skip {scenario}: {var} not set");
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(game),
             kit_root: None,
             game,

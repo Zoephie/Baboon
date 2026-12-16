@@ -213,7 +213,7 @@ mod kit {
             return;
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("riverworld_sky_and_objects_toggle_off") else { return };
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3,

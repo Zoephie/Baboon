@@ -236,7 +236,7 @@ mod panel_clock {
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("the_panels_clock_moves_the_level_and_animate_off_holds_it") else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags.clone(),
             kit_root: None,
             game: GameId::Halo3,
@@ -401,7 +401,7 @@ mod panel_clock {
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("a_reloaded_level_keeps_the_last_picture_till_it_is_whole") else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
-        let request = || LevelRequest {
+        let request = || LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags.clone(),
             kit_root: None,
             game: GameId::Halo3,
@@ -506,7 +506,7 @@ mod panel_clock {
         let Some(gpu) = blam_render::harness::device::gpu_for(name) else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let load = || {
-            load_level(LevelRequest {
+            load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game: GameId::Halo3,

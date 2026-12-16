@@ -170,7 +170,7 @@ mod tests {
             crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &scenario);
             return;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3,
@@ -226,7 +226,7 @@ mod tests {
             return;
         };
         let source = kit_source_at(&root, GameId::Halo3);
-        let mut shaders = Halo3Shaders::new(&source);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let model = DecoratorSetModel {
             geometry: DecoratorSubpartGeometry { vertices: Vec::new(), subpart_indices: Vec::new() },
             texture: None,
@@ -362,7 +362,7 @@ mod tests {
         use blam_sim::tag_files::test_kits::kit_root;
         use crate::app::model_preview::harness::kit::kit_source_at;
         let Some(root) = kit_root(GameId::Halo3) else { return };
-        let mut shaders = Halo3Shaders::new(&kit_source_at(&root, GameId::Halo3));
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &kit_source_at(&root, GameId::Halo3));
         for variant in [Halo3Decorator::Default, Halo3Decorator::Wavy] {
             let pass = shaders.explicit(Halo3Explicit::Decorator(variant), &[]).unwrap_or_else(|error| panic!("{variant:?}: {error}"));
             let interface = pass.interface.as_deref().expect("an interface");
@@ -406,7 +406,7 @@ mod tests {
         use blam_tags::game::GameId;
         const SIZE: [u32; 2] = [1480, 940];
         DECORATOR_SUN_AS_STORED.set(sun_as_stored);
-        let loaded = load_level(LevelRequest {
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo3Odst),
             kit_root: None,
             game: GameId::Halo3Odst,
@@ -523,7 +523,7 @@ mod tests {
             crate::core::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
             return;
         }
-        let loaded = load_level(LevelRequest {
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3Odst,

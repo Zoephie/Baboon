@@ -169,7 +169,7 @@ pub(in crate::app::model_preview) mod tracers_kit {
             eprintln!("NOTE {NAME}: the pawn has no trailing tracer: skipped");
             return;
         }
-        let mut shaders = H4Shaders::new(&source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let mut built = object_scene(&source, &rest, &mut shaders, H4ObjectFeatures::PLAIN).expect("the pawn's scene");
         let mut notes = Vec::new();
         let moving = H4ObjectTrails::attach(&rest, &mut built.scene, &mut shaders, DepthConvention::GlFixup, &mut notes).expect("its trails attach");
@@ -453,7 +453,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         }
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
-        let mut shaders = Halo3Shaders::new(source);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let mut built = halo3_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, Halo3MaterialExtras { prt: false, ..Halo3MaterialExtras::FEATURED })
             .map_err(|why| format!("{}: the scene did not build: {why}", case.model))?;
         let attached = attach(&mut built, frame)?;
@@ -1293,7 +1293,7 @@ pub(in crate::app::model_preview) mod reach_sprite_gate {
     /// leave them out here ([`ShotOptions::hidden`]) [F6-RELV]. A material
     /// with no shader named is not listed (`hidden` matches by suffix).
     pub fn unrenderable_materials(source: &blam_tags::tag_file_backends::TagSource, frame: &ModelGpuFrame) -> Vec<String> {
-        let reader = blam_render::host::loader(source);
+        let reader = blam_render::host::loader(&crate::app::model_preview::load::render_host::render_host(), source);
         frame
             .preview
             .materials
@@ -1323,7 +1323,7 @@ pub(in crate::app::model_preview) mod reach_sprite_gate {
     /// segments with the flare resolve between (as the host's
     /// `run_draw_frame`), each submitted on its own.
     pub fn ours(source: &blam_tags::tag_file_backends::TagSource, gpu: &Gpu, frame: &ModelGpuFrame, ours: Ours) -> Result<(Vec<u8>, FrameStats, usize, Vec<String>), String> {
-        let mut shaders = ReachShaders::new(source);
+        let mut shaders = ReachShaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let mut built = reach_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup)?;
         let mut features = ReachObjectFeatures::build(&mut built, frame, ours.switches);
         // The features build, insert and bake their own post; without it
@@ -1954,7 +1954,7 @@ pub(in crate::app::model_preview) mod h4_particle_gate {
         if frame.preview.particles.is_empty() {
             return Err(format!("{model}: the object preview read no particle systems"));
         }
-        let mut shaders = H4Shaders::new(source);
+        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
             Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
             _ => None,
@@ -2295,7 +2295,7 @@ pub(in crate::app::model_preview) mod particle_system_gate {
         if frame.preview.particles.is_empty() {
             return Err(format!("{model}: the object preview read no particle systems"));
         }
-        let mut shaders = Halo3Shaders::new(source);
+        let mut shaders = Halo3Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
         let built = halo3_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup);
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let mut notes = Vec::new();

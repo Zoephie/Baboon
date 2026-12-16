@@ -1968,7 +1968,7 @@ mod tests {
                 crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -2216,7 +2216,7 @@ mod tests {
                 crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -2453,7 +2453,7 @@ mod tests {
                 crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -2600,7 +2600,7 @@ mod tests {
 
             // Control: a zone set change reloads.
             let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags,
                 kit_root: None,
                 game: GameId::Halo3,
