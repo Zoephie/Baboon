@@ -4,7 +4,6 @@
 
 #[cfg(test)]
 mod contrails;
-pub(in crate::app::model_preview) mod frame;
 #[cfg(test)]
 mod light_volumes;
 #[cfg(test)]
@@ -12,7 +11,6 @@ mod lights;
 #[cfg(test)]
 mod particles;
 pub(in crate::app::model_preview) mod prt_stream;
-pub(in crate::app::model_preview) mod gel_mask;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod shader;
 

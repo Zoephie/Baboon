@@ -6,4 +6,5 @@
 
 #[cfg(test)]
 mod tests;
-pub(in crate::app::model_preview) mod level_resolve;
+#[cfg(test)]
+mod level_resolve;
