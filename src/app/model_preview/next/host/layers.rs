@@ -6,12 +6,7 @@ use eframe::egui;
 use blam_render::render::render_layer_filter::{AvailableLayers, Layer, LevelLayers};
 use crate::app::ui_kit::button_icons::ButtonIcon;
 use crate::app::ui_kit::button_icons::icon_text_button;
-use blam_sim::camera::flying_camera::FlyingCamera;
-use blam_render::render::render_debug_structure::DebugColour;  // MERGE: partially used: VisibleLevel,DebugColour
-use blam_render::render::render_visibility::VisibleLevel;
-use blam_render::render::render_visibility::visible_level;
-use blam_render::render::render_visibility::VisibleSet;
-use blam_render::render::FrameDesc;
+  // MERGE: partially used: VisibleLevel,DebugColour
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::style::subtle_dark;
 

@@ -249,7 +249,6 @@ mod tests {
     fn ce_shared_surfaces_draw_once_from_either_cluster() {
         use blam_render::render::render_visibility::RegionCluster;
         use blam_render::render::render_visibility::VisibilityRegionView;
-        use blam_render::render::render_visibility as cull;
         let Some((_, scene)) = compose(LEVELS[1].0) else { return };
         let ce = scene.ce.as_ref().expect("a CE part");
         let mut seen: HashMap<[u32; 9], u32> = HashMap::new();

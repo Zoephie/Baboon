@@ -86,7 +86,6 @@ use blam_sim::effects::effects_halo1::draw::sprite_basis as ce_sprite_basis;
 #[allow(unused_imports)]
 use blam_sim::effects::effects_halo1::draw::*;
 
-use blam_sim::tag_files::tag_options_halo1::ParticleOrientation;
 
 
 /// With `BLAM_TEST_HCEEK`: the Scorpion's cannon has no model, so it stays

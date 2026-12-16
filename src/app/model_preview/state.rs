@@ -591,17 +591,6 @@ impl From<ModelRenderMode> for blam_render::render::render::RenderMode {
 }
 
 impl ModelRenderMode {
-    pub(in crate::app) fn draws_shading(self) -> bool {
-        !matches!(self, Self::Wireframe)
-    }
-
-    pub(in crate::app) fn draws_wireframe(self) -> bool {
-        matches!(
-            self,
-            Self::Wireframe | Self::SolidWireframe | Self::TexturedWireframe
-        )
-    }
-
     pub(in crate::app) fn uses_textures(self) -> bool {
         matches!(self, Self::Textured | Self::TexturedWireframe)
     }
@@ -810,22 +799,23 @@ mod tests {
 
     #[test]
     fn model_render_modes_select_expected_passes() {
+        use blam_render::render::render::RenderMode;
         // Non-critical import errors are opt-in.
         assert!(!ModelPreviewState::default().show_non_critical_errors);
-        assert!(ModelRenderMode::Solid.draws_shading());
-        assert!(!ModelRenderMode::Solid.draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::Solid).draws_shading());
+        assert!(!RenderMode::from(ModelRenderMode::Solid).draws_wireframe());
         assert!(!ModelRenderMode::Solid.uses_textures());
 
-        assert!(!ModelRenderMode::Wireframe.draws_shading());
-        assert!(ModelRenderMode::Wireframe.draws_wireframe());
+        assert!(!RenderMode::from(ModelRenderMode::Wireframe).draws_shading());
+        assert!(RenderMode::from(ModelRenderMode::Wireframe).draws_wireframe());
 
-        assert!(ModelRenderMode::SolidWireframe.draws_shading());
-        assert!(ModelRenderMode::SolidWireframe.draws_wireframe());
-        assert!(ModelRenderMode::Textured.draws_shading());
-        assert!(!ModelRenderMode::Textured.draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::SolidWireframe).draws_shading());
+        assert!(RenderMode::from(ModelRenderMode::SolidWireframe).draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::Textured).draws_shading());
+        assert!(!RenderMode::from(ModelRenderMode::Textured).draws_wireframe());
         assert!(ModelRenderMode::Textured.uses_textures());
-        assert!(ModelRenderMode::TexturedWireframe.draws_shading());
-        assert!(ModelRenderMode::TexturedWireframe.draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::TexturedWireframe).draws_shading());
+        assert!(RenderMode::from(ModelRenderMode::TexturedWireframe).draws_wireframe());
         assert!(ModelRenderMode::TexturedWireframe.uses_textures());
         assert_eq!(
             ModelPreviewState::default().render_mode,

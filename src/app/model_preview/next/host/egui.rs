@@ -16,17 +16,6 @@ use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::epaint::PaintCallbackInfo;
 
 use blam_render::render::views::render_view::{ViewCallback, ViewportResources};
-use blam_render::rasterizer::Gpu;
-use blam_render::rasterizer::GpuTexture;
-use blam_render::rasterizer::with_error_scope;
-use blam_render::cache::Budget;
-use blam_render::cache::ResourceCaches;
-use blam_sim::camera::flying_camera::FlyingCamera;
-use blam_render::render::render_scene::Scene;
-use blam_render::render::render_visibility::VisibleSet;
-use blam_render::render::FrameDesc;
-use blam_render::render::views::render_object_view::ObjectFrame;
-use blam_render::render::views::render_object_view::draw_object;
 
 /// A view's frame in egui's paint list.
 struct ViewPaint(ViewCallback);

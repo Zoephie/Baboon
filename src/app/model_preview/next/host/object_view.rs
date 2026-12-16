@@ -54,14 +54,6 @@ use crate::app::model_preview::next::host::viewport::size_px;
 use blam_render::render::render::ModelGpuFrame;
 use blam_sim::render::render_view::View;
 use blam_render::render::render::FrameStats;
-use blam_render::cache::ResourceCaches;
-use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
-use blam_render::rasterizer::SceneTargets;
-use blam_render::render::render_scene::Scene;
-use blam_render::render::render_visibility::VisibleSet;
-use blam_render::render::FrameDesc;
-use blam_render::render::TargetRef;
-use blam_render::render::run_frame;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 

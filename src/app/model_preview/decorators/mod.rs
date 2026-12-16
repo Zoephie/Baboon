@@ -21,42 +21,25 @@ mod halo_ce;
 
 pub(in crate::app::model_preview) use bake::relayout;
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_set_model::{PERMUTATION, type_name};
-pub(in crate::app::model_preview) use blam_sim::decorators::decorator_bake::{baked_light, placement_light};
 // The packing of a set's placements and the passes are blam-render's.
-pub(in crate::app::model_preview) use blam_render::decorators::decorator_instances::{INSTANCE_BYTES, InstanceLayout, pack};
-pub(in crate::app::model_preview) use blam_render::structures::structure_detail_objects_halo1::{DetailFacing, detail_object_pass};
-pub(in crate::app::model_preview) use blam_sim::decorators::decorators_halo2::geometry::{
-    PREVIEW_MODEL_LIGHT, bake_halo_2, placement_color,
-};
 pub(in crate::app::model_preview) use blam_render::decorators::decorator_passes::resolve_decorator_material;
 pub(in crate::app::model_preview) use blam_render::structures::structure_detail_objects_halo1::resolve_detail_object_material;
 #[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::models::render_models_dx9::DecoratorStream;
 
 // The set, its reading and its layout are the engine's.
-pub(in crate::app::model_preview) use blam_sim::decorators::decorator_lod_reach::{DetailLevels, blocks};
+pub(in crate::app::model_preview) use blam_sim::decorators::decorator_lod_reach::DetailLevels;
+#[cfg(test)]
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_placement::Placement;
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_placement_reach::{Layout, scatter};
-pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions::{
-    DecoratorSet, DecoratorShader,
-};
+pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions::DecoratorSet;
 #[cfg(test)]
-pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions::{DecoratorMesh, DecoratorType, read_decorator_set};
-pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions_halo2::{
-    ClassKind, Halo2Set, read_halo_2_set,
-};
+pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions::{DecoratorType, read_decorator_set};
 #[cfg(test)]
-pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions_halo2::{
-    Class as Halo2Class, Permutation as Halo2Permutation,
-};
-pub(in crate::app::model_preview) use blam_sim::decorators::decorators_halo2::placement::{Record, scatter_halo_2};
+pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions_halo2::read_halo_2_set;
+pub(in crate::app::model_preview) use blam_sim::decorators::decorators_halo2::placement::scatter_halo_2;
 #[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::scenario::wind_definitions::WindDefinition;
-pub(in crate::app::model_preview) use blam_sim::structures::detail_object_definitions_halo1::{
-    DetailType as HaloCeDetailType, HaloCeCollection,
-};
-#[cfg(test)]
-pub(in crate::app::model_preview) use blam_sim::structures::detail_object_tool_handler_halo1::Instance as HaloCeInstance;
 pub(in crate::app::model_preview) use blam_sim::structures::detail_object_tool_handler_halo1::scatter_halo_ce;
 
 #[cfg(test)]

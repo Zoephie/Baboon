@@ -4,7 +4,6 @@
 use blam_render::render::views::render_view_present::LoadingProgress;
 use crate::app::shell::loading::CaptionedRings;
 use crate::app::shell::loading::paint_loading_rings_captioned;
-use blam_render::rasterizer::Gpu;
 use eframe::egui;
 
 /// The level view's loading card's title while its frame builds.

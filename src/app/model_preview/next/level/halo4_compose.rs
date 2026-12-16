@@ -1,18 +1,26 @@
 //! Halo 4's level dress is blam-render's
-//! (`render::views::render_player_view_halo4::level_compose`); Baboon keeps
-//! the host it reads tags through ([`BaboonH4Host`]: the tag store's
-//! instance table, the preview's reader) and the kit tests, which read
-//! through Baboon's kit harness.
+//! (`render::views::render_player_view_halo4::level_compose`, reading through
+//! the engine's installed host); Baboon keeps the kit tests, which read
+//! through Baboon's kit harness and a host of their own (`BaboonH4Host`: the
+//! tag store's instance table, the preview's reader).
 
+#[cfg(test)]
 use blam_render::render::views::render_player_view::LevelSource;
+#[cfg(test)]
 use blam_render::render::views::render_player_view_halo4::H4LevelHost;
+#[cfg(test)]
 use blam_sim::tag_files::BackendTags;
+#[cfg(test)]
 use blam_sim::tag_files::tag_loader::TagLoader;
+#[cfg(test)]
 use blam_tags::tag_file_backends::TagSource;
 
-/// Baboon as the Halo 4 level dress's host.
+/// Baboon as the Halo 4 level dress's host, for the kit tests (the app's
+/// loads go through the engine's installed host).
+#[cfg(test)]
 pub struct BaboonH4Host;
 
+#[cfg(test)]
 impl H4LevelHost for BaboonH4Host {
     fn level_tags(&self, source: &LevelSource) -> BackendTags {
         crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root)

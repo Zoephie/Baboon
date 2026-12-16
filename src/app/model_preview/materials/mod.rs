@@ -4,11 +4,11 @@
 //! resolution is its folder's `materials.rs`. GL upload and drawing belong to
 //! the renderer, and geometry to the preview conversion beside it.
 
+#[cfg(test)]
 use blam_sim::bitmaps::bitmap_images::Image;
 #[cfg(test)]
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
-use blam_sim::render_methods::render_method_types::Gen3Shield;
+#[cfg(test)]
 use blam_tags::bitmap::SamplerKind;
 
 use blam_render::render_methods::render_method_submit::prepare_gen3_material;
@@ -16,10 +16,12 @@ use blam_sim::render_methods::render_method_types::reference_shader;
 use blam_sim::render_methods::render_method_types::shader_version_update;
 
 mod slots;
+#[cfg(test)]
 pub(in crate::app) use slots::*;
 #[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_texels::*;
 mod textures;
+#[cfg(test)]
 pub(in crate::app) use textures::*;
 mod caches;
 pub(in crate::app::model_preview) use caches::*;

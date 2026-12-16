@@ -4,6 +4,7 @@
 //! tag on its own (`collision_or_physics_object`); their kit tests stay here.
 
 pub(in crate::app) use blam_sim::geometry::derived_geometry::*;
+#[cfg(test)]
 pub(in crate::app::model_preview) use blam_sim::geometry::derived_geometry::{
     collision_model_geometry as build_collision_preview,
 };

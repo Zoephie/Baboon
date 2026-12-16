@@ -44,10 +44,6 @@ use blam_sim::objects::lights_halo1::point::*;
 #[allow(unused_imports)]
 use blam_sim::objects::lights_halo1::effect::*;
 
-use blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read;
-use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
-use blam_sim::tag_files::tag_options_halo1::TransitionFunction;
-use std::sync::Arc;
 
 /// With `BLAM_TEST_HCEEK`: the Warthog's chaingun has no model, so it stays
 /// hidden. Its animations hold it by a `gun` marker the Warthog lacks, so

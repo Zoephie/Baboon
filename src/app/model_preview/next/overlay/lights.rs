@@ -68,7 +68,6 @@ use eframe::egui;
 use super::{CARD_LIGHTING, OverlayCx, OverlayKey, OverlayKind, with_overlay_state};
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
-use blam_render::render::render_debug::OverlayLines;
 
 // ---------------------------------------------------------------------------
 // Kinds

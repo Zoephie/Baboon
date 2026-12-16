@@ -60,8 +60,6 @@ use blam_render::render::render_layer_filter::{Layer, LevelLayers};
 use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::host::state::with_tab_state;
 use blam_render::main::main_game::LoadedLevel;
-use blam_render::render::render_instance::DrawableTags;
-use blam_render::render::render_instance::Instance;
 use crate::app::ui_kit::CheckboxUi as _;
 
 /// The games whose tool page has Show all marker handles (ODST's template

@@ -7,7 +7,6 @@
 #[cfg(test)]
 use std::sync::Arc;
 
-use blam_shade::ShaderSources as _;
 #[cfg(test)]
 use blam_tags::TagFile;
 use blam_render::host::RenderLoader as _;
@@ -49,6 +48,7 @@ impl TagReader {
 
     /// The engine's loader this reader wraps (for a renderer that takes a
     /// [`TagLoader`]).
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn into_loader(self) -> TagLoader {
         self.0
     }
@@ -81,11 +81,13 @@ impl TagReader {
     }
 
     /// [`PreviewLoader::kit_root`].
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn kit_root(&self) -> Option<std::path::PathBuf> {
         self.0.kit_root()
     }
 
     /// [`PreviewLoader::with_resolve_caches`].
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn with_resolve_caches<R>(
         &self,
         use_caches: impl FnOnce(&mut crate::app::model_preview::materials::ResolveCaches) -> R,

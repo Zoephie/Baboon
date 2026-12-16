@@ -3,7 +3,9 @@
 //! names. The ray against the scene's triangles and the analytic shapes
 //! are blam-render's (`render::render_picking`).
 
-pub use blam_render::render::render_picking::{AnalyticSubject, MarkerShape, pick_analytic};
+pub use blam_render::render::render_picking::{AnalyticSubject, pick_analytic};
+#[cfg(test)]
+pub use blam_render::render::render_picking::MarkerShape;
 use blam_render::render::render_picking::{PickHit, pick_in};
 use blam_render::render::render_picking_placements::PlacementIndex;
 use blam_render::render::render_scene::Scene;

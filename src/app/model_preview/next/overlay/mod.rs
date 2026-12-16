@@ -53,11 +53,11 @@ use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, To
 use crate::app::model_preview::next::host::state::with_tab_state;
 use blam_render::main::main_game::LoadedLevel;
 use blam_render::render::render_picking::AnalyticSubject;
+#[cfg(test)]
 use blam_render::render::render_debug::OverlayInput;
 // The engine's debug commands and glyphs, for the kind files.
 pub use blam_render::render::render_debug_commands::{
-    LabelRole, MARKER_HALF, WorldLabel, add, compose, cross, facing, glyph_arrow, glyph_circle, glyph_cylinder, glyph_diamond, glyph_polygon, glyph_sphere, normalized,
-    scale,
+    LabelRole, MARKER_HALF, WorldLabel, compose,
 };
 use crate::app::ui_kit::CheckboxUi as _;
 

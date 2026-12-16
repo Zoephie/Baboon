@@ -4,7 +4,6 @@
 use crate::app::ModelVariantRegionChoice;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::RenderModelLayer;
-use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
@@ -49,14 +48,6 @@ pub(super) fn compute_variant_selection(
         &data.model,
         variant.and_then(|idx| data.variants.get(idx)),
     )
-}
-
-/// The selection a preview starts in with no variant chosen, as Halo CE's
-/// load resolves an object's markers with before the panel has any.
-pub(super) fn base_selection(
-    preview: &LoadedRenderModel,
-) -> HashMap<String, ModelRegionSelection> {
-    selection_of(preview, None)
 }
 
 /// Whether `selections` is what selecting `variant` produces

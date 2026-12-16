@@ -16,6 +16,7 @@ pub(in crate::app::model_preview) mod derived;
 mod errors_tests;
 pub(in crate::app::model_preview) use derived::*;
 mod merge;
+#[cfg(test)]
 pub(in crate::app::model_preview) use merge::*;
 mod scenario;
 pub(in crate::app::model_preview) use scenario::*;
@@ -24,6 +25,7 @@ mod live;
 pub(in crate::app::model_preview) mod overlays;
 pub(in crate::app::model_preview) use jobs::*;
 mod guard;
+#[cfg(test)]
 pub(in crate::app::model_preview) use guard::{feature, feature_into};
 #[cfg(test)]
 mod detail;
@@ -41,7 +43,7 @@ mod games;
 use games::{load_own_object, load_unreal_model};
 use blam_sim::tag_files::object_load::{ObjectLoadName, ObjectLoadOptions, load_geometry_tag};
 pub(in crate::app::model_preview) use games::{
-    decode_own_animation, has_vertex_stream, list_own_animations,
+    decode_own_animation, list_own_animations,
     OwnClip, own_clip_after_listing, own_shield_gates, own_state_moves, own_view_settings,
     read_pose_solvers,
     resolve_own_shader, rules, shadow_passes,

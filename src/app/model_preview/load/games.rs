@@ -70,7 +70,6 @@ pub(super) fn read_object_features(
 ) {
     let ObjectLoad {
         reader,
-        object: model_tag,
         ..
     } = *object;
     match reader.source().game() {
@@ -293,7 +292,6 @@ pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPa
     passes
 }
 
-pub(in crate::app::model_preview) use blam_sim::models::render_models::has_vertex_stream;
 
 /// A material whose game resolves its own shaders, as `resolve_model_textures`
 /// asks: Halo 4's materials, Halo CE's shaders and Halo 2's `shad`. None for a

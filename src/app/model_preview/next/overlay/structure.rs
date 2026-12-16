@@ -76,7 +76,6 @@ use super::{BuildFn, CARD_CLUSTERS, OverlayCx, OverlayKey, OverlayKind, with_ove
 use crate::app::model_preview::next::editor::selection::Selection;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
-use blam_sim::math::real_math::cross;
 
 
 /// [`shader_cluster_colour`] as an egui colour (sRGB encoded).
@@ -370,7 +369,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    use blam_render::render::render_debug_structure::{PALETTE_KEY_BSP, STRUCTURE_TAGS, cluster_boxes, colouring_scene, palette_key, pvs_key};
+    use blam_render::render::render_debug_structure::{STRUCTURE_TAGS, cluster_boxes, colouring_scene, palette_key};
     use blam_sim::scenario::scenario_pvs::pvs_set;
     use blam_sim::scenario::scenario_zone_state::Level;
 

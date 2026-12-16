@@ -41,10 +41,6 @@ mod kit_tests {
     use blam_tags::tag_file_backends::TagSource;
     use blam_sim::camera::flying_camera::FlyingCamera;
 
-    fn still() -> PlateFrame {
-        PlateFrame { depth: [20.48, 0.0, -0.2], uv_scale: [2.0, 3.0, 4.0], uv_offset: [[0.5, 0.25], [0.0; 2], [0.0; 2]], ..PlateFrame::default() }
-    }
-
     /// The kit's `weather.rain_snow` binds four textures (`t0` the depth
     /// digits, `t1..t3` the plates) and six `cb0` rows, and takes the
     /// plate's constants by name (the control: a plate with a texture

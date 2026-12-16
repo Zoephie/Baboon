@@ -298,7 +298,6 @@ pub(in crate::app) fn extract_geometry_for_entry(
 /// The engine's model skeleton (`models::model_definitions`): a `.model`'s
 /// rest pose for its collision and physics geometry.
 pub(in crate::app) use blam_sim::models::model_definitions::ModelSkeleton;
-pub(in crate::app) use blam_tags::jms::render_model_skeleton;
 
 /// What the skeleton reads through: the source, through the tag store's
 /// instance table (an open document answers first), as `read_entry` does.

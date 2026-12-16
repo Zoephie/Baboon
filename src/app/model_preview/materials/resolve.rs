@@ -1,7 +1,6 @@
 //! Resolving a model's materials into their textures.
 
-use crate::core::format::TagNameIndexExt as _;
-use crate::app::{TagNameIndex, TagSource};
+use crate::app::TagSource;
 use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 #[cfg(test)]
@@ -26,6 +25,7 @@ use std::sync::Arc;
 
 // The bitmap decode is the engine's: a map decoded in its sampler's shape,
 // the levels it stores and its stored blocks, each read again only when used.
+#[cfg(test)]
 pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::{decode_game_image, decode_image};
 #[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::lazy_thumbnail;

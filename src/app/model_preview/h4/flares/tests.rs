@@ -1,6 +1,5 @@
 use crate::app::TagSource;
 use blam_sim::effects::lens_flares_halo4::*;
-use blam_sim::render::render_lens_flares_halo4::*;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;

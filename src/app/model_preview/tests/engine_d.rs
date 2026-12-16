@@ -12,7 +12,6 @@ pub(in crate::app::model_preview) mod picture {
     use blam_render::render::views::object_view_halo4::H4ObjectFeatures;
     use blam_render::render::views::object_view_halo4::H4ObjectScene;
     use blam_render::render::views::object_view_halo4::h4_object_scene_with;
-    use blam_render::effects::tracers_halo4::object_tracers::*;
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
     use blam_render::render::render::ModelGpuFrame;
     use blam_sim::render::render_view::DepthConvention;
@@ -124,13 +123,9 @@ pub(in crate::app::model_preview) mod tracers_kit {
     use super::picture::*;
     use blam_render::effects::tracers_halo4::object_tracers::*;
     use std::sync::Arc;
-    use blam_render::gpu_particle::tracer_gpu_halo4::H4TracerDraws as _;
-    use blam_render::gpu_particle::tracer_gpu_halo4::H4TracerFieldDraw as _;
-    use blam_render::gpu_particle::tracer_gpu_halo4::H4TracerMaterial as _;
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
     use blam_render::render::render::ModelGpuFrame;
     use blam_sim::render::render_view::DepthConvention;
-    use blam_render::render::render_scene::Scene;
     use blam_sim::tag_files::test_kits::kit_source;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
     use crate::app::model_preview::harness::shot::Shot;
@@ -1168,8 +1163,6 @@ pub(in crate::app::model_preview) mod contrail_gate {
 #[cfg(all(test, target_os = "macos"))]
 pub(in crate::app::model_preview) mod reach_sprite_gate {
     use blam_render::gpu_particle::light_volume_gpu_reach::*;
-    use blam_render::gpu_particle::light_volume_gpu_halo4::H4LightVolume as _;
-    use blam_render::rasterizer::rasterizer_textures::StoredBlocksTexture as _;
     use blam_render::render::render::ModelGpuFrame;
     use blam_sim::render::render_view::View;
     use blam_render::render::render_scene::Scene;
@@ -1680,13 +1673,11 @@ pub(in crate::app::model_preview) mod h4_particle_gate {
     use blam_render::effects::effects::EffectsLayer;
     use blam_render::effects::particle_system::ParticleSet;
     use blam_sim::bitmaps::bitmap_images::Image;
-    use blam_render::gpu_particle::particle_block_halo4::H4EmitterDraw;
     use blam_sim::render::render_view::View;
     use blam_sim::render::render_view::DepthConvention;
     use blam_render::render_methods::render_method_submit_halo4::H4ObjectValues;
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
     use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-    use blam_sim::math::bounds::translation;
     use blam_render::render_methods::render_method_submit::MaterialEntry;
     use blam_render::render_methods::render_method_submit::MaterialId;
     use blam_render::render::render_scene::Scene;
