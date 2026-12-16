@@ -42,7 +42,7 @@
 
 use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use blam_sim::bitmaps::bitmap_images::LodBias;
-use crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX;
+use blam_sim::render_methods::render_method_types::LOD_BIAS_SUFFIX;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};

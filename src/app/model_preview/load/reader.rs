@@ -62,6 +62,9 @@ impl TagReader {
         source: &TagSource,
         game_shaders: bool,
     ) -> Self {
+        // Before anything translates through this reader (Halo 4's passes,
+        // now blam-render's, no longer install it themselves).
+        crate::app::model_preview::common::shader_cache_policy::install();
         let preview = Preview { source: source.clone(), kit_root: None, resolve_caches: RefCell::new(None) };
         let loader = TagLoader::new(
             Arc::new(source.clone()),

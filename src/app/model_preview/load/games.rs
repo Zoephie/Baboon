@@ -77,7 +77,7 @@ pub(super) fn read_object_features(
         Some(GameId::Halo3 | GameId::Halo3Odst) => object.read_h3_features(&mut data.object, notes),
         Some(GameId::HaloReach) => object.read_reach_features(&mut data.object, notes),
         Some(GameId::Halo4 | GameId::Halo2Amp) => {
-            let tracer_material = crate::app::model_preview::h4::tracers::h4_tracer_material(reader);
+            let tracer_material = blam_render::gpu_particle::tracer_gpu_halo4::h4_tracer_material(reader);
             object.read_h4_features(&mut data.object, notes, &tracer_material);
         }
         Some(GameId::Halo2) => {
@@ -105,7 +105,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
     let center = || crate::app::model_preview::common::camera::preview_center(attached);
     match cx.reader.source().game() {
         Some(GameId::Halo4 | GameId::Halo2Amp) => {
-            let tracer_material = crate::app::model_preview::h4::tracers::h4_tracer_material(cx.reader);
+            let tracer_material = blam_render::gpu_particle::tracer_gpu_halo4::h4_tracer_material(cx.reader);
             blam_sim::objects::object_attachments_halo4::read_h4_attached_features(cx, center(), preview, &tracer_material);
         }
         Some(GameId::HaloReach) => {
@@ -318,7 +318,7 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
         return Some(crate::app::model_preview::decorators::resolve_detail_object_material(reader, shader, caches));
     }
     if group == *b"mat " {
-        return Some(crate::app::model_preview::h4::materials::resolve_h4_material(
+        return Some(blam_render::render_methods::render_method_submit_halo4::resolve_h4_material(
             reader, shader, caches,
         ));
     }

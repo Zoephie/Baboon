@@ -113,7 +113,7 @@ pub(in crate::app::model_preview) fn compile_object_passes(reader: &TagReader, p
         // `rasterizer_globals`' explicit 46; both stages are usually the one
         // effect, parsed once a load either way.
         let flare_pass = || {
-            use crate::app::model_preview::h4::materials::shaders::{h4_explicit_path, h4_program};
+            use blam_render::rasterizer::rasterizer_shader_definitions_halo4::{h4_explicit_path, h4_program};
             use blam_shade::shader_compiler::global_shaders_halo4::{LENS_FLARE, h4_flare_pass};
             use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
             let vertex = h4_program(reader, &h4_explicit_path(reader, LENS_FLARE, ExplicitStage::Vertex)?)?;

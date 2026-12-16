@@ -1324,7 +1324,7 @@ impl ReachMaterial {
         }
         // A texture's sampler LOD bias (`TranslateOptions::lod_bias`), at
         // the window's height.
-        if let Some(texture) = name.strip_suffix(crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX) {
+        if let Some(texture) = name.strip_suffix(blam_sim::render_methods::render_method_types::LOD_BIAS_SUFFIX) {
             let _ = texture;
             let bias = blam_sim::render_methods::render_method_types::kept_lod_bias(&self.gen3.values, name).map_or(0.0, |bias| bias.at(values.view_height));
             return Some(MemberValue::Value(Gen3Value::Floats([bias, 0.0, 0.0, 0.0])));
