@@ -1327,7 +1327,8 @@ fn push_mesh(out: &mut LevelScene, layer: u16, local: &mut u16, desc: MeshDesc) 
 /// pose its vertices hold. A gear of more than one node stays at rest,
 /// noted.
 fn h2_turn_gears(b: &mut H2ObjectBuilder<'_>, level: &Level, machines: &[(u32, usize, bool)], out: &mut LevelScene) {
-    use crate::app::model_preview::next::games::halo3::device_animation::{BakedGearMotion, DeviceAnimation, GEAR_VELOCITY_EPSILON, device_rest_ratio, gear_rates, gear_velocity, gear_wrap, position_clip};
+    use crate::app::model_preview::next::games::halo3::device_animation::{BakedGearMotion, position_clip};
+    use blam_sim::devices::devices::{DeviceAnimation, GEAR_VELOCITY_EPSILON, device_rest_ratio, gear_rates, gear_velocity, gear_wrap};
     for &(at, i, posed) in machines {
         let Some(object) = level.objects.get(i) else { continue };
         let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };

@@ -1710,7 +1710,7 @@ mod tests {
 
     /// GEARPOSE: a two-node fan whose blade (node 1) turns a quarter turn a
     /// frame over five frames, at one turn a second.
-    fn turning_fan() -> Arc<super::super::device_animation::DeviceAnimation> {
+    fn turning_fan() -> Arc<blam_sim::devices::devices::DeviceAnimation> {
         use blam_sim::models::render_model_markers::RenderModelPreviewNode;
         use blam_sim::animations::animation_pose::PreviewNodeTransform;
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
@@ -1721,7 +1721,7 @@ mod tests {
         };
         let frames: Vec<Vec<PreviewNodeTransform>> = (0..5).map(|f| vec![turn(0.0), turn(f as f32)]).collect();
         let names = vec!["fan_cage".to_owned(), "fan".to_owned()];
-        Arc::new(super::super::device_animation::DeviceAnimation::new(&[node("fan_cage", -1), node("fan", 0)], &names, &frames, 0.0, 1.0))
+        Arc::new(blam_sim::devices::devices::DeviceAnimation::new(&[node("fan_cage", -1), node("fan", 0)], &names, &frames, 0.0, 1.0))
     }
 
     /// The ground and the cube, the cube's mesh on the objects' skinned

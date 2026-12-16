@@ -1227,10 +1227,10 @@ pub struct Halo3LevelObjectState {
     pub functions: Option<FunctionValues>,
     /// A turning gear machine's pose on the scene clock
     /// (`device_animation`); none draws the default pose.
-    pub animation: Option<Arc<super::device_animation::DeviceAnimation>>,
+    pub animation: Option<Arc<blam_sim::devices::devices::DeviceAnimation>>,
     /// A turning gear's function makings, for its values at its position
     /// on the scene clock ([`Self::functions_at`]).
-    pub device: Option<Arc<super::device_animation::DeviceFunctions>>,
+    pub device: Option<Arc<blam_sim::devices::devices::DeviceFunctions>>,
 }
 
 impl Halo3LevelObjectState {
@@ -1241,7 +1241,7 @@ impl Halo3LevelObjectState {
 
     /// [`Self::of`], each object posed by its entry of `animations` (by
     /// object index; past its end, none).
-    pub fn of_animated(objects: &super::objects::Halo3LevelObjects, animations: &[Option<Arc<super::device_animation::DeviceAnimation>>]) -> Arc<[Self]> {
+    pub fn of_animated(objects: &super::objects::Halo3LevelObjects, animations: &[Option<Arc<blam_sim::devices::devices::DeviceAnimation>>]) -> Arc<[Self]> {
         objects
             .objects
             .iter()
@@ -1249,7 +1249,7 @@ impl Halo3LevelObjectState {
             .map(|(index, o)| {
                 let c = o.sphere.center;
                 let own = objects.definition_of(index).is_some_and(|d| d.functions.is_some());
-                let device = super::device_animation::DeviceFunctions::of(objects, index);
+                let device = blam_sim::devices::devices::DeviceFunctions::of(objects, index);
                 let functions = match (&device, o.device) {
                     (Some(device), Some(d)) => Some(device.values_at(d.position, super::lights::OBJECT_FUNCTION_TIME)),
                     _ => own.then(|| objects.function_values_at_rest(index, &[], super::lights::OBJECT_FUNCTION_TIME)),
@@ -1269,7 +1269,7 @@ impl Halo3LevelObjectState {
 
 impl Halo3LevelObjectState {
     /// The object's function values at scene time `time`: a turning gear's
-    /// at its position then ([`super::device_animation::DeviceFunctions`]),
+    /// at its position then ([`blam_sim::devices::devices::DeviceFunctions`]),
     /// else the rest values.
     pub fn functions_at(&self, time: f32) -> Option<FunctionValues> {
         match (&self.device, &self.animation) {
