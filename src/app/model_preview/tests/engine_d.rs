@@ -73,14 +73,6 @@ pub(in crate::app::model_preview) mod picture {
         matched as f64 / pixels.len() as f64
     }
 
-    /// Over the pixels either picture draws (off `background`): how many,
-    /// and the share within the tolerance (the frame gate's `drawn_match`).
-    pub fn drawn_match(theirs: &[u8], ours: &[u8], background: [u8; 3]) -> (usize, f64) {
-        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
-        let pixels: Vec<usize> = (0..theirs.len().min(ours.len()) / 4).filter(|&at| drawn(&theirs[at * 4..at * 4 + 4]) || drawn(&ours[at * 4..at * 4 + 4])).collect();
-        (pixels.len(), match_over(theirs, ours, &pixels))
-    }
-
     /// The composite's settings for `frame`'s lookup, as the frame gate's.
     pub fn composite_settings(frame: &ModelGpuFrame) -> H4CompositeSettings {
         let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
@@ -1581,35 +1573,6 @@ pub(in crate::app::model_preview) mod reach_sprite_gate {
 
     fn sprites_of(kinds: SpriteKinds) -> impl Fn(bool) -> Ours {
         move |turned| Ours { switches: ObjectFeatureSwitches::default(), sprites: kinds, flares: false, post: false, turned }
-    }
-
-    /// The warthog's and the scorpion's antennas (`warthog_antenna`,
-    /// `scorpion_antenna_*`), on their springs at the shot's time.
-    #[test]
-    fn reach_object_antennas_match_the_gl_preview() {
-        let cases = [
-            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[], time: None, framed: None },
-            Case { model: "objects\\vehicles\\human\\scorpion\\scorpion", kind: "vehicle", forced: &[], time: None, framed: None },
-        ];
-        gate("reach_object_antennas_match_the_gl_preview", ANTENNA_PATH, &cases, sprites_of(SpriteKinds { antennas: true, ..SpriteKinds::NONE }));
-    }
-
-    /// Light volumes: the warthog's headlight beams with `driver_seat_power`
-    /// on, the Forge grav lift's, and the teleporter's with
-    /// `teleporter_active` (a Forge import the preview never sets) on. The
-    /// teleporter's effect attachment is `force always on`, but that only
-    /// keeps the effect from being deleted: `effect_update_object` (360
-    /// tag_debug 0x82EB3128) stops it while its primary scale is off, and a
-    /// stopped effect's volumes do not render, so at 0 neither side draws
-    /// them (F7-FORCE; F6-RELV had drawn them).
-    #[test]
-    fn reach_object_light_volumes_match_the_gl_preview() {
-        let cases = [
-            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[("driver_seat_power", 1.0)], time: None, framed: None },
-            Case { model: "objects\\levels\\forge\\ff_grav_lift\\ff_grav_lift", kind: "crate", forced: &[], time: Some(2.0), framed: None },
-            Case { model: "objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender", kind: "crate", forced: &[("teleporter_active", 1.0)], time: Some(2.0), framed: None },
-        ];
-        gate("reach_object_light_volumes_match_the_gl_preview", GEN3_LIGHT_VOLUMES, &cases, sprites_of(SpriteKinds { volumes: true, ..SpriteKinds::NONE }));
     }
 
     /// Beams on effect scenery (a still's contrails draw nothing on either

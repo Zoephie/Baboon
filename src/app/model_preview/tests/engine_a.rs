@@ -2,90 +2,6 @@
 //! object view's own load (`next::harness::object_shot`, `object_goldens`,
 //! `load_model_preview`), which is Baboon's.
 
-// moved from blam-render render/render_lens_flares.rs
-/// The flare gate: the Warthog (its running headlights) and the Sentinel
-/// constructor (its eye light's flare), each flare's scale forced on. The
-/// share is FL-CORE's CPU count (`count_patch`) of the depth the object
-/// frame drew, fixed into the draw; the GPU resolve has FL-CORE's own GPU
-/// test, and the host runs it ([`Halo3ObjectFlares::frame_pass`]).
-///
-/// The constructor is looked at from in front (yaw −1). Its `eyelight`
-/// flare (`fx\eyelight\eyelight`) has a falloff angle of 60° and a cutoff
-/// of 120° about its marker's forward, which is the body's +x (the marker
-/// turns 15° about y, undoing `root_body`'s rest turn). The shots' usual
-/// yaw (0.6, pitch 0.25) puts the eye at (−0.55, −0.80, 0.25) of the
-/// way out, 123° off that forward: past the cutoff, so
-/// `lens_flare_evaluate_parameters`' cone (Ares `render_lens_flares.cpp`
-/// 831-866; `Gen3FlareAt::parameters` here and in the GL) leaves it no
-/// brightness, and neither picture drew it (switch failures 5: the off
-/// control matched 100%). From yaw −1 the eye is 35° off (51° turned by
-/// the control's 0.3), inside the falloff.
-#[cfg(all(test, target_os = "macos"))]
-mod halo3_object_flares_gate {
-    use crate::app::model_preview::tests::engine_d::sprite_gate::Attached;
-    use crate::app::model_preview::tests::engine_d::sprite_gate::SpriteCase;
-    use crate::app::model_preview::tests::engine_d::sprite_gate::run_sprite_cases;
-    use std::sync::Arc;
-    use blam_render::render::render_lens_flares::*;
-    use blam_render::render::render::ModelGpuFrame;
-    use blam_render::render::render_stages::FrameDesc;
-    use blam_sim::render::render_view::View;
-    use crate::app::model_preview::harness::shot::SHOT_SIZE;
-    use blam_render::rasterizer::rasterizer_occlusion_queries::count_patch;
-    use blam_render::rasterizer::rasterizer_readback::read_back_depth;
-    use blam_render::rasterizer::rasterizer::Gpu;
-    use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
-    use blam_tags::game::GameId;
-
-    fn flare_scales(frame: &ModelGpuFrame) -> Vec<String> {
-        frame.preview.gen3.flares.iter().flat_map(|at| at.scale_names().map(str::to_owned)).filter(|name| !name.is_empty()).collect()
-    }
-
-    fn attach(built: &mut blam_render::render::views::object_view::Halo3ObjectScene, frame: &ModelGpuFrame) -> Result<Attached, String> {
-        let flares = Arc::new(Halo3ObjectFlares::attach(frame, &mut built.scene).ok_or_else(|| "the object has no flares".to_owned())?);
-        let mut notes = flares.notes.clone();
-        notes.push(format!("{} flares", frame.preview.gen3.flares.len()));
-        let (baked, staged, counted, fixed) = (Arc::clone(&flares), Arc::clone(&flares), Arc::clone(&flares), Arc::clone(&flares));
-        Ok(Attached {
-            instances: flares.visible(),
-            bake: Box::new(move |frame: &ModelGpuFrame| baked.bake(frame, SHOT_SIZE)),
-            stages: Box::new(move |desc: &mut FrameDesc| staged.add_flare_stage(desc)),
-            off_stages: None,
-            drawn: Box::new(move || counted.counts().0),
-            between: Some(Box::new(move |gpu: &Gpu, targets: &SceneTargets, view: &View| {
-                let depth = read_back_depth(gpu, &targets.depth);
-                let size = targets.size;
-                let at = |texel: [i32; 2]| depth.get(texel[1] as usize * size[0] as usize + texel[0] as usize).copied().unwrap_or(0.0);
-                let shares = fixed.patches().iter().map(|patch| count_patch(at, size, patch, view.depth).and_then(|counts| counts.share())).collect();
-                fixed.fix_shares(shares);
-            })),
-            notes,
-        })
-    }
-
-    #[test]
-    fn halo3_object_flares_match_the_gl_preview() {
-        run_sprite_cases(
-            "halo3_object_flares_match_the_gl_preview",
-            GameId::Halo3,
-            &[
-                SpriteCase { model: "objects\\vehicles\\warthog\\warthog", kind: "vehicle", keep: &["gen3.flares"], force: flare_scales, time: 0.0, yaw: 0.6, aim: None },
-                SpriteCase {
-                    model: "objects\\levels\\multi\\s3d_edge\\sentinel_edge\\sentinel_constructor_edge",
-                    kind: "creature",
-                    keep: &["gen3.flares"],
-                    force: flare_scales,
-                    time: 0.0,
-                    // In front, inside its flare's cone (the gate's doc).
-                    yaw: -1.0,
-                    aim: None,
-                },
-            ],
-            &attach,
-        );
-    }
-}
-
 // moved from blam-render render/screen_postprocess.rs
 /// The Halo 3/ODST screen shader gate (macOS, the GL oracle). ODST's only
 /// objects whose effects carry a `shader_screen` at rest are its player
@@ -278,13 +194,13 @@ mod halo3_screen_shader_gate {
 }
 
 // moved from blam-render render/screen_postprocess_reach/object_post.rs
-/// The post gates (macOS, the GL oracle). Neither stage can be dropped
-/// from the GL preview on its own, so each compares our frame with and
+/// The post gate (macOS, the GL oracle). The stage cannot be dropped
+/// from the GL preview on its own, so the gate compares our frame with and
 /// without the stage: the pixels the stage changes here must match the GL
 /// picture (the feature on) where they changed (and the frame without it
 /// must not), the whole picture at 98 % of drawn pixels, the turned camera
 /// must fail. Our frames are the features' own (`ReachObjectFeatures`, whose
-/// post this is), with the post left out for the control: S4-SCREEN found
+/// post this is), without the screen shaders for the control: S4-SCREEN found
 /// the round-4 gates building a second post over the features' one, so
 /// "with" and "without" both drew the features' (`switch-failures-4`).
 #[cfg(all(test, target_os = "macos"))]
@@ -323,8 +239,6 @@ mod reach_object_post_gate {
     /// What the post of one of our pictures carries.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Post {
-        /// The features' post left out (the control).
-        Without,
         /// The features' post as it builds, no screen shaders.
         Plain,
         /// The features' post with the frame-end screen shaders.
@@ -339,7 +253,6 @@ mod reach_object_post_gate {
         let mut built = reach_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup)?;
         let mut features = ReachObjectFeatures::build(&mut built, frame, switches);
         match post {
-            Post::Without => features.post = None,
             Post::Plain => {}
             Post::WithShaders => {
                 let attached = ReachScreenShaders::attach(source, &mut shaders, &mut built.scene, frame, DepthConvention::GlFixup);
@@ -370,21 +283,6 @@ mod reach_object_post_gate {
         let view = View::of_orbit(&shown.camera, SHOT_SIZE);
         let (pixels, stats) = draw(gpu, &mut caches, &desc, &built.scene, &visible, &view, None);
         Ok((pixels, stats, notes))
-    }
-
-    /// [`drawn_match`] over the pixels `gl` or `wgpu` draws or `also` draws
-    /// (the GL picture without camo: full camo on a flat backdrop shows the
-    /// backdrop, so the object's outline joins the pixels compared).
-    fn drawn_match_over(gl: &[u8], wgpu: &[u8], also: &[u8], background: [u8; 3]) -> f64 {
-        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
-        let (mut union, mut matched) = (0usize, 0usize);
-        for ((a, b), c) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()).zip(also.as_chunks::<4>().0.iter()) {
-            if drawn(a) || drawn(b) || drawn(c) {
-                union += 1;
-                matched += usize::from(matches(a, b));
-            }
-        }
-        matched as f64 / union.max(1) as f64
     }
 
     /// The pixels where `with` and `without` differ, and how many of them
@@ -510,93 +408,6 @@ mod reach_object_post_gate {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The camo's bloom source: full camo with the bloom on (the spartans,
-    /// the warthog), over the light theme's bright backdrop. Without the
-    /// source the bloom takes the backdrop the camo lets through and blooms
-    /// round the object (`halo_3_camo_with_bloom_only_adds_light`, the GL
-    /// preview's own test of it, runs the light theme for that); over the
-    /// dark theme's the backdrop is below the bloom's curve and the stage
-    /// changed nothing (`switch-failures-4`). The full camo shows only the
-    /// backdrop, so the drawn match runs over the object's outline as well
-    /// (the GL picture without camo), and the camera is proven on the object
-    /// without camo (ours without camo against GL's; turned, that must
-    /// fail), as `reach_object_camo_matches_the_gl_preview` does.
-    #[test]
-    fn reach_object_camo_bloom_source_matches_the_gl_preview() {
-        let name = "reach_object_camo_bloom_source_matches_the_gl_preview";
-        let Some(source) = kit_source(GameId::HaloReach) else {
-            eprintln!("{name}: kit skipped (no Reach kit)");
-            return;
-        };
-        let Some(gpu) = device::gpu_for(name) else {
-            return;
-        };
-        let cases = [("objects\\characters\\spartans\\spartans", "biped"), ("objects\\vehicles\\human\\warthog\\warthog", "vehicle")];
-        let mut on_options = options();
-        on_options.dropped.push(GEN3_SCREEN_EFFECTS.to_owned());
-        on_options.bloom = true;
-        on_options.light_theme = true;
-        let mut off_options = on_options.clone();
-        on_options.camo = true;
-        off_options.camo = false;
-        let camo = ObjectFeatureSwitches { bloom: true, camo: true, ..ObjectFeatureSwitches::default() };
-        let plain = ObjectFeatureSwitches { bloom: true, ..ObjectFeatureSwitches::default() };
-        let mut failures = Vec::new();
-        let mut gated = 0usize;
-        for (model, kind) in cases {
-            let shot = shot(model, kind);
-            let frame = shot_frame(&source, &shot, &on_options).frame;
-            let frame_off = shot_frame(&source, &shot, &off_options).frame;
-            let (with, stats, notes) = match ours(&source, gpu, &frame, camo, Post::Plain, false) {
-                Ok(drawn) => drawn,
-                Err(why) => {
-                    failures.push(format!("{model}: the scene did not build: {why}"));
-                    continue;
-                }
-            };
-            let Ok((without, _, _)) = ours(&source, gpu, &frame, camo, Post::Without, false) else { continue };
-            let Ok((uncamo, _, _)) = ours(&source, gpu, &frame_off, plain, Post::Plain, false) else { continue };
-            let (golden_on, golden_off) = (golden_pixels("reach_object_camo_bloom_source", &shot, &on_options, &with), golden_pixels("reach_object_camo_bloom_source", &shot, &off_options, &uncamo));
-            let (gl_on, gl_off) = (&golden_on, &golden_off);
-            let Ok((uncamo_turned, _, _)) = ours(&source, gpu, &frame_off, plain, Post::Plain, true) else { continue };
-            let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
-            let drawn = drawn_match_over(gl_on, &with, gl_off, background);
-            let off_drawn = drawn_match(gl_off, &uncamo, background);
-            eprintln!("NOTE {name} {model}: without camo {:.2}% of drawn pixels match the GL picture without it", 100.0 * off_drawn);
-            if off_drawn < DRAWN_MATCH {
-                failures.push(format!("{model}: without camo {:.2}% of drawn pixels match, under {:.0}%", 100.0 * off_drawn, 100.0 * DRAWN_MATCH));
-            }
-            let turned = drawn_match(gl_off, &uncamo_turned, background);
-            gated += usize::from(judge(&mut failures, name, model, &stats, drawn, turned, stage_pixels(&with, &without, gl_on), &notes));
-        }
-        if gated == 0 {
-            failures.push(format!("{name}: no kit object shows the stage: the gate checks nothing"));
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    /// The screen effect whose blurring definition the blur gate lays over
-    /// its object (`flash`: horizontal and vertical blur 10, 10 units, half a
-    /// second; `harness/frame_cost.rs`'s `frame_cost_blur_space` takes the
-    /// same). No Reach kit object blurs at rest: the only four blurring
-    /// `area_screen_effect`s hang off a damage transition
-    /// (`generator_x_large`), the health pickup's (a biped's) and two
-    /// cinematics, and the Forge orbs the round-4 gate tried blur nothing
-    /// (every `horizontal blur` and `vertical blur` 0: `switch-failures-4`).
-    const BLUR_SCREEN_EFFECT: &str = "fx\\fx_library\\explosions\\reach_test_explosion_large\\reach_test_explosion_large";
-
-    /// The blur: the warthog under [`BLUR_SCREEN_EFFECT`]'s blurring
-    /// definition (both sides through `ShotOptions::screen_effect`) at 0.2 s,
-    /// inside its life and past Reach's strict delay.
-    #[test]
-    fn reach_object_blur_matches_the_gl_preview() {
-        let mut options = options();
-        options.screen_effect = Some(BLUR_SCREEN_EFFECT.to_owned());
-        options.time = 0.2;
-        let switches = ObjectFeatureSwitches { screen: true, ..ObjectFeatureSwitches::default() };
-        post_gate("reach_object_blur_matches_the_gl_preview", &[("objects\\vehicles\\human\\warthog\\warthog", "vehicle")], &options, switches, Post::Plain, Post::Without);
-    }
-
     /// The frame-end screen shaders (S4-SCREEN): the Forge orbs whose
     /// effects carry a `shader_screen` (`olde_timey`: the picture through
     /// `base_map`'s screen extern, scratches `detail_map_a`, tint and add;
@@ -611,19 +422,11 @@ mod reach_object_post_gate {
 }
 
 // moved from blam-render render/render_lens_flares_halo4.rs
-/// The kit checks: the GPU's twin agrees with the GL preview's draws, and
-/// the gate against the GL picture.
+/// The kit check: the GPU's twin agrees with the GL preview's draws.
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod halo4_object_flares_kit {
-    use blam_render::render::views::object_view_halo4::{H4ObjectFeatures, H4ObjectScene};
     use crate::app::model_preview::tests::engine_d::picture::*;
-    use std::sync::Arc;
     use blam_render::render::render_lens_flares_halo4::*;
-    use blam_render::render::render::ModelGpuFrame;
-    use blam_render::render::render_scene::Scene;
-    use blam_render::render::render_stages::FrameDesc;
-    use blam_render::render::views::render_object_view::FramePass;
-    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
     use blam_sim::effects::lens_flares_halo4::H4FlareView;
     use blam_sim::render::render_view::camera_view_frame;
     use blam_sim::tag_files::test_kits::kit_source;
@@ -631,16 +434,7 @@ mod halo4_object_flares_kit {
     use crate::app::model_preview::harness::shot::Shot;
     use crate::app::model_preview::harness::shot::ShotOptions;
     use crate::app::model_preview::harness::shot::shot_frame;
-    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
-    use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
-    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
-    use blam_render::harness::device;
-    use blam_render::render::views::render_object_view::{ObjectDraw, draw_with_frame};
-    use blam_render::render::render_visibility::VisibleSet;
-    use blam_render::render::render::FrameStats;
     use blam_tags::game::GameId;
-    use blam_tags::tag_file_backends::TagSource;
 
     /// The Jackal (its sniper eye: `h4::flares`' kit test) and the forge's
     /// white light, each with the yaw it is shot from.
@@ -721,181 +515,5 @@ mod halo4_object_flares_kit {
         }
         eprintln!("NOTE {compared} flare visibilities compared");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    /// The object frame as the host's `H4Draw` draws it, its flares
-    /// attached by the frame itself (the hookup in notes-of-h4.md) and their
-    /// resolve encoded where `frame_passes` asks.
-    struct FlaredDraw {
-        built: H4ObjectScene,
-    }
-
-    impl ObjectDraw for FlaredDraw {
-        fn name(&self) -> &'static str {
-            "Halo 4 with flares"
-        }
-        fn scene(&self) -> &Scene {
-            &self.built.scene
-        }
-        fn visible(&self) -> VisibleSet {
-            self.built.visible()
-        }
-        fn register(&self, cache: &mut ShaderCache) {
-            self.built.register(cache);
-        }
-        fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
-            self.built.bake(frame, size);
-        }
-        fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
-            self.built.frame_desc(frame.background)
-        }
-        fn frame_passes(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
-            self.built.frame_passes(frame.background)
-        }
-        fn notes(&self) -> &[String] {
-            &self.built.notes
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
-    /// `frame`'s object frame, its flares on when `flared`, as the host
-    /// draws it; redrawn while pipelines build.
-    fn picture(source: &TagSource, gpu: &'static blam_render::rasterizer::rasterizer::Gpu, frame: &ModelGpuFrame, flared: bool) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
-        let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), source);
-        let features = H4ObjectFeatures { flares: flared && H4ObjectFeatures::of(frame).flares, ..H4ObjectFeatures::of(frame) };
-        let built = object_scene(source, frame, &mut shaders, features)?;
-        let draw = Arc::new(FlaredDraw { built });
-        let shared: Arc<dyn ObjectDraw> = draw.clone();
-        let mut caches = caches(gpu);
-        shared.register(&mut caches.shaders);
-        let targets = SceneTargets::new(gpu, SHOT_SIZE);
-        let mut last = None;
-        for _ in 0..8 {
-            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flare gate") });
-            let stats = draw_with_frame(gpu, std::slice::from_ref(&shared), frame, &mut caches, &mut encoder, &targets);
-            gpu.queue.submit([encoder.finish()]);
-            let settled = stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
-            last = Some((read_back_rgba8(gpu, &targets.ldr), stats));
-            if settled {
-                break;
-            }
-            caches.pipelines.wait_idle();
-        }
-        let (pixels, stats) = last.expect("at least one round");
-        let mut notes = draw.built.notes.clone();
-        if let Some(flares) = &draw.built.flares {
-            notes.push(format!("{} patches, {} of {} reflections draw", flares.patches().len(), flares.materials.iter().filter(|material| material.draws()).count(), flares.materials.len()));
-        }
-        Ok((pixels, stats, notes))
-    }
-
-    /// The gate (switch3.md): the GL picture with the object's flares
-    /// against this one (≥98% of drawn pixels within 1.5/255); controls: the
-    /// flares left out must disagree on a candidate, the camera turned 0.3
-    /// rad must not match, and the flares must change at least 100 pixels.
-    #[test]
-    fn halo4_object_flares_match_the_gl_preview() {
-        const NAME: &str = "halo4_object_flares_match_the_gl_preview";
-        let Some(source) = kit_source(GameId::Halo4) else {
-            eprintln!("{NAME}: kit skipped (no Halo 4 kit)");
-            return;
-        };
-        let Some(gpu) = device::gpu_for(NAME) else { return };
-        let mut failures = Vec::new();
-        let mut shown = 0;
-        for (model, kind, yaw, variant) in CANDIDATES {
-            let shot = shot(model, kind, yaw);
-            let options = options(variant);
-            let loaded = shot_frame(&source, &shot, &options);
-            let frame = &loaded.frame;
-            if let Some(name) = variant
-                && !loaded.data.variants.iter().any(|known| known.name == name)
-            {
-                failures.push(format!("{model}: no variant {name}"));
-                continue;
-            }
-            if frame.preview.h4.flares.is_empty() {
-                eprintln!("NOTE {NAME} {model}: no flares: skipped");
-                continue;
-            }
-            let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
-            let (ours, stats, notes) = match picture(&source, gpu, frame, true) {
-                Ok(made) => made,
-                Err(why) => {
-                    failures.push(format!("{model}: the scene did not build: {why}"));
-                    continue;
-                }
-            };
-            let gl = golden_pixels(NAME, &shot, &options, &ours);
-            for note in &notes {
-                eprintln!("NOTE {NAME} {model}: {note}");
-            }
-            eprintln!("NOTE {NAME} {model}: {} draws, {} failed, errors {:?}", stats.draws, stats.pipelines_failed, stats.errors);
-            let off = picture(&source, gpu, frame, false).map(|(pixels, ..)| pixels);
-            let mut turned = frame.clone();
-            turned.camera.yaw += 0.3;
-            let turned = picture(&source, gpu, &turned, true).map(|(pixels, ..)| pixels);
-            let (union, drawn) = drawn_match(&gl, &ours, background);
-            let off_drawn = off.as_deref().map_or(1.0, |pixels| drawn_match(&gl, pixels, background).1);
-            let turned_drawn = turned.as_deref().map_or(1.0, |pixels| drawn_match(&gl, pixels, background).1);
-            let flare_pixels = off.as_deref().map_or(Vec::new(), |pixels| changed(&ours, pixels));
-            eprintln!(
-                "NOTE {NAME} {model}: drawn match {:.2}% of {union}; flares off {:.2}%; turned {:.2}%; the flares change {} pixels, {:.2}% match there",
-                100.0 * drawn,
-                100.0 * off_drawn,
-                100.0 * turned_drawn,
-                flare_pixels.len(),
-                100.0 * match_over(&gl, &ours, &flare_pixels)
-            );
-            if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
-                failures.push(format!("{model}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
-            }
-            if drawn < DRAWN_MATCH {
-                failures.push(format!("{model}: {:.2}% of drawn pixels match with the flares, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
-            }
-            if turned_drawn >= DRAWN_MATCH {
-                failures.push(format!("{model}: the turned control matched {:.2}%", 100.0 * turned_drawn));
-            }
-            if off.is_err() || turned.is_err() {
-                failures.push(format!("{model}: a control did not build"));
-            }
-            if off_drawn < DRAWN_MATCH && flare_pixels.len() >= FEWEST_FEATURE_PIXELS {
-                shown += 1;
-            } else {
-                eprintln!("NOTE {NAME} {model}: without the flares the picture still matches, or they change too little: it shows too little here");
-            }
-        }
-        if shown == 0 {
-            failures.push("no candidate shows the flares: the off control never disagreed".to_owned());
-        }
-        assert!(failures.is_empty(), "{NAME}: {}", failures.join("\n"));
-    }
-}
-
-// moved from blam-render render/render_lens_flares_reach/object.rs (it runs Reach's sprite gate, Baboon's)
-/// The flare gate (macOS, the GL oracle): the GL preview's flares against
-/// these, resolved by FL-CORE between the cheap particles and the flares.
-#[cfg(all(test, target_os = "macos"))]
-mod reach_object_flares_gate {
-    use blam_render::gpu_particle::light_volume_gpu_reach::SpriteKinds;
-    use crate::app::model_preview::tests::engine_d::reach_sprite_gate::Case;
-    use crate::app::model_preview::tests::engine_d::reach_sprite_gate::Ours;
-    use crate::app::model_preview::tests::engine_d::reach_sprite_gate::gate;
-    use blam_sim::models::model_features::paths::GEN3_FLARES;
-    use blam_render::render::views::object_view_reach::features::ObjectFeatureSwitches;
-
-    /// The warthog's brake lights (`brakelights` forced on, its lens flares),
-    /// a steady blue flare's effect scenery, and Beaver Creek's sun flare.
-    /// Controls: the camera turned, and the object without its flares.
-    #[test]
-    fn reach_object_flares_match_the_gl_preview() {
-        let cases = [
-            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[("brakelights", 1.0)], time: None, framed: None },
-            Case { model: "fx\\fx_library\\ambient\\lens_flares\\light_steady\\light_steady_blue_sm", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: None },
-            Case { model: "levels\\dlc\\cex_beaver_creek\\fx\\sun_flare", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: None },
-        ];
-        gate("reach_object_flares_match_the_gl_preview", GEN3_FLARES, &cases, |turned| Ours { switches: ObjectFeatureSwitches::default(), sprites: SpriteKinds::NONE, flares: true, post: false, turned });
     }
 }

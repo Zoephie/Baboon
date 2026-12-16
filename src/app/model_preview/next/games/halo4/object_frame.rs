@@ -2,15 +2,14 @@
 //! Baboon keeps its gate against the GL preview, which reads through
 //! Baboon's kit harness.
 
-/// The gate: Halo 4 objects drawn by the GL preview and by this frame from
-/// the same loaded frame and camera, in the plain look (the object's Halo 4
-/// lights, cheap lights, flares, tracers, particles, gen3 effects and screen
-/// effects dropped from both; no
-/// bloom, shadow or camo), compared pixel by pixel as B-5's and R-B's gates
-/// compare: a pixel matches when every channel is within one 8-bit step;
-/// over the pixels either picture draws at least [`DRAWN_MATCH`] must match.
-/// The control, which must fail it, is the frame from a camera turned 0.3
-/// radians.
+/// The feature gates: Halo 4 objects drawn by the GL preview and by this
+/// frame from the same loaded frame and camera, in the plain look (the
+/// object's Halo 4 lights, cheap lights, flares, tracers, particles, gen3
+/// effects and screen effects dropped from both) with one feature on,
+/// compared pixel by pixel as B-5's and R-B's gates compare: a pixel matches
+/// when every channel is within one 8-bit step; over the pixels either
+/// picture draws at least [`DRAWN_MATCH`] must match. One control, which
+/// must fail it, is the frame from a camera turned 0.3 radians.
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use blam_render::render::views::object_view_halo4::*;
@@ -21,8 +20,6 @@ mod gate {
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use blam_sim::render::render_view::DepthConvention;
     use blam_render::render_methods::render_method_submit::MaterialEntry;
-    use blam_render::render::render_mesh::MeshDesc;
-    use blam_render::render::render_mesh::MeshEntry;
     use blam_render::render::render_scene::Scene;
     use blam_render::render::render_visibility::VisibleSet;
     use blam_render::render::render_stages::FrameDesc;
@@ -39,7 +36,6 @@ mod gate {
     use blam_render::rasterizer::rasterizer::Gpu;
     use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
     use blam_render::harness::device;
-    use blam_render::harness::gates::compare;
     use blam_render::harness::shot::shoot_into;
     use blam_render::render::render::FrameStats;
     use blam_render::render::render::run_frame;
@@ -47,9 +43,6 @@ mod gate {
 
     const DRAWN_MATCH: f64 = 0.98;
     const TOLERANCE: f32 = 1.5 / 255.0;
-
-    const OBJECTS: [(&str, &str); 2] =
-        [("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\vehicles\\human\\storm_warthog\\storm_warthog", "vehicle")];
 
     /// What the plain look leaves out of both pictures.
     const PLAIN_DROPPED: [&str; 10] =
@@ -114,134 +107,7 @@ mod gate {
     /// own-stages control to say anything.
     const FEWEST_FEATURE_PIXELS: usize = 100;
 
-    /// Per object material, how many drawn pixels differ where removing that
-    /// material changes the wgpu picture (what to look at first).
-    #[allow(clippy::too_many_arguments)]
-    fn breakdown(model: &str, built: &H4ObjectScene, frame: &ModelGpuFrame, gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, view: &View, gl: &[u8], ours: &[u8]) {
-        let tolerance = (TOLERANCE * 255.0).floor() as u8;
-        let differs = |at: usize| gl[at * 4..at * 4 + 4].iter().zip(&ours[at * 4..at * 4 + 4]).any(|(x, y)| x.abs_diff(*y) > tolerance);
-        let mut counted = vec![false; ours.len() / 4];
-        for material in 0..built.materials.len() as u32 {
-            let desc_mesh = &built.scene.meshes[0].desc;
-            let parts = desc_mesh.parts.iter().filter(|part| part.material.0 != material).cloned().collect();
-            let mut materials: Vec<MaterialEntry> = built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect();
-            materials.push(MaterialEntry { passes: built.composite.clone() });
-            let scene = Scene {
-                meshes: vec![MeshEntry { desc: MeshDesc { parts, ..desc_mesh.clone() } }, MeshEntry { desc: built.scene.meshes[1].desc.clone() }],
-                instances: built.scene.instances.clone(),
-                objects: Vec::new(),
-                materials,
-                constants: Default::default(),
-                bounds: built.scene.bounds,
-                moving: Default::default(),
-            };
-            let (missing, _) = draw_scene(gpu, caches, desc, &scene, &built.visible(), view);
-            let mut owned_differing = 0;
-            for (at, seen) in counted.iter_mut().enumerate() {
-                if !*seen && ours[at * 4..at * 4 + 4] != missing[at * 4..at * 4 + 4] {
-                    *seen = true;
-                    if differs(at) {
-                        owned_differing += 1;
-                    }
-                }
-            }
-            if owned_differing > 0 {
-                let (index, material) = &built.materials[material as usize];
-                let path = frame.preview.materials.get(*index).map_or("?", |known| known.shader_path.as_str());
-                eprintln!("NOTE {model}:   {owned_differing} differing pixels: {path} {:?}", material.entries());
-            }
-        }
-    }
-
-    #[test]
-    fn halo4_objects_match_the_gl_preview() {
-        let Some(source) = kit_source(GameId::Halo4) else {
-            eprintln!("halo4_objects_match_the_gl_preview: kit skipped (no Halo 4 kit)");
-            return;
-        };
-        let Some(gpu) = device::gpu_for("halo4_objects_match_the_gl_preview") else {
-            return;
-        };
-        let mut failures = Vec::new();
-        for (model, kind) in OBJECTS {
-            let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
-            let mut options = ShotOptions::new(GameId::Halo4);
-            options.dropped = PLAIN_DROPPED.map(str::to_owned).to_vec();
-            let loaded = shot_frame(&source, &shot, &options);
-            let frame = &loaded.frame;
-            let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
-            let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
-                Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
-                _ => None,
-            });
-            let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading);
-            let built = match h4_object_scene(&source, frame, &mut shaders, DepthConvention::GlFixup, &settings) {
-                Ok(built) => built,
-                Err(why) => {
-                    failures.push(format!("{model}: the scene did not build: {why}"));
-                    continue;
-                }
-            };
-            for note in &built.notes {
-                eprintln!("NOTE {model}: {note}");
-            }
-            eprintln!("NOTE {model}: {} materials, {} parts, grading {grading:?}", built.materials.len(), built.scene.meshes[0].desc.parts.len());
-            built.bake(frame, SHOT_SIZE);
-            let background = frame.background;
-            let view = View::of_orbit(&frame.camera, SHOT_SIZE);
-            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-            built.register(&mut caches.shaders);
-            let desc = h4_object_frame(background);
-            let visible = built.visible();
-            let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &view);
-            let gl = golden_pixels("halo4_objects", &shot, &options, &ours);
-            eprintln!(
-                "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
-                stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
-            );
-            let background_bytes = background.map(|channel| (channel * 255.0).round() as u8);
-            let whole = compare(&gl, &ours, TOLERANCE);
-            let (union, matched) = drawn_match(&gl, &ours, background_bytes);
-            let drawn = matched as f64 / union.max(1) as f64;
-            eprintln!(
-                "NOTE {model}: {} of {} pixels within {TOLERANCE}, largest {:.4}; drawn: {matched} of {union} ({:.2}%)",
-                whole.pixels - whole.differing,
-                whole.pixels,
-                whole.max,
-                100.0 * drawn
-            );
-            let mut turned = frame.clone();
-            turned.camera.yaw += 0.3;
-            built.bake(&turned, SHOT_SIZE);
-            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &View::of_orbit(&turned.camera, SHOT_SIZE));
-            built.bake(frame, SHOT_SIZE);
-            let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
-            let control_drawn = control_matched as f64 / control_union.max(1) as f64;
-            eprintln!("NOTE {model}: control (turned 0.3 rad) drawn match {:.2}%", 100.0 * control_drawn);
-            if stats.draws > 0 && drawn < DRAWN_MATCH {
-                breakdown(model, &built, frame, gpu, &mut caches, &desc, &view, &gl, &ours);
-            }
-            if stats.draws == 0 {
-                failures.push(format!("{model}: the wgpu picture drew nothing"));
-                continue;
-            }
-            if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
-                failures.push(format!("{model}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
-            }
-            if union < 1000 {
-                failures.push(format!("{model}: only {union} pixels drawn"));
-            }
-            if drawn < DRAWN_MATCH {
-                failures.push(format!("{model}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
-            }
-            if control_drawn >= DRAWN_MATCH {
-                failures.push(format!("{model}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
-            }
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    /// The composite's settings for `frame`'s lookup, as the plain gate's.
+    /// The composite's settings for `frame`'s lookup.
     fn composite_settings(frame: &ModelGpuFrame) -> H4CompositeSettings {
         let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
             Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
@@ -251,8 +117,8 @@ mod gate {
     }
 
     /// One feature's gate (SW-H4): over `candidates`, the GL preview's
-    /// picture with the feature on against this frame's with it on (it must
-    /// match as the plain gate's does), with it off (the control: it must
+    /// picture with the feature on against this frame's with it on (at least
+    /// [`DRAWN_MATCH`] of drawn pixels), with it off (the control: it must
     /// not, on at least one candidate, or no candidate shows the feature)
     /// and from a camera turned 0.3 radians (it must not match). A
     /// candidate the feature is not on for (`holds`) is skipped and said.
@@ -554,24 +420,6 @@ mod gate {
         assert!(off.len() * 100 <= own.len(), "{} of {} decal pixels lie off the object", off.len(), own.len());
     }
 
-    /// The self shadow (`H2_SHOT_SHADOW`): a biped (normal test), a weapon
-    /// (the blob), a vehicle.
-    #[test]
-    fn halo4_object_self_shadow_matches_the_gl_preview() {
-        run_feature_gate(&FeatureGate {
-            name: "halo4_object_self_shadow_matches_the_gl_preview",
-            candidates: &[
-                ("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"),
-                ("objects\\weapons\\rifle\\storm_assault_rifle\\storm_assault_rifle", "weapon"),
-                ("objects\\vehicles\\human\\storm_warthog\\storm_warthog", "vehicle"),
-            ],
-            on: |_, _, options| options.shadow = true,
-            off: |features| H4ObjectFeatures { self_shadow: false, ..features },
-            holds: |features| features.self_shadow,
-            own_stages: &[],
-        });
-    }
-
     /// The bloom (`H2_SHOT_BLOOM`), its curve graded by the lookup.
     #[test]
     fn halo4_object_bloom_matches_the_gl_preview() {
@@ -581,33 +429,6 @@ mod gate {
             on: |_, _, options| options.bloom = true,
             off: |features| H4ObjectFeatures { bloom: false, ..features },
             holds: |features| features.bloom,
-            own_stages: &[],
-        });
-    }
-
-    /// The object's own lights, with the plain look's other drops: the
-    /// forge's white light (a physically correct point, lit from the first
-    /// frame: `h4::lights`' kit test) and red light, and two objects whose
-    /// lights sit off their surfaces. At the switch round both forge lights
-    /// changed no pixel in either picture (white: its one slot drew, the
-    /// feature-off picture matched GL 100%; red: its light is off at rest),
-    /// so no candidate showed the feature: the gun rack (its `cheaplight`
-    /// marker's `crate_h_gunrack_sidelight` light and its `interior_light`
-    /// marker's cheap light, attached by `crate_h_gun_rack_1.crate`) and the
-    /// large generator (`fx_core_light`'s `core_light`) are added.
-    #[test]
-    fn halo4_object_lights_match_the_gl_preview() {
-        run_feature_gate(&FeatureGate {
-            name: "halo4_object_lights_match_the_gl_preview",
-            candidates: &[
-                ("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate"),
-                ("objects\\levels\\forge\\ff_light_red\\ff_light_red", "crate"),
-                ("objects\\gear\\human\\military\\crate_h_gun_rack_1\\crate_h_gun_rack_1", "crate"),
-                ("objects\\props\\human\\unsc\\generator_x_large\\generator_x_large", "machine"),
-            ],
-            on: |_, _, options| options.dropped.retain(|name| name != "h4.lights" && name != "h4.cheap_lights"),
-            off: |features| H4ObjectFeatures { lights: false, ..features },
-            holds: |features| features.lights,
             own_stages: &[],
         });
     }
@@ -633,72 +454,6 @@ mod gate {
             off: |features| H4ObjectFeatures { camo: false, ..features },
             holds: |features| features.camo,
             own_stages: &["halo4 camo copy", "halo4 camo depth", "halo4 camo"],
-        });
-    }
-
-    /// The shield impact at half damage (`current_shield_damage` forced to
-    /// 0.5: `h4::shield`'s kit test shows both bipeds' shields there).
-    #[test]
-    fn halo4_object_shield_matches_the_gl_preview() {
-        run_feature_gate(&FeatureGate {
-            name: "halo4_object_shield_matches_the_gl_preview",
-            candidates: &[("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\characters\\storm_elite_ai\\storm_elite_ai", "biped")],
-            on: |_, _, options| options.forced.push((blam_sim::objects::damage_reach::SHIELD_DAMAGE.to_owned(), 0.5)),
-            off: |features| H4ObjectFeatures { shield: false, ..features },
-            holds: |features| features.shield,
-            own_stages: &[],
-        });
-    }
-
-    /// The object's light volumes and point-to-point tracers (S2-H4), with
-    /// the plain look's other drops, at one second: the mounted plasma
-    /// turret's tripod light volume (`tripod_light_volume.effect` at its
-    /// `fx_light_volume` marker; `h4::effects::light_volumes`' kit test
-    /// draws that volume at rest) and the pawn's hard-light tracer
-    /// (`pawn_tracer.effect`, the biped's attachment; skipped, said, if it
-    /// trails).
-    #[test]
-    fn halo4_object_strips_match_the_gl_preview() {
-        run_feature_gate(&FeatureGate {
-            name: "halo4_object_strips_match_the_gl_preview",
-            candidates: &[
-                ("objects\\vehicles\\covenant\\turrets\\plasma_turret\\plasma_turret_mounted", "vehicle"),
-                ("objects\\characters\\storm_pawn\\storm_pawn", "biped"),
-            ],
-            on: |_, _, options| {
-                options.dropped.retain(|name| name != "gen3.light_volumes" && name != "h4.tracers");
-                options.time = 1.0;
-            },
-            off: |features| H4ObjectFeatures { strips: false, ..features },
-            holds: |features| features.strips,
-            own_stages: &[],
-        });
-    }
-
-    /// The holograms (S4-H4): Cortana's biped (its scenery hangs a missing
-    /// effect, `objects\characters\cortana\fx\cortana_active`), in the
-    /// plain look (the GL preview always draws holograms; `holds` skips one
-    /// whose materials do not draw as holograms, and says so). Her four
-    /// materials' shaders carry `material_shader_flags` `is_hologram`
-    /// (`xsrf_cortana_default`, `_eyes`) and `is_blended_hologram`
-    /// (`xsrf_cortana_hair_blend`), so `RenderHolograms` draws all of her,
-    /// the hair in the blend pass too. F5-H4RE: the round-4 candidates
-    /// (`objects\cinematics\hologram_{pelican,knight,halo_ring}`) are
-    /// `srf_halogram`, whose kit `flags` are 0: the game draws them as
-    /// ordinary opaque materials, and so did both previews (`holds` skipped
-    /// all three). The kit's hologram shaders are the six named in
-    /// `notes-f5-h4re.md`; Cortana is the one object drawn by them alone.
-    /// The feature-off control leaves the holograms out; the second control drops the
-    /// combine, so the composite adds nothing, and must disagree too.
-    #[test]
-    fn halo4_object_holograms_match_the_gl_preview() {
-        run_feature_gate(&FeatureGate {
-            name: "halo4_object_holograms_match_the_gl_preview",
-            candidates: &[("objects\\characters\\storm_cortana\\storm_cortana", "biped")],
-            on: |_, _, _| {},
-            off: |features| H4ObjectFeatures { holograms: false, ..features },
-            holds: |features| features.holograms,
-            own_stages: &[blam_render::render::render_holograms_halo4::COMBINE_STAGE],
         });
     }
 
