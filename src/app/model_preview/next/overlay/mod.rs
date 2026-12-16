@@ -259,10 +259,6 @@ pub struct OverlayCx<'a> {
     pub document: Option<&'a TagFile>,
     pub index: &'a PlacementIndex,
     pub selection: &'a Selection,
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub hover: Option<SubjectRef>,
     /// The hierarchy's hidden node keys (P1-D).
     pub hidden_nodes: &'a BTreeSet<&'static str>,
     pub state: &'a OverlayState,
@@ -374,7 +370,6 @@ pub fn frame_overlay(
         document,
         index,
         selection: &editor.selection,
-        hover: editor.hover,
         hidden_nodes: &hidden,
         state: &state,
         view,

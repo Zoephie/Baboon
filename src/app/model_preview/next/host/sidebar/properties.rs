@@ -332,9 +332,7 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
 
 /// What the card drew and asks for.
 pub struct PropertiesDrawn {
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub plan: PropertiesPlan,
     /// What the field rows queued, already copied to every other selected
     /// element when several are.
@@ -361,7 +359,10 @@ pub(in crate::app) fn draw_properties(
 ) -> PropertiesDrawn {
     let root = tag.root();
     let plan = plan_properties(root, targets, anchor);
-    let mut drawn = PropertiesDrawn { plan: plan.clone(), row_ops: DeferredOps::default(), fanned: false, actions: Vec::new() };
+    let mut drawn = PropertiesDrawn {
+        #[cfg(test)]
+        plan: plan.clone(),
+        row_ops: DeferredOps::default(), fanned: false, actions: Vec::new() };
     let weak = ui.visuals().weak_text_color();
     let selected = targets.len();
     if selected > 1 {

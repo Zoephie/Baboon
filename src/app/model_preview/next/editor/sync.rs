@@ -107,10 +107,6 @@ pub struct LivePatch {
     pub touched: Vec<u32>,
     pub retired: Vec<u32>,
     pub clusters: HashMap<u32, Vec<(u8, u16)>>,
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub subjects: usize,
 }
 
 /// A fallback reload in flight.
@@ -297,7 +293,6 @@ impl LiveSync {
                     touched: patched.touched,
                     retired: patched.retired,
                     clusters: patched.clusters,
-                    subjects,
                 }));
                 SyncResponse::Patched { subjects }
             }

@@ -125,9 +125,7 @@ pub(in crate::app::model_preview) struct ObjectViewReport {
     /// Draws were queued this frame.
     pub drawing: bool,
     /// The view's picture is shown (POP-IN): its last frame left nothing out.
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub shown: bool,
 }
 
@@ -289,6 +287,7 @@ impl ObjectViewInner {
             notes: self.built.as_ref().map(|built| built.notes.clone()).unwrap_or_default(),
             building: self.job.is_some(),
             drawing: self.drawing,
+            #[cfg(all(test, any(target_os = "macos", windows)))]
             shown: frame.shown,
         }
     }

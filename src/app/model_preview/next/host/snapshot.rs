@@ -26,7 +26,6 @@
 //! otherwise bloom, and a tile's own bloom would stop at its edges.
 //!
 //! The tiles, their placing and the matte are blam-render's (`blam_render::main::screenshot`).
-#[allow(unused_imports)]
 use blam_render::main::screenshot::snapshot_size_limit;
 
 use eframe::egui;
@@ -59,12 +58,6 @@ pub(in crate::app::model_preview) struct SnapshotDraw<'a> {
     pub(in crate::app::model_preview) frame: &'a ModelGpuFrame,
     /// Where: the LDR target must hold the picture after the draw.
     pub(in crate::app::model_preview) targets: &'a SceneTargets,
-    /// Drawn in tiles: leave the composite's `view_scale` out (a tile can't
-    /// sample its neighbours) and report it.
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub(in crate::app::model_preview) tiled: bool,
 }
 
 /// What the caller's draw did.
@@ -131,7 +124,7 @@ pub(in crate::app::model_preview) fn draw_snapshot(
         let made = with_error_scope(gpu, || -> Result<(), String> {
             let targets = SceneTargets::new(gpu, on_screen);
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("snapshot bloom") });
-            held.capture(|| draw(gpu, &SnapshotDraw { frame: &frame, targets: &targets, tiled: false }, &mut encoder))?;
+            held.capture(|| draw(gpu, &SnapshotDraw { frame: &frame, targets: &targets }, &mut encoder))?;
             gpu.queue.submit([encoder.finish()]);
             Ok(())
         });
@@ -146,7 +139,7 @@ pub(in crate::app::model_preview) fn draw_snapshot(
     // their own, both finished on the clipboard's worker.
     let tiled = tiles.len() > 1;
     let layers = if tiled { Layers::Model } else { Layers::Both };
-    let view_scale = snapshot.draw_tiles(draw, &tiles, layers, tiled, &mut rgba)?;
+    let view_scale = snapshot.draw_tiles(draw, &tiles, layers, &mut rgba)?;
     let mut finish = None;
     if tiled {
         let helpers = if has_meshes(&request.helpers) {
@@ -155,7 +148,7 @@ pub(in crate::app::model_preview) fn draw_snapshot(
                 return Err(format!("there is not the memory for a {width} × {height} snapshot's helpers"));
             }
             helpers.resize(bytes, 0u8);
-            snapshot.draw_tiles(draw, &tiles, Layers::Helpers, tiled, &mut helpers)?;
+            snapshot.draw_tiles(draw, &tiles, Layers::Helpers, &mut helpers)?;
             Some(helpers)
         } else {
             None
@@ -243,10 +236,10 @@ struct Snapshot<'a> {
 impl Snapshot<'_> {
     /// `layers` of every tile, each matted and put in its place in `rgba`;
     /// the zoom the draws left out.
-    fn draw_tiles(&mut self, draw: &mut DrawFrame<'_>, tiles: &[SnapshotTile], layers: Layers, tiled: bool, rgba: &mut [u8]) -> Result<f32, String> {
+    fn draw_tiles(&mut self, draw: &mut DrawFrame<'_>, tiles: &[SnapshotTile], layers: Layers, rgba: &mut [u8]) -> Result<f32, String> {
         let mut view_scale = 1.0;
         for tile in tiles {
-            let (image, left) = self.draw_tile(draw, tile, layers, tiled)?;
+            let (image, left) = self.draw_tile(draw, tile, layers)?;
             if layers.model() {
                 view_scale = left;
             }
@@ -257,7 +250,7 @@ impl Snapshot<'_> {
 
     /// One tile, drawn through its window of the picture on black and
     /// white, the helpers over each, and matted.
-    fn draw_tile(&mut self, draw: &mut DrawFrame<'_>, tile: &SnapshotTile, layers: Layers, tiled: bool) -> Result<(SnapshotImage, f32), String> {
+    fn draw_tile(&mut self, draw: &mut DrawFrame<'_>, tile: &SnapshotTile, layers: Layers) -> Result<(SnapshotImage, f32), String> {
         let gpu = self.gpu;
         let [width, height] = self.request.size.map(|side| side as f32);
         let [x, y, w, h] = tile.drawn;
@@ -285,7 +278,7 @@ impl Snapshot<'_> {
                         frame.background = [background; 3];
                         // Through its window of the whole picture, from the bottom left.
                         let bloom_window = [x as f32 / width, y as f32 / height, w as f32 / width, h as f32 / height];
-                        let drawn = self.held.hold(bloom_window, || draw(gpu, &SnapshotDraw { frame: &frame, targets, tiled }, &mut encoder))?;
+                        let drawn = self.held.hold(bloom_window, || draw(gpu, &SnapshotDraw { frame: &frame, targets }, &mut encoder))?;
                         for error in drawn.stats.errors {
                             if !self.notes.contains(&error) {
                                 self.notes.push(error);

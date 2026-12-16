@@ -545,7 +545,6 @@ mod tests {
                     document: None,
                     index: &index,
                     selection: &selection,
-                    hover: None,
                     hidden_nodes: &hidden,
                     state,
                     view: &view,

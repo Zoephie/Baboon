@@ -45,7 +45,7 @@ pub fn angles_in_degrees() -> bool {
 pub(crate) struct AngleUnitGuard(
     /// Held, never read: the lock is released by dropping it, which is the
     /// whole point of the guard.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "held for its drop, which releases the lock")]
     std::sync::MutexGuard<'static, ()>,
 );
 

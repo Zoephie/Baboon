@@ -1034,35 +1034,31 @@ impl EditCommand {
 pub struct EditBinding {
     pub command: EditCommand,
     pub chord: Chord,
-    /// What Sapien binds, for the help overlay.
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub sapien: &'static str,
 }
 
 const fn chord(key: egui::Key, command: bool, alt: bool, shift: bool) -> Chord {
     Chord { key, command, alt, shift: Some(shift) }
 }
 
-/// The edit shortcuts the viewport answers while it has the keyboard
+/// The edit shortcuts the viewport answers while it has the keyboard, each
+/// with what Sapien binds
 /// (plan §2.5; Sapien's Ctrl is Cmd on macOS, Ctrl elsewhere). Cut, Copy and
 /// Paste also arrive as egui's clipboard events ([`read_shortcuts`]).
 /// None collides with the camera bindings (`input::bindings::KEY_BINDINGS`).
 pub const EDIT_BINDINGS: &[EditBinding] = &[
-    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Delete, false, false, false), sapien: "Delete (all)" },
-    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Backspace, false, false, false), sapien: "Delete (all); a Mac laptop has no Delete key" },
-    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::Delete, false, false, true), sapien: "Shift+Del cut (CE hierarchy)" },
-    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::X, true, false, false), sapien: "Ctrl+X (CE, R, H4)" },
-    EditBinding { command: EditCommand::Copy, chord: chord(egui::Key::C, true, false, false), sapien: "Ctrl+C (CE, R, H4)" },
-    EditBinding { command: EditCommand::Paste, chord: chord(egui::Key::V, true, false, false), sapien: "Ctrl+V (CE, R, H4)" },
-    EditBinding { command: EditCommand::Duplicate, chord: chord(egui::Key::D, true, false, true), sapien: "Duplicate (OD+ menu); owner: Cmd/Ctrl+Shift+D" },
-    EditBinding { command: EditCommand::Open(DialogKind::DropAtMarkers), chord: chord(egui::Key::D, true, false, false), sapien: "Ctrl+D drop objects (CE, H2)" },
-    EditBinding { command: EditCommand::CopyTransform, chord: chord(egui::Key::K, true, false, false), sapien: "Ctrl+K (H2+)" },
-    EditBinding { command: EditCommand::ApplyTransform, chord: chord(egui::Key::L, true, false, false), sapien: "Ctrl+L (H2+)" },
-    EditBinding { command: EditCommand::ResetZ, chord: chord(egui::Key::Z, true, true, false), sapien: "Ctrl+Alt+Z (H2+)" },
-    EditBinding { command: EditCommand::ResetZAgain, chord: chord(egui::Key::End, false, false, false), sapien: "– (Baboon: End drops to ground)" },
-    EditBinding { command: EditCommand::SnapToNormal, chord: chord(egui::Key::N, false, false, false), sapien: "N (CE)" },
+    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Delete, false, false, false) }, // Sapien: "Delete (all)"
+    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Backspace, false, false, false) }, // Sapien: "Delete (all); a Mac laptop has no Delete key"
+    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::Delete, false, false, true) }, // Sapien: "Shift+Del cut (CE hierarchy)"
+    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::X, true, false, false) }, // Sapien: "Ctrl+X (CE, R, H4)"
+    EditBinding { command: EditCommand::Copy, chord: chord(egui::Key::C, true, false, false) }, // Sapien: "Ctrl+C (CE, R, H4)"
+    EditBinding { command: EditCommand::Paste, chord: chord(egui::Key::V, true, false, false) }, // Sapien: "Ctrl+V (CE, R, H4)"
+    EditBinding { command: EditCommand::Duplicate, chord: chord(egui::Key::D, true, false, true) }, // Sapien: "Duplicate (OD+ menu); owner: Cmd/Ctrl+Shift+D"
+    EditBinding { command: EditCommand::Open(DialogKind::DropAtMarkers), chord: chord(egui::Key::D, true, false, false) }, // Sapien: "Ctrl+D drop objects (CE, H2)"
+    EditBinding { command: EditCommand::CopyTransform, chord: chord(egui::Key::K, true, false, false) }, // Sapien: "Ctrl+K (H2+)"
+    EditBinding { command: EditCommand::ApplyTransform, chord: chord(egui::Key::L, true, false, false) }, // Sapien: "Ctrl+L (H2+)"
+    EditBinding { command: EditCommand::ResetZ, chord: chord(egui::Key::Z, true, true, false) }, // Sapien: "Ctrl+Alt+Z (H2+)"
+    EditBinding { command: EditCommand::ResetZAgain, chord: chord(egui::Key::End, false, false, false) }, // Sapien: "– (Baboon: End drops to ground)"
+    EditBinding { command: EditCommand::SnapToNormal, chord: chord(egui::Key::N, false, false, false) }, // Sapien: "N (CE)"
 ];
 
 /// The edit command a press runs in `game`, if any.
