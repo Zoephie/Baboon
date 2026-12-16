@@ -18,7 +18,7 @@ mod tests {
     /// without samples every caster's direction is straight down.
     #[test]
     fn gore_valley_casters_follow_their_samples() {
-        use blam_sim::objects::object_placement::halo3_level_objects;
+        use blam_render::render::render_objects::halo3_level_objects;
         use blam_sim::objects::object_placement::Halo3ObjectInputs;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo4::halo4_level_assembly;

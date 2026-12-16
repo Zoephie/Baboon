@@ -63,7 +63,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::render::render_blend::Gen3Blend;
     #[allow(unused_imports)]
-    use blam_sim::render_methods::render_method_types::Gen3Material;
+    use blam_render::render_methods::render_method_submit::Gen3Material;
     #[allow(unused_imports)]
     use blam_sim::render::camera_fx_settings_halo4::read_h4_color_grading;
     #[allow(unused_imports)]
@@ -71,7 +71,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo4::resolve_h4_water_material;
     #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_textures::resolve_caches;
+    use crate::app::model_preview::materials::resolve::resolve_caches;
     #[allow(unused_imports)]
     use blam_sim::render::render_view::DepthConvention;
     #[allow(unused_imports)]
@@ -257,7 +257,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Vertex;
     #[allow(unused_imports)]
-    use blam_sim::objects::object_placement::halo3_level_objects;
+    use blam_render::render::render_objects::halo3_level_objects;
     #[allow(unused_imports)]
     use blam_render::render::render_objects::halo3_place_object_meshes;
     #[allow(unused_imports)]
@@ -405,7 +405,7 @@ mod tests {
         let lit = clear("static lighting").expect("the lit clear");
         let want = [0.211_764_7f64.powf(2.2), 0.266_666_7f64.powf(2.2), 0.294_117_7f64.powf(2.2)];
         assert!((0..3).all(|k| (lit[k] - want[k]).abs() < 1e-4) && lit[3] == 0.0, "{lit:?}");
-        assert_ne!(lit, blam_render::render::views::render_player_view_halo4::HALO2AMP_LIT_CLEAR, "control: not the default");
+        assert_ne!(lit, blam_sim::render::lighting_interface_halo4::HALO2AMP_LIT_CLEAR, "control: not the default");
         assert_eq!(clear("shadow mask"), Some([1.0; 4]));
         let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2Amp, &definitions_root);
         let mut level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("ca_relic loads");
@@ -460,7 +460,7 @@ mod tests {
     fn halo4_zone_sets_pick_the_lit_clear() {
         use blam_render::render::views::render_player_view_halo4::DEFAULT_LIT_CLEAR;
         use blam_tags::game::GameId;
-        let Some(source) = blam_sim::tag_files::test_kits::kit_source(GameId::Halo4) else {
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
             eprintln!("no Halo 4 kit, skipped");
             return;
         };
@@ -1101,7 +1101,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::main::main_game::LevelRequest;
         use blam_render::main::main_game::load_level;
         use blam_tags::game::GameId;
@@ -1148,8 +1148,8 @@ mod tests {
                 println!("  camera {name} yaw {yaw:.2} pitch {pitch}: the close water changes {changed} px");
                 if let Some(dir) = &shots {
                     let dir = std::path::Path::new(dir);
-                    blam_render::harness::object_shot::save_png(&dir.join(format!("ca_relic_{name}_{k}_water.png")), &wet, SIZE);
-                    blam_render::harness::object_shot::save_png(&dir.join(format!("ca_relic_{name}_{k}_bare.png")), &bare, SIZE);
+                    crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_{name}_{k}_water.png")), &wet, SIZE);
+                    crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_{name}_{k}_bare.png")), &bare, SIZE);
                 }
                 if changed > best.0 {
                     best = (changed, yaw, pitch);
@@ -1171,8 +1171,8 @@ mod tests {
         let bare = level_shot(&loaded, camera, &dry, &all, &mut caches, SIZE);
         if let Some(dir) = &shots {
             let dir = std::path::Path::new(dir);
-            blam_render::harness::object_shot::save_png(&dir.join("ca_relic_424_water.png"), &wet, SIZE);
-            blam_render::harness::object_shot::save_png(&dir.join("ca_relic_424_bare.png"), &bare, SIZE);
+            crate::app::model_preview::next::harness::object_shot::save_png(&dir.join("ca_relic_424_water.png"), &wet, SIZE);
+            crate::app::model_preview::next::harness::object_shot::save_png(&dir.join("ca_relic_424_bare.png"), &bare, SIZE);
         }
         let traits = |wet: &[u8]| -> (usize, f32, f32, usize) {
             let luma = |p: &[u8; 4]| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
@@ -1235,7 +1235,7 @@ mod tests {
         use blam_render::render::render_water_h2a::UNDERWATER_STAGE;
         use blam_sim::physics::water_physics_h2a::camera_volume;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some(loaded) = load_ca_relic("ca_relic_underwater_fogs_the_picture") else { return };
         let part = loaded.scene.halo4.as_ref().expect("ca_relic dresses for the Halo 4 frame");
         let under = part.underwater.as_ref().expect("ca_relic has water volumes and its underwater pass builds");
@@ -1266,8 +1266,8 @@ mod tests {
             println!("  {name}: the underwater pass changes {n} px");
             if let Some(dir) = &shots {
                 let dir = std::path::Path::new(dir);
-                blam_render::harness::object_shot::save_png(&dir.join(format!("ca_relic_underwater_{name}.png")), &with, SIZE);
-                blam_render::harness::object_shot::save_png(&dir.join(format!("ca_relic_underwater_{name}_without.png")), &bare, SIZE);
+                crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_underwater_{name}.png")), &with, SIZE);
+                crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_underwater_{name}_without.png")), &bare, SIZE);
             }
             changed.push(n);
         }
@@ -1366,9 +1366,9 @@ mod tests {
     fn level_camera_paths_pop_only_where_the_game_cuts() {
         use blam_render::main::main_game::LevelRequest;
         use blam_render::main::main_game::load_level;
-        use blam_render::render::render_picking::fade_band;
-        use blam_render::render::render_picking::path_pops;
-        use blam_render::render::render_picking::straight_path;
+        use blam_render::render::render_instance::fade_band;
+        use blam_render::render::render_instance::path_pops;
+        use blam_render::render::render_instance::straight_path;
         use blam_sim::math::bounds::Aabb;
         use blam_render::render::render_instance::DrawableTags;
         use blam_tags::game::GameId;
@@ -1437,7 +1437,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_visibility::VisibleSet;
         use blam_render::render::render_stages::StageView;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_decorators_change_the_picture") else { return };
@@ -1597,7 +1597,7 @@ mod tests {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::render::render_light_cones_halo4::LIGHT_CONE_PICK_KIND;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_picking::Picked;
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_light_cones_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -1652,7 +1652,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use std::sync::atomic::Ordering;
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_gobos_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -2022,7 +2022,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_visibility::VisibleSet;
         use blam_render::render::render_stages::StageKind;
         use blam_render::render::render_stages::StageView;
@@ -2090,7 +2090,7 @@ mod tests {
         use blam_render::render::views::render_player_view::bitmap_control::set_white_2d_as_array;
         use blam_render::render::render_structure_halo4::control::clear_probe_sh;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_instance::InstanceLighting;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_shadowed_boulders_match_their_neighbours") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -2175,7 +2175,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_render::effects::decals_halo4::control::zero_model_world;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_decals_stay_lit_at_the_users_cameras") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
@@ -2231,7 +2231,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_sim::render::render_view::View;
         use blam_render::render::render_visibility::VisibleSet;
         use blam_render::render::render_stages::TargetRef;
@@ -2701,7 +2701,7 @@ mod tests {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_stages::ClearValues;
         use blam_render::render::render_stages::StageDesc;
         use blam_render::render::render_stages::StageKind;
@@ -2795,7 +2795,7 @@ mod tests {
         let scenario = blam_tags::TagFile::read(tags.join("levels/multi/ca_gore_valley/ca_gore_valley.scenario")).expect("ca_gore_valley's scenario reads");
         let spawn = scenario.root().field("player starting locations").and_then(|f| f.as_block()).and_then(|b| b.iter().next()).map(|e| e.read_point3d("position")).expect("a player start");
         let start = blam_render::render::render_structure::starting_camera(&loaded.scene.scene);
-        let start = FlyingCamera { position: blam_render::render::render::engine_point([spawn.x, spawn.y, spawn.z + 0.6]), pitch: -0.05, ..start };
+        let start = FlyingCamera { position: blam_sim::structures::cluster_partitions::engine_point([spawn.x, spawn.y, spawn.z + 0.6]), pitch: -0.05, ..start };
         println!("  player start {spawn:?}");
         let mut best = 0;
         for (k, yaw) in [0.0f32, 1.6, 3.2, 4.8].into_iter().enumerate() {
@@ -2838,7 +2838,7 @@ mod tests {
     fn gore_valley_patchy_fog_keeps_its_basis_as_the_camera_looks_up() {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::render::render_patchy_fog_halo4::patchy_view;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_keeps_its_basis_as_the_camera_looks_up") else { return };
         let patchy = loaded.scene.halo4.as_ref().and_then(|h| h.patchy_fog.as_ref()).expect("ca_gore_valley's fog has patchy sheets");
         let camera = |yaw: f32, pitch: f32| FlyingCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() }.view([640, 360]);
@@ -2882,7 +2882,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_scrolls_on_the_live_clock") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let patchy = loaded.scene.halo4.as_ref().and_then(|h| h.patchy_fog.as_ref()).expect("ca_gore_valley's fog has patchy sheets");
@@ -2937,7 +2937,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         const SIZE: [u32; 2] = [640, 360];
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_screen_fog_has_no_band_at_the_top") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -3008,9 +3008,9 @@ mod tests {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use blam_render::render::views::render_player_view_halo4::vertex_alpha_control::set_forced;
+        use blam_render::render::render_structure_halo4::vertex_alpha_control::set_forced;
         use blam_render::render_methods::render_method_submit_halo4::H4_SKINNED_STRIDE;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_sim::math::bounds::transform_point;
         use blam_render::render::render_instance::DrawableTags;
         use blam_render::render::render_mesh::PartKind;
@@ -3466,7 +3466,7 @@ mod tests {
 
     /// A camera at `at` looking at `target`.
     fn camera_at(at: [f32; 3], target: [f32; 3]) -> blam_sim::camera::flying_camera::FlyingCamera {
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let d: [f32; 3] = std::array::from_fn(|k| target[k] - at[k]);
         let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
         blam_sim::camera::flying_camera::FlyingCamera { position: engine_point(at), yaw: d[1].atan2(d[0]), pitch: (d[2] / length).clamp(-0.99, 0.99).asin(), fov_y: 1.2, speed: 1.0 }
@@ -4008,7 +4008,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use std::sync::atomic::Ordering;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_entrance_spot_leaves_what_is_behind_it_unlit") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -4050,7 +4050,7 @@ mod tests {
     /// RGBA8).
     #[test]
     fn valhalla_warthog_metal_draws_its_full_size_maps() {
-        use blam_render::render_methods::BLOCKS_OFF;
+        use blam_sim::bitmaps::bitmap_stored::BLOCKS_OFF;
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
         use blam_render::harness::device;
@@ -4058,7 +4058,7 @@ mod tests {
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_warthog_metal_draws_its_full_size_maps") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         const SIZE: [u32; 2] = [1280, 816];
-        let camera = blam_sim::camera::flying_camera::FlyingCamera { position: blam_render::render::render::engine_point([74.19, 101.09, 4.58]), yaw: -1.9, pitch: -0.9, ..loaded.start_camera() };
+        let camera = blam_sim::camera::flying_camera::FlyingCamera { position: blam_sim::structures::cluster_partitions::engine_point([74.19, 101.09, 4.58]), yaw: -1.9, pitch: -0.9, ..loaded.start_camera() };
         // The control also bypasses FRAME-PERF's per-material `bound` memo:
         // kept, it hands the control the blocks the first shot bound (build
         // 02:01: the pillar 11.275 in both; with `BABOON_FRAME_OFF=bound`,
@@ -4121,7 +4121,7 @@ mod tests {
         let gpu = device::gpu().expect("a windowless adapter");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let camera = blam_sim::camera::flying_camera::FlyingCamera {
-            position: blam_render::render::render::engine_point([74.19, 101.09, 4.58]),
+            position: blam_sim::structures::cluster_partitions::engine_point([74.19, 101.09, 4.58]),
             yaw: -1.9,
             pitch: -0.9,
             ..loaded.start_camera()
@@ -4155,13 +4155,13 @@ mod tests {
     fn valhalla_waterfall_coverage_follows_its_vertex_alpha() {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
-        use blam_render::render::views::render_player_view_halo4::vertex_alpha_control::set_opaque;
+        use blam_render::render::render_structure_halo4::vertex_alpha_control::set_opaque;
         use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
         use blam_render::rasterizer::rasterizer_readback::read_back;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot_into;
         use blam_render::render::render_debug_structure::DebugColour;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render_structure::InstanceOrigin;
         use blam_sim::math::bounds::transform_point;
@@ -4328,7 +4328,7 @@ mod tests {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
         use blam_render::render::views::render_player_view_halo4::atmosphere_control::set_off;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_structure::InstanceOrigin;
         const SCENARIO: &str = "levels\\multi\\z11_valhalla\\z11_valhalla";
         const SIZE: [u32; 2] = [738, 473];
@@ -4406,8 +4406,8 @@ mod tests {
     fn m020_rock_blend_overlays_cut_by_vertex_alpha() {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
-        use blam_render::render::views::render_player_view_halo4::vertex_alpha_control::set_opaque;
-        use blam_render::render::render::engine_point;
+        use blam_render::render::render_structure_halo4::vertex_alpha_control::set_opaque;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_structure::InstanceOrigin;
         use blam_sim::math::bounds::transform_point;
         const SCENARIO: &str = "environments\\solo\\m020\\m020";
@@ -4577,7 +4577,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_auto_exposure_settles_by_the_light") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let part = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -4611,7 +4611,7 @@ mod tests {
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::harness::device;
-        use blam_render::render::render::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
         let file = tags.join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");

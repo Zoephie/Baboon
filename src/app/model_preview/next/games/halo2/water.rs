@@ -16,7 +16,7 @@ mod kit_tests {
     use blam_sim::render::render_layers_dx9::Dx9Layer;
     use blam_sim::render::pass_animation_dx9::animation_function;
     use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
-    use blam_sim::tag_files::tag_loader::TagReader;
+    use crate::app::model_preview::load::reader::TagReader;
     use blam_sim::render::render_view::View;
     use blam_render::rasterizer::rasterizer_states::CullKey;
     use blam_render::rasterizer::rasterizer_sampler_state_cache::Filter;
@@ -48,7 +48,7 @@ mod kit_tests {
         let flipbook = built.flipbook.as_ref().expect("zanzibar's bump animates its bitmap index");
         let keys: std::collections::HashSet<_> = flipbook.frames.iter().map(|t| t.key.clone()).collect();
         assert_eq!(keys.len(), flipbook.frames.len(), "one key an image");
-        let image = blam_sim::render_methods::material_resolve::resolve::decode_game_image(&reader, "scenarios\\bitmaps\\water\\water_mip", blam_tags::bitmap::SamplerKind::Texture2D, 0).expect("image 0");
+        let image = blam_sim::bitmaps::bitmap_images::decode_game_image(&reader, "scenarios\\bitmaps\\water\\water_mip", blam_tags::bitmap::SamplerKind::Texture2D, 0).expect("image 0");
         assert_eq!(signed_texture(&image).unwrap().key, signed_texture(&image).unwrap().key);
     }
 

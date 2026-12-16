@@ -5,7 +5,7 @@
 mod tests {
     use crate::app::export::load_referenced_tag_from_source;
     use blam_sim::render::render_hud_camera_view_odst::*;
-    use blam_sim::tag_files::test_kits::kit_source;
+    use crate::app::model_preview::harness::kit::kit_source;
     use blam_tags::game::GameId;
 
     /// A creature's team is its own `default team`, not a unit's: ODST's
@@ -39,7 +39,7 @@ mod tests {
             eprintln!("skipping: no ODST kit");
             return;
         };
-        let reader = blam_sim::tag_files::tag_loader::TagReader::new(&source);
+        let reader = crate::app::model_preview::load::reader::TagReader::new(&source);
         let glowbug = load_referenced_tag_from_source(
             &source,
             "objects\\levels\\multi\\guardian\\glowbug\\glowbug",

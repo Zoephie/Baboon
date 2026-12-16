@@ -40,7 +40,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::render::render_blend::Gen3Blend;
     #[allow(unused_imports)]
-    use blam_shade::shader_compiler::shader_include_gen3::Gen3Material;
+    use blam_render::render_methods::render_method_submit::Gen3Material;
     #[allow(unused_imports)]
     use blam_sim::render_methods::render_method_types::Gen3MaterialDialect;
     #[allow(unused_imports)]
@@ -58,7 +58,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo4::resolve_h4_effect_material;
     #[allow(unused_imports)]
-    use blam_sim::tag_files::tag_loader::TagReader;
+    use crate::app::model_preview::load::reader::TagReader;
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
     #[allow(unused_imports)]
@@ -78,7 +78,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::write_member;
     #[allow(unused_imports)]
-    use blam_render::render::render_transparents::pick_kind;
+    use blam_render::render::render_layer_filter::pick_kind;
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::BlendKey;
     #[allow(unused_imports)]

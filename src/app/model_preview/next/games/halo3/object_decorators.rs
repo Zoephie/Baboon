@@ -166,9 +166,9 @@ mod tests {
     #[test]
     fn a_kit_halo3_set_builds_its_object_draw() {
         use crate::app::model_preview::frame::build_frame;
-        use blam_sim::tag_files::test_kits::kit_preview;
+        use crate::app::model_preview::harness::kit::kit_preview;
         use blam_sim::tag_files::test_kits::kit_root;
-        use blam_sim::tag_files::test_kits::kit_source;
+        use crate::app::model_preview::harness::kit::kit_source;
         use blam_render::render::views::render_object_view_draws::build_object_draws;
         use crate::app::model_preview::state::ModelPreviewState;
         let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3)) else { return };

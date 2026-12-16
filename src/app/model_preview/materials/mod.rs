@@ -7,13 +7,13 @@
 use blam_sim::bitmaps::bitmap_images::Image;
 #[cfg(test)]
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use super::gen3::shaders::Gen3Sources;
+use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
 use blam_sim::render_methods::render_method_types::Gen3Shield;
 use blam_tags::bitmap::SamplerKind;
 
-use super::gen3::materials::{
-    prepare_gen3_material, reference_shader, shader_version_update,
-};
+use blam_render::render_methods::render_method_submit::prepare_gen3_material;
+use blam_sim::render_methods::render_method_types::reference_shader;
+use blam_sim::render_methods::render_method_types::shader_version_update;
 
 mod slots;
 pub(in crate::app) use slots::*;

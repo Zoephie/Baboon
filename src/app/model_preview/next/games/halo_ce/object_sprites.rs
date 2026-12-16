@@ -241,9 +241,9 @@ mod tests {
     #[test]
     fn a_played_event_keeps_the_object_view_drawing() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use blam_render::harness::object_shot::Shot;
-        use blam_render::harness::object_shot::ShotOptions;
-        use blam_render::harness::object_shot::shot_frame;
+        use blam_render::harness::shot::Shot;
+        use crate::app::model_preview::harness::shot::ShotOptions;
+        use crate::app::model_preview::harness::shot::shot_frame;
         use blam_tags::game::GameId;
         let Some(source) = kit_source(GameId::HaloCe) else {
             eprintln!("a_played_event_keeps_the_object_view_drawing: kit skipped (no Halo CE kit)");

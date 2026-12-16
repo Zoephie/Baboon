@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod tests {
-    use blam_sim::tag_files::tag_loader::TagReader;
+    use crate::app::model_preview::load::reader::TagReader;
     use blam_tags::TagFile;
     use blam_sim::render_methods::render_method_types::Gen3Texture;
     use blam_sim::render::render_shield_reach::*;
@@ -11,7 +11,7 @@ mod tests {
     use blam_tags::tag_file_backends::TagSource;
 
     fn kit() -> Option<TagSource> {
-        blam_sim::tag_files::test_kits::kit_source(blam_tags::game::GameId::HaloReach)
+        crate::app::model_preview::harness::kit::kit_source(blam_tags::game::GameId::HaloReach)
     }
 
     /// With `BLAM_TEST_HREK` (REACH-SHIELDCAMO): m52's club hologram's
@@ -27,7 +27,7 @@ mod tests {
         let Some(source) = kit() else {
             return;
         };
-        let reader = blam_sim::tag_files::tag_loader::TagReader::new(&source);
+        let reader = crate::app::model_preview::load::reader::TagReader::new(&source);
         let settings = ShieldSettings::read(&reader, "objects\\levels\\solo\\m52\\m52_club_hologram\\fx\\m52_club_holo_shield1").unwrap();
         assert!(settings.shows_third_person());
         assert!((settings.inverse_hit_time - 1.0).abs() < 1e-6);
@@ -55,7 +55,7 @@ mod tests {
             return;
         };
         let settings = ShieldSettings::read(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             "fx\\shield_impacts\\spartan_3p",
         )
         .unwrap();
@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn shield_noise_takes_the_stored_levels_and_the_pass_sampler() {
         use blam_sim::bitmaps::bitmap_images::ImageTexels;
-        use blam_sim::tag_files::test_kits::kit_source;
+        use crate::app::model_preview::harness::kit::kit_source;
         use blam_tags::game::GameId;
         let counts = |textures: &[Gen3Texture]| -> Vec<(String, Option<usize>)> {
             textures.iter().map(|texture| (texture.uniform.clone(), texture.mips.as_ref().map(|mips| mips.len()))).collect()

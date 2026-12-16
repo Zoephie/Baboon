@@ -272,11 +272,15 @@ mod behaviour {
     fn reach_block_choices(source: &TagSource, path: &str, frame: &ModelGpuFrame) -> (Vec<blam_sim::decorators::decorator_bake_reach::DecoratorLod>, Vec<(f32, f32, Option<(usize, f32, bool)>)>) {
         use crate::app::model_preview::load::TagReader;
         use blam_sim::render::render_view::View;
-        use crate::app::model_preview::next::games::halo3::object_decorators::{direct_view, gen3_set, shown_types};
-        use blam_render::decorators::decorators_reach::level::DECORATOR_THROTTLE;
-        use blam_render::decorators::decorators_reach::level::reach_lod_choice;
-        use blam_render::decorators::decorators_reach::level::reach_lod_distance;
-        use crate::app::model_preview::next::games::reach::object_decorators::{REACH_WHOLE_END, preview_definition, set_blocks};
+        use crate::app::model_preview::next::games::halo3::object_decorators::direct_view;
+        use blam_render::decorators::decorators::gen3_set;
+        use blam_render::decorators::decorators::shown_types;
+        use blam_render::decorators::decorators_reach::DECORATOR_THROTTLE;
+        use blam_render::decorators::decorators_reach::reach_lod_choice;
+        use blam_render::decorators::decorators_reach::reach_lod_distance;
+        use blam_render::decorators::decorators_reach::REACH_WHOLE_END;
+        use blam_render::decorators::decorators_reach::preview_definition;
+        use blam_render::decorators::decorators_reach::set_blocks;
         let tag = TagReader::new(source).load(path, "decorator_set", *b"dctr").expect("the set");
         let view = direct_view(&View::of_orbit(&frame.camera, SHOT_SIZE));
         let fov = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();

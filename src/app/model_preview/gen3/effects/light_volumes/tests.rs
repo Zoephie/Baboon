@@ -63,7 +63,7 @@ use blam_sim::render::render_quads::AntennaQuad;
 use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::PlacementTurn;
-use blam_sim::tag_files::test_kits::kit_source;
+use crate::app::model_preview::harness::kit::kit_source;
 use blam_tags::game::GameId;
 use blam_tags::TagFunction;
 use std::sync::Arc;
@@ -527,7 +527,7 @@ fn kit_reach_volumes_read_circular_depth_fade_and_lod() {
         let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl")
             .expect(path);
         read_definition(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             elements(tag.root(), "light_volumes")[0],
         )
         .expect(path)
@@ -563,7 +563,7 @@ fn kit_reach_volumes_read_their_fog() {
         let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl")
             .expect(path);
         read_definition(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             elements(tag.root(), "light_volumes")[0],
         )
         .expect(path)
@@ -587,7 +587,7 @@ fn kit_halo_3_volumes_keep_their_map() {
     let tag =
         load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl").expect(path);
     let volume = read_definition(
-        &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+        &crate::app::model_preview::load::reader::TagReader::new(&source),
         elements(tag.root(), "light_volumes")[0],
     )
     .expect(path);
@@ -689,7 +689,7 @@ fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
             0,
         )
     };
-    let reader = blam_sim::tag_files::tag_loader::TagReader::new(&source);
+    let reader = crate::app::model_preview::load::reader::TagReader::new(&source);
     let volumes = read_h3_light_volumes(&reader, &teleporter, 0, &markers, frame);
     let laid_out = |value: f32| {
         let values: blam_sim::objects::object_functions::FunctionValues =

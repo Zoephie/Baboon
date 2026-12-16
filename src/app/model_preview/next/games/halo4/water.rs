@@ -3,7 +3,8 @@
 
 #[cfg(test)]
 mod tests {
-    use blam_render::render::render_scene::{DrawableTags, Scene};
+    use blam_render::render::render_instance::DrawableTags;
+    use blam_render::render::render_scene::Scene;
     use blam_render::render::render_water_halo4::h4_water_layer;
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
 

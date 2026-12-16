@@ -12,11 +12,11 @@
 mod gate {
     use blam_render::render::views::object_view_halo1::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use blam_render::harness::object_shot::SHOT_SIZE;
-    use blam_render::harness::object_shot::Shot;
-    use blam_render::harness::object_shot::ShotOptions;
-    use blam_render::harness::object_shot::shot_frame;
-    use blam_render::harness::object_goldens::golden_pixels;
+    use crate::app::model_preview::harness::shot::SHOT_SIZE;
+    use blam_render::harness::shot::Shot;
+    use crate::app::model_preview::harness::shot::ShotOptions;
+    use crate::app::model_preview::harness::shot::shot_frame;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use blam_render::cache::Budget;
     use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;

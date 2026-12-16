@@ -68,7 +68,8 @@ pub(crate) fn h4_light_program(
     reader: &TagReader,
     physical: bool,
 ) -> Result<Arc<blam_shade::hlsl::parse::Program>, String> {
-    use super::materials::shaders::{h4_explicit_path, h4_program};
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo4::h4_explicit_path;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo4::h4_program;
     use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
     let index = if physical {
         POINT_PHYSICALLY_CORRECT

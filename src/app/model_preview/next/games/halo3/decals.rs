@@ -516,7 +516,7 @@ mod tests {
     /// when any cluster its collision sphere reaches is visible.
     #[test]
     fn a_decal_draws_through_any_cluster_its_system_reaches() {
-        use blam_render::render::render_debug_structure::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_visibility::visible_level;
         use blam_render::main::main_game::LevelRequest;
         use blam_render::main::main_game::load_level;

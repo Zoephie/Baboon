@@ -29,7 +29,7 @@ pub(in crate::app::model_preview) struct ResolveCaches {
     /// masterchief's visor variants all reach for the same detail map.
     pub(in crate::app::model_preview) bitmaps: HashMap<(String, i16), Option<TextureImage>>,
     /// Halo 2's: its shader templates and the kit's camo shader.
-    pub(in crate::app::model_preview) h2: crate::app::model_preview::h2::shader::resolve::H2ResolveCaches,
+    pub(in crate::app::model_preview) h2: blam_render::render_methods::render_method_submit_halo2::prepare::H2ResolveCaches,
     /// Pass maps by path and shape; a shader samples each in only one shape.
     /// By path, shape and image.
     pub(in crate::app::model_preview) dx9_images:

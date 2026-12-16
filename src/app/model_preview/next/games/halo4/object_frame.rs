@@ -63,9 +63,9 @@ mod gate {
     #[allow(unused_imports)]
     use blam_render::render::render_holograms_halo4::{H4ObjectHolograms, hologram_targets};
     #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::screen::H4ObjectLights;
+    use blam_render::render::render_lights_halo4::screen::object_view::H4ObjectLights;
     #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::screen::lights_stage;
+    use blam_render::render::render_lights_halo4::screen::object_view::lights_stage;
     #[allow(unused_imports)]
     use blam_render::render::render_lightmap_shadows_halo4::H4SelfShadow;
     #[allow(unused_imports)]
@@ -219,12 +219,12 @@ mod gate {
     };
     #[allow(unused_imports)]
     use blam_tags::tag_file_backends::TagSource;
-    use blam_sim::tag_files::test_kits::kit_source;
-    use blam_render::harness::object_shot::SHOT_SIZE;
-    use blam_render::harness::object_shot::Shot;
-    use blam_render::harness::object_shot::ShotOptions;
-    use blam_render::harness::object_shot::shot_frame;
-    use blam_render::harness::object_goldens::golden_pixels;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::app::model_preview::harness::shot::SHOT_SIZE;
+    use blam_render::harness::shot::Shot;
+    use crate::app::model_preview::harness::shot::ShotOptions;
+    use crate::app::model_preview::harness::shot::shot_frame;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use blam_render::cache::cache_budget::Budget;
     use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
@@ -710,8 +710,8 @@ mod gate {
         }
         if let Some(folder) = std::env::var_os("H2AOBJ_OUT").map(std::path::PathBuf::from) {
             let _ = std::fs::create_dir_all(&folder);
-            blam_render::harness::object_shot::save_png(&folder.join("decals.png"), &ours, SHOT_SIZE);
-            blam_render::harness::object_shot::save_png(&folder.join("no_decals.png"), &bare, SHOT_SIZE);
+            crate::app::model_preview::next::harness::object_shot::save_png(&folder.join("decals.png"), &ours, SHOT_SIZE);
+            crate::app::model_preview::next::harness::object_shot::save_png(&folder.join("no_decals.png"), &bare, SHOT_SIZE);
         }
         assert!(stats.pipelines_failed == 0 && stats.errors.is_empty(), "{} pipelines failed: {:?}", stats.pipelines_failed, stats.errors);
         assert!(!notes.iter().any(|note| note.contains("a decal draws into the albedo target")), "the decal is still refused: {notes:?}");
@@ -907,7 +907,7 @@ mod gate {
             candidates: &[("fx\\reach\\fx_library\\ambient\\smoke\\smoke_light_large\\smoke_light_large", "effect_scenery")],
             on: |source, shot, options| {
                 use blam_sim::camera::orbiting_camera::PERSPECTIVE_FOV_Y;
-                use blam_render::render::views::render_view::preview_center_radius;
+                use blam_sim::camera::orbiting_camera::model_center_radius as preview_center_radius;
                 options.dropped.retain(|name| name != "particles");
                 options.time = 2.0;
                 let probe = shot_frame(source, shot, options);

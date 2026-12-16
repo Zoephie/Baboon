@@ -28,7 +28,7 @@ mod tests {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AssemblyOptions, halo4_level_assembly_with};
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use blam_sim::objects::object_placement::halo3_level_objects;
+        use blam_render::render::render_objects::halo3_level_objects;
         use blam_sim::objects::object_placement::Halo3ObjectInputs;
         use crate::core::game::GameId;
         let scenario = "levels\\multi\\z05_cliffside\\z05_cliffside";

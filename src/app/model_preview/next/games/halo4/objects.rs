@@ -68,13 +68,13 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render::lighting_interface_halo4::h4_frame_value;
     #[allow(unused_imports)]
-    use blam_sim::tag_files::tag_loader::TagReader;
+    use crate::app::model_preview::load::reader::TagReader;
     #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
     #[allow(unused_imports)]
     use blam_sim::render::render_view::DepthConvention;
     #[allow(unused_imports)]
-    use blam_sim::objects::object_placement::Halo3LevelObjects;
+    use blam_render::render::render_objects::Halo3LevelObjects;
     #[allow(unused_imports)]
     use blam_sim::objects::object_definitions::Halo3ObjectModel;
     #[allow(unused_imports)]
@@ -201,7 +201,12 @@ mod tests {
         use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
         use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at, visible_level};
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_render::render::render::LevelMoment;
+        use blam_render::render::render::advance_level;
+        use blam_render::render::render::draw_until_ready;
+        use blam_render::render::render::scene_at;
+        use blam_render::render::render_visibility::visible_level;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use blam_tags::game::GameId;
         use blam_sim::visibility::visibility_collection::CameraClusterState;

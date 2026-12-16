@@ -197,7 +197,7 @@ mod tests {
     fn decorator_constants_bind_the_blocks_members() {
         use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Explicit;
         use blam_sim::tag_files::test_kits::kit_root;
-        use blam_sim::tag_files::test_kits::kit_source_at;
+        use crate::app::model_preview::harness::kit::kit_source_at;
         use blam_tags::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else {
             return;
@@ -330,14 +330,14 @@ mod tests {
     #[test]
     fn halo3_decorators_sway_in_the_levels_wind() {
         use blam_sim::scenario::wind_halo4::WindRule;
-        use blam_render::decorators::decorators_halo4::wind_moves_decorators;
+        use crate::app::model_preview::next::games::halo4::decorators::wind_moves_decorators;
         use blam_tags::game::GameId;
         if wind_moves_decorators(GameId::Halo3, "levels\\multi\\riverworld\\riverworld", WindRule::Halo3).is_none() {
             return;
         }
         use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Explicit;
         use blam_sim::tag_files::test_kits::kit_root;
-        use blam_sim::tag_files::test_kits::kit_source_at;
+        use crate::app::model_preview::harness::kit::kit_source_at;
         let Some(root) = kit_root(GameId::Halo3) else { return };
         let mut shaders = Halo3Shaders::new(&kit_source_at(&root, GameId::Halo3));
         for variant in [Halo3Decorator::Default, Halo3Decorator::Wavy] {
@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn odst_decorators_sway_in_the_levels_wind() {
         use blam_sim::scenario::wind_halo4::WindRule;
-        use blam_render::decorators::decorators_halo4::wind_moves_decorators;
+        use crate::app::model_preview::next::games::halo4::decorators::wind_moves_decorators;
         let _ = wind_moves_decorators(blam_tags::game::GameId::Halo3Odst, "levels\\atlas\\h100\\h100", WindRule::Halo3);
     }
 
@@ -373,9 +373,9 @@ mod tests {
         use blam_render::render::render_layer_filter::layered_frame;
         use blam_render::render::render_layer_filter::visible_level_layered;
         use blam_render::render::render_debug_structure::DebugColour;
-        use blam_render::render::render_debug_structure::LevelMoment;
+        use blam_render::render::render::LevelMoment;
         use blam_render::render::render::advance_level;
-        use blam_render::render::render_debug_structure::draw_until_ready;
+        use blam_render::render::render::draw_until_ready;
         use blam_render::render::render::scene_at;
         use blam_render::render::views::render_player_view::DECORATOR_SUN_AS_STORED;
         use blam_render::main::main_game::LevelRequest;

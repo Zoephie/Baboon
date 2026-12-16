@@ -5,7 +5,7 @@
 
 use blam_sim::effects::particles::ParticleRules;
 use blam_sim::game::game_rules::{HALO2AMP_SIM_RULES, HALO4_LOAD_RULES, HALO4_SIM_RULES, SimRules};
-use crate::app::model_preview::gen3::rules::Gen3Rules;
+use blam_sim::game::game_rules_gen3::Gen3Rules;
 use crate::app::model_preview::load::GameRules;
 
 /// `sim` with the preview's material hooks.

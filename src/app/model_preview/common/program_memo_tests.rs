@@ -9,7 +9,8 @@ use blam_shade::hlsl::program_memo::with_level_memo;
 /// equal empty lists would agree too).
 #[test]
 fn a_reflecting_load_keeps_the_reflection_alone() {
-    use crate::app::model_preview::gen3::shaders::{Gen3Sources, read_h3_definition};
+    use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
+    use crate::app::model_preview::gen3::shaders::read_h3_definition;
     use crate::core::game::GameId;
     let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo3) else {
         eprintln!("skipping: no Halo 3 kit");
@@ -102,7 +103,7 @@ fn untranslated_binds(game: crate::core::game::GameId, bsp: &str, limit: usize) 
         // unbound transform's identity (`unbound_xform`, as the passes'
         // own lookups take it).
         for (uniform, value) in &old.values {
-            let read = new.values.get(uniform).cloned().or_else(|| crate::app::model_preview::gen3::materials::unbound_xform(uniform));
+            let read = new.values.get(uniform).cloned().or_else(|| blam_sim::render_methods::render_method_query::unbound_xform(uniform));
             if read.as_ref() != Some(value) {
                 lost.push(format!("{path}: {uniform} was {value:?}, now {:?}", new.values.get(uniform)));
             }
@@ -122,7 +123,7 @@ fn untranslated_binds(game: crate::core::game::GameId, bsp: &str, limit: usize) 
             && let Some(definition) = crate::app::model_preview::gen3::shaders::read_h3_definition(&reader, &method.definition_path)
         {
             let options: Vec<usize> = method.options.iter().map(|o| (*o).max(0) as usize).collect();
-            let mut sources = crate::app::model_preview::gen3::shaders::Gen3Sources::new(&source);
+            let mut sources = blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources::new(&source);
             for entry in ["albedo", "static_per_pixel", "static_per_vertex", "static_sh"] {
                 if !definition.entry_points.iter().any(|e| e == entry) {
                     continue;

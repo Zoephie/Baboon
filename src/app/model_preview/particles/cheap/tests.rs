@@ -8,7 +8,7 @@ use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-use crate::app::model_preview::gen3::materials::StoredBlocksTexture as _;
+use blam_render::rasterizer::rasterizer_textures::StoredBlocksTexture as _;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::math::random_math::Random;

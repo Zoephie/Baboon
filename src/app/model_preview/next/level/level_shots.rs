@@ -147,7 +147,7 @@ mod level_shot {
         picked: Option<(u32, u32, [u32; 3])>,
         game: GameId,
     ) {
-        use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
+        use blam_render::render::views::render_player_view_halo4::STATIC_LIGHTING;
         use blam_tags::math::half_to_f32;
         use blam_render::rasterizer::rasterizer_readback::read_back;
         use blam_render::render_methods::render_method_submit::DrawContext;

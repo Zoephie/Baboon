@@ -58,7 +58,7 @@ use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::effects::strips::contrail::RunningContrail;
 use blam_sim::effects::strips::geometry::*;
-use blam_sim::tag_files::test_kits::kit_source;
+use crate::app::model_preview::harness::kit::kit_source;
 use blam_sim::effects::particles::ParticleDraw;
 use blam_sim::effects::particles::SimFrame;
 use blam_tags::game::GameId;
@@ -541,7 +541,7 @@ fn looks_of(
         .into_iter()
         .map(|element| {
             read_strip_look(
-                &blam_sim::tag_files::tag_loader::TagReader::new(source),
+                &crate::app::model_preview::load::reader::TagReader::new(source),
                 element,
                 beam,
             )

@@ -1,7 +1,7 @@
 use blam_sim::bitmaps::bitmap_images::read_gen3_bitmap;
 use blam_tags::bitmap::SamplerKind;
 use blam_sim::bitmaps::bitmap_images::Image;
-use blam_sim::tag_files::test_kits::kit_source;
+use crate::app::model_preview::harness::kit::kit_source;
 use blam_tags::game::GameId;
 
 /// With `BLAM_TEST_HREK`: `color_black`, the change-color map Emile's flair
@@ -14,7 +14,7 @@ fn kit_an_a8_bitmap_samples_black_with_its_alpha() {
     };
     let first_texel = |path: &str| {
         let (image, _, _) = read_gen3_bitmap(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             path,
             0,
             SamplerKind::Texture2D,

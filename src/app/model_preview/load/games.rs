@@ -288,7 +288,7 @@ pub(super) fn load_unreal_model(
 /// same machinery.
 pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPass)> {
     let mut passes = blam_render::render::render_lightmap_shadows_dx9::dx9_shadow_passes().to_vec();
-    passes.push(crate::app::model_preview::h2::gel_mask::gel_mask_pass());
+    passes.push(blam_render::render::render_lights_halo2::gel_mask_pass());
     passes.push(blam_render::render::render_lightmap_shadows::shadow_apply_pass());
     passes
 }
@@ -327,7 +327,7 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
             ))
         }
         blam_tags::game::Game::Halo2 if group == *b"shad" => {
-            let mut textures = crate::app::model_preview::h2::shader::resolve::resolve_h2_shader(
+            let mut textures = blam_render::render_methods::render_method_submit_halo2::prepare::resolve_h2_shader(
                 reader,
                 shader,
                 caches,

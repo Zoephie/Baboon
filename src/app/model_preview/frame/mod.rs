@@ -119,7 +119,7 @@ fn prepare_game_frames(
     time: f32,
 ) {
     frame.ce = ce::frame::ce_frame_of(data, &state.ce, time);
-    super::h2::frame::prepare(frame);
+    blam_render::render::render_halo2::prepare(frame);
     blam_render::render::render_halo1::prepare(frame);
 }
 

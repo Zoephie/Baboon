@@ -38,7 +38,7 @@ use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
-use blam_sim::tag_files::tag_loader::TagReader;
+use crate::app::model_preview::load::reader::TagReader;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 
@@ -48,7 +48,7 @@ use blam_sim::effects::screen_effect::*;
 use blam_sim::effects::screen_effect::add_screen_shader_materials;
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelMaterial;
-use blam_sim::tag_files::test_kits::kit_source;
+use crate::app::model_preview::harness::kit::kit_source;
 use blam_tags::game::GameId;
 
 #[test]
@@ -384,13 +384,13 @@ fn kit_reach_hides_body_damage_and_reads_its_noise_map() {
     assert!(!elements(tag.root(), "screen effects").is_empty());
     assert!(
         read_definitions(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             tag.root()
         )
         .is_empty()
     );
     let (image, ..) = blam_sim::render::screen_postprocess_reach::read_reach_screen_noise(
-        &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+        &crate::app::model_preview::load::reader::TagReader::new(&source),
     )
     .expect("monochrome_random");
     assert!(image.whole());
@@ -413,7 +413,7 @@ fn kit_halo3_lightning_without_a_lifetime_reads_its_raw_age() {
     };
     let path = "levels\\solo\\040_voi\\voi_lightning";
     let tag = load_referenced_tag_from_source(&source, path, "area_screen_effect", *b"sefc").expect(path);
-    let definitions = read_definitions(&blam_sim::tag_files::tag_loader::TagReader::new(&source), tag.root());
+    let definitions = read_definitions(&crate::app::model_preview::load::reader::TagReader::new(&source), tag.root());
     let definition = definitions.first().expect("one definition");
     assert!(definition.lifetime <= REAL_EPSILON, "no lifetime");
     let time = definition.time_falloff.as_ref().expect("a time falloff");

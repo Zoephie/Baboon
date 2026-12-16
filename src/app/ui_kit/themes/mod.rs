@@ -17,7 +17,7 @@ mod tests_files;
 /// A row's rules, or none.
 macro_rules! rules_or_none {
     () => {
-        super::rules::Rules::NONE
+        crate::app::ui_kit::themes::rules::Rules::NONE
     };
     ($rules:expr) => {
         $rules
@@ -54,7 +54,7 @@ macro_rules! tokens {
             }
 
             /// How it follows the tokens it is derived from, per appearance.
-            pub(in crate::app) fn rules(self) -> super::rules::Rules {
+            pub(in crate::app) fn rules(self) -> crate::app::ui_kit::themes::rules::Rules {
                 #[allow(unused_imports)]
                 use super::rules::*;
                 use Token::*;
@@ -82,13 +82,13 @@ macro_rules! tokens {
         /// How many tokens there are.
         pub(in crate::app) const TOKEN_COUNT: usize = [$($($id,)*)*].len();
 
-        pub(super) const DARK: [::eframe::egui::Color32; TOKEN_COUNT] = [$($(super::hex($dark),)*)*];
-        pub(super) const LIGHT: [::eframe::egui::Color32; TOKEN_COUNT] = [$($(super::hex($light),)*)*];
-        pub(super) const CLASSIC_LIGHT: [::eframe::egui::Color32; TOKEN_COUNT] = [$($(super::hex($classic),)*)*];
+        pub(super) const DARK: [::eframe::egui::Color32; TOKEN_COUNT] = [$($(crate::app::ui_kit::themes::hex($dark),)*)*];
+        pub(super) const LIGHT: [::eframe::egui::Color32; TOKEN_COUNT] = [$($(crate::app::ui_kit::themes::hex($light),)*)*];
+        pub(super) const CLASSIC_LIGHT: [::eframe::egui::Color32; TOKEN_COUNT] = [$($(crate::app::ui_kit::themes::hex($classic),)*)*];
 
         /// The installed theme, one packed colour per token.
         pub(super) static INSTALLED: [::std::sync::atomic::AtomicU32; TOKEN_COUNT] =
-            [$($(::std::sync::atomic::AtomicU32::new(super::pack(super::hex($light))),)*)*];
+            [$($(::std::sync::atomic::AtomicU32::new(crate::app::ui_kit::themes::pack(crate::app::ui_kit::themes::hex($light))),)*)*];
     };
 }
 

@@ -24,8 +24,11 @@ use blam_render::render::render::ModelGpuFrame;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_render::render::TargetRef;
 use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};  // MERGE: partially used: H4ObjectFeatures
-use crate::app::model_preview::next::games::halo_ce::object_frame::{CeObjectScene, ce_object_frame, ce_object_scene_after};  // MERGE: partially used: ce_object_frame
-use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};  // MERGE: partially used: ObjectFeatureSwitches
+use crate::app::model_preview::next::games::halo_ce::object_frame::CeObjectScene;  // MERGE: partially used: ce_object_frame
+use crate::app::model_preview::next::games::halo_ce::object_frame::ce_object_frame;
+use blam_render::render::views::object_view_halo1::ce_object_scene_after;
+use blam_render::render::views::object_view_reach::features::ObjectFeatureSwitches;  // MERGE: partially used: ObjectFeatureSwitches
+use blam_render::render::views::object_view_reach::features::ReachObjectFeatures;
 use blam_render::render::render_scene::Scene;
 use blam_render::render::render_visibility::VisibleSet;
 use blam_render::render::FrameDesc;
@@ -163,8 +166,8 @@ impl ObjectDraw for FakeGame {
 /// written, clearing nothing.
 #[test]
 fn the_grid_goes_under_the_games_composite() {
-    use crate::render::views::object_view_halo4::h4_object_frame;
-    use crate::render::views::object_view_halo1::ce_object_frame;
+    use blam_render::render::views::object_view_halo4::h4_object_frame;
+    use blam_render::render::views::object_view_halo1::ce_object_frame;
     let state = ModelPreviewState { show_grid: true, ..ModelPreviewState::default() };
     let frame = frame_of(&state, 1.0);
     let wrap = |desc: FrameDesc| GridUnder { game: Arc::new(FakeGame(desc, Scene::default())), plain: Arc::new(plain_object_scene(&frame)), place: Mutex::new(None) };

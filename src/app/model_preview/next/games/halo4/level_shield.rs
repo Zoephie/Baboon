@@ -12,7 +12,7 @@ mod tests {
     use blam_render::render::render_scene::Scene;
     use blam_sim::effects::cheap_attachments_halo4::{h4_always_shield, h4_effect_shield_parts};
     use blam_sim::effects::effect_scenery::object_group_tag;
-    use blam_sim::objects::object_placement::Halo3LevelObjects;
+    use blam_render::render::render_objects::Halo3LevelObjects;
 
     /// With the Halo 4 kit: the drop shield's bubble shows its live
     /// `base_shield` section's `fx\reach\shield_impacts\drop_shield`
@@ -41,7 +41,7 @@ mod tests {
     /// loaded (without the bubble) draws none.
     #[test]
     fn a_placed_halo4_drop_shield_draws_its_shield() {
-        use crate::app::model_preview::next::games::reach::level_shield::tests::kit_objects_placing;
+        use blam_render::render::render_objects_reach::shield_impact::tests::kit_objects_placing;
         use blam_sim::objects::object_placement::ObjectType;
         let scenario = "levels\\multi\\ca_warhouse\\ca_warhouse";
         let bubble = "objects\\equipment\\drop_shield\\drop_shield_shield\\drop_shield_shield";
@@ -62,7 +62,7 @@ mod tests {
         assert_eq!((instance.tags, instance.transform), (LEVEL_SHIELD_TAGS, objects.objects[added[0]].transform));
         assert!(blam_render::render::views::render_player_view_halo4::TRANSPARENTS_SELECT.intersects(LEVEL_SHIELD_TAGS));
         assert!(!scene.meshes[instance.mesh.0 as usize].desc.parts.is_empty());
-        let Some((plain, _)) = crate::app::model_preview::next::games::reach::attached_lights::tests::kit_objects(blam_tags::game::GameId::Halo4, scenario) else { return };
+        let Some((plain, _)) = blam_render::render::render_lights_reach::tests::kit_objects(blam_tags::game::GameId::Halo4, scenario) else { return };
         let (_, none) = place(&plain);
         assert!(none.materials.is_empty(), "control: {:?}", none.notes);
     }
@@ -73,7 +73,7 @@ mod tests {
     /// `shit` part at rest (the census's zero).
     #[test]
     fn effect_shields_carry_their_effects_scale() {
-        use crate::app::model_preview::next::games::reach::attached_lights::tests::{kit_objects, kit_objects_with};
+        use blam_render::render::render_lights_reach::tests::{kit_objects, kit_objects_with};
         let options = blam_sim::objects::object_placement::CreationOptions { not_automatically: true, ..Default::default() };
         let Some((objects, source)) = kit_objects_with(blam_tags::game::GameId::HaloReach, "levels\\solo\\m52\\m52", None, &options) else { return };
         let gather = |objects: &Halo3LevelObjects, source: &crate::core::source::TagSource| {

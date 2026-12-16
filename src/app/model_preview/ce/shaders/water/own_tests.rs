@@ -216,7 +216,7 @@ fn the_reflection_reads_the_bump_in_place_of_s0() {
 #[test]
 fn the_rippled_reflection_links_for_wgpu() {
     use blam_render::rasterizer::rasterizer_shader_definitions_halo1::PIXEL_VARYINGS;
-    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::link;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::link_halo1 as link;
     use blam_render::rasterizer::rasterizer_shader_definitions_halo1::object_vertex_stage;
     use blam_shade::hlsl::emit::Stage;
     use blam_shade::hlsl::naga_check::naga_check;

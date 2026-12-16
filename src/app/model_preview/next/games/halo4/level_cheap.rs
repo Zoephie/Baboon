@@ -16,7 +16,7 @@ mod tests {
         use blam_render::effects::cheap_particle_emitters_reach::{CheapExposure, ReachLevelCheap};
         use blam_sim::effects::cheap_attachments_halo4::h4_flag_host;
         use blam_sim::effects::cheap_attachments_reach::CheapHost;
-        use blam_sim::objects::object_placement::Halo3LevelObjects;
+        use blam_render::render::render_objects::Halo3LevelObjects;
         use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
         use blam_sim::tag_files::TagRef;
         use std::sync::Arc;

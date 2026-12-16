@@ -54,11 +54,11 @@ mod tests {
     #[allow(unused_imports)]
     use blam_sim::bitmaps::bitmap_images::Image;
     #[allow(unused_imports)]
-    use blam_sim::models::models::ModelGpuFrame;
+    use blam_render::render::render::ModelGpuFrame;
     #[allow(unused_imports)]
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     #[allow(unused_imports)]
-    use blam_sim::tag_files::tag_loader::TagReader;
+    use crate::app::model_preview::load::reader::TagReader;
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
     #[allow(unused_imports)]
@@ -145,7 +145,7 @@ mod tests {
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_kit_halo4_set_builds_its_object_draw() {
-        use blam_sim::models::models::build_frame;
+        use crate::app::model_preview::frame::build_frame;
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
         use blam_render::render::views::render_object_view_draws::build_object_draws;
         use crate::app::model_preview::state::ModelPreviewState;

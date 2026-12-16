@@ -14,7 +14,7 @@ use blam_render::harness::synthetic::*;
 #[test]
 fn the_warthog_normal_map_uploads_as_its_stored_blocks() {
     use blam_sim::bitmaps::bitmap_images::read_gen3_bitmap;
-    use blam_sim::bitmaps::bitmap_images::stored_blocks;
+    use blam_sim::bitmaps::bitmap_stored::stored_blocks;
     use blam_render::rasterizer::rasterizer_textures::StoredBlocksTexture as _;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::load::TagReader;

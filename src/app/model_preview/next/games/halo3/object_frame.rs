@@ -76,7 +76,7 @@ mod tests {
     /// material per render method); a mask that draws no region adds nothing.
     #[test]
     fn object_meshes_build_once_per_render_method() {
-        use blam_sim::tag_files::test_kits::kit_source;
+        use crate::app::model_preview::harness::kit::kit_source;
         let Some(source) = kit_source(blam_tags::game::GameId::Halo3) else {
             eprintln!("object_meshes_build_once_per_render_method: kit skipped");
             return;
@@ -152,7 +152,7 @@ mod tests {
     fn a_level_object_draws_its_decal_parts() {
         use blam_render::render_methods::render_method_submit::ALBEDO;
         use blam_render::render_methods::render_method_submit::DECAL;
-        use blam_sim::tag_files::test_kits::kit_source;
+        use crate::app::model_preview::harness::kit::kit_source;
         let Some(source) = kit_source(blam_tags::game::GameId::Halo3) else {
             eprintln!("a_level_object_draws_its_decal_parts: kit skipped");
             return;
@@ -191,7 +191,7 @@ mod tests {
     fn a_vertex_coloured_sky_mesh_draws_static_per_vertex_color() {
         use blam_render::render_methods::render_method_submit::VERTEX_COLOR_ENTRY_SOURCE;
         use blam_render::render_methods::render_method_submit::vertex_color_layout_id;
-        use blam_sim::tag_files::test_kits::kit_source;
+        use crate::app::model_preview::harness::kit::kit_source;
         use blam_render::render::render_mesh::StreamKind;
         use blam_render::render_methods::render_method_submit::VertexKind;
         let Some(source) = kit_source(blam_tags::game::GameId::Halo3) else {

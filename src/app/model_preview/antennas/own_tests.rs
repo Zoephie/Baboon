@@ -30,7 +30,7 @@ use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::posed_on;
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use blam_sim::bitmaps::bitmap_images::read_gen3_bitmap;
 #[allow(unused_imports)]
 use crate::app::model_preview::materials::decode_image;
 #[allow(unused_imports)]

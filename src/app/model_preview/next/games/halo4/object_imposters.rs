@@ -44,7 +44,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::h4_explicit_path;
     #[allow(unused_imports)]
-    use blam_sim::tag_files::tag_loader::TagReader;
+    use crate::app::model_preview::load::reader::TagReader;
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
     #[allow(unused_imports)]

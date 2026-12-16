@@ -56,7 +56,7 @@ use blam_sim::bitmaps::bitmap_images::read_gen3_bitmap;
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 #[allow(unused_imports)]
-use blam_sim::tag_files::tag_loader::TagReader;
+use crate::app::model_preview::load::reader::TagReader;
 #[allow(unused_imports)]
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
 #[allow(unused_imports)]
@@ -143,11 +143,11 @@ fn a_reach_flare_occludes_against_its_inner_share_only_once_it_is_large() {
 /// `BLAM_TEST_HREK` and `BLAM_TEST_H3EK`: the kits' tags folders.
 #[test]
 fn reach_flares_read_their_curves_and_halo_3s_their_bounds() {
-    use blam_sim::tag_files::test_kits::kit_source;
+    use crate::app::model_preview::harness::kit::kit_source;
     if let Some(reach) = kit_source(blam_tags::game::GameId::HaloReach) {
         let path = "objects\\props\\human\\unsc\\light_fixture_telescoping\\fx\\wide_flare";
         let flare = read_h3_flare(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&reach),
+            &crate::app::model_preview::load::reader::TagReader::new(&reach),
             path,
         )
         .unwrap();
@@ -161,7 +161,7 @@ fn reach_flares_read_their_curves_and_halo_3s_their_bounds() {
     if let Some(halo3) = kit_source(blam_tags::game::GameId::Halo3) {
         let path = "objects\\vehicles\\warthog\\fx\\running\\headlights";
         let flare = read_h3_flare(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&halo3),
+            &crate::app::model_preview::load::reader::TagReader::new(&halo3),
             path,
         )
         .unwrap();
@@ -175,7 +175,7 @@ fn reach_flares_read_their_curves_and_halo_3s_their_bounds() {
         // field is an enum there (the sentinel constructor's eye).
         let curved = "objects\\characters\\sentinel_constructor\\fx\\eyelight";
         let flare = read_h3_flare(
-            &blam_sim::tag_files::tag_loader::TagReader::new(&halo3),
+            &crate::app::model_preview::load::reader::TagReader::new(&halo3),
             curved,
         )
         .unwrap();
@@ -215,12 +215,12 @@ fn flares_read_their_occlusion_offset_direction() {
         OcclusionOffset::None,
     ];
     for (game, paths) in kits {
-        let Some(source) = blam_sim::tag_files::test_kits::kit_source(game) else {
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
             continue;
         };
         for (path, direction) in paths.into_iter().zip(directions) {
             let flare = read_h3_flare(
-                &blam_sim::tag_files::tag_loader::TagReader::new(&source),
+                &crate::app::model_preview::load::reader::TagReader::new(&source),
                 path,
             )
             .unwrap_or_else(|| panic!("{path}"));
