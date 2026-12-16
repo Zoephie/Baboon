@@ -28,5 +28,7 @@ pub(crate) mod harness;
 pub mod host;
 pub mod level;
 pub mod overlay;
+#[cfg(test)]
+mod render_kit_tests;
 pub mod scene;
 pub mod stages;
