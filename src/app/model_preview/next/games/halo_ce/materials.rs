@@ -108,7 +108,7 @@ pub(in crate::app::model_preview) struct CeObjectValues {
     /// scenery's looping animation (`scenery_new`): with them, the bones
     /// are worked out each draw at the draw's time in place of
     /// [`Self::bones`] (`sky_animation`).
-    pub animation: Option<Arc<super::sky_animation::CeSkyAnimation>>,
+    pub animation: Option<Arc<blam_sim::render::render_sky_halo1::CeSkyAnimation>>,
 }
 
 /// What `render_lighting` hands the lit model stages (`model.vsh`'s

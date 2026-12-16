@@ -64,7 +64,7 @@ use blam_sim::objects::lights_halo1::dynamic_light::{CeDynamicLight, CeLightLook
 use blam_sim::objects::lights_halo1::level_flare::{CeLightFlare, ce_object_light_flares};
 use blam_sim::objects::object_definitions_halo1::{DefinitionFacts, ce_region_permutation, change_colors, definition_facts, function_state};
 use blam_sim::render::render_objects_static_lighting_halo1::{CeObjectLighting, Halo1LightingBsp, Halo1ObjectLight, halo1_definition_flags_read, halo1_object_light_at};
-use super::sky_animation::{CeSkyAnimation, SkyAnimationRead, animation_weights, scenery_draw, scenery_permutation};
+use blam_sim::render::render_sky_halo1::{CeSkyAnimation, SkyAnimationRead, animation_weights, scenery_draw, scenery_permutation};
 use crate::app::model_preview::next::level::picking::skinned_vertex_position;
 use blam_tags::math::RealPoint3d;
 use super::shadows::{CasterInput, CeShadowMapMaterial, shadow_map_source};

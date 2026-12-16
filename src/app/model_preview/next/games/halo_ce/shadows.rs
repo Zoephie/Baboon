@@ -50,7 +50,7 @@ use super::materials::{clamp_bilinear, image_texture, put, put_register, solid};
 use super::receivers::{gather, place};
 use blam_sim::structures::structures_halo1::meets_box;
 use blam_sim::render::render_objects_static_lighting_halo1::dark_enough;
-use super::sky_animation::CeSkyAnimation;
+use blam_sim::render::render_sky_halo1::CeSkyAnimation;
 use super::structure::{CeLinkedPass, CeStructureBuilder, SHADOW_BLUR, SHADOW_MAP, STRUCTURE_CULL, by_slot, put_view, structure_layout};
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
