@@ -6,7 +6,7 @@ use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::load::GameRules;
 use blam_sim::game::game_rules::LoadRules;
 use blam_sim::effects::particles::ParticleRules;
-use crate::app::model_preview::reach::rules::SIMULATION;
+use blam_sim::game::game_rules::REACH_AND_HALO4_PARTICLES;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     load: LoadRules {
@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
             cheap_type_offset: 128,
             cheap_needs_event_duration: false,
             swarm_avoidance_layer: Some(27),
-            ..SIMULATION
+            ..REACH_AND_HALO4_PARTICLES
         },
         // `effect_new_looping` (X 0x82F08FB0): `up`/`gravity` at the object's origin,
         // looked up before markers (`effect_build_locations` 0x82F0F9D0).
