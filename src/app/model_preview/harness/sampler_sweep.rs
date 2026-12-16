@@ -383,7 +383,7 @@ fn sweep_h4(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tally>
         tally.first.get_or_insert_with(|| path.clone());
         match resolve(&reader, &mut caches, &path, group) {
             Ok(gen3) => {
-                let groups = crate::app::model_preview::next::games::halo4::materials::material_sampler_groups(&gen3);
+                let groups = blam_render::render_methods::render_method_submit_halo4::material_sampler_groups(&gen3);
                 let mut refused = false;
                 for (pass, textures) in &candidates {
                     refused |= count_pass(&mut tally, "object", &format!("{game:?} {path}.material ({shader}) {pass}"), textures, &groups);

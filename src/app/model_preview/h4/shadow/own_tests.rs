@@ -19,48 +19,6 @@ use blam_sim::render::render_lightmap_shadows_halo4::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 
-/// The sphere sits in the box: its top on the light plane at clip depth
-/// -1, its bottom inside, its middle at the map's centre.
-#[test]
-fn the_box_holds_the_sphere_from_the_light_plane_down() {
-    let center = [1.0, 2.0, 3.0];
-    let camera = H4ShadowCamera::new(H4ShadowCamera::DOWN, center, 0.5);
-    let clip = |point: Vector| {
-        let m = &camera.view_projection;
-        std::array::from_fn::<f32, 3, _>(|column| {
-            (0..3)
-                .map(|row| point[row] * m[row * 4 + column])
-                .sum::<f32>()
-                + m[12 + column]
-        })
-    };
-    let top = clip([1.0, 2.0, 3.5]);
-    let bottom = clip([1.0, 2.0, 2.5]);
-    assert!((top[2] + 1.0).abs() < 1e-5, "{top:?}");
-    assert!(bottom[2] > -1.0 && bottom[2] < 1.0, "{bottom:?}");
-    let middle = clip(center);
-    assert!(
-        middle[0].abs() < 1e-5 && middle[1].abs() < 1e-5,
-        "{middle:?}"
-    );
-    let side = clip([1.5, 2.0, 3.0]);
-    assert!(
-        (side[0].abs().max(side[1].abs()) - 1.0).abs() < 1e-5,
-        "the sphere's edge at the map's: {side:?}"
-    );
-    assert_eq!(camera.pixels, 264);
-}
-
-#[test]
-fn the_shadow_direction_turns_into_the_normal_buffers_space() {
-    let camera = H4ShadowCamera::new(H4ShadowCamera::DOWN, [0.0; 3], 1.0);
-    let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    assert_eq!(camera.direction_in(&identity), [-0.0, -0.0, 1.0]);
-    // A camera whose rows swap y and z.
-    let swapped = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0];
-    assert_eq!(camera.direction_in(&swapped), [-0.0, 1.0, -0.0]);
-}
-
 /// The Chief casts as a biped; the assault rifle, a weapon left at
 /// `default`, casts the blob shadow.
 #[test]

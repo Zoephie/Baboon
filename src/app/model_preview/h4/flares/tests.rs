@@ -1,6 +1,6 @@
 use crate::app::TagSource;
-use super::*;
-use blam_sim::effects::lens_flares::OcclusionOffset;
+use blam_sim::effects::lens_flares_halo4::*;
+use blam_sim::render::render_lens_flares_halo4::*;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
@@ -136,75 +136,4 @@ fn a_simple_box_occludes_against_its_inner_share() {
         "{} {pixels}",
         patch.expected
     );
-}
-
-/// A flare with nothing to draw, at the origin: enough for the arithmetic
-/// that reads only its flags.
-fn bare_flare_at() -> H4FlareAt {
-    let flare = H4LensFlare {
-        flags: H4FlareFlags {
-            rotate_occlusion_box: false,
-            no_occlusion_test: false,
-            first_person_only: false,
-            simple_occlusion_box: false,
-            no_opacity_feedback: false,
-        },
-        falloff: 0.0,
-        cutoff: 0.0,
-        near_fade: [0.0; 2],
-        far_fade: [0.0; 2],
-        occlusion_reflection: None,
-        occlusion_offset: 0.0,
-        offset_direction: OcclusionOffset::None,
-        inner_scale: 0.0,
-        falloff_function: 0,
-        rotation_function: blam_sim::effects::lens_flares::CoronaRotation::None,
-        rotation_scale: 0.0,
-        time_brightness: None,
-        age_brightness: None,
-        time_rotation: None,
-        age_rotation: None,
-        time_color: None,
-        age_color: None,
-        reflections: Vec::new(),
-        images: Vec::new(),
-    };
-    H4FlareAt {
-        object: 0,
-        node: 0,
-        position: [0.0; 3],
-        forward: [1.0, 0.0, 0.0],
-        only_under: None,
-        scale_by: String::new(),
-        secondary_by: String::new(),
-        change_color: None,
-        flare: Arc::new(flare),
-    }
-}
-
-#[test]
-fn visibility_counts_a_glimpse_as_ten_samples_and_expects_at_least_ten() {
-    let at = bare_flare_at();
-    assert_eq!(at.visibility(Some((5.0, 100.0))), 0.1);
-    assert_eq!(at.visibility(Some((0.0, 100.0))), 0.0);
-    assert_eq!(at.visibility(Some((20.0, 3.0))), 2.0);
-    assert_eq!(at.visibility(None), 0.0, "no patch, nothing seen");
-    let mut untested = (*at.flare).clone();
-    untested.flags.no_occlusion_test = true;
-    let untested = H4FlareAt {
-        flare: Arc::new(untested),
-        ..at
-    };
-    assert_eq!(untested.visibility(None), 1.0);
-}
-
-/// The tag's occlusion index still names its reflection once an earlier one
-/// is left out, names none when its own was, and stays past the end past it.
-#[test]
-fn the_occlusion_index_follows_its_reflection_past_those_left_out() {
-    let kept = [None, Some(0), Some(1)];
-    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, 2), Some(1));
-    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, 0), None);
-    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, -3), None);
-    assert_eq!(blam_sim::effects::lens_flares_halo4::kept_reflection(&kept, 7), Some(usize::MAX));
 }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub(in crate::app::model_preview) struct ResolveCaches {
     /// Halo 4's: its material shaders, bitmap kinds, hologram screens and
     /// camo texture.
-    pub(in crate::app::model_preview) h4: crate::app::model_preview::h4::materials::H4ResolveCaches,
+    pub(in crate::app::model_preview) h4: blam_render::render_methods::render_method_submit_halo4::H4ResolveCaches,
     pub(in crate::app::model_preview) gen3_shield: blam_sim::tag_files::lazy::Tried<Arc<Gen3Shield>>,
     pub(in crate::app::model_preview) gen3_sources: Option<Gen3Sources>,
     pub(in crate::app::model_preview) definitions:
