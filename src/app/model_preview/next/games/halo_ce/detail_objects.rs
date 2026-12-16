@@ -32,6 +32,7 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1DetailCollection, H
 use super::materials::{clamp_bilinear, image_texture, put, solid, view_axes};
 use super::structure::{CeLinkedPass, CeStructureBuilder, put_view};
 use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::structures::structure_detail_objects_halo1::{camera_cell, cell_drawn};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
@@ -88,17 +89,6 @@ pub fn detail_layout() -> VertexLayout {
             VertexAttribute { location: at("COLOR1"), format: VertexFormat::Float32x4, offset: 28 },
         ],
     }
-}
-
-/// The camera's cell (`int(camera / 8 − 0.5)`, truncated).
-pub fn camera_cell(camera: [f32; 3]) -> [i32; 3] {
-    camera.map(|axis| (axis / 8.0 - 0.5) as i32)
-}
-
-/// Whether `cell` is drawn from a camera in `camera` (within one on every
-/// axis).
-pub fn cell_drawn(cell: [i16; 3], camera: [i32; 3]) -> bool {
-    (0..3).all(|k| (i32::from(cell[k]) - camera[k]).abs() <= 1)
 }
 
 /// The six vertices of one instance at `position`, colour `rgb`, sprite
@@ -388,16 +378,6 @@ pub(in crate::app::model_preview) fn ce_place_detail_instances<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The camera's cell truncates `camera / 8 − 0.5`, and the window is
-    /// one cell each way; a cell two away is not drawn.
-    #[test]
-    fn the_cell_window_follows_the_camera() {
-        assert_eq!(camera_cell([20.0, -3.0, 4.1]), [2, 0, 0]);
-        assert!(cell_drawn([3, 1, 0], [2, 0, 0]));
-        assert!(!cell_drawn([4, 0, 0], [2, 0, 0]), "two cells off");
-        assert!(!cell_drawn([2, 0, 2], [2, 0, 0]), "two cells up");
-    }
 
     /// Six vertices an instance, the data's x frame, y type, z corner in
     /// 0, 1, 2, 0, 2, 3 order (×255.01 in the shader gives back the
