@@ -45,7 +45,6 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1BspAssembly, Halo1L
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use blam_sim::tag_files::TagRef;
 use blam_tags::bitmap::BitmapDefinition;
-use blam_tags::{TagFieldData, TagFile, TagReferenceData};
 
 use super::layer::{add_part, placeholder_mesh};
 use super::material::CornerFeed;
@@ -75,6 +74,7 @@ use blam_sim::effects::particles::sprite_frame;
 #[cfg(test)]
 use blam_sim::effects::particles::ParticleCorner;
 use crate::core::game::GameId;
+use blam_sim::objects::object_definitions::stand_in_object;
 use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::cross as cross3;
 
@@ -348,26 +348,6 @@ impl<'a> OcclusionMap<'a> {
     pub fn sheltered(&mut self, position: [f32; 3]) -> bool {
         position[2] < self.height(position[0], position[1])
     }
-}
-
-/// An object of `game` that attaches `effect` and nothing else: the object
-/// definition from the game's schema under `definitions`, one `attachments`
-/// element whose type is the effect, at no marker, under no function.
-pub(in crate::app::model_preview) fn stand_in_object(definitions: &Path, game: GameId, effect: &str) -> Result<TagFile, String> {
-    let schema = definitions.join(game.as_str()).join("object.json");
-    let mut tag = TagFile::new(&schema).map_err(|error| format!("{}: {error}", schema.display()))?;
-    {
-        let mut root = tag.root_mut();
-        let mut field = root.field_mut("attachments").ok_or("the object definition has no attachments")?;
-        let mut block = field.as_block_mut().ok_or("the object's attachments are not a block")?;
-        block.add_element();
-    }
-    tag.root_mut()
-        .field_path_mut("attachments[0]/type")
-        .ok_or("an attachment has no type")?
-        .set(TagFieldData::TagReference(TagReferenceData { group_tag_and_name: Some((u32::from_be_bytes(*b"effe"), effect.to_owned())) }))
-        .map_err(|_| "the attachment's type would not take the effect".to_owned())?;
-    Ok(tag)
 }
 
 /// A marker at the object's origin for each name `effect`'s locations use

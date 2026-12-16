@@ -74,7 +74,7 @@ use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
 use crate::app::model_preview::next::effects::systems::ParticleSet;
 use blam_sim::game::game_time::STILL_TIME;
-use crate::app::model_preview::next::effects::weather::stand_in_object;
+use blam_sim::objects::object_definitions::stand_in_object;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;

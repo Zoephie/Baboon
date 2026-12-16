@@ -246,7 +246,7 @@ pub(in crate::app::model_preview) fn effect_hosts(
     }
     for flag in flags {
         let path = flag.tag.path.as_str();
-        let Ok(object) = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, blam_sim::game::game_rules::halo4_engine_game(reader.source().game()), path) else { continue };
+        let Ok(object) = blam_sim::objects::object_definitions::stand_in_object(definitions, blam_sim::game::game_rules::halo4_engine_game(reader.source().game()), path) else { continue };
         let Ok(effect) = reader.load(path, "effect", *b"effe") else { continue };
         let names: Vec<String> = std::iter::once(String::new())
             .chain(blam_sim::tag_files::tag_fields::elements(effect.root(), "locations").into_iter().map(|location| blam_sim::effects::effects::marker_name(location, "marker name")))
