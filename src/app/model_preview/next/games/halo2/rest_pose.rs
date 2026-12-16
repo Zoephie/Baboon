@@ -45,7 +45,7 @@ use crate::app::model_preview::animation::list_model_animations;
 use crate::app::model_preview::animation::skin_point;
 use blam_sim::tag_files::tag_fields::holder_of;
 use blam_tags::math::matrix_math::rotate_by_rows;
-use blam_sim::game::game_time::TICKS_PER_SECOND;
+use blam_sim::game::game_time::AUTHORED_TICK_RATE;
 use crate::app::model_preview::data::{ModelPreviewData};
 use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::state::ModelPreviewState;
@@ -118,7 +118,7 @@ fn sample_decoded(
     playback.playing = false;
     playback.looped = false;
     playback.interpolate = true;
-    playback.time = frame / TICKS_PER_SECOND;
+    playback.time = frame / AUTHORED_TICK_RATE;
     let rows = animation_skinning_rows(data, state).ok_or("the skeleton is not drawn posed")?;
     Ok((rows, frame))
 }

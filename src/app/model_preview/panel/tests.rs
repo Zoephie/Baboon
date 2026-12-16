@@ -5,7 +5,7 @@ use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, ICON_BUTTON_SIZE, foundation_fonts, foundation_style,
 };
 use crate::app::{Baboon, TagSource};
-use blam_sim::game::game_time::TICKS_PER_SECOND;
+use blam_sim::game::game_time::AUTHORED_TICK_RATE;
 use crate::app::model_preview::state::MIN_MODEL_SETUP_WIDTH;
 use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
@@ -965,18 +965,18 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
         })),
         ..Default::default()
     };
-    playback.time = 9.5 / TICKS_PER_SECOND;
+    playback.time = 9.5 / AUTHORED_TICK_RATE;
     advance_playback_clock(
         &mut playback,
         1,
-        1.0 / TICKS_PER_SECOND,
+        1.0 / AUTHORED_TICK_RATE,
         10,
         9.0,
     );
     assert!(
-        (playback.time * TICKS_PER_SECOND - 4.5).abs() < 1e-3,
+        (playback.time * AUTHORED_TICK_RATE - 4.5).abs() < 1e-3,
         "{}",
-        playback.time * TICKS_PER_SECOND
+        playback.time * AUTHORED_TICK_RATE
     );
 }
 

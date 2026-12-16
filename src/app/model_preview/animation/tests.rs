@@ -22,7 +22,7 @@ use crate::app::editor::object_reference;
 use super::decode::decode_model_animation;
 use super::graph::list_model_animations;
 use super::*;
-use blam_sim::game::game_time::TICKS_PER_SECOND;
+use blam_sim::game::game_time::AUTHORED_TICK_RATE;
 use crate::app::model_preview::harness::kit::{kit_entry, kit_root, kit_source_at, kit_tag};
 
 /// The chief's model in a gen3 kit, without its extension.
@@ -319,7 +319,7 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
         ..PreviewAnimationPose::new(0, frames, &data.model.nodes)
     }));
     let offset_at = |state: &mut ModelPreviewState, frames: f32| {
-        state.animation.time = frames / TICKS_PER_SECOND;
+        state.animation.time = frames / AUTHORED_TICK_RATE;
         armature_node_positions(&data, state)[0][0] - bind[0][0]
     };
 
@@ -366,7 +366,7 @@ fn without_interpolation_the_pose_holds_each_frame() {
         &data.model.nodes,
     )));
     state.animation.looped = false;
-    state.animation.time = 0.5 / TICKS_PER_SECOND;
+    state.animation.time = 0.5 / AUTHORED_TICK_RATE;
 
     let blended = armature_node_positions(&data, &state);
     assert!(
@@ -382,7 +382,7 @@ fn without_interpolation_the_pose_holds_each_frame() {
     );
     assert_eq!(playback_frame_position(&state.animation, 2), 0.0);
 
-    state.animation.time = 1.0 / TICKS_PER_SECOND;
+    state.animation.time = 1.0 / AUTHORED_TICK_RATE;
     let next = armature_node_positions(&data, &state);
     assert!(
         (next[0][0] - bind[0][0] - 1.0).abs() < 1e-4,
