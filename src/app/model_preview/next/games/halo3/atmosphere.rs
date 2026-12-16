@@ -34,7 +34,7 @@ mod tests {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/riverworld/sky/riverworld.sky_atm_parameters");
         if !file.exists() {
-            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            blam_tags::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();

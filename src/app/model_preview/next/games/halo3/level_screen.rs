@@ -22,9 +22,9 @@ mod tests {
 
     use blam_sim::effects::screen_effect::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+    use blam_sim::effects::effect_scenery::EffectSceneryLoader;
     use blam_sim::game::game_time::STILL_TIME;
-    use crate::core::game::GameId;
+    use blam_tags::game::GameId;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
     use blam_tags::math::RealPoint3d;
@@ -46,13 +46,13 @@ mod tests {
         let scenario = r"levels\dlc\descent\descent";
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
-            crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("a kit"), &file);
+            blam_tags::test_kits::skip_missing(blam_tags::test_kits::kit_var(game).unwrap_or("a kit"), &file);
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
         let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("the level loads");
-        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
+        let source = blam_sim::tag_files::test_kits::kit_source_at(&tags, game);
         let mut loader = EffectSceneryLoader::new(&source, game);
         let placements = loader.screen_effects(&level, STILL_TIME);
         let screen = Halo3LevelScreen::new(placements, None).expect("descent's gravlifts place screen effects");
@@ -83,7 +83,7 @@ mod tests {
         // boost 0.15, desaturation 0.28, a lilac filter) holds everywhere,
         // past every placement; inside the lift the stronger of each wins.
         let placements = loader.screen_effects(&level, STILL_TIME);
-        let global = Halo3LevelScreen::read(placements, &crate::app::model_preview::load::TagReader::new(&source), scenario).expect("descent's screen");
+        let global = Halo3LevelScreen::read(placements, &blam_sim::tag_files::tag_loader::TagReader::new(&source), scenario).expect("descent's screen");
         assert!(global.global.is_some(), "descent names a global screen effect");
         let far = global.apply(base, &camera_at([at[0], at[1], at[2] + 500.0]), STILL_TIME);
         println!("descent's global: {:?}", far.screen);

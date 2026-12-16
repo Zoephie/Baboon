@@ -25,12 +25,13 @@ mod tests {
     /// effect, and the counts print.
     #[test]
     fn guardian_effect_scenery_and_flocks_read() {
-        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::core::game::GameId;
+        use blam_render::main::main_game::LevelRequest;
+        use blam_render::main::main_game::load_level;
+        use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/guardian/guardian.scenario");
         if !file.exists() {
-            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            blam_tags::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
         let definitions = crate::core::bundled::locate_definitions_root();

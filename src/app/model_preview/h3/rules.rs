@@ -2,9 +2,9 @@
 //! (`game_rules::{HALO3_LOAD_RULES, HALO3_SIM_RULES, ODST_SIM_RULES}`) with
 //! the renderer's own.
 
-use crate::app::model_preview::gen3::rules::Gen3Rules;
+use blam_sim::game::game_rules_gen3::Gen3Rules;
 use blam_sim::render::parameter_animation_gen3::Gen3Clock;
-use crate::app::model_preview::load::GameRules;
+use blam_sim::game::game_rules::GameRules;
 use blam_sim::game::game_rules::{HALO3_LOAD_RULES, HALO3_SIM_RULES, ODST_SIM_RULES};
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {

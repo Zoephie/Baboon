@@ -2,11 +2,11 @@
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::FunctionValues;
+use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_tags::tag_function::FunctionType;
 
-use crate::app::model_preview::gen3::shaders::*;
+use blam_sim::render::parameter_animation_gen3::*;
 
 fn animation(input: &str, range: &str) -> Gen3Animation {
     Gen3Animation {
