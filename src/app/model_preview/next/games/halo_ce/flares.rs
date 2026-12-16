@@ -100,7 +100,8 @@ use blam_sim::tag_files::tag_fields::has_flag_in_any;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 #[cfg(test)]
@@ -108,20 +109,43 @@ use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, 
 #[cfg(test)]
 use crate::app::model_preview::next::effects::flare_occlusion::flare_taps;
 use crate::app::model_preview::next::games::reach::screen_fog::screen_quad_layout;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::transform_vector;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PartKind, PassRef,
-    PickId, Scene, VertexKind, VisibleSet,
-};
-use crate::app::model_preview::next::stages::StageDesc;
-use crate::app::model_preview::next::stages::desc::{PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::StageDesc;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
 use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::dot;

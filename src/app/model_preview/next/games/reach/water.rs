@@ -95,7 +95,7 @@ use blam_sim::tag_files::{BackendTags, TagRef};
 use super::level::{ReachPartLighting, cluster_part_lighting, reach_level_bindings};
 use super::materials::{ReachCubemapTable, ReachLevelBindings, level_texture};
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{Mat4, mat_mul};
 use crate::app::model_preview::next::games::halo3::level_frame::{BlockValue, blend_key, halo3_view_projection};
@@ -109,17 +109,46 @@ use crate::app::model_preview::next::games::halo3::water::{
     CORNER_BC, UNDERWATER_FOG_ENTRY, WaterFrame, WaterPatchMesh, overlay_block, push_underwater_fog, ripple_buffer_center, ripple_stages, screen_strip_layout,
     underwater_fog_state, underwater_fog_textures,
 };
-use crate::app::model_preview::next::gpu::pipeline::CullKey;
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{StreamStep, VertexFormat, layout_id_with};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene,
-    StorageData, StreamDesc, VertexKind, VertexLayout,
-};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::StreamStep;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::layout_id_with;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render::render_mesh::StreamDesc;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageDesc;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetRef;
 use crate::core::source::TagSource;
 
 /// The frame entry Reach's water draws at (its stage selects it).
@@ -425,7 +454,7 @@ pub fn reach_underwater_fog(
     globals: Option<Arc<crate::app::model_preview::next::games::halo3::level_frame::Halo3LevelState>>,
     targets: &LayerTargets,
 ) -> Result<ExplicitMaterial, String> {
-    use crate::app::model_preview::next::cache::shaders::StageSource;
+    use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
     let mut stages = Vec::new();
     let mut keep = |id: ShaderId| -> Result<ShaderId, String> {
         let (source, fragment) = stage(id).ok_or("reach underwater fog: a stage the shaders did not keep")?;
@@ -1197,14 +1226,14 @@ mod tests {
         loaded: &crate::app::model_preview::next::level::load::LoadedLevel,
         camera: &blam_sim::camera::flying_camera::FlyingCamera,
         layers: crate::app::model_preview::next::host::layers::LevelLayers,
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        gpu: &blam_render::rasterizer::Gpu,
+        caches: &mut blam_render::cache::ResourceCaches,
     ) -> Vec<[u8; 4]> {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::host::layers::{layered_frame, visible_level_layered};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         let mut walk = CameraClusterState::default();
         let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, USER_SIZE, false, &mut walk, layers);
@@ -1247,10 +1276,11 @@ mod tests {
     /// of the open water below the rocks whose green passes 130.
     #[test]
     fn forge_halo_water_reads_the_camera() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::host::layers::LevelLayers;
         let Some((loaded, camera)) = forge_halo_at_the_pool() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_water_reads_the_camera") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_water_reads_the_camera") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         // The open water below the rocks, right of the sand.
         let pale = |p: &[[u8; 4]]| -> f32 {
@@ -1281,9 +1311,10 @@ mod tests {
     /// the fog layer against it without), its mean and its spread.
     #[test]
     fn forge_halo_water_writes_the_depth() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::host::layers::LevelLayers;
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_water_writes_the_depth") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_water_writes_the_depth") else { return };
         let fog_added = |uncopied: bool| -> Option<(f32, f32)> {
             super::WATER_DEPTH_UNCOPIED.store(uncopied, std::sync::atomic::Ordering::Relaxed);
             let loaded = forge_halo_at_the_pool();

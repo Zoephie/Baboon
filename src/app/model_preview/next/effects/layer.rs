@@ -40,11 +40,27 @@ use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::cross;
 use blam_sim::math::bounds::normalize;
-use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
-use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
-use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart, PartKind, SortPoint};
-use crate::app::model_preview::next::scene::{MaterialId, Scene};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render::render_instance::PickId;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageDesc;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::sky_atm::atmosphere::AtmosphereConstants;
 
@@ -120,7 +136,7 @@ pub(in crate::app::model_preview) fn reach_of(corners: &[ParticleCorner], rest: 
 /// tagged [`PARTICLES`] in `cluster`.
 pub(in crate::app::model_preview) fn add_part(scene: &mut Scene, mesh: MeshDesc, cluster: Option<(u8, u16)>) -> u32 {
     scene.meshes.push(MeshEntry { desc: mesh });
-    let mesh = crate::app::model_preview::next::scene::mesh::MeshId(scene.meshes.len() as u32 - 1);
+    let mesh = blam_render::render::render_mesh::MeshId(scene.meshes.len() as u32 - 1);
     scene.instances.push(Instance {
         mesh,
         transform: IDENTITY_TRANSFORM,
@@ -427,11 +443,11 @@ mod tests {
     use super::*;
     use blam_sim::render::render_blend::Gen3Blend;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::scene::VisibleSet;
-    use crate::app::model_preview::next::scene::material::MaterialPasses;
-    use crate::app::model_preview::next::stages::FrameDesc;
-    use crate::app::model_preview::next::stages::desc::TargetFormats;
-    use crate::app::model_preview::next::stages::executor::plan_frame;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render_methods::render_method_submit::MaterialPasses;
+    use blam_render::render::FrameDesc;
+    use blam_render::render::render_stages::TargetFormats;
+    use blam_render::render::render::plan_frame;
     use blam_sim::effects::particles::SpriteShader;
     use blam_tags::math::RealPoint3d;
 
@@ -507,7 +523,7 @@ mod tests {
             for (distance, offset) in parts {
                 let fed = MaterialFeed { feed: Arc::new(Fixed), part: 0, sort_offset: offset };
                 let material = ParticleMaterial::new(Arc::new(SpriteShader::plain(Gen3Blend::Additive)), [[0.0; 4]; 10], 0.0, Some(TargetRef::Depth), fed);
-                assert!(material.pass(PARTICLE_ENTRY, crate::app::model_preview::next::scene::VertexKind::World).is_some());
+                assert!(material.pass(PARTICLE_ENTRY, blam_render::render_methods::render_method_submit::VertexKind::World).is_some());
                 scene.materials.push(MaterialEntry { passes: Arc::new(material) });
                 let id = MaterialId(scene.materials.len() as u32 - 1);
                 let bounds = Aabb { min: ahead(distance), max: ahead(distance) };

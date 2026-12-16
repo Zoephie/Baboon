@@ -1136,8 +1136,9 @@ fn app_shots_of_the_theme_editor() {
 /// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
 /// no adapter.
 pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
-    use crate::app::model_preview::next::gpu::{Gpu, device::block_on};
-    if crate::app::model_preview::next::gpu::device::gpu_tests_skipped() {
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::rasterizer::block_on;
+    if blam_render::rasterizer::rasterizer::gpu_tests_skipped() {
         return None;
     }
     use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};

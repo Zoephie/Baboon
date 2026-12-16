@@ -78,24 +78,59 @@ use blam_sim::models::models::RenderModelVertex;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{ResolveCaches, decode_game_image};
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 #[cfg(test)]
-use crate::app::model_preview::next::cache::shaders::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::mat_row;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,
-    MeshPart, PartKind, PassRef, PickId, Scene, SortPoint, VertexKind, VisibleSet,
-};
-use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, PassFilter, Select, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::ClearValues;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetDesc;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 use blam_shade::hlsl::wgpu_layout::attribute_location;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, WgpuInterface};
 use blam_tags::bitmap::SamplerKind;
@@ -692,7 +727,7 @@ pub fn mirror_pass_state() -> PassState {
 pub fn mirror_targets() -> [TargetDesc; 2] {
     [
         TargetDesc { name: "mirror", format: wgpu::TextureFormat::Rgba8Unorm, size: None },
-        TargetDesc { name: "mirror depth", format: crate::app::model_preview::next::gpu::DEPTH_FORMAT, size: None },
+        TargetDesc { name: "mirror depth", format: blam_render::rasterizer::DEPTH_FORMAT, size: None },
     ]
 }
 
@@ -1871,7 +1906,7 @@ mod tests {
         let mut with_mirror = frame.targets.clone();
         with_mirror.extend(mirror_targets());
         assert_eq!(with_mirror[6].name, "mirror");
-        assert_eq!(with_mirror[7].format, crate::app::model_preview::next::gpu::DEPTH_FORMAT);
+        assert_eq!(with_mirror[7].format, blam_render::rasterizer::DEPTH_FORMAT);
         assert_eq!((MIRROR_COLOR, MIRROR_DEPTH), (TargetRef::Frame(6), TargetRef::Frame(7)));
         assert_ne!(MIRROR_COLOR, SHADOW_MAP);
     }
@@ -2044,11 +2079,12 @@ mod tests {
     /// which leaves the diffuse stage out).
     #[test]
     fn a10a_diffuse_lands_on_the_lightmap_depth() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render::run_frame;
         let Some((source, structure, geometry, lightmap)) = a10a() else {
             eprintln!("a10a_diffuse_lands_on_the_lightmap_depth: kit skipped (no Halo CE kit)");
             return;

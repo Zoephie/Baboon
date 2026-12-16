@@ -73,12 +73,16 @@ use blam_sim::objects::object_placement::LevelObject;
 use blam_sim::render::render_objects_static_lighting::Halo3ObjectLight;
 use blam_sim::math::bounds::compose;
 use blam_sim::objects::object_definitions::halo3_object_definition;
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_scene::Scene;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::transform_point;
-use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
-use crate::app::model_preview::next::scene::mesh::MeshId;
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_mesh::MeshId;
 
 /// The sort offset a sky object's transparent parts add
 /// (`add_transparent_mesh_part`: `offset += 100000` when the part is the
@@ -242,7 +246,7 @@ pub fn place_sky_objects(scene: &mut Scene, objects: &Halo3LevelObjects, skies: 
 /// frame's `skies[0]` (`expand_sky_object` draws only it; none when no
 /// visible cluster has a sky). Other `SKY`-tagged drawables (patchy fog,
 /// water fog) are not sky objects and stay.
-pub fn keep_visible_sky(visible: &mut crate::app::model_preview::next::scene::VisibleSet, skies: &[(u16, std::ops::Range<u32>)], sky: Option<u16>) {
+pub fn keep_visible_sky(visible: &mut blam_render::render::render_visibility::VisibleSet, skies: &[(u16, std::ops::Range<u32>)], sky: Option<u16>) {
     if skies.is_empty() {
         return;
     }
@@ -291,7 +295,7 @@ mod tests {
     /// sky, no sky object draws; a level without sky objects is untouched.
     #[test]
     fn the_view_keeps_only_its_visible_sky() {
-        use crate::app::model_preview::next::scene::VisibleSet;
+        use blam_render::render::render_visibility::VisibleSet;
         let all = VisibleSet { instances: (0..8).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
         let skies = vec![(0u16, 2..4), (1u16, 5..7)];
         let kept = |sky: Option<u16>| {
@@ -325,8 +329,8 @@ mod tests {
     fn riverworld_sky_is_an_object_drawn_as_the_sky() {
         use super::super::objects::{halo3_level_objects, halo3_place_object_meshes};
         use blam_sim::objects::object_placement::Halo3ObjectInputs;
-        use crate::app::model_preview::next::scene::mesh::MeshId;
-        use crate::app::model_preview::next::scene::instance::Picked;
+        use blam_render::render::render_mesh::MeshId;
+        use blam_render::render::render_picking::Picked;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
@@ -343,7 +347,7 @@ mod tests {
         let lights = sky_lights(&level, &provider, &mut warnings);
         let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &provider);
         let mut scene = Scene::default();
-        let mut fake = |_: &mut Scene, _: &blam_sim::objects::object_definitions::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask, _: Option<&[[f32; 4]]>| vec![(MeshId(0), IDENTITY_TRANSFORM)];
+        let mut fake = |_: &mut Scene, _: &blam_sim::objects::object_definitions::Halo3ObjectModel, _: &blam_render::render::render_objects::RegionMask, _: Option<&[[f32; 4]]>| vec![(MeshId(0), IDENTITY_TRANSFORM)];
         let placed = halo3_place_object_meshes(&mut scene, &objects, &mut fake);
         let sky_before = scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::SKY)).count();
         let made = append_sky_objects(&mut objects, &level, &lights, &provider, &mut warnings);
@@ -392,8 +396,8 @@ mod tests {
     fn construct_waterfalls_draw_with_their_sky() {
         use super::super::objects::{halo3_level_objects, halo3_place_object_meshes_except};
         use blam_sim::objects::object_placement::Halo3ObjectInputs;
-        use crate::app::model_preview::next::scene::instance::Picked;
-        use crate::app::model_preview::next::scene::mesh::MeshId;
+        use blam_render::render::render_picking::Picked;
+        use blam_render::render::render_mesh::MeshId;
         let Some(level) = kit_level("levels\\multi\\construct\\construct") else { return };
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3);
         let definitions = crate::core::bundled::locate_definitions_root();
@@ -415,7 +419,7 @@ mod tests {
         assert!(others > 100, "the control: construct's other objects ({others}) are no sky children");
 
         let mut scene = Scene::default();
-        let mut fake = |_: &mut Scene, _: &blam_sim::objects::object_definitions::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask, _: Option<&[[f32; 4]]>| vec![(MeshId(0), IDENTITY_TRANSFORM)];
+        let mut fake = |_: &mut Scene, _: &blam_sim::objects::object_definitions::Halo3ObjectModel, _: &blam_render::render::render_objects::RegionMask, _: Option<&[[f32; 4]]>| vec![(MeshId(0), IDENTITY_TRANSFORM)];
         let left_out: Vec<u32> = children.iter().map(|&(o, _)| o).collect();
         let placed = halo3_place_object_meshes_except(&mut scene, &objects, &left_out, &mut fake);
         let picked = |i: &Instance| matches!(i.pick.decode(), Picked::Object(o) if o == waterfall);

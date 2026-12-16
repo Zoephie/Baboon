@@ -105,7 +105,7 @@ fn run_window() -> Result<()> {
 
 /// eframe's wgpu backend, on which the preview's renderer is installed.
 fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
-    use crate::app::model_preview::next::gpu::Gpu;
+    use blam_render::rasterizer::Gpu;
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
     eframe::NativeOptions {
         viewport,

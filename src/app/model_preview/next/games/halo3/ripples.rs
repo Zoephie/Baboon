@@ -36,7 +36,7 @@ use blam_sim::tag_files::BackendTags;
 
 use super::water::{WaterSetup, ripple_pattern};
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
-use crate::app::model_preview::next::stages::TargetRef;
+use blam_render::render::TargetRef;
 use crate::core::source::TagSource;
 
 /// The ripple parts of `level`'s started attachments (`loader`'s, at the

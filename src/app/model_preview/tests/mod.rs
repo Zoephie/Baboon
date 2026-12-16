@@ -6,3 +6,5 @@ mod kit_objects;
 mod sprite_reads;
 mod material_highlight;
 mod snapshot;
+mod render_plain_object;
+mod render_synthetic;

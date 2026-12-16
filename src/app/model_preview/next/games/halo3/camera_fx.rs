@@ -80,11 +80,12 @@ use blam_sim::render::camera_fx_settings::*;
 #[allow(unused_imports)]
 use blam_sim::render::color_grading::*;
 
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 #[cfg(test)]
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::stages::StageKind;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render::StageKind;
 
 /// The post chain's shaders for a view's camera FX values: the threshold,
 /// the bloom and the composite, constants written into the source; the SSAO
@@ -241,7 +242,7 @@ pub const BLOOM_LEVELS: [i32; 3] = [4, 16, 64];
 /// they were full-size, every level's work done once a pixel: about 15 ms a
 /// frame at 2460×1568). Off only under FRAME-PERF's test switch (`bloom`).
 pub fn bloom_levels_own_size() -> bool {
-    !crate::app::model_preview::next::stages::executor::frame_caches_off("bloom")
+    !blam_render::render::render::frame_caches_off("bloom")
 }
 
 /// The bloom (1-h3 C.4 steps 5–8; MCC `sub_18029C058`, `gaussian_blur_fixed`
@@ -861,7 +862,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
             ),
         )
         .with_constants(vec![c.sun_pos, c.inner_size, [c.intensity_clamp, 0.0, 0.0, 0.0]]);
-        let small = !crate::app::model_preview::next::stages::executor::frame_caches_off("lightshafts");
+        let small = !blam_render::render::render::frame_caches_off("lightshafts");
         // `downsample_4x4_gaussian`'s nine `tex2D_offset` taps, 2 source
         // texels apart, bilinear, at the quarter texel's centre.
         let downsample_small = post_stage(
@@ -1129,8 +1130,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
 /// `constants` bound after the input where the stage takes them; the
 /// surface's red.
 #[cfg(test)]
-pub(crate) fn meter_mini(gpu: &crate::app::model_preview::next::gpu::Gpu, fs: &str, constants: Option<&[[f32; 4]]>, size: [u32; 2], alpha: impl Fn(u32) -> f32) -> f32 {
-    use crate::app::model_preview::next::gpu::readback::read_back;
+pub(crate) fn meter_mini(gpu: &blam_render::rasterizer::Gpu, fs: &str, constants: Option<&[[f32; 4]]>, size: [u32; 2], alpha: impl Fn(u32) -> f32) -> f32 {
+    use blam_render::rasterizer::rasterizer_readback::read_back;
     use wgpu::util::DeviceExt;
     let source = format!(
         "{fs}\n@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{\n    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));\n    return vec4<f32>(p * 2.0 - 1.0, 0.5, 1.0);\n}}\n"
@@ -1221,8 +1222,8 @@ mod tests {
     /// range: kept, the CPU twin's value as before).
     #[test]
     fn the_threshold_reads_pixels_in_the_dark_targets_range() {
-        use crate::app::model_preview::next::gpu::readback::read_back;
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_threshold_reads_pixels_in_the_dark_targets_range") else { return };
+        use blam_render::rasterizer::rasterizer_readback::read_back;
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_threshold_reads_pixels_in_the_dark_targets_range") else { return };
         let values = CameraFxValues::default();
         let chain = values.post_chain();
         let StageSource::Wgsl(fs) = &chain.threshold.stage.source else { panic!("wgsl") };
@@ -1621,7 +1622,7 @@ mod tests {
         if !bloom_levels_own_size() {
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_exposure_surface_weights_the_lower_screen") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_exposure_surface_weights_the_lower_screen") else { return };
         let stage = exposure_stage(0.4);
         let StageSource::Wgsl(fs) = &stage.stage.source else { panic!("wgsl") };
         let constants = stage.constants.clone().expect("the sensitivity");

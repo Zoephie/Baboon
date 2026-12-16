@@ -54,8 +54,9 @@ use std::sync::Arc;
 
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, PASS_GLSL_VERSION};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::render::render::HEADER_BYTES;
 use blam_shade::hlsl::wgpu_layout::{Layout, attribute_location, uniform_block, varying_location};
 use blam_shade::interface::{Attribute, ValueType, WgpuInterface};
 use blam_shade::translate::wgpu_pixel_stage;

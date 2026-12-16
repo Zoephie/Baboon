@@ -66,18 +66,39 @@ use blam_sim::render::render_quads::AntennaQuad;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use crate::app::model_preview::next::effects::shader::particle_layout;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,
-    PartKind, PassRef, PickId, Scene, SortPoint, VertexKind,
-};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::VertexKind;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 
 /// The groups' own stage's entry, for a frame whose transparents do not
@@ -265,7 +286,7 @@ pub type MovedFlag = (usize, Vec<([f32; 3], [f32; 3])>);
 impl CeObjectSimulations {
     /// Where particles land (`particle_ground`), found once.
     fn ground(&mut self, frame: &ModelGpuFrame) -> f32 {
-        *self.ground.get_or_insert_with(|| crate::app::model_preview::common::grid::particle_ground(&frame.preview))
+        *self.ground.get_or_insert_with(|| blam_sim::effects::particles::particle_ground(&frame.preview))
     }
 
     /// `move_ce_flags`: each flag's first vertex and its vertices (position,
@@ -870,14 +891,14 @@ impl MaterialPasses for CeFedSprites {
     /// nearer, `_rasterizer_dynamic_unlit_geometry_draw`): the mean of this
     /// part's strip corners in the view, moved by the offset toward the eye
     /// (a point, no plane). None while it has no sprite: its part's point.
-    fn view_sort(&self, view: &blam_sim::render::render_view::View) -> Option<([f32; 3], crate::app::model_preview::next::scene::mesh::SortPlane)> {
+    fn view_sort(&self, view: &blam_sim::render::render_view::View) -> Option<([f32; 3], blam_render::render::render_mesh::SortPlane)> {
         let centroid = match self.feed.sort_point(self.part, view) {
             Some(point) => point,
             None => records_centroid(&self.feed.corners(self.part, view).bytes)?,
         };
         let nearer = -self.sort_offset;
         let point = std::array::from_fn(|k| centroid[k] - view.forward[k] * nearer);
-        Some((point, crate::app::model_preview::next::scene::mesh::SortPlane::default()))
+        Some((point, blam_render::render::render_mesh::SortPlane::default()))
     }
 }
 
@@ -1053,8 +1074,14 @@ mod tests {
         use blam_sim::render::render_view::DepthConvention;
         use crate::app::model_preview::next::effects::layer::{PARTICLES, add_part, particle_stage, placeholder_mesh};
         use crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY;
-        use crate::app::model_preview::next::harness::{device, shot::shoot};
-        use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, StageDesc, StageKind, TargetRef, TargetSet};
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot;
+        use blam_render::render::ClearValues;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::StageDesc;
+        use blam_render::render::StageKind;
+        use blam_render::render::TargetRef;
+        use blam_render::render::TargetSet;
         use blam_tags::math::RealPoint3d;
         const SIZE: [u32; 2] = [160, 120];
         let Some(_gpu) = device::gpu_for("a_fed_zsprite_stands_nearer_by_its_radius") else { return };

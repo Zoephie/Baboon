@@ -151,10 +151,22 @@ use crate::app::model_preview::next::games::halo3::objects::{halo3_level_objects
 use blam_sim::objects::object_placement::Halo3ObjectInputs;
 use blam_sim::objects::object_definitions::{Halo3ObjectModel, halo3_object_definition};
 use blam_sim::math::bounds::compose;
-use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, PickId, RegionMask, Scene};
-use crate::app::model_preview::next::gpu::SamplerState;
-use crate::app::model_preview::next::scene::{EntryName, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, PartKind};
-use crate::app::model_preview::next::stages::FrameDesc;
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_objects::RegionMask;
+use blam_render::render::render_scene::Scene;
+use blam_render::rasterizer::SamplerState;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::FrameDesc;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 
 /// What dressing a Halo 4 level made of it.
@@ -505,7 +517,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let (found_spots, spot_gobos) = forward_gobo_textures(&found_spots, &tag_source, |path| crate::app::export::load_referenced_tag_from_source(&tag_source, path, "bitmap", *b"bitm").is_ok());
     stats.forward_gobos = spot_gobos.iter().flatten().count();
     let spots: Arc<[H4ForwardSpot]> = Arc::from(found_spots);
-    let spot_gobos: Arc<[Option<crate::app::model_preview::next::scene::material::MaterialTexture>]> = Arc::from(spot_gobos);
+    let spot_gobos: Arc<[Option<blam_render::render_methods::render_method_submit::MaterialTexture>]> = Arc::from(spot_gobos);
     // H2AMP's level draws read `ps_textureSize` (`games::halo4::h2a_water`).
     let globals: Arc<dyn H4LevelGlobals> = crate::app::model_preview::next::games::halo4::h2a_water::H2aLevelGlobals::wrap(
         source.game,
@@ -660,7 +672,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             let Some((material, kind, deviation)) = material_for(scene, &mut stats, &mut notes, bsp.index, part.material, part_entry, vertex) else { continue };
             stats.deviations += usize::from(deviation);
             instance_entry.get_or_insert(part_entry);
-            parts.push(crate::app::model_preview::next::scene::MeshPart {
+            parts.push(blam_render::render::render_mesh::MeshPart {
                 index_start: part.index_start,
                 index_count: part.index_count,
                 material,
@@ -668,10 +680,10 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 // The record's plane, which the cluster and instance
                 // transparents hand `add_element` (Sapien `0x140C31510`,
                 // `0x140C322E0`).
-                sort: part.sort.map(|s| crate::app::model_preview::next::scene::SortPoint {
+                sort: part.sort.map(|s| blam_render::render::render_mesh::SortPoint {
                     position: [s.position.x, s.position.y, s.position.z],
                     farther: 0.0,
-                    plane: Some(crate::app::model_preview::next::scene::SortPlane { plane: [s.plane.i, s.plane.j, s.plane.k, s.plane.d], radius: s.radius }),
+                    plane: Some(blam_render::render::render_mesh::SortPlane { plane: [s.plane.i, s.plane.j, s.plane.k, s.plane.d], radius: s.radius }),
                 }),
             });
         }
@@ -1137,7 +1149,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         match made {
             Ok((fix, apply)) if !fog_instances.is_empty() => {
                 let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
-                let add_quad = |scene: &mut LevelScene, passes: Arc<dyn crate::app::model_preview::next::scene::MaterialPasses>| -> u32 {
+                let add_quad = |scene: &mut LevelScene, passes: Arc<dyn blam_render::render_methods::render_method_submit::MaterialPasses>| -> u32 {
                     let material = MaterialId(scene.scene.materials.len() as u32);
                     scene.scene.materials.push(MaterialEntry { passes });
                     let mesh = MeshId(scene.scene.meshes.len() as u32);
@@ -1164,7 +1176,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                     use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted};
                     use crate::app::model_preview::next::games::halo4::level_frame::TRANSPARENT;
                     use crate::app::model_preview::next::games::halo4::volume_fog::{VOLUME_FOG_APPLY, VOLUME_FOG_APPLY_UNTESTED, VolumeFogSorted};
-                    let layer = crate::app::model_preview::next::scene::material::SortLayer(match fog_level.globals.as_ref().map_or(0, |g| g.transparent_sort_layer) {
+                    let layer = blam_render::render_methods::render_method_submit::SortLayer(match fog_level.globals.as_ref().map_or(0, |g| g.transparent_sort_layer) {
                         layer @ 1..=3 => layer as u8,
                         _ => 2,
                     });
@@ -1396,7 +1408,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     if let (Some(assembly), Some(fog_level)) = (assembly, fog_level) {
         use crate::app::model_preview::next::games::halo4::light_shafts::{H4LightShafts, H4ShaftPass, ShaftPassKind, shaft_targets, shafted_add_shaders};
         use crate::app::model_preview::next::games::halo4::patchy_fog::{H4PatchyFogLayer, H4PatchyPass, PATCHY_APPLY, PATCHY_PREPASS, patchy_targets};
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_stages::TargetRef;
         let atmosphere_index: Vec<(u8, Vec<Option<u16>>)> = assembly.bsps.iter().map(|b| (b.index, b.atmosphere.clone())).collect();
         let suns: crate::app::model_preview::next::games::halo4::patchy_fog::BspSuns = assembly.bsps.iter().filter_map(|b| b.lighting.sun.map(|sun| (b.index, sun))).collect();
         let mut next_target = bloom_base + if bloom.is_some() { bloom_targets().len() as u32 } else { 0 };
@@ -1416,7 +1428,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             && fog_level.extras.iter().any(|e| e.patchy.sheet_density > 0.0)
         {
             let buffers = [TargetRef::Frame(next_target), TargetRef::Frame(next_target + 1)];
-            let sampler = SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..SamplerState::wrap() };
+            let sampler = SamplerState { filter: blam_render::rasterizer::Filter::Bilinear, ..SamplerState::wrap() };
             let noise = BitmapSource { source: tag_source.clone(), path: bitmap.path.clone(), image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler);
             let made = H4PatchyPass::new(&mut shaders, &tag_source, PATCHY_PREPASS, "albedo", noise.clone(), buffers)
                 .and_then(|prepass| Ok((prepass, H4PatchyPass::new(&mut shaders, &tag_source, PATCHY_APPLY, "_default", noise, buffers)?)));
@@ -1433,7 +1445,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                     // Queued with its plane (Sapien `0x140C70460`'s call
                     // for `0x140C728B0`, `patchy_fog`).
                     sorted_apply.plane = true;
-                    sorted_apply.layer = Some(crate::app::model_preview::next::scene::material::SortLayer(match globals.map_or(0, |g| g.transparent_sort_layer) {
+                    sorted_apply.layer = Some(blam_render::render_methods::render_method_submit::SortLayer(match globals.map_or(0, |g| g.transparent_sort_layer) {
                         layer @ 1..=3 => layer as u8,
                         _ => 2,
                     }));
@@ -1502,7 +1514,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     scene.meshes.push(super::scene_build::MeshOrigin { bsp: 0, mesh: 0, layer: Some(0) });
     let screen = scene.scene.instances.len() as u32;
     scene.scene.instances.push(screen_instance(quad));
-    scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: crate::app::model_preview::next::scene::PickId::NONE });
+    scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: blam_render::render::render_instance::PickId::NONE });
     // The zone set's lit clear (`level_lit_clear`) and the game's shadow-mask clear.
     let mut frame = crate::app::model_preview::next::games::halo4::level_frame::with_engine_clears(
         h4_level_frame(screen, level_lit_clear(&reader, level, source.game), layers),
@@ -1568,7 +1580,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                     scene.meshes.push(super::scene_build::MeshOrigin { bsp: 0, mesh: 0, layer: Some(0) });
                     let quad = scene.scene.instances.len() as u32;
                     scene.scene.instances.push(screen_instance(mesh));
-                    scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: crate::app::model_preview::next::scene::PickId::NONE });
+                    scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: blam_render::render::render_instance::PickId::NONE });
                     Some(H2aUnderwater { volumes: Arc::from(volumes), pass, quad })
                 }
                 Err(why) => {
@@ -1603,9 +1615,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         (Some(_), Some(fx)) => {
             use crate::app::model_preview::next::games::halo4::bloom::bloom_mini;
             use crate::app::model_preview::next::games::halo4::exposure::h4_exposure_stage;
-            use crate::app::model_preview::next::stages::desc::TargetRef;
+            use blam_render::render::render_stages::TargetRef;
             let target = TargetRef::Frame(frame.targets.len() as u32);
-            frame.targets.push(crate::app::model_preview::next::stages::TargetDesc {
+            frame.targets.push(blam_render::render::TargetDesc {
                 name: crate::app::model_preview::next::games::halo3::level_frame::EXPOSURE_TARGET_NAME,
                 format: wgpu::TextureFormat::Rgba16Float,
                 size: Some([1, 1]),
@@ -1682,7 +1694,7 @@ impl Halo4Part {
     /// of the collection's cluster's BSP (0x83299688): a script override
     /// (none run here), else the scenario's `structure bsps[bsp].default
     /// sky` where it names a sky, else none.
-    pub fn keep_visible_sky(&self, level: &Level, visible: &mut crate::app::model_preview::next::scene::VisibleSet, start: Option<(u8, u16)>) {
+    pub fn keep_visible_sky(&self, level: &Level, visible: &mut blam_render::render::render_visibility::VisibleSet, start: Option<(u8, u16)>) {
         let count = level.scenario.skies.len();
         let sky = start
             .and_then(|(bsp, _)| level.scenario.bsps.get(usize::from(bsp)))
@@ -1804,7 +1816,7 @@ impl Halo4Part {
     /// Add to the frame's visible set what the sorted transparents draw
     /// beyond the walk's instances: the effects (every set: they carry no
     /// cluster) and patchy fog's apply quad.
-    pub fn add_frame_drawables(&self, visible: &mut crate::app::model_preview::next::scene::VisibleSet) {
+    pub fn add_frame_drawables(&self, visible: &mut blam_render::render::render_visibility::VisibleSet) {
         let mut add = |instance: u32| {
             if !visible.instances.iter().any(|&(i, _)| i == instance) {
                 visible.instances.push((instance, 1.0));
@@ -1986,7 +1998,7 @@ fn add_stipple(
     scene: &mut LevelScene,
     shaders: &mut H4Shaders,
     tag_source: &crate::core::source::TagSource,
-    layers: &mut Vec<(H4Slot, crate::app::model_preview::next::stages::StageDesc)>,
+    layers: &mut Vec<(H4Slot, blam_render::render::StageDesc)>,
     notes: &mut Vec<String>,
 ) -> bool {
     match crate::app::model_preview::next::games::halo4::decorators::H4StipplePass::all(shaders, tag_source) {
@@ -2014,7 +2026,7 @@ fn add_single_pass_composite(
     scene: &mut LevelScene,
     shaders: &mut H4Shaders,
     tag_source: &crate::core::source::TagSource,
-    layers: &mut Vec<(H4Slot, crate::app::model_preview::next::stages::StageDesc)>,
+    layers: &mut Vec<(H4Slot, blam_render::render::StageDesc)>,
     stats: &mut Halo4ComposeStats,
     notes: &mut Vec<String>,
 ) {
@@ -2140,13 +2152,13 @@ impl H4CameraFx {
 /// first, and which one each palette entry takes.
 #[derive(Debug, Clone)]
 pub struct H4ExposureStages {
-    pub stages: Vec<(f32, crate::app::model_preview::next::stages::StageDesc)>,
+    pub stages: Vec<(f32, blam_render::render::StageDesc)>,
     pub by_entry: Vec<usize>,
 }
 
 impl H4ExposureStages {
     /// The stage of a view whose camera cluster names palette entry `entry`.
-    pub fn stage(&self, entry: Option<usize>) -> &crate::app::model_preview::next::stages::StageDesc {
+    pub fn stage(&self, entry: Option<usize>) -> &blam_render::render::StageDesc {
         let k = entry.and_then(|e| self.by_entry.get(e).copied()).unwrap_or(0);
         &self.stages.get(k).unwrap_or(&self.stages[0]).1
     }
@@ -2268,8 +2280,14 @@ impl H4FogLayer {
     /// view's constants (`Halo4Atmosphere::sample` at the eye, with the
     /// camera cluster's atmosphere index: `compute_atmosphere_values_from_
     /// camera`, X 0x82990CE8). None without fog.
-    pub fn stages(&self, view: blam_sim::render::render_view::View, cluster: Option<(u8, u16)>) -> Vec<crate::app::model_preview::next::stages::StageDesc> {
-        use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
+    pub fn stages(&self, view: blam_sim::render::render_view::View, cluster: Option<(u8, u16)>) -> Vec<blam_render::render::StageDesc> {
+        use blam_render::render::PassFilter;
+        use blam_render::render::Select;
+        use blam_render::render::StageDesc;
+        use blam_render::render::StageKind;
+        use blam_render::render::StageView;
+        use blam_render::render::TargetRef;
+        use blam_render::render::TargetSet;
         let eye = blam_tags::math::RealPoint3d { x: view.position[0], y: view.position[1], z: view.position[2] };
         let (weights, blend, constants) = self.atmosphere.sample(self.palette_entry(cluster), eye, self.sun);
         let functions = self.atmosphere.function_tables(&weights, &blend);
@@ -2284,7 +2302,7 @@ impl H4FogLayer {
             pass.set_constants(constants);
             pass.set_functions(functions.clone());
         }
-        let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(self.quad, 1.0)], objects: Vec::new() };
+        let visible = blam_render::render::render_visibility::VisibleSet { instances: vec![(self.quad, 1.0)], objects: Vec::new() };
         let stage_view = Arc::new(StageView { view, visible: Some(visible), viewport: None });
         let stage = |name: &'static str, entry, target| StageDesc {
             name,
@@ -2308,9 +2326,15 @@ impl H4FogLayer {
 }
 
 /// Stage 13: the lights' quad, additive into the light, from `view`.
-pub fn lights_stage(quad: u32, view: blam_sim::render::render_view::View) -> crate::app::model_preview::next::stages::StageDesc {
-    use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
-    let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
+pub fn lights_stage(quad: u32, view: blam_sim::render::render_view::View) -> blam_render::render::StageDesc {
+    use blam_render::render::PassFilter;
+    use blam_render::render::Select;
+    use blam_render::render::StageDesc;
+    use blam_render::render::StageKind;
+    use blam_render::render::StageView;
+    use blam_render::render::TargetRef;
+    use blam_render::render::TargetSet;
+    let visible = blam_render::render::render_visibility::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
     StageDesc {
         name: "dynamic lights",
         kind: StageKind::Draw,
@@ -2365,7 +2389,7 @@ fn decorator_wind(reader: &TagReader, source: &crate::core::source::TagSource, l
         .ok()
         .and_then(|g| elements(g.root(), "default bitmaps").get(10).and_then(|e| e.read_tag_ref_path("default bitmaps")))
         .filter(|p| !p.is_empty());
-    let sampler = SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..SamplerState::wrap() };
+    let sampler = SamplerState { filter: blam_render::rasterizer::Filter::Bilinear, ..SamplerState::wrap() };
     let texture = |wind: &H4Wind| {
         wind.gust_bitmap.clone().or_else(|| fallback.clone()).map(|path| BitmapSource { source: source.clone(), path, image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler))
     };
@@ -2510,7 +2534,7 @@ mod tests {
     fn h2amp_draws_its_bsps_default_sky() {
         use super::super::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::level::debug_frame::visible_level;
-        use crate::app::model_preview::next::scene::VisibleSet;
+        use blam_render::render::render_visibility::VisibleSet;
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         use blam_tags::game::GameId;
         let scenario = "levels\\sway\\ca_relic\\ca_relic";
@@ -2520,7 +2544,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
             return;
         }
-        if crate::app::model_preview::next::harness::device::gpu_for("h2amp_draws_its_bsps_default_sky").is_none() {
+        if blam_render::harness::device::gpu_for("h2amp_draws_its_bsps_default_sky").is_none() {
             return;
         }
         let loaded = load_level(LevelRequest {
@@ -3045,7 +3069,7 @@ mod tests {
         camera: blam_sim::camera::flying_camera::FlyingCamera,
         edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
         keep: &dyn Fn(u32) -> bool,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> Vec<u8> {
         level_shot_with_stats(loaded, camera, edit, keep, caches, size).0
@@ -3053,7 +3077,7 @@ mod tests {
 
     /// The frame's counts beside a shot, for a gate to tell a stage that
     /// drew nothing from one whose draws changed no pixel.
-    fn stats_line(stats: &crate::app::model_preview::next::stages::FrameStats) -> String {
+    fn stats_line(stats: &blam_render::render::FrameStats) -> String {
         format!(
             "{} stages, {} draws, {} instances, {} waiting, {} failed pipelines, {} parts without pass, {} layout mismatches, {} missing textures, {} frame textures",
             stats.stages, stats.draws, stats.instances, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.frame_textures
@@ -3066,13 +3090,14 @@ mod tests {
         camera: blam_sim::camera::flying_camera::FlyingCamera,
         edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
         keep: &dyn Fn(u32) -> bool,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
-    ) -> (Vec<u8>, crate::app::model_preview::next::stages::FrameStats) {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+    ) -> (Vec<u8>, blam_render::render::FrameStats) {
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         let gpu = device::gpu().expect("a windowless adapter");
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
@@ -3081,7 +3106,7 @@ mod tests {
         let mut frame = loaded.scene.frame(DebugColour::Game);
         edit(&mut frame, &view);
         let targets = SceneTargets::new(gpu, size);
-        let mut last = (Vec::new(), crate::app::model_preview::next::stages::FrameStats::default());
+        let mut last = (Vec::new(), blam_render::render::FrameStats::default());
         let mut told = std::collections::HashSet::new();
         for _ in 0..12 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
@@ -3116,14 +3141,16 @@ mod tests {
         loaded: &super::super::load::LoadedLevel,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
         edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> (Vec<f32>, Vec<u8>, Vec<u32>) {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::{read_back, read_back_depth};
-        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
+        use blam_render::rasterizer::rasterizer_readback::read_back_depth;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         let gpu = device::gpu().expect("a windowless adapter");
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
@@ -3150,14 +3177,15 @@ mod tests {
         loaded: &super::super::load::LoadedLevel,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
         edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> Vec<[f32; 4]> {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back;
-        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         let gpu = device::gpu().expect("a windowless adapter");
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
@@ -3181,14 +3209,15 @@ mod tests {
         loaded: &super::super::load::LoadedLevel,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
         keep: &dyn Fn(u32) -> bool,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> Vec<[f32; 4]> {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back;
-        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         let gpu = device::gpu().expect("a windowless adapter");
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
@@ -3218,15 +3247,16 @@ mod tests {
         loaded: &super::super::load::LoadedLevel,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
         edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
         target: u32,
     ) -> Vec<[f32; 2]> {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back;
-        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         let gpu = device::gpu().expect("a windowless adapter");
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
@@ -3271,9 +3301,10 @@ mod tests {
     /// `BABOON_WATER_SHOTS=<dir>` writes both pictures from each camera.
     #[test]
     fn ca_relic_near_shore_water_covers_the_shore() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::core::game::GameId;
@@ -3400,10 +3431,11 @@ mod tests {
     /// pictures.
     #[test]
     fn ca_relic_underwater_fogs_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::h2a_water::{UNDERWATER_COPY_STAGE, UNDERWATER_STAGE, camera_volume};
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_ca_relic("ca_relic_underwater_fogs_the_picture") else { return };
         let part = loaded.scene.halo4.as_ref().expect("ca_relic dresses for the Halo 4 frame");
@@ -3449,7 +3481,7 @@ mod tests {
 
     /// `ca_relic` loaded with the H2AMP kit and a GPU (skips without).
     fn load_ca_relic(test: &str) -> Option<Arc<super::super::load::LoadedLevel>> {
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
@@ -3478,7 +3510,7 @@ mod tests {
     /// and none of sky 0's. Control: no camera cluster keeps no sky.
     #[test]
     fn a_view_keeps_its_camera_bsps_default_sky() {
-        use crate::app::model_preview::next::scene::VisibleSet;
+        use blam_render::render::render_visibility::VisibleSet;
         let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "a_view_keeps_its_camera_bsps_default_sky") else { return };
         let part = loaded.scene.halo4.as_ref().expect("a Halo 4 part");
         println!("ca_rattler skies: {:?}", part.skies);
@@ -3497,7 +3529,7 @@ mod tests {
     }
 
     fn load_halo4(scenario: &str, test: &str) -> Option<Arc<super::super::load::LoadedLevel>> {
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
@@ -3532,9 +3564,11 @@ mod tests {
     #[test]
     fn level_camera_paths_pop_only_where_the_game_cuts() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::scene::instance::{fade_band, path_pops, straight_path};
+        use blam_render::render::render_instance::fade_band;
+        use blam_render::render::render_instance::path_pops;
+        use blam_render::render::render_instance::straight_path;
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render_instance::DrawableTags;
         use crate::core::game::GameId;
         const SIZE: [u32; 2] = [1920, 1080];
         const STEP: f32 = 0.25;
@@ -3549,7 +3583,7 @@ mod tests {
                 crate::core::test_kits::skip_missing("BLAM_TEST_H4EK / BLAM_TEST_HREK", &file);
                 continue;
             }
-            if crate::app::model_preview::next::harness::device::gpu_for("level_camera_paths_pop_only_where_the_game_cuts").is_none() {
+            if blam_render::harness::device::gpu_for("level_camera_paths_pop_only_where_the_game_cuts").is_none() {
                 return;
             }
             let request = LevelRequest { tags_root: tags, kit_root: None, game, definitions_root: crate::core::bundled::locate_definitions_root(), scenario: scenario.to_owned(), document: None, selection: None };
@@ -3597,12 +3631,13 @@ mod tests {
     /// stamped).
     #[test]
     fn gore_valley_decorators_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::StageView;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::StageView;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_decorators_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -3681,10 +3716,11 @@ mod tests {
     /// row, against 109 on the axis), which added about 1 to the picture.
     #[test]
     fn valhalla_base_light_cone_is_one_quad() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo4::light_cones::LIGHT_CONE_PICK_KIND;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::scene::instance::Picked;
+        use blam_render::harness::device;
+        use blam_render::render::render_picking::Picked;
         const SIZE: [u32; 2] = [820, 520];
         const CONE: [f32; 3] = [172.24646, 93.32737, 8.601129];
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_base_light_cone_is_one_quad") else { return };
@@ -3754,12 +3790,13 @@ mod tests {
 
     #[test]
     fn warhouse_light_cones_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::light_cones::LIGHT_CONE_PICK_KIND;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::scene::instance::Picked;
+        use blam_render::render::render_picking::Picked;
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_light_cones_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -3809,9 +3846,10 @@ mod tests {
     /// no change from the same switch.
     #[test]
     fn warhouse_gobos_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use std::sync::atomic::Ordering;
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_gobos_change_the_picture") else { return };
@@ -4014,7 +4052,7 @@ mod tests {
         // The bloom's seven surfaces from its base (the patchy fog, shafts,
         // water copy and shadow targets follow them).
         let base = bloom.base as usize;
-        let named = |targets: &[crate::app::model_preview::next::stages::desc::TargetDesc]| targets.iter().map(|t| t.name).collect::<Vec<_>>();
+        let named = |targets: &[blam_render::render::render_stages::TargetDesc]| targets.iter().map(|t| t.name).collect::<Vec<_>>();
         assert!(part.frame.targets.len() >= base + 7, "{} targets, bloom base {base}", part.frame.targets.len());
         assert_eq!(named(&part.frame.targets[base..base + 7]), named(&bloom_targets()));
         assert!(part.frame.target_size(bloom.base + 2, [1280, 720]).is_some_and(|s| s == [320, 180]));
@@ -4039,11 +4077,14 @@ mod tests {
     /// composite adds the chain's result and nothing else.
     #[test]
     fn gore_valley_bloom_changes_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::bloom::h4_bloom_chain;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::stages::{ClearValues, StageKind, TargetSet};
+        use blam_render::harness::device;
+        use blam_render::render::ClearValues;
+        use blam_render::render::StageKind;
+        use blam_render::render::TargetSet;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_bloom_changes_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -4060,7 +4101,7 @@ mod tests {
             let at = frame.stages.iter().position(|s| s.name == "composite").unwrap_or(frame.stages.len());
             frame.stages.insert(
                 at,
-                crate::app::model_preview::next::stages::StageDesc {
+                blam_render::render::StageDesc {
                     name: "bloom cleared",
                     kind: StageKind::Clear,
                     targets: TargetSet { color: vec![result], depth: None, inputs: Vec::new() },
@@ -4100,8 +4141,8 @@ mod tests {
     #[test]
     fn valhalla_per_vertex_passes_read_their_probe() {
         use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
-        use crate::app::model_preview::next::scene::DrawContext;
-        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        use blam_render::render_methods::render_method_submit::DrawContext;
+        use blam_render::render::render::vertex_kind;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_per_vertex_passes_read_their_probe") else { return };
         let scene = &loaded.scene.scene;
         let view = blam_sim::camera::flying_camera::FlyingCamera::default().view([64, 64]);
@@ -4216,12 +4257,14 @@ mod tests {
     /// without water (≤ 4 px): the copy alone draws nothing.
     #[test]
     fn valhalla_water_changes_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::{StageKind, StageView};
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::StageKind;
+        use blam_render::render::StageView;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_water_changes_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -4281,12 +4324,13 @@ mod tests {
     /// at only 4.94×.
     #[test]
     fn valhalla_shadowed_boulders_match_their_neighbours() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo3::level_frame::bitmap_control::set_white_2d_as_array;
         use crate::app::model_preview::next::games::halo4::level_frame::control::clear_probe_sh;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::scene::InstanceLighting;
+        use blam_render::render::render_instance::InstanceLighting;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_shadowed_boulders_match_their_neighbours") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
@@ -4366,9 +4410,10 @@ mod tests {
     /// least twice the bound (1 in 10 black).
     #[test]
     fn valhalla_decals_stay_lit_at_the_users_cameras() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo4::decals::control::zero_model_world;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_decals_stay_lit_at_the_users_cameras") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -4421,20 +4466,26 @@ mod tests {
     /// must agree with neither (≤ 4 px).
     #[test]
     fn warhouse_decals_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use blam_sim::render::render_view::View;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::render_stages::TargetRef;
         use blam_sim::render::render_blend::Gen3Blend;
-        use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, StageView, TargetSet};
+        use blam_render::render::ClearValues;
+        use blam_render::render::StageDesc;
+        use blam_render::render::StageKind;
+        use blam_render::render::StageView;
+        use blam_render::render::TargetSet;
         /// Both decal stages in `RenderDecals`' state for `blend`, but depth
         /// Always and no stencil (a diagnostic).
         fn override_decal_state(frame: &mut FrameDesc, blend: Gen3Blend) {
             use crate::app::model_preview::next::games::halo4::decals::h4_decal_state;
-            use crate::app::model_preview::next::gpu::pipeline::{CompareKey, StencilKey};
+            use blam_render::rasterizer::rasterizer_states::CompareKey;
+            use blam_render::rasterizer::rasterizer_states::StencilKey;
             for stage in frame.stages.iter_mut().filter(|s| s.name == "decals" || s.name == "decals post lighting") {
                 let mut state = h4_decal_state(blend, stage.name == "decals post lighting");
                 state.depth_compare = CompareKey::new(wgpu::CompareFunction::Always);
@@ -4541,9 +4592,10 @@ mod tests {
         // `mul(v, M)` with M's floats as rows, and as columns) against the
         // CPU's clip position.
         {
-            use crate::app::model_preview::next::cache::shaders::StageSource;
+            use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
             use crate::app::model_preview::next::games::halo4::decals::H4_DECAL_ALBEDO;
-            use crate::app::model_preview::next::scene::{DrawContext, VertexKind};
+            use blam_render::render_methods::render_method_submit::DrawContext;
+            use blam_render::render_methods::render_method_submit::VertexKind;
             const SIZE: [u32; 2] = [640, 360];
             let (index, centre, n) = decals[0];
             let instance = &scene.instances[index as usize];
@@ -4700,10 +4752,10 @@ mod tests {
             // (`SampleDeferredBuffers`' `ps_view_albedo`); a pass that does
             // not drops every albedo-call decal on it.
             if let Some(hit) = occluder {
-                use crate::app::model_preview::next::cache::shaders::StageSource;
+                use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
                 use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
-                use crate::app::model_preview::next::scene::DrawContext;
-                use crate::app::model_preview::next::stages::executor::vertex_kind;
+                use blam_render::render_methods::render_method_submit::DrawContext;
+                use blam_render::render::render::vertex_kind;
                 let under = &scene.instances[hit.instance as usize];
                 for (p, part) in scene.meshes[under.mesh.0 as usize].desc.parts.iter().enumerate() {
                     let passes = &scene.materials[part.material.0 as usize].passes;
@@ -4885,12 +4937,16 @@ mod tests {
     /// the difference between the two is static lighting's own read.
     #[test]
     fn warhouse_static_lighting_reads_the_albedo_target() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, TargetSet};
+        use blam_render::render::ClearValues;
+        use blam_render::render::StageDesc;
+        use blam_render::render::StageKind;
+        use blam_render::render::TargetSet;
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_static_lighting_reads_the_albedo_target") else { return };
-        let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
+        let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
         let scene = &loaded.scene.scene;
         let decal_tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
         let decals: Vec<([f32; 3], [f32; 3])> = scene
@@ -4943,10 +4999,11 @@ mod tests {
     /// quad out of the visible set must equal the frame without it (≤ 4 px).
     #[test]
     fn gore_valley_patchy_fog_changes_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::stages::StageDesc;
+        use blam_render::harness::device;
+        use blam_render::render::StageDesc;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_changes_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -5060,9 +5117,10 @@ mod tests {
     /// evaluation with the clock frozen equals the frame before it.
     #[test]
     fn gore_valley_patchy_fog_scrolls_on_the_live_clock() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_scrolls_on_the_live_clock") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -5114,9 +5172,10 @@ mod tests {
     /// `BABOON_TEST_AIM=yaw,pitch` overrides the aim.
     #[test]
     fn gore_valley_screen_fog_has_no_band_at_the_top() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         const SIZE: [u32; 2] = [640, 360];
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_screen_fog_has_no_band_at_the_top") else { return };
@@ -5185,13 +5244,15 @@ mod tests {
     /// must show the mist on its rim at 20 such samples or more.
     #[test]
     fn gore_valley_sky_mist_fades_at_its_rim() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_forced;
         use crate::app::model_preview::next::games::halo4::materials::H4_SKINNED_STRIDE;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use blam_sim::math::bounds::transform_point;
-        use crate::app::model_preview::next::scene::{DrawableTags, PartKind};
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_render::render::render_mesh::PartKind;
         use std::collections::HashMap;
         const SCENARIO: &str = "levels\\multi\\ca_gore_valley\\ca_gore_valley";
         const SIZE: [u32; 2] = [640, 360];
@@ -5276,7 +5337,7 @@ mod tests {
         // Per aim and border edge on screen, the picture's luminance at the
         // edge's middle (patchy fog out of the frame).
         let rims = |loaded: &super::super::load::LoadedLevel, label: &str| -> Vec<f32> {
-            let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
+            let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let fogless = loaded.scene.halo4.as_ref().and_then(|h| h.patchy_fog.as_ref()).map(|p| p.sorted);
             let keep = |i: u32| Some(i) != fogless;
@@ -5357,11 +5418,15 @@ mod tests {
     /// nothing else.
     #[test]
     fn redoubt_light_shafts_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::games::halo4::light_shafts::{bloom_settings_of, shaft_result, shafted_add_shaders, shafted_small_add};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, TargetSet};
+        use blam_render::harness::device;
+        use blam_render::render::ClearValues;
+        use blam_render::render::StageDesc;
+        use blam_render::render::StageKind;
+        use blam_render::render::TargetSet;
         let Some(loaded) = load_halo4("levels\\multi\\ca_redoubt\\ca_redoubt", "redoubt_light_shafts_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -5470,11 +5535,13 @@ mod tests {
     /// frame without them (≤ 4 px): only the apply writes the mask.
     #[test]
     fn gore_valley_object_shadows_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::desc::TargetRef;
-        use crate::app::model_preview::next::stages::{ClearValues, StageView};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::harness::device;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::render_stages::TargetRef;
+        use blam_render::render::ClearValues;
+        use blam_render::render::StageView;
         use crate::app::model_preview::next::games::halo4::shadows::ShadowApplyProbe;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_object_shadows_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -5528,12 +5595,12 @@ mod tests {
             let mut k = 0;
             while k < frame.stages.len() {
                 if frame.stages[k].name == "halo4 shadow variance down" {
-                    let clear = crate::app::model_preview::next::stages::StageDesc {
+                    let clear = blam_render::render::StageDesc {
                         name: "probe zero moments",
-                        kind: crate::app::model_preview::next::stages::StageKind::Clear,
-                        targets: crate::app::model_preview::next::stages::TargetSet { color: frame.stages[k].targets.color.clone(), depth: None, inputs: Vec::new() },
+                        kind: blam_render::render::StageKind::Clear,
+                        targets: blam_render::render::TargetSet { color: frame.stages[k].targets.color.clone(), depth: None, inputs: Vec::new() },
                         clear: Some(ClearValues { color: Some([0.0; 4]), depth: None, stencil: None }),
-                        ..crate::app::model_preview::next::stages::StageDesc::default()
+                        ..blam_render::render::StageDesc::default()
                     };
                     frame.stages.insert(k + 1, clear);
                     k += 1;
@@ -5693,10 +5760,11 @@ mod tests {
     /// visible must agree with the frame without it (≤ 4 px).
     #[test]
     fn warhouse_imposters_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::StageView;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::harness::device;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::StageView;
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_imposters_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -5768,7 +5836,7 @@ mod tests {
             let instance = &scene.scene.instances[i as usize];
             assert!(instance.tags.intersects(FORWARD_SELECT) && instance.tags.intersects(DrawableTags::RIG));
             let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
-            assert!(mesh.parts.iter().any(|p| scene.scene.materials[p.material.0 as usize].passes.pass(SPOTLIGHT, crate::app::model_preview::next::scene::VertexKind::World).is_some()));
+            assert!(mesh.parts.iter().any(|p| scene.scene.materials[p.material.0 as usize].passes.pass(SPOTLIGHT, blam_render::render_methods::render_method_submit::VertexKind::World).is_some()));
         }
         assert_eq!(scene.origins.len(), scene.scene.instances.len());
         for b in &mut assembly.bsps {
@@ -5789,10 +5857,11 @@ mod tests {
     /// without it (≤ 4 px).
     #[test]
     fn rattler_forward_spots_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::StageView;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::harness::device;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::StageView;
         let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "rattler_forward_spots_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -5882,7 +5951,8 @@ mod tests {
         // its two quads answers the sorted list, at the nearest part's
         // distance; it is no stage of its own.
         use crate::app::model_preview::next::games::halo4::level_frame::TRANSPARENT;
-        use crate::app::model_preview::next::scene::{MaterialPasses, VertexKind};
+        use blam_render::render_methods::render_method_submit::MaterialPasses;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         let sorted = fog.sorted.as_ref().expect("the apply's sorted quads");
         let answering = |s: &crate::app::model_preview::next::games::halo4::volume_fog::VolumeFogSorted| [s.tested.pass(TRANSPARENT, VertexKind::World).is_some(), s.untested.pass(TRANSPARENT, VertexKind::World).is_some()];
         assert!(drawn.apply.is_none(), "the apply is sorted, not a stage");
@@ -5923,10 +5993,11 @@ mod tests {
     /// everywhere that the faces drawn give `R − G ≤ 0` (alpha 0).
     #[test]
     fn rattler_volume_fog_changes_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::render::render_view::View;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::stages::StageDesc;
+        use blam_render::harness::device;
+        use blam_render::render::StageDesc;
         let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "rattler_volume_fog_changes_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -6018,10 +6089,11 @@ mod tests {
     /// control: the camera turned away changes ≤ 4 px.
     #[test]
     fn canyon_light_shadows_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::StageView;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::harness::device;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::StageView;
         use std::sync::atomic::Ordering;
         let Some(loaded) = load_halo4("levels\\multi\\ca_canyon\\ca_canyon", "canyon_light_shadows_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -6098,12 +6170,13 @@ mod tests {
     /// its model (fade 1) and no imposter.
     #[test]
     fn gore_valley_object_imposters_change_the_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo4::object_imposters::OBJECT_IMPOSTER_STAGE;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::scene::cull::instance_sphere;
-        use crate::app::model_preview::next::stages::StageView;
+        use blam_render::harness::device;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::render_visibility::instance_sphere;
+        use blam_render::render::StageView;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_object_imposters_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -6134,7 +6207,7 @@ mod tests {
             let near_dd = (lod.imposter_render - 2.5).max(0.0);
             // LOD distances are world distances (less the radius) times the
             // collection's LOD (the view's field of view, not its place).
-            let lod_scale = crate::app::model_preview::next::scene::instance::collection_lod_scale(&camera_at([c[0] + 1.0, c[1], c[2]], c).view(SIZE));
+            let lod_scale = blam_sim::visibility::visibility_collection::collection_lod_scale(&camera_at([c[0] + 1.0, c[1], c[2]], c).view(SIZE));
             for d in [[-0.55f32, -0.35, 0.76], [0.6, -0.5, 0.62], [-0.3, 0.7, 0.65]] {
                 let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 let eye: [f32; 3] = std::array::from_fn(|k| c[k] + d[k] / length * (dd / lod_scale + r));
@@ -6174,9 +6247,10 @@ mod tests {
     /// least 200 px at each camera.
     #[test]
     fn valhalla_entrance_spot_leaves_what_is_behind_it_unlit() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use std::sync::atomic::Ordering;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_entrance_spot_leaves_what_is_behind_it_unlit") else { return };
@@ -6220,9 +6294,10 @@ mod tests {
     #[test]
     fn valhalla_warthog_metal_draws_its_full_size_maps() {
         use crate::app::model_preview::gen3::materials::BLOCKS_OFF;
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::stages::executor::FRAME_PART_OFF;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::harness::device;
+        use blam_render::render::render::FRAME_PART_OFF;
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_warthog_metal_draws_its_full_size_maps") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         const SIZE: [u32; 2] = [1280, 816];
@@ -6281,8 +6356,9 @@ mod tests {
     #[test]
     fn valhalla_keeps_no_capped_copies_of_its_maps() {
         use blam_sim::bitmaps::bitmap_texels::Texels;
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::harness::device;
         let (resident_before, declared_before) = Texels::census();
         let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_keeps_no_capped_copies_of_its_maps") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -6320,15 +6396,17 @@ mod tests {
     /// few of them (its control saw the lip at 2 pixels).
     #[test]
     fn valhalla_waterfall_coverage_follows_its_vertex_alpha() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_opaque;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back;
-        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
         use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
         use blam_sim::math::bounds::transform_point;
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         const SCENARIO: &str = "levels\\multi\\z11_valhalla\\z11_valhalla";
         const SIZE: [u32; 2] = [738, 473];
         let aim: Vec<f32> = std::env::var("BABOON_RIM_CAMERA").map_or_else(|_| vec![89.66, 95.24, 8.0, 0.33, -0.78], |v| v.split(',').map(|n| n.trim().parse().expect("BABOON_RIM_CAMERA: x,y,z,yaw,pitch")).collect());
@@ -6381,7 +6459,7 @@ mod tests {
                 // here). Left as it was, the HDR held no background: white −
                 // black read 0 and every pixel "full coverage" (02:01).
                 for stage in frame.stages.iter_mut().filter(|stage| stage.name == "clear") {
-                    stage.targets.color = vec![crate::app::model_preview::next::stages::desc::TargetRef::Hdr];
+                    stage.targets.color = vec![blam_render::render::render_stages::TargetRef::Hdr];
                     if let Some(clear) = stage.clear.as_mut() {
                         clear.color = Some([background, background, background, 1.0]);
                     }
@@ -6488,7 +6566,8 @@ mod tests {
     /// the control does.
     #[test]
     fn valhalla_waterfall_takes_the_views_fog() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo4::level_frame::atmosphere_control::set_off;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
@@ -6513,7 +6592,7 @@ mod tests {
             })
             .collect();
         assert!(!ids.is_empty(), "z11_valhalla places no waterfall instance");
-        let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
+        let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let camera = blam_sim::camera::flying_camera::FlyingCamera { position: engine_point([142.05, 89.55, 11.11]), yaw: 0.6, pitch: -0.05, ..loaded.start_camera() };
         // Per path: the column's pixels and its mean luminance with and
@@ -6566,7 +6645,8 @@ mod tests {
     /// or more (with build 00:40: 12,839 px darkened against 39,886).
     #[test]
     fn m020_rock_blend_overlays_cut_by_vertex_alpha() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_opaque;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
@@ -6598,7 +6678,7 @@ mod tests {
         // At each cut vertex's pixel, the overlays' change: |with − without|
         // over without; and the pixels they darken by more than 10%.
         let cut_changes = |loaded: &super::super::load::LoadedLevel| -> (usize, Vec<f32>) {
-            let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
+            let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let camera = blam_sim::camera::flying_camera::FlyingCamera { position: engine_point([50.96, -11.55, 28.91]), yaw: -0.93, pitch: -0.5, ..loaded.start_camera() };
             let found = overlays(loaded);
@@ -6657,7 +6737,7 @@ mod tests {
     /// dressed without an assembly, has no bloom.
     #[test]
     fn gore_valley_bloom_curve_reads_its_grading_lookup() {
-        use crate::app::model_preview::next::stages::StageKind;
+        use blam_render::render::StageKind;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
@@ -6689,9 +6769,9 @@ mod tests {
     /// settle_exposure` over drawn frames and their exposure surface), with
     /// the shot at the fixed hold and the settled one written to
     /// `BABOON_H4_EXPOSURE_OUT` when set. The settled stops.
-    fn settle_at(loaded: &super::super::load::LoadedLevel, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, name: &str, camera: blam_sim::camera::flying_camera::FlyingCamera) -> f32 {
+    fn settle_at(loaded: &super::super::load::LoadedLevel, caches: &mut blam_render::cache::ResourceCaches, name: &str, camera: blam_sim::camera::flying_camera::FlyingCamera) -> f32 {
         use crate::app::model_preview::next::games::halo3::exposure::read_exposure;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
         let gpu = device::gpu().expect("a windowless adapter");
         let part = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -6734,9 +6814,10 @@ mod tests {
     /// stays at the minimum.
     #[test]
     fn gore_valley_auto_exposure_settles_by_the_light() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_auto_exposure_settles_by_the_light") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -6766,9 +6847,10 @@ mod tests {
     #[test]
     fn zanzibar_auto_exposure_settles_by_the_light() {
         use super::super::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);

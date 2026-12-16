@@ -3,9 +3,9 @@
 //! names the pixel under it.
 
 use blam_sim::models::models::LoadedRenderModel;
-use crate::app::model_preview::{
-    data::{ModelPreviewData},
-    frame::ModelGpuFrame, viewport::camera::PreviewCamera};
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_render::render::render::ModelGpuFrame;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
 use blam_sim::models::models::{BatchOutline, RenderModelLayer};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
 use crate::app::model_preview::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};

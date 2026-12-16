@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::next::scene::material::MaterialTexture;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
 
 /// A level's gel: each scenario sky's cloud texture and `skies[0]`'s
 /// cloud scale, speed and direction (degrees).
@@ -56,7 +56,7 @@ pub fn reach_gel_load(source: &crate::core::source::TagSource, scenario: &blam_t
                 Some((image, _, _)) => Some(crate::app::model_preview::next::games::halo2::materials::image_texture(
                     &image,
                     blam_shade::interface::TextureKind::D2,
-                    crate::app::model_preview::next::gpu::SamplerState::wrap(),
+                    blam_render::rasterizer::SamplerState::wrap(),
                 )),
                 None => {
                     warnings.push(format!("sky {k}: cloud texture {path} did not decode"));

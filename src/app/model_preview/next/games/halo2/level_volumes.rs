@@ -53,8 +53,10 @@ use crate::app::model_preview::next::effects::shader::pack_corners;
 use blam_sim::render::render_view::view_frame_of;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::transform_point;
-use crate::app::model_preview::next::scene::material::StorageData;
-use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene};
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_scene::Scene;
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::effects::particles::SpriteShader;
 
@@ -293,7 +295,7 @@ mod tests {
         use std::sync::Arc;
         use blam_tags::game::GameId;
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
-        use crate::app::model_preview::next::scene::Scene;
+        use blam_render::render::render_scene::Scene;
         use super::{Halo2LevelSprites, LevelSpriteSource};
         let Some(root) = kit_root(GameId::Halo2) else { return };
         let warthog = kit_preview(&root, GameId::Halo2, "objects\\vehicles\\warthog\\warthog", "vehicle", *b"vehi");
@@ -397,7 +399,7 @@ mod tests {
         // stage's entry, and no longer the particle stage's (the control: it
         // would draw twice).
         {
-            use crate::app::model_preview::next::scene::VertexKind;
+            use blam_render::render_methods::render_method_submit::VertexKind;
             let instance = &scene.scene.instances[sprites.instances[at] as usize];
             let mesh = &scene.scene.meshes[instance.mesh.0 as usize];
             let material = &scene.scene.materials[mesh.desc.parts[0].material.0 as usize].passes;

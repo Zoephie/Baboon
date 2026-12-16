@@ -53,26 +53,51 @@ use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::effects::lens_flares_gen3::Gen3FlareAt;
 use blam_sim::effects::lens_flares_gen3::Gen3FlareFrame;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, flare_counts_wgsl, result_target};
 use crate::app::model_preview::next::effects::material::map_texture;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo_ce::sprite_quads::{QuadLook, flare_corners, quad_state};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use crate::app::model_preview::next::host::object_view::FramePass;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId,
-    Scene, SortPoint, VertexKind,
-};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 
 /// The flares' entry.
 pub const HALO3_OBJECT_FLARES: EntryName = EntryName("halo3 object flares");
@@ -739,8 +764,9 @@ mod gate {
     use super::*;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
     use crate::app::model_preview::next::effects::flare_resolve::count_patch;
-    use crate::app::model_preview::next::gpu::readback::read_back_depth;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+    use blam_render::rasterizer::rasterizer_readback::read_back_depth;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
     use crate::core::game::GameId;
 
     fn flare_scales(frame: &ModelGpuFrame) -> Vec<String> {

@@ -30,8 +30,12 @@ use blam_tags::TagFile;
 use blam_tags::bitmap::Bitmap;
 use blam_tags::game::GameId;
 
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::gpu::{Filter, SamplerState, TextureKind};
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::TextureKind;
 
 /// The texture key a choice loads under, from the tags under `root`
 /// (another kit's tags of the same path are another texture).
@@ -106,7 +110,7 @@ impl TextureSource for CubemapSource {
             game: Some(self.game),
             definitions_root: self.definitions_root.clone(),
         };
-        let tag = crate::app::model_preview::next::cache::burst_tags::bitmap_tag(&source, path)?;
+        let tag = blam_render::cache::texture_cache_burst_tags::bitmap_tag(&source, path)?;
         cubemap_texture(&tag, image)
     }
 }

@@ -43,9 +43,11 @@ use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::gpu::{Gpu, with_error_scope};
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::with_error_scope;
 use crate::app::model_preview::next::host::object_view::{FramePass, FramePassCx};
-use crate::app::model_preview::next::stages::{TargetDesc, TargetRef};
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
 
 /// The most flares one resolve counts (`lens_flares_create`'s table holds
 /// 256).
@@ -741,7 +743,7 @@ mod tests {
 
     /// The result row's texels: (share or −1, passed, total, 1).
     fn read_results(gpu: &Gpu, out: &wgpu::Texture) -> Vec<[f32; 4]> {
-        let bytes = crate::app::model_preview::next::gpu::readback::read_back(gpu, out, wgpu::TextureAspect::All, 0, 0);
+        let bytes = blam_render::rasterizer::rasterizer_readback::read_back(gpu, out, wgpu::TextureAspect::All, 0, 0);
         bytes.as_chunks::<16>().0.iter().map(|t| std::array::from_fn(|k| f32::from_le_bytes([t[k * 4], t[k * 4 + 1], t[k * 4 + 2], t[k * 4 + 3]]))).collect()
     }
 
@@ -768,7 +770,7 @@ mod tests {
     /// are none.
     #[test]
     fn a_wall_hides_the_flare_and_the_open_screen_does_not() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_wall_hides_the_flare_and_the_open_screen_does_not") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("a_wall_hides_the_flare_and_the_open_screen_does_not") else { return };
         let resolver = FlareResolver::new(gpu).expect("the resolve builds");
         let patches = [
             rect(64.0, 128.0, 8.0, 0.25),
@@ -779,7 +781,7 @@ mod tests {
             rect(-100.0, 128.0, 8.0, 0.25),
         ];
         let mut formats = vec![wgpu::TextureFormat::Depth32Float];
-        let scene = crate::app::model_preview::next::gpu::targets::depth_format(gpu);
+        let scene = blam_render::rasterizer::rasterizer_render_targets::depth_format(gpu);
         if !formats.contains(&scene) {
             formats.push(scene);
         }

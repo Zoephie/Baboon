@@ -34,12 +34,19 @@ use blam_sim::tag_files::{BackendTags, TagRef};
 
 use blam_sim::models::models::RenderModelVertex;
 use blam_sim::math::bounds::normalize;
-use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
-use crate::app::model_preview::next::scene::mesh::MeshId;
-use crate::app::model_preview::next::scene::object::{
-    FunctionSlot, ModelId, ObjectId, ObjectInstance, ObjectLighting, RegionMask,
-};
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_objects::FunctionSlot;
+use blam_render::render::render_objects::ModelId;
+use blam_render::render::render_objects::ObjectId;
+use blam_render::render::render_objects::ObjectInstance;
+use blam_render::render::render_objects::ObjectLighting;
+use blam_render::render::render_objects::RegionMask;
+use blam_render::render::render_scene::Scene;
 #[cfg(test)]
 use blam_sim::geometry::geometry_sampling::Sh9Light;
 #[allow(unused_imports)]
@@ -1402,7 +1409,7 @@ mod mcc_fade_tests {
         let view = camera.view([1280, 720]);
         // The object at the eye's +x, radius 1: its LOD distance is
         // (x − 1)·s, s the collection's LOD of a 90° view, (π/2)/0.86.
-        let s = crate::app::model_preview::next::scene::instance::collection_lod_scale(&view);
+        let s = blam_sim::visibility::visibility_collection::collection_lod_scale(&view);
         assert!((s - std::f32::consts::FRAC_PI_2 / 0.86).abs() < 1e-4);
         let sphere = |x: f32| BoundingSphere { center: [x, 0.0, 0.0], radius: 1.0 };
         let x_at = |lod: f32| 1.0 + lod / s;
@@ -1661,8 +1668,8 @@ mod stored_pose_tests {
         let mut build = |scene: &mut Scene, _: &Halo3ObjectModel, _: &RegionMask, pose: Option<&[[f32; 4]]>| -> Vec<(MeshId, [f32; 12])> {
             asked.push(pose.map(<[_]>::to_vec));
             let made = scene.meshes.len() as u32;
-            scene.meshes.push(crate::app::model_preview::next::scene::mesh::MeshEntry {
-                desc: crate::app::model_preview::next::scene::mesh::MeshDesc {
+            scene.meshes.push(blam_render::render::render_mesh::MeshEntry {
+                desc: blam_render::render::render_mesh::MeshDesc {
                     layout: crate::app::model_preview::next::games::halo3::materials::skinned_layout(),
                     vertices: Arc::from(Vec::<u8>::new()),
                     indices: Arc::from(Vec::<u32>::new()),

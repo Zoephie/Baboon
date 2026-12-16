@@ -43,14 +43,27 @@ use std::sync::Arc;
 
 use super::materials::{FRAME_COPY_TARGET, H2_TARGET_FORMAT, TEXACCUM_TARGET};
 use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenCoord, ScreenVertex, gradient_texture, screen_state, screen_stage};
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::pipeline::BlendKey;
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::SamplerState;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_shade::dxbc::{Library, Role};
 
 /// The full-screen roles the level frame draws.
@@ -667,7 +680,8 @@ impl H2LevelScreens {
 impl H2ScreenMaterial {
     /// Which blur pass this material is, by its entry.
     fn blur_pass(&self) -> Option<usize> {
-        use crate::app::model_preview::next::scene::{MaterialPasses, VertexKind};
+        use blam_render::render_methods::render_method_submit::MaterialPasses;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         entries::BLOOM_BLUR.iter().position(|entry| self.pass(*entry, VertexKind::World).is_some())
     }
 }
@@ -910,12 +924,17 @@ mod tests {
     #[test]
     fn the_kit_gamma_pass_keeps_the_picture_at_rest() {
         use super::super::screen::{screen_instance, screen_quad};
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshEntry, MeshId, Scene};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render::render_mesh::MeshEntry;
+        use blam_render::render::render_mesh::MeshId;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::run_frame;
         let Some(root) = crate::core::test_kits::h2ek_tags().parent().map(std::path::Path::to_path_buf).filter(|root| root.join("halo2_tag_test.exe").is_file()) else {
             eprintln!("the_kit_gamma_pass_keeps_the_picture_at_rest: kit skipped (no Halo 2 kit executables)");
             return;

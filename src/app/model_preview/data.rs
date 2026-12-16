@@ -1,7 +1,7 @@
 //! The preview data a load produces: the renderer-facing geometry, its
 //! materials, markers and nodes, and the resolved variants beside it.
 
-use crate::app::model_preview::materials::ResolvedMaterial;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::models::models::{LoadedObject, LoadedRenderModel, ModelVariant};
 use std::sync::Arc;
@@ -73,7 +73,7 @@ pub(in crate::app) struct ModelPreviewData {
         PreviewMemo<Arc<[super::material_editor::EditorMaterial]>>,
     /// The passes the preview's lights and flares draw through, compiled
     /// once the load has read them (`passes::compile_object_passes`).
-    pub(in crate::app::model_preview) passes: Arc<super::passes::ObjectPasses>,
+    pub(in crate::app::model_preview) passes: Arc<blam_render::render_methods::render_method_submit::ObjectPasses>,
 }
 
 impl std::ops::Deref for ModelPreviewData {

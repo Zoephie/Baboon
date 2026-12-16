@@ -94,13 +94,23 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::ResolveCaches;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use blam_sim::objects::object_placement::placement_transform;
-use crate::app::model_preview::next::gpu::pipeline::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::{
-    DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene,
-    SortPoint,
-};
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
 use crate::core::source::TagSource;
 
 /// The pick kind of a sky's instances (objects are `PickId::object`).
@@ -1257,7 +1267,7 @@ mod tests {
         // The level build's object instances, by object index.
         let mut placed: HashMap<usize, &Instance> = HashMap::new();
         for instance in &full.instances[ce.objects.instances.start as usize..ce.objects.instances.end as usize] {
-            if let crate::app::model_preview::next::scene::instance::Picked::Object(i) = instance.pick.decode() {
+            if let blam_render::render::render_picking::Picked::Object(i) = instance.pick.decode() {
                 placed.insert(i as usize, instance);
             }
         }

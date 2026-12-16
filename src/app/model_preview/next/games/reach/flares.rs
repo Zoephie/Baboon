@@ -18,8 +18,12 @@ use blam_sim::objects::lights::Halo3Lights;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets};
 use blam_sim::render::render_lightmap_shadows::ShadowSettings;
-use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{StageDesc, StageView, TargetDesc, TargetRef};
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::StageDesc;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
 
 /// Halo 3's slot for a rig stage in Reach's table (flares at stage 16).
 pub fn reach_rig_slot(slot: Halo3Slot) -> ReachSlot {

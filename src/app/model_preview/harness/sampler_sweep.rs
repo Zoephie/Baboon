@@ -442,7 +442,7 @@ fn reach_water_bindings(paths: &[&str], entry: &str) -> Vec<(String, Vec<(String
     use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState};
     use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
     use crate::app::model_preview::next::games::halo3::transparents::{LayerMaterials, MethodRef};
-    use crate::app::model_preview::next::scene::material::VertexKind;
+    use blam_render::render_methods::render_method_submit::VertexKind;
     let Some(root) = kit_root(GameId::HaloReach) else { return Vec::new() };
     let source = kit_source_at(&root, GameId::HaloReach);
     let definitions = crate::core::bundled::locate_definitions_root();

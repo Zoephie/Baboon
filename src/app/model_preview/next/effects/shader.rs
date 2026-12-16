@@ -48,14 +48,17 @@ use std::sync::{Arc, LazyLock};
 
 use blam_sim::render::render_exposure::probe_of_lighting;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::mat_vec;
 #[cfg(test)]
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::EntryName;
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
 use blam_sim::effects::particles::ParticleAlbedo;
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::effects::particles::SpriteShader;

@@ -17,11 +17,15 @@
 //! still has to build. A new level (another zone set or BSP is another
 //! load) waits again.
 
-use crate::app::model_preview::next::cache::ResourceCaches;
+use blam_render::cache::ResourceCaches;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::SceneTargets;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::FrameStats;
+use blam_render::render::run_frame;
 use crate::app::shell::loading::{CaptionedRings, paint_loading_rings_captioned};
 use eframe::egui;
 
@@ -399,8 +403,9 @@ mod card_on_screen {
     use eframe::egui_wgpu;
 
     use super::BUILDING_NOTE;
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-    use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::GpuTexture;
     use crate::app::model_preview::next::host::egui::ViewportResources;
     use crate::app::model_preview::next::host::panel::{LevelView, PanelTag, draw_panel, panel_rects};
     use crate::app::model_preview::next::host::state::{install_on, with_tab_state};
@@ -569,7 +574,7 @@ mod card_on_screen {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_level_view_is_the_loading_card_until_its_picture_is_whole") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_level_view_is_the_loading_card_until_its_picture_is_whole") else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = LevelRequest {
             tags_root: tags.clone(),

@@ -32,15 +32,22 @@ use eframe::egui_wgpu;
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::epaint::PaintCallbackInfo;
 
-use crate::app::model_preview::next::gpu::{
-    DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT, Gpu, GpuTexture, SceneTargets, with_error_scope,
-};
-use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::DEPTH_COMPARE;
+use blam_render::rasterizer::DEPTH_FORMAT;
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::GpuTexture;
+use blam_render::rasterizer::SceneTargets;
+use blam_render::rasterizer::with_error_scope;
+use blam_render::cache::Budget;
+use blam_render::cache::ResourceCaches;
 use blam_sim::camera::flying_camera::FlyingCamera;
 use crate::app::model_preview::next::level::debug_frame::scene_at;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
-use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{FrameDesc, FrameStats};
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::FrameStats;
 use super::object_view::{ObjectFrame, draw_object};
 
 /// The HDR target's format.
@@ -106,7 +113,7 @@ pub struct LevelFrame {
     /// time the executor draws with ([`timed_scene`]).
     pub time: f32,
     /// The editor's overlay (selection boxes), drawn after the frame (`stages::overlay`).
-    pub overlay: std::sync::Arc<crate::app::model_preview::next::stages::overlay::OverlayInput>,
+    pub overlay: std::sync::Arc<blam_render::render::render_debug::OverlayInput>,
     /// A structure colouring's remapped scene (`overlay::structure::colouring_scene_for`), drawn in
     /// place of the level's own; `None`: the level's scene at its moment.
     pub scene_override: Option<Arc<Scene>>,
@@ -265,9 +272,9 @@ pub struct ViewportResources {
     /// What each object view's last frame did, by view.
     object_stats: HashMap<u64, FrameStats>,
     /// The editor overlay's renderer, made the first time a level draws one.
-    overlay: Option<crate::app::model_preview::next::stages::overlay::OverlayRenderer>,
+    overlay: Option<blam_render::render::render_debug::OverlayRenderer>,
     /// Asks for a repaint when a pipeline lands ([`Self::repaint_on_pipelines`]).
-    repaint: Option<crate::app::model_preview::next::gpu::pipeline::DoneHook>,
+    repaint: Option<blam_render::rasterizer::rasterizer_states::DoneHook>,
     /// Texture decoders, when textures decode off the UI thread
     /// ([`Self::decode_textures_on_workers`]).
     decoders: usize,
@@ -492,7 +499,7 @@ impl ViewportResources {
     /// Let go of what tab `owner` alone held: its views' targets (and the
     /// level scene each holds a timed copy of), their stats, and the
     /// textures, meshes, shader stages and pipelines only it drew with.
-    pub fn release_owner(&mut self, owner: u64) -> Option<crate::app::model_preview::next::cache::budget::Released> {
+    pub fn release_owner(&mut self, owner: u64) -> Option<blam_render::cache::cache_budget::Released> {
         self.views.retain(|_, view| view.owner != Some(owner));
         self.forget_gone_views();
         self.caches.as_mut().map(|caches| caches.release(owner))
@@ -513,7 +520,7 @@ impl ViewportResources {
     /// level or object frame made them).
     #[cfg(test)]
     #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
-    pub fn cache_sizes(&self) -> Option<crate::app::model_preview::next::cache::budget::CacheSizes> {
+    pub fn cache_sizes(&self) -> Option<blam_render::cache::cache_budget::CacheSizes> {
         self.caches.as_ref().map(ResourceCaches::sizes)
     }
 
@@ -539,7 +546,7 @@ impl ViewportResources {
     /// (the app's asks egui to repaint): a view drawn while its pipelines
     /// build is drawn again as each lands, rather than staying as the clear
     /// colour until the camera moves.
-    pub fn repaint_on_pipelines(&mut self, hook: crate::app::model_preview::next::gpu::pipeline::DoneHook) {
+    pub fn repaint_on_pipelines(&mut self, hook: blam_render::rasterizer::rasterizer_states::DoneHook) {
         if let Some(caches) = &self.caches {
             caches.pipelines.on_done(Arc::clone(&hook));
         }
@@ -549,7 +556,7 @@ impl ViewportResources {
 
 /// New caches on `gpu`, their pipeline workers calling `repaint` as each
 /// pipeline lands.
-fn new_caches(gpu: &Gpu, repaint: Option<&crate::app::model_preview::next::gpu::pipeline::DoneHook>, decoders: usize) -> ResourceCaches {
+fn new_caches(gpu: &Gpu, repaint: Option<&blam_render::rasterizer::rasterizer_states::DoneHook>, decoders: usize) -> ResourceCaches {
     let mut caches = ResourceCaches::new(gpu, Budget::default());
     if let Some(hook) = repaint {
         caches.pipelines.on_done(Arc::clone(hook));
@@ -998,7 +1005,7 @@ impl ViewportResources {
                 }
                 if !level.overlay.lines.is_empty() {
                     overlay
-                        .get_or_insert_with(|| crate::app::model_preview::next::stages::overlay::OverlayRenderer::new(gpu, targets.depth.format))
+                        .get_or_insert_with(|| blam_render::render::render_debug::OverlayRenderer::new(gpu, targets.depth.format))
                         .draw(gpu, encoder, targets, &camera_view, &level.overlay);
                 }
                 // The labels' depth test: earlier frames' answers go to their
@@ -1338,13 +1345,14 @@ mod panel_clock {
 
     use super::ViewportResources;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-    use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::GpuTexture;
     use crate::app::model_preview::next::host::panel::{LevelView, LevelViewInner, PanelTag, draw_panel};
     use crate::app::model_preview::next::host::state::{install_on, with_tab_state};
     use crate::app::model_preview::next::level::debug_frame::engine_point;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::scene::DrawableTags;
+    use blam_render::render::render_instance::DrawableTags;
     use crate::core::game::GameId;
 
     /// egui's surface here, as the app's on Metal is a gamma-space target.
@@ -1493,7 +1501,7 @@ mod panel_clock {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_panels_clock_moves_the_level_and_animate_off_holds_it") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_panels_clock_moves_the_level_and_animate_off_holds_it") else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = LevelRequest {
             tags_root: tags.clone(),
@@ -1658,7 +1666,7 @@ mod panel_clock {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_reloaded_level_keeps_the_last_picture_till_it_is_whole") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("a_reloaded_level_keeps_the_last_picture_till_it_is_whole") else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let request = || LevelRequest {
             tags_root: tags.clone(),
@@ -1749,7 +1757,8 @@ mod panel_clock {
     /// leaves the caches as a fresh renderer's.
     #[test]
     fn closing_a_tab_frees_its_level_and_its_caches_and_keeps_the_other_tabs() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use super::super::state::{free_closed_tabs, holds_tab, tab_owner};
         const A: &str = "free-tab-guardian-a";
         const B: &str = "free-tab-guardian-b";
@@ -1761,7 +1770,7 @@ mod panel_clock {
             return;
         }
         let name = "closing_a_tab_frees_its_level_and_its_caches_and_keeps_the_other_tabs";
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for(name) else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for(name) else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
         let load = || {
             load_level(LevelRequest {
@@ -1876,13 +1885,14 @@ mod draw_panics {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use super::ViewportResources;
-    use crate::app::model_preview::frame::ModelGpuFrame;
-    use crate::app::model_preview::next::cache::shaders::ShaderCache;
+    use blam_render::render::render::ModelGpuFrame;
+    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
     use blam_sim::render::render_view::View;
-    use crate::app::model_preview::next::gpu::with_error_scope;
+    use blam_render::rasterizer::with_error_scope;
     use crate::app::model_preview::next::host::object_view::{FrameReport, ObjectDraw, ObjectFrame, bake_draws};
-    use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-    use crate::app::model_preview::next::stages::FrameDesc;
+    use blam_render::render::render_scene::Scene;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::FrameDesc;
 
     /// Where a test draw panics, if anywhere.
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1952,7 +1962,7 @@ mod draw_panics {
     /// panicking reports no failure and is described each frame.
     #[test]
     fn a_draw_that_panics_is_reported_and_not_drawn_again() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_draw_that_panics_is_reported_and_not_drawn_again") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("a_draw_that_panics_is_reported_and_not_drawn_again") else { return };
         let size = [32u32, 32];
         let frame = test_frame();
         for (view, panics) in [(1u64, Panics::InFrame), (2, Panics::Never)] {

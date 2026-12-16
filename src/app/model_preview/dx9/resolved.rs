@@ -2,7 +2,7 @@
 //! an object's overlay and damage shaders share with every material of it,
 //! the object lightmap's fallback, and the preview's shadow passes.
 
-use crate::app::model_preview::materials::ResolvedMaterial;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use blam_sim::models::models::RenderModelMaterial;
 use super::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;

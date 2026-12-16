@@ -28,7 +28,16 @@ use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::DepthConvention;
 use blam_sim::objects::object_definitions::Halo3ObjectModel;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint};
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_objects::RegionMask;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
 use crate::core::source::TagSource;
 
 /// Reach's `Nodes` slots when no pass reads them (`float4 Nodes[70][3]`).
@@ -209,7 +218,7 @@ impl<'a> ReachObjectMeshes<'a> {
     /// memo (LOAD-PERF F): its entries on the skinned vertex, with its
     /// sampler states. Changes nothing it gets; outside a load's memo,
     /// nothing runs.
-    fn prewarm(&mut self, methods: &[Result<RenderMethod, String>], textures: &[crate::app::model_preview::materials::ResolvedMaterial]) {
+    fn prewarm(&mut self, methods: &[Result<RenderMethod, String>], textures: &[blam_render::render_methods::render_method_submit::ResolvedMaterial]) {
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
         if blam_shade::hlsl::program_memo::current().is_none() {
             return;

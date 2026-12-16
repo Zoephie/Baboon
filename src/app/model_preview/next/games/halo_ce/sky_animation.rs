@@ -523,15 +523,28 @@ mod tests {
     #[test]
     fn the_x10_sky_moves_on_the_gpu() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SceneTargets};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::DEPTH_CLEAR;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-        use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId, Scene, VisibleSet};
-        use crate::app::model_preview::next::stages::desc::{ClearValues, StageKind, TargetRef, TargetSet};
-        use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, run_frame};
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_sim::visibility::visibility_collection::FadeRange;
+        use blam_render::render::render_instance::Instance;
+        use blam_render::render::render_instance::InstanceLighting;
+        use blam_render::render::render_instance::PickId;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::render_stages::ClearValues;
+        use blam_render::render::render_stages::StageKind;
+        use blam_render::render::render_stages::TargetRef;
+        use blam_render::render::render_stages::TargetSet;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::StageDesc;
+        use blam_render::render::run_frame;
         use crate::core::game::GameId;
         use super::super::materials::CeObjectValues;
         use super::super::structure::{ce_frame_targets, ce_sky_stage};

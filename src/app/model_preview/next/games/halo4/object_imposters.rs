@@ -85,24 +85,48 @@ use crate::app::model_preview::h4::lighting::h4_frame_value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, write_member};
 use crate::app::model_preview::next::games::reach::imposters::{IMPOSTER_SELECT, IMPOSTER_STENCIL_REFERENCE, IMPOSTER_TAGS};
-use crate::app::model_preview::next::gpu::{CullKey, PassState, ShaderId};
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
-use crate::app::model_preview::next::scene::instance::DistanceFade;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{
-    EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, VertexKind, VisibleSet,
-};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
+use blam_sim::visibility::visibility_collection::DistanceFade;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetSet;
 use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
@@ -617,7 +641,7 @@ impl H4ObjectImposterEntry {
     /// at the view's collection LOD (`collection_lod_scale`), the
     /// throttle's object fade modifier.
     pub fn alphas(&self, view: &View) -> (f32, f32) {
-        let scale = crate::app::model_preview::next::scene::instance::collection_lod_scale(view);
+        let scale = blam_sim::visibility::visibility_collection::collection_lod_scale(view);
         self.lod.alphas(halo4_lod_distance(self.sphere.center, self.sphere.radius, view.position, scale), self.object_fade)
     }
 
@@ -837,7 +861,7 @@ pub fn h4_object_imposters_layer(
                             tags: IMPOSTER_TAGS,
                             pick: object.pick,
                         });
-                        let sphere = crate::app::model_preview::next::scene::cull::instance_sphere(scene, instances[0]).unwrap_or(BoundingSphere { center: [0.0; 3], radius: 0.0 });
+                        let sphere = blam_render::render::render_visibility::instance_sphere(scene, instances[0]).unwrap_or(BoundingSphere { center: [0.0; 3], radius: 0.0 });
                         out.entries.push(H4ObjectImposterEntry { object: object.object, scene: at, model_instances: instances.clone(), sphere, lod, object_fade, reference });
                         drawn = true;
                         built.drawn += 1;
@@ -852,7 +876,7 @@ pub fn h4_object_imposters_layer(
             }
         }
         for &i in instances {
-            if crate::app::model_preview::next::scene::cull::instance_sphere(scene, i).is_none() {
+            if blam_render::render::render_visibility::instance_sphere(scene, i).is_none() {
                 continue;
             }
             if let Some(instance) = scene.instances.get_mut(i as usize) {
@@ -1003,7 +1027,7 @@ mod tests {
     fn model_fades_follow_the_alphas() {
         let radius = 0.7;
         let view = view_at([10.0, 0.0, 0.0]);
-        let scale = crate::app::model_preview::next::scene::instance::collection_lod_scale(&view);
+        let scale = blam_sim::visibility::visibility_collection::collection_lod_scale(&view);
         assert!((scale - 1.2 / 0.86).abs() < 1e-4);
         let sphere_at = |dd: f32| BoundingSphere { center: [dd / scale + radius + 10.0, 0.0, 0.0], radius };
         for object_fade in [1.0, 1.1] {
@@ -1040,7 +1064,7 @@ mod tests {
         let imposters = H4ObjectImposters { entries: vec![entry] };
         // `dd` is the LOD distance: the world distance less the radius times
         // the collection LOD of the 1.2-radian view.
-        let scale = 1.2 / crate::app::model_preview::next::scene::instance::COLLECTION_FOV_DIVISOR;
+        let scale = 1.2 / blam_sim::visibility::visibility_collection::COLLECTION_FOV_DIVISOR;
         let at = |dd: f32| view_at([-(dd / scale + 0.5), 0.0, 0.0]);
         assert!(imposters.visible(&at(5.0)).is_empty(), "near: the model");
         assert_eq!(imposters.visible(&at(20.0)), vec![(7, 1.0)]);
@@ -1085,7 +1109,7 @@ mod tests {
         assert_eq!(pass.layout, object_imposter_layout().unwrap().id());
         assert!(members.iter().any(|m| m.contains("imposter_adjustment_constants")), "the brightness is read: {members:?}");
         for stage in &stages {
-            let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
+            let blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Glsl { source, fragment } = &stage.source else { continue };
             let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
             if let Err(e) = naga_check(source, kind) {
                 panic!("_default: {e}");

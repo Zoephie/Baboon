@@ -78,16 +78,25 @@ use crate::app::model_preview::h4::effects::emitter_draw::H4EmitterDraw;
 use crate::app::model_preview::h4::effects::particles::{H4ParticleRender, custom_vert_registers};
 use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant, blend_constant_in_view};
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::materials::mip_below;
+use blam_render::rasterizer::rasterizer_textures::mip_below;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, sampler_state, write_member};
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4ObjectValues, normal_axis, write_mat3};
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::TextureKind;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::cross;
@@ -95,10 +104,22 @@ use blam_sim::math::bounds::normalize;
 use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::transform_vector;
 use blam_sim::math::bounds::translation;
-use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
 use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
 use blam_shade::hlsl::parse::Program;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
@@ -470,7 +491,7 @@ impl TextureSource for EffectMap {
             .map(|(at, image)| {
                 // `mips` are `image`'s, which is a layer only alone.
                 let given = if at == 0 && self.layers.len() == 1 { self.mips.as_deref() } else { None };
-                crate::app::model_preview::materials::upload_levels(image, given)
+                blam_render::rasterizer::rasterizer_textures::upload_levels(image, given)
             })
             .collect();
         let mips = match levels {
@@ -1695,7 +1716,7 @@ mod tests {
     struct FakeLevel;
 
     impl H4LevelGlobals for FakeLevel {
-        fn global(&self, name: &str, view: &View, instance: Option<&crate::app::model_preview::next::scene::Instance>) -> Option<Gen3Value> {
+        fn global(&self, name: &str, view: &View, instance: Option<&blam_render::render::render_instance::Instance>) -> Option<Gen3Value> {
             let _ = view;
             assert!(instance.is_none(), "an effect is asked as no level instance");
             match name {
@@ -1806,7 +1827,8 @@ mod tests {
     #[test]
     fn sort_biases_order_systems_as_the_engine_does() {
         use blam_sim::render::render_quads::layered_distance;
-        use crate::app::model_preview::next::stages::sort::{SortKey, back_to_front};
+        use blam_render::render::render_sort::SortKey;
+        use blam_render::render::render_sort::back_to_front;
         let view = free_view(DepthConvention::Direct);
         let place: [f32; 3] = std::array::from_fn(|k| view.position[k] + 8.0 * view.forward[k]);
         let order = |offsets: [f32; 2]| back_to_front(&offsets.map(|offset| SortKey::new(&view, SortLayer::NORMAL, place, offset)));
@@ -1838,7 +1860,7 @@ mod tests {
     #[test]
     fn halo4_particle_passes_translate_and_validate() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+        use blam_render::render::render::HEADER_BYTES;
         use crate::core::game::GameId;
         use blam_shade::hlsl::naga_check::{naga_block_offsets, naga_check};
         let Some(source) = kit_source(GameId::Halo4) else {
@@ -1932,7 +1954,7 @@ mod gate {
     use super::*;
     use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
     use blam_sim::render::render_view::camera_view_frame;
-    use crate::app::model_preview::frame::ModelGpuFrame;
+    use blam_render::render::render::ModelGpuFrame;
     use blam_sim::objects::object_functions::FunctionValues;
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
@@ -1940,16 +1962,22 @@ mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use crate::app::model_preview::next::effects::layer::particle_stage;
     use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
     use crate::app::model_preview::next::games::halo4::object_frame::{H4Composite, H4CompositeSettings, H4ObjectFeatures, h4_object_frame, h4_object_scene_with};
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::scene::{MeshEntry, MeshId, VisibleSet};
-    use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
-    use crate::app::model_preview::common::grid::particle_ground;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::device;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::render_mesh::MeshEntry;
+    use blam_render::render::render_mesh::MeshId;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::FrameDesc;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
+    use blam_sim::effects::particles::particle_ground;
     use crate::core::game::GameId;
 
     const DRAWN_MATCH: f64 = 0.98;

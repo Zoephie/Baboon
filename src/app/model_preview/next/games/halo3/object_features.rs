@@ -87,16 +87,25 @@ use super::object_frame::{CompositeSettings, Halo3ObjectScene, composite_stage_b
 use super::self_shadow::{SELF_SHADOW_MAP, self_shadow_apply_stage, self_shadow_generate_stage, self_shadow_map_target};
 use blam_sim::models::model_features::paths::H3_LIGHTS;
 use blam_sim::render::render_view::camera_view_frame;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::systems::ParticleSet;
-use crate::app::model_preview::next::scene::DrawableTags;
+use blam_render::render::render_instance::DrawableTags;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use blam_render::render::render_stages::TargetRef;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 
 /// What a frame draws beyond the plain look.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -627,7 +636,7 @@ pub(in crate::app::model_preview) fn halo3_object_particles(frame: &ModelGpuFram
         .collect();
     let mut set = ParticleSet::new("object".to_owned(), frame.preview.particles.clone(), IDENTITY_TRANSFORM);
     set.values = values;
-    set.ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
+    set.ground = blam_sim::effects::particles::particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
     set.bones.clone_from(&frame.bones);
     set.load = frame.geometry_id;
@@ -838,18 +847,21 @@ pub(in crate::app::model_preview) mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
     use blam_sim::render::render_view::DepthConvention;
     use crate::app::model_preview::next::games::halo3::materials::Halo3MaterialExtras;
     use crate::app::model_preview::next::games::halo3::object_frame::halo3_object_scene_with;
     use crate::app::model_preview::next::games::halo3::self_shadow::Halo3SelfShadow;
     use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::scene::Scene;
-    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::device;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::render_scene::Scene;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
     use crate::core::source::TagSource;
 
@@ -961,7 +973,7 @@ pub(in crate::app::model_preview) mod gate {
     /// nothing waiting and nothing pending.
     fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, view: &View) -> (Vec<u8>, FrameStats) {
         let targets = SceneTargets::new(gpu, SHOT_SIZE);
-        let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
+        let visible = blam_render::render::render_visibility::VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
         let mut last = None;
         for _ in 0..8 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, &visible, caches, view, encoder, &targets));

@@ -19,12 +19,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::level_frame::EXPOSURE_TARGET_NAME;
-use crate::app::model_preview::next::cache::ResourceCaches;
+use blam_render::cache::ResourceCaches;
 use blam_tags::math::half_to_f32;
 #[cfg(test)]
-use crate::app::model_preview::next::gpu::readback::read_back_rgba16f;
-use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
-use crate::app::model_preview::next::stages::FrameDesc;
+use blam_render::rasterizer::rasterizer_readback::read_back_rgba16f;
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::GpuTexture;
+use blam_render::render::FrameDesc;
 
 /// `frame`'s exposure surface as drawn at scene size `size` (the texture the
 /// executor drew it into), or `None` for a frame without one.
@@ -148,8 +149,8 @@ impl ExposureReadback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::gpu::with_error_scope;
-    use crate::app::model_preview::next::harness::device;
+    use blam_render::rasterizer::with_error_scope;
+    use blam_render::harness::device;
 
     /// A 1×1 exposure surface holding the half `bits` in its red.
     fn surface(gpu: &Gpu, bits: u16) -> GpuTexture {

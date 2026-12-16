@@ -3,9 +3,5 @@
 //! and skips. The object gates' kit pictures are `object_goldens`. Owned by B-1.
 
 pub mod decorator_shots;
-pub mod device;
-pub mod gates;
 pub mod object_shot;
-pub mod shot;
 pub mod object_goldens;
-pub mod synthetic;

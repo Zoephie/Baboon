@@ -16,12 +16,13 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use blam_sim::render::camera_fx_settings_odst::odst_camera_fx_values;
 use super::stipple::{StippleSets, insert_stipple_stages};
 use super::visr::{VisrOverlay, insert_visr};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::camera_fx::PostChain;
 use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues};
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LevelState, Halo3Slot, halo3_frame};
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 #[cfg(test)]
 use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
@@ -100,8 +101,8 @@ mod tests {
     use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
     use blam_sim::render::camera_fx_settings::{Exposure, PaletteOverride, Param};
     use crate::app::model_preview::next::games::halo3::level_frame::ClusterSelections;
-    use crate::app::model_preview::next::scene::VisibleSet;
-    use crate::app::model_preview::next::stages::StageKind;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::StageKind;
 
     fn view() -> View {
         let position = [0.0, 0.0, 0.0];
@@ -286,7 +287,7 @@ mod tests {
     /// (the must-disagree case: `S` 0.1 reads 0.01, Halo 3's 0.025).
     #[test]
     fn odst_threshold_decodes_the_taps_sum() {
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         use crate::app::model_preview::next::games::halo3::camera_fx::odst_threshold_decode;
         use blam_sim::render::camera_fx_settings::CameraFxValues;
         use crate::app::model_preview::next::games::halo3::level_frame::halo3_frame;
@@ -298,11 +299,11 @@ mod tests {
         let post = CameraFxValues::default().post_chain();
         let (odst, _) = odst_frame(&post, &[], &[], &OdstFrameExtras { view: None, stipple: None, visr: None });
         let halo3 = halo3_frame(&post, &[], &[]);
-        let threshold = |frame: &crate::app::model_preview::next::stages::FrameDesc| frame.stages.iter().find(|s| s.name == "halo3 bloom threshold").expect("a threshold").clone();
+        let threshold = |frame: &blam_render::render::FrameDesc| frame.stages.iter().find(|s| s.name == "halo3 bloom threshold").expect("a threshold").clone();
         let (o, h) = (threshold(&odst), threshold(&halo3));
         assert_ne!(o.kind.full_screen_shader(), h.kind.full_screen_shader(), "ODST draws its own threshold");
         assert_eq!(o.kind.full_screen_constants(), h.kind.full_screen_constants(), "with Halo 3's constants");
-        let source = |frame: &crate::app::model_preview::next::stages::FrameDesc, id| {
+        let source = |frame: &blam_render::render::FrameDesc, id| {
             frame.shaders.iter().find(|s| Some(s.id()) == id).map(|s| match &s.source {
                 StageSource::Wgsl(w) => w.to_string(),
                 _ => String::new(),

@@ -57,13 +57,15 @@ use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use blam_sim::render_methods::render_method_types::Gen3Values;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::h4::tracers::{H4TracerDraw, H4TracerField};
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{
     ParticlePass, model_indices, object_effect_value, particle_state, pass_textures, sampler_groups, translate_effect_pass, write_floats,
@@ -71,12 +73,25 @@ use crate::app::model_preview::next::effects::halo4_material::{
 use crate::app::model_preview::next::effects::layer::add_part;
 use crate::app::model_preview::next::effects::shader::{PARTICLE_ENTRY, particle_layout};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
-use crate::app::model_preview::next::gpu::{PassState, ShaderId};
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
-use crate::app::model_preview::next::stages::TargetRef;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::TargetRef;
 use blam_sim::effects::particles::SimFrame;
 use blam_shade::interface::{UniformBlock, UniformMember, ValueType};
 
@@ -656,12 +671,17 @@ pub(super) mod picture {
     use blam_sim::bitmaps::bitmap_images::Image;
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::scene::VisibleSet;
-    use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, StageDesc, run_frame};
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::FrameDesc;
+    use blam_render::render::FrameStats;
+    use blam_render::render::StageDesc;
+    use blam_render::render::run_frame;
     use crate::core::source::TagSource;
 
     pub(in crate::app::model_preview) const TOLERANCE: f32 = 1.5 / 255.0;
@@ -756,8 +776,8 @@ mod kit {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use blam_sim::render::render_view::View;
-    use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::scene::VisibleSet;
+    use blam_render::harness::device;
+    use blam_render::render::render_visibility::VisibleSet;
     use crate::core::game::GameId;
 
     /// `frame`'s pose carried by `by` (each node's translation).

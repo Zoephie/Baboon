@@ -6,7 +6,7 @@
 //! (`blam_sim::render::render_objects_static_lighting_reach`).
 
 use crate::app::model_preview::common::camera::camera_light;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::render::render_exposure::stops_alt_exposure;
 use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render_methods::render_method_types::Gen3Value;

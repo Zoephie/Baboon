@@ -56,9 +56,11 @@ use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::max_axis_scale;
 use blam_sim::math::bounds::sphere_test;
 use blam_sim::math::bounds::transform_point;
-use crate::app::model_preview::next::scene::cull::instance_sphere;
-use crate::app::model_preview::next::scene::instance::Picked;
-use crate::app::model_preview::next::scene::{DrawableTags, PickId, Scene};
+use blam_render::render::render_visibility::instance_sphere;
+use blam_render::render::render_picking::Picked;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
 use crate::core::game::GameId;
 
 /// A placement's stored pose: what a gizmo drag changes.
@@ -237,7 +239,7 @@ impl ObjectBuilder for CeAdapter<'_> {
             &mut scratch,
             &mut notes,
         );
-        let instances: Vec<_> = build.instance.iter().map(|instance| crate::app::model_preview::next::scene::Instance { pick: request.pick, ..instance.clone() }).collect();
+        let instances: Vec<_> = build.instance.iter().map(|instance| blam_render::render::render_instance::Instance { pick: request.pick, ..instance.clone() }).collect();
         if instances.is_empty() {
             notes.extend(builder.notes.iter().cloned());
             return Err(if notes.is_empty() { "nothing of it draws".to_owned() } else { notes.join("; ") });
@@ -331,7 +333,7 @@ impl ObjectBuilder for H2Adapter<'_> {
         Ok(SceneParts {
             meshes: scratch.scene.meshes,
             materials: scratch.scene.materials,
-            instances: vec![crate::app::model_preview::next::scene::Instance { pick: request.pick, ..instance }],
+            instances: vec![blam_render::render::render_instance::Instance { pick: request.pick, ..instance }],
         })
     }
 
@@ -972,14 +974,14 @@ mod tests {
 
     use crate::app::model_preview::next::level::scene_build::{aim_at_bounds, test_triangle, vertex_bytes};
     use blam_sim::math::bounds::Aabb;
-    use crate::app::model_preview::next::scene::FadeRange;
-    use crate::app::model_preview::next::scene::Instance;
-    use crate::app::model_preview::next::scene::InstanceLighting;
-    use crate::app::model_preview::next::scene::MeshDesc;
-    use crate::app::model_preview::next::scene::MeshEntry;
-    use crate::app::model_preview::next::scene::MeshId;
-    use crate::app::model_preview::next::scene::VertexLayout;
-    use crate::app::model_preview::next::scene::VisibleSet;
+    use blam_sim::visibility::visibility_collection::FadeRange;
+    use blam_render::render::render_instance::Instance;
+    use blam_render::render::render_instance::InstanceLighting;
+    use blam_render::render::render_mesh::MeshDesc;
+    use blam_render::render::render_mesh::MeshEntry;
+    use blam_render::render::render_mesh::MeshId;
+    use blam_render::render::render_mesh::VertexLayout;
+    use blam_render::render::render_visibility::VisibleSet;
 
     fn placement(kind: ObjectType, block_index: u32, at: [f32; 3]) -> Placement {
         Placement {

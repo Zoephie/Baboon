@@ -62,7 +62,7 @@ use crate::app::model_preview::next::level::load::LoadedLevel;
 use crate::app::model_preview::next::level::object_patch::{
     ObjectBuilder, PatchKind, PlacedChange, PlacementPose, fix_visible, object_placements, override_scene, patch_level,
 };
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_scene::Scene;
 
 /// A document's `(id, edit revision)`: `FieldEditContext::document_revision`.
 pub type DocumentStamp = (u64, u64);
@@ -823,9 +823,9 @@ mod tests {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::level::object_patch::{object_builder, placement_delta};
         use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
-        use crate::app::model_preview::next::scene::cull;
+        use blam_render::render::render_visibility::cull;
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render_instance::DrawableTags;
         use crate::core::document::TagDocument;
         use crate::core::document::apply::{DeferredOps, apply_deferred_ops, apply_field_edit_in_game};
         use crate::core::document::journal::StepState;

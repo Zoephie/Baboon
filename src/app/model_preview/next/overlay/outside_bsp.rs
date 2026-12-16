@@ -30,7 +30,7 @@
 //! cull none, `ZENABLE` 1, `ZFUNC` `LESSEQUAL`, blend off, `ZWRITEENABLE`
 //! 1), so its translucent surfaces, drawn after from the debug cache with
 //! blending and no depth write, are hidden behind a nearer line
-//! ([`OverlayLines::write_depth`](crate::app::model_preview::next::stages::overlay::OverlayLines::write_depth)).
+//! ([`OverlayLines::write_depth`](blam_render::render::render_debug::OverlayLines::write_depth)).
 //! The fans draw after the lines in both games. The shaded view is still drawn, from
 //! the cluster the camera was last in (`starting_cluster`, which the
 //! renderer already follows); objects draw as they do there.
@@ -219,14 +219,16 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::gpu::SceneTargets;
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at, visible_level};
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-    use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::render_debug::OverlayInput;
+    use blam_render::render::render_debug::OverlayRenderer;
+    use blam_render::render::run_frame;
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
     const SIZE: [u32; 2] = [480, 270];
@@ -272,7 +274,7 @@ mod tests {
     /// The level drawn from `camera` (the walk keeping `walk`, as the app's
     /// does), then `overlay` over it; the LDR pixels, rows as read back.
     fn shoot(loaded: &LoadedLevel, caches: &mut ResourceCaches, camera: &FlyingCamera, walk: &mut CameraClusterState, overlay: Option<&OverlayOut>) -> Vec<u8> {
-        let gpu = crate::app::model_preview::next::harness::device::gpu_for("outside_bsp").expect("a GPU");
+        let gpu = blam_render::harness::device::gpu_for("outside_bsp").expect("a GPU");
         let visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, false, walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
         let scene = scene_at(&loaded.scene.scene, 0.0);
@@ -327,7 +329,7 @@ mod tests {
 
     fn check(game: GameId, scenario: &str) {
         let Some(loaded) = load(game, scenario) else { return };
-        let gpu = crate::app::model_preview::next::harness::device::gpu_for("outside_bsp").expect("a GPU");
+        let gpu = blam_render::harness::device::gpu_for("outside_bsp").expect("a GPU");
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let level = &loaded.level;
         let inside = loaded.start_camera();

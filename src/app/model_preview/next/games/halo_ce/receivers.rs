@@ -19,9 +19,18 @@ use std::sync::Arc;
 use super::structure::{STRUCTURE_STRIDE, structure_layout};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::{
-    DrawableTags, FadeRange, Instance, InstanceLighting, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene,
-};
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
 
 /// The game's cap on gathered surfaces (`structure_visibility_build_surfaces`'
 /// 4096-entry buffer).

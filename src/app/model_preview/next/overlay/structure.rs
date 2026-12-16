@@ -71,7 +71,9 @@ use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::debug_frame::{ClusterPaletteKind, DebugColour};
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render::render_scene::Scene;
 use blam_sim::math::real_math::cross;
 
 // ---------------------------------------------------------------------------
@@ -1029,7 +1031,9 @@ pub fn colouring_for(level: &Level, scene: &Scene, colour: DebugColour, table: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::{Instance, MeshId, PickId};
+    use blam_render::render::render_instance::Instance;
+    use blam_render::render::render_mesh::MeshId;
+    use blam_render::render::render_instance::PickId;
 
     fn row(entries: &[(ClusterPaletteKind, u32)]) -> ClusterPaletteRow {
         let mut r: ClusterPaletteRow = [None; PALETTE_SLOTS];
@@ -1129,7 +1133,7 @@ mod tests {
         assert!(a.iter().chain(&b).all(|&c| (0.25..=1.0).contains(&c)));
         assert_ne!(a, b);
         // The copy follows the shader: its constants and grey are the WGSL's.
-        let wgsl = crate::app::model_preview::next::stages::plain::PLAIN_WGSL;
+        let wgsl = blam_render::render::render_plain::PLAIN_WGSL;
         for constant in ["747796405u", "2891336453u", "277803737u", "(x >> 22u) ^ x", "0.75 + 0.25", "vec3<f32>(0.5, 0.5, 0.5)"] {
             assert!(wgsl.contains(constant), "plain.rs id_color no longer has {constant}: update shader_cluster_colour");
         }

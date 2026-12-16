@@ -52,22 +52,44 @@ use super::materials::{clamp_bilinear, image_texture, solid};
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::Mat4;
 use crate::app::model_preview::next::games::reach::screen_fog::{invert, screen_quad_layout, screen_quad_mesh};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::random_math::Random;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId,
-    Scene, VertexKind,
-};
-use crate::app::model_preview::next::stages::desc::{PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::StageDesc;
-use crate::app::model_preview::next::scene::VisibleSet;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::StageDesc;
+use blam_render::render::render_visibility::VisibleSet;
 use blam_tags::bitmap::SamplerKind;
 use blam_sim::math::real_math::dot as dot3;
 
@@ -607,7 +629,7 @@ pub fn ce_place_fog_screen(reader: &TagReader, view: Arc<CeLevelView>, scene: &m
     scene.materials.push(MaterialEntry { passes: material.clone() });
     let mesh = MeshId(scene.meshes.len() as u32);
     let mut desc = screen_quad_mesh(id);
-    desc.parts[0].kind = crate::app::model_preview::next::scene::PartKind::Transparent;
+    desc.parts[0].kind = blam_render::render::render_mesh::PartKind::Transparent;
     scene.meshes.push(MeshEntry { desc });
     let instance = scene.instances.len() as u32;
     scene.instances.push(Instance {

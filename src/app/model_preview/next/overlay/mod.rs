@@ -53,7 +53,8 @@ use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, To
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use crate::app::model_preview::next::level::picking::AnalyticSubject;
-use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayLines};
+use blam_render::render::render_debug::OverlayInput;
+use blam_render::render::render_debug::OverlayLines;
 use crate::app::ui_kit::CheckboxUi as _;
 
 // ---------------------------------------------------------------------------

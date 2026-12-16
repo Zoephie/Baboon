@@ -60,12 +60,23 @@
 use std::sync::{Arc, LazyLock};
 
 use super::level_frame::reach_stencil_mode;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::{CompareKey, CullKey, PassState, ShaderId, StencilKey};
-use crate::app::model_preview::next::scene::{EntryName, PassRef, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, StageKind, StageView, TargetSet};
+use blam_render::rasterizer::CompareKey;
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::StencilKey;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetSet;
 
 /// The stencil bits the pattern holds (the modes' read mask).
 pub const PATTERN_BITS: u32 = 0x07;

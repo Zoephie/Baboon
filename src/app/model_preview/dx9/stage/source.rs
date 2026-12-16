@@ -1,6 +1,6 @@
 //! A stage's GLSL: its outputs, its drawn position and its full source.
 
-use crate::app::model_preview::common::glsl::fill;
+use blam_render::rasterizer::rasterizer_shader_include::fill;
 use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 use super::ce::CE_TRANSPARENT_CUBE;
 use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;

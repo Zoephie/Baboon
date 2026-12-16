@@ -65,7 +65,7 @@ use crate::app::model_preview::next::level::debug_frame::{camera_ray, tan_half};
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use crate::app::model_preview::next::level::object_patch::PlacementPose;
 use crate::app::model_preview::next::level::picking::AnalyticSubject;
-use crate::app::model_preview::next::stages::overlay::OverlayLines;
+use blam_render::render::render_debug::OverlayLines;
 
 type V3 = [f32; 3];
 

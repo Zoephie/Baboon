@@ -66,13 +66,27 @@
 use std::sync::{Arc, LazyLock};
 
 use super::layer::PARTICLES;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState};
-use crate::app::model_preview::next::scene::{EntryName, VisibleSet};
-use crate::app::model_preview::next::stages::{
-    ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet,
-};
+use blam_render::rasterizer::BlendKey;
+use blam_render::rasterizer::CompareKey;
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 
 /// The entry point distortion particles answer.
 pub const DISTORTION_ENTRY: EntryName = EntryName("fx_distortion");
@@ -286,11 +300,14 @@ mod tests {
     use blam_sim::render::render_view::view_frame_of;
     use blam_tags::math::half_to_f32;
     use blam_sim::math::bounds::Aabb;
-    use crate::app::model_preview::next::scene::material::StorageData;
-    use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene, VertexKind};
-    use crate::app::model_preview::next::stages::FrameDesc;
-    use crate::app::model_preview::next::stages::desc::TargetFormats;
-    use crate::app::model_preview::next::stages::executor::plan_frame;
+    use blam_render::render_methods::render_method_submit::StorageData;
+    use blam_render::render_methods::render_method_submit::MaterialEntry;
+    use blam_render::render_methods::render_method_submit::MaterialId;
+    use blam_render::render::render_scene::Scene;
+    use blam_render::render_methods::render_method_submit::VertexKind;
+    use blam_render::render::FrameDesc;
+    use blam_render::render::render_stages::TargetFormats;
+    use blam_render::render::render::plan_frame;
     use blam_sim::effects::particles::ParticleCorner;
     use blam_sim::effects::particles::SpriteShader;
     use blam_tags::math::RealPoint3d;
@@ -444,11 +461,12 @@ mod tests {
     /// `force_arc` drew the second rock pillar so).
     #[test]
     fn a_distortion_bends_a_synthetic_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render::run_frame;
         const SIZE: [u32; 2] = [320, 240];
         const DISTANCE: f32 = 4.0;
         const SCALE: f32 = 4.0;
@@ -559,14 +577,15 @@ mod tests {
     /// picture exactly as without them.
     #[test]
     fn halo3_distortion_bends_the_level_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
         use crate::app::model_preview::next::games::halo3::level_frame::SCENE_COPY;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         use crate::core::game::GameId;
         const SIZE: [u32; 2] = [640, 360];
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);

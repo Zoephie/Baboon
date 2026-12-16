@@ -55,18 +55,37 @@ use crate::app::model_preview::dx9::sort::sort_points;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::cache::shaders::ShaderCache;
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
-use crate::app::model_preview::next::gpu::DEPTH_CLEAR;
+use blam_render::rasterizer::DEPTH_CLEAR;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::{
-    DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene,
-    SortPoint, VisibleSet,
-};
-use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, PassFilter, Select, StageKind, TargetDesc, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::ClearValues;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetDesc;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 
 /// Halo CE's object frame: cleared to `background`, the frame copied, the
 /// opaque passes, the blended passes of the opaque layer, the transparents
@@ -208,7 +227,7 @@ pub(in crate::app::model_preview) fn ce_object_scene_after(frame: &ModelGpuFrame
 
 /// The camo layer's passes of each material whose camo passes all build,
 /// `None` for the rest: `dx9_material_ready(.., ActiveCamo)`.
-fn camo_passes(frame: &ModelGpuFrame, layout_id: crate::app::model_preview::next::gpu::VertexLayoutId) -> Vec<Option<Vec<Dx9DrawPass>>> {
+fn camo_passes(frame: &ModelGpuFrame, layout_id: blam_render::rasterizer::VertexLayoutId) -> Vec<Option<Vec<Dx9DrawPass>>> {
     let Some(textures) = frame.textures.as_ref() else { return Vec::new() };
     textures
         .iter()
@@ -494,14 +513,17 @@ mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::gates::compare;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::device;
+    use blam_render::harness::gates::compare;
+    use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
-    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const DRAWN_MATCH: f64 = 0.98;
@@ -852,7 +874,7 @@ mod gate {
         eprintln!("NOTE flag: {} flags", flags.len());
         assert!(!flags.is_empty(), "the flag weapon's flag");
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
-        let ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
+        let ground = blam_sim::effects::particles::particle_ground(&frame.preview);
         let moved = blam_sim::objects::flags_halo1::CeFlagField::default().advance(flags, bones, ground, frame.time, frame.geometry_id);
         let mut expected = frame.preview.vertices.clone();
         for (first, cloth) in &moved {

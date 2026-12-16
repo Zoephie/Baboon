@@ -28,9 +28,13 @@ use blam_sim::visibility::visibility_collection::VisibilityRegion;
 
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
-use crate::app::model_preview::next::scene::instance::instance_lod_scale;
-use crate::app::model_preview::next::scene::{DrawableTags, Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{FrameDesc, StageKind, StageView};
+use blam_sim::visibility::visibility_collection::instance_lod_scale;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
 
 /// A Reach level's instance-group trees and where their instances went in
 /// the scene.
@@ -110,8 +114,8 @@ impl ReachInstanceOrder {
     /// Returns (kept, left two-pass).
     pub fn keep_single_pass_capable(&mut self, scene: &Scene) -> (usize, usize) {
         use super::level_frame::{ALBEDO, SINGLE_PASS_FAR, STATIC_LIGHTING};
-        use crate::app::model_preview::next::stages::PassFilter;
-        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        use blam_render::render::PassFilter;
+        use blam_render::render::render::vertex_kind;
         let before = self.single_pass.len();
         self.single_pass.retain(|&index, _| {
             let Some(instance) = scene.instances.get(index as usize) else { return false };

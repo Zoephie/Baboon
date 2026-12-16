@@ -64,9 +64,11 @@ use blam_sim::render::render_view::view_frame_of;
 use blam_sim::sky_atm::atmosphere::{AtmosphereConstants, compute_scattering};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::transform_point;
-use crate::app::model_preview::next::scene::material::StorageData;
-use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene};
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_stages::TargetRef;
 use blam_sim::effects::particles::ParticleCorner;
 use blam_sim::effects::particles::SpriteShader;
 

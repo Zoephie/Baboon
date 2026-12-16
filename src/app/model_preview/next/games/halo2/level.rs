@@ -48,15 +48,27 @@ use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelPass;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::pipeline::CullKey;
-use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
-use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::TextureKind;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render::HEADER_BYTES;
 use crate::core::source::TagSource;
 
 /// Bytes of one [`h2_level_layout`] vertex: the skinned 88, then the
@@ -429,7 +441,7 @@ pub struct H2LightmapSource {
 impl TextureSource for H2LightmapSource {
     fn load(&self) -> Result<OwnedTexture, String> {
         // Read once for every page of the bitmap a burst decodes (TAG-LOAD W1).
-        let tag = crate::app::model_preview::next::cache::burst_tags::bitmap_tag(&self.source, &self.path)?;
+        let tag = blam_render::cache::texture_cache_burst_tags::bitmap_tag(&self.source, &self.path)?;
         let stored = blam_sim::bitmaps::bitmap_stored::stored_bitmap(&tag, self.image).map_err(|e| format!("{} image {}: {e}", self.path, self.image))?;
         if !matches!(stored.kind, BitmapType::TwoDimensional) {
             return Err(format!("{} image {}: not a 2D image", self.path, self.image));

@@ -34,21 +34,22 @@ use std::collections::HashMap;
 
 use super::shaders::H4Shaders;
 use blam_sim::render::render_view::camera_view_frame;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
-use crate::app::model_preview::next::cache::shaders::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::H4ParticleParts;
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
 use crate::app::model_preview::next::effects::systems::ParticleSet;
 use crate::app::model_preview::next::games::halo4::materials::H4ObjectValues;
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_scene::Scene;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::stages::{StageDesc, TargetRef};
+use blam_render::render::StageDesc;
+use blam_render::render::TargetRef;
 
 /// The owners' function values the set's systems read.
 fn owner_values(frame: &ModelGpuFrame) -> HashMap<u8, FunctionValues> {
@@ -64,7 +65,7 @@ pub(in crate::app::model_preview) fn h4_object_particle_set(frame: &ModelGpuFram
     let mut set = ParticleSet::new("halo4 object".to_owned(), frame.preview.particles.clone(), IDENTITY_TRANSFORM);
     set.values = owner_values(frame);
     set.set_shown(frame.shown.list(blam_sim::models::model_features::paths::PARTICLES));
-    set.ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
+    set.ground = blam_sim::effects::particles::particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
     set.bones.clone_from(&frame.bones);
     set.load = frame.geometry_id;
@@ -158,7 +159,8 @@ impl H4ObjectParticles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::{DrawOrder, PassFilter};
+    use blam_render::render::DrawOrder;
+    use blam_render::render::PassFilter;
 
     /// The particles draw over the accumulation, tested against the scene's
     /// depth attached read only (the soft fade samples it), far to near,
@@ -171,6 +173,6 @@ mod tests {
         assert!(stage.depth_read_only);
         assert_eq!(stage.order, DrawOrder::BackToFront);
         assert_eq!(stage.select.pass, PassFilter::Transparent);
-        assert_ne!(stage.select.tags, crate::app::model_preview::next::scene::DrawableTags::OBJECT);
+        assert_ne!(stage.select.tags, blam_render::render::render_instance::DrawableTags::OBJECT);
     }
 }

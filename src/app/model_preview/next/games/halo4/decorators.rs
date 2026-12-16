@@ -125,35 +125,47 @@ use crate::app::model_preview::h4::lighting::h4_frame_value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
 use crate::app::model_preview::next::games::reach::decorators::{decorator_layout, expand_block, DECORATOR_STRIDE};
-use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, StencilKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::EntryName;
-use crate::app::model_preview::next::scene::FadeRange;
-use crate::app::model_preview::next::scene::Instance;
-use crate::app::model_preview::next::scene::InstanceLighting;
-use crate::app::model_preview::next::scene::MaterialEntry;
-use crate::app::model_preview::next::scene::MaterialId;
-use crate::app::model_preview::next::scene::MaterialPasses;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshEntry;
-use crate::app::model_preview::next::scene::MeshId;
-use crate::app::model_preview::next::scene::MeshPart;
-use crate::app::model_preview::next::scene::PartKind;
-use crate::app::model_preview::next::scene::PassRef;
-use crate::app::model_preview::next::scene::PickId;
-use crate::app::model_preview::next::scene::Scene;
-use crate::app::model_preview::next::scene::VertexKind;
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetSet;
 use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, link, translate};
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
@@ -254,7 +266,7 @@ pub fn decorator_stage() -> StageDesc {
 /// attached read-only for the stencil test, mode 25's reference; its own
 /// visible set (the pass reads no view).
 pub fn composite_stage(quad: u32) -> StageDesc {
-    let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
+    let visible = blam_render::render::render_visibility::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
     StageDesc {
         name: "single-pass composite",
         kind: StageKind::Draw,
@@ -468,7 +480,7 @@ impl MaterialPasses for H4StipplePass {
 /// The stipple stage on scene instance `quad` (four parts, one per pass),
 /// before the decorators: depth attached for its stencil, reference 0xFF.
 pub fn stipple_stage(quad: u32) -> StageDesc {
-    let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
+    let visible = blam_render::render::render_visibility::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
     StageDesc {
         name: "stipple",
         kind: StageKind::Draw,
@@ -1601,7 +1613,7 @@ mod tests {
         assert!(failures.is_empty());
         assert!(composite.is_ok(), "{:?}", composite.err());
         let position1 = decorator_layout().attributes.iter().find(|a| a.offset == 36).map(|a| a.format);
-        assert_eq!(position1, Some(crate::app::model_preview::next::scene::mesh::VertexFormat::Uint32));
+        assert_eq!(position1, Some(blam_render::render::render_mesh::VertexFormat::Uint32));
     }
 
     /// Halo 4's decorators sway in the level's wind on the scene clock (its

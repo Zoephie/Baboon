@@ -47,14 +47,29 @@ use super::materials::{H4_LEVEL_STRIDE, H4LevelGlobals, lit_bsp, tangent_sign};
 use super::object_frame::COMPOSITE;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_DEFAULT_VMF, H4_PREVIEW_STOPS, h4_exposure, h4_frame_value, h4_illum_scale};
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, Instance, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::SamplerState;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 
 pub use super::materials::{ALBEDO, ALBEDO_TARGET, NORMAL_TARGET};
 
@@ -644,7 +659,7 @@ impl TextureSource for H4Bitmap {
 
 /// A linear, clamped sampler (`ps_bsp_bilinear_sampler`).
 pub const BILINEAR_CLAMP: SamplerState =
-    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: crate::app::model_preview::next::gpu::Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: blam_render::rasterizer::Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// A level's [`H4LevelGlobals`]: per BSP its lightmap bindings, per scene
 /// instance its lightmap record, the textures every draw shares.
@@ -838,7 +853,7 @@ mod tests {
         let path = "levels\\multi\\z11_valhalla\\z11_valhalla_z11_valhalla_bsp01_dualvmf_hybrid_vertex_ao_565";
         let bitmap = || BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind: Interface::D2Array };
         let OwnedTexture::Bitmap { format, kind, width, height, bytes, .. } = H4Bitmap(bitmap()).load().expect("the AO bitmap loads") else { panic!("the AO bitmap came back as a stand-in") };
-        assert_eq!((format, kind, width, height), (BitmapFormat::R5g6b5, crate::app::model_preview::next::gpu::texture::TextureKind::D2Array(1), 1024, 152));
+        assert_eq!((format, kind, width, height), (BitmapFormat::R5g6b5, blam_render::rasterizer::rasterizer_textures::TextureKind::D2Array(1), 1024, 152));
         let texel = |index: usize| u16::from_le_bytes([bytes[2 * index], bytes[2 * index + 1]]);
         assert!((141_632..141_874).all(|i| texel(i) >> 11 == 0), "the shadowed boulder's vertices read sun 0");
         let control = BitmapSource { kind: Interface::Cube, ..bitmap() }.load().expect("the control loads");
@@ -848,7 +863,7 @@ mod tests {
         );
         assert!(crate::app::model_preview::next::games::halo3::level_frame::kind_mismatches().iter().any(|(p, _, bound)| p == path && bound == "Cube"), "the control's mismatch is reported");
     }
-    use crate::app::model_preview::next::stages::desc::TargetFormats;
+    use blam_render::render::render_stages::TargetFormats;
 
     /// A level vertex carries its raw second UV (`LevelVertex::texcoord1`) at
     /// `TEXCOORD5`, offset 40, beside the texcoord at 32. The control: under
@@ -989,14 +1004,14 @@ mod tests {
             exposure: Arc::new(H4Exposure::new(2.0, 1.0)),
         };
         let instance = |pick: u32, cluster| Instance {
-            mesh: crate::app::model_preview::next::scene::MeshId(0),
+            mesh: blam_render::render::render_mesh::MeshId(0),
             transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
-            lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
+            lighting: blam_render::render::render_instance::InstanceLighting::None,
             cubemap: None,
             fade: Default::default(),
             cluster,
             tags: DrawableTags::INSTANCE,
-            pick: crate::app::model_preview::next::scene::PickId(pick),
+            pick: blam_render::render::render_instance::PickId(pick),
         };
         let view = View::default();
         let lit = instance(0, Some((0, 0)));
@@ -1046,14 +1061,14 @@ mod tests {
         let sun = Halo4AnalyticLight { vector: [0.0, 0.0, 1.0], colour: [1.0; 3], is_sun: true, index: 0xFFFF };
         let level = H4LevelLighting { bsps: HashMap::new(), instances: vec![None], sharpen_falloff: None, analytic: vec![Some(sun)], exposure: Arc::new(exposure) };
         let instance = Instance {
-            mesh: crate::app::model_preview::next::scene::MeshId(0),
+            mesh: blam_render::render::render_mesh::MeshId(0),
             transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
-            lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
+            lighting: blam_render::render::render_instance::InstanceLighting::None,
             cubemap: None,
             fade: Default::default(),
             cluster: None,
             tags: DrawableTags::INSTANCE,
-            pick: crate::app::model_preview::next::scene::PickId(0),
+            pick: blam_render::render::render_instance::PickId(0),
         };
         assert_eq!(level.global("ps_boolean_using_analytic_light", &View::default(), Some(&instance)), Some(Gen3Value::Integer(0)));
     }

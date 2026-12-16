@@ -37,20 +37,37 @@ use super::object_frame::{COMPOSITE, H4Composite, H4CompositeSettings};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::decorators::{DecoratorSet, InstanceLayout};
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::object_decorators::{ClockedDecorator, DecoratorClock, draw_from_direct_view, gen3_set, shown_types};
 use crate::app::model_preview::next::games::reach::object_decorators::{HALO4_WHOLE_END, pack_blocks, preview_definition};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, SamplerState};
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::SamplerState;
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, MaterialId, MeshEntry, MeshId, Scene, VisibleSet, cull};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, StageDesc};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_visibility::cull;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::ClearValues;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 use crate::core::game::GameId;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
@@ -97,7 +114,7 @@ pub(in crate::app::model_preview) fn h4_decorator_set_draw(source: &TagSource, f
 }
 
 /// `material` on its own screen quad in `scene`; the quad's instance.
-fn add_quad(scene: &mut Scene, mesh: crate::app::model_preview::next::scene::MeshDesc) -> u32 {
+fn add_quad(scene: &mut Scene, mesh: blam_render::render::render_mesh::MeshDesc) -> u32 {
     let id = MeshId(scene.meshes.len() as u32);
     scene.meshes.push(MeshEntry { desc: mesh });
     scene.instances.push(screen_instance(id));

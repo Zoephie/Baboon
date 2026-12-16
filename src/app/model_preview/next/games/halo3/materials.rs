@@ -61,19 +61,41 @@ use crate::app::model_preview::gen3::shaders::Gen3Material;
 use blam_sim::render_methods::render_method_types::Gen3Texture;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_sim::render_methods::render_method_types::SCENE_LDR_TEXTURE;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, StencilKey, TextureKind};
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::StencilKey;
+use blam_render::rasterizer::TextureKind;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::{ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::mesh::{StreamKind, layout_id_with};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, StreamDesc, StreamStep, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
+use blam_render::render::render_mesh::StreamKind;
+use blam_render::render::render_mesh::layout_id_with;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_mesh::StreamDesc;
+use blam_render::render::render_mesh::StreamStep;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render::HEADER_BYTES;
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
 #[cfg(test)]
@@ -774,7 +796,7 @@ impl TextureSource for ImageSource {
         // MIP-RULE: the levels the bitmap stores (the loader's, else its
         // decode's), up to one cut short, as `upload_image_linear` takes
         // them; a generated chain only for an image no bitmap stores.
-        let levels = crate::app::model_preview::materials::upload_levels(&self.image, self.mips.as_deref());
+        let levels = blam_render::rasterizer::rasterizer_textures::upload_levels(&self.image, self.mips.as_deref());
         let stored = levels.as_deref();
         let format = texel_format(self.texels);
         match &*self.image {
@@ -1265,15 +1287,15 @@ impl Halo3LevelObjectState {
     /// the level's `objects` ([`Self::functions_at`] of the object it names);
     /// none without a table, for a draw that is no object's, or for an
     /// object with no functions (Reach's and Halo 4's level materials).
-    pub fn functions_for(objects: Option<&[Self]>, pick: Option<crate::app::model_preview::next::scene::PickId>, time: f32) -> Option<FunctionValues> {
+    pub fn functions_for(objects: Option<&[Self]>, pick: Option<blam_render::render::render_instance::PickId>, time: f32) -> Option<FunctionValues> {
         objects.and_then(|objects| Self::for_pick(objects, pick).functions_at(time))
     }
 
     /// The values of the object `pick` names, else the default (a draw
     /// that is no object's, or past the table).
-    pub fn for_pick(objects: &[Self], pick: Option<crate::app::model_preview::next::scene::PickId>) -> Self {
+    pub fn for_pick(objects: &[Self], pick: Option<blam_render::render::render_instance::PickId>) -> Self {
         match pick.map(|p| p.decode()) {
-            Some(crate::app::model_preview::next::scene::instance::Picked::Object(index)) => objects.get(index as usize).cloned().unwrap_or_default(),
+            Some(blam_render::render::render_picking::Picked::Object(index)) => objects.get(index as usize).cloned().unwrap_or_default(),
             _ => Self::default(),
         }
     }
@@ -2335,7 +2357,7 @@ mod tests {
         use super::super::objects::Halo3LevelObjects;
         use blam_sim::objects::object_placement::LevelObject;
         use blam_sim::devices::devices::DeviceRest;
-        use crate::app::model_preview::next::scene::PickId;
+        use blam_render::render::render_instance::PickId;
         use blam_sim::math::bounds::BoundingSphere;
         let object = |colour: f32, device: Option<DeviceRest>| LevelObject {
             created: 0,
@@ -2457,7 +2479,7 @@ mod tests {
     #[test]
     fn a_gen3_map_loads_its_stored_levels_only() {
         use blam_sim::bitmaps::bitmap_texels::TextureImage;
-        use crate::app::model_preview::materials::register_flat_levels;
+        use blam_sim::bitmaps::bitmap_stored::register_flat_levels;
         let flat = |rgba: Arc<blam_sim::bitmaps::bitmap_texels::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
         let load = |image: Image, mips: Option<Arc<[Image]>>| match (ImageSource { image: Arc::new(image), texels: ImageTexels::Linear, mips }).load().unwrap() {
             OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),

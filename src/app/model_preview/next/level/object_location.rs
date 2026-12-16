@@ -15,10 +15,10 @@ use blam_sim::scenario::scenario_constants::BspMask;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
 use super::debug_frame::engine_point;
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_scene::Scene;
 use blam_sim::math::bounds::BoundingSphere;
-use crate::app::model_preview::next::scene::cull::ultimate_parents;
-use crate::app::model_preview::next::scene::instance::PickId;
+use blam_render::render::render_visibility::ultimate_parents;
+use blam_render::render::render_instance::PickId;
 
 /// How much wider an object's attached sphere is than its bounding sphere
 /// (`k_object_bounding_sphere_motion_distance`, Ares `objects.cpp:643`).
@@ -116,9 +116,16 @@ mod tests {
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use super::{AttachedBounds, OBJECT_BOUNDING_SPHERE_MOTION_DISTANCE, attached_sphere};
     use blam_sim::math::bounds::BoundingSphere;
-    use crate::app::model_preview::next::scene::instance::{FadeRange, PickId};
-    use crate::app::model_preview::next::scene::object::{FunctionSlot, ModelId, ObjectId, ObjectInstance, ObjectLighting, RegionMask};
-    use crate::app::model_preview::next::scene::{DrawableTags, Scene};
+    use blam_sim::visibility::visibility_collection::FadeRange;
+    use blam_render::render::render_instance::PickId;
+    use blam_render::render::render_objects::FunctionSlot;
+    use blam_render::render::render_objects::ModelId;
+    use blam_render::render::render_objects::ObjectId;
+    use blam_render::render::render_objects::ObjectInstance;
+    use blam_render::render::render_objects::ObjectLighting;
+    use blam_render::render::render_objects::RegionMask;
+    use blam_render::render::render_instance::DrawableTags;
+    use blam_render::render::render_scene::Scene;
     use crate::core::game::GameId;
     use blam_sim::physics::collisions::LeafLocator;
     use blam_sim::structures::cluster_partitions::structure_clusters_in_sphere;

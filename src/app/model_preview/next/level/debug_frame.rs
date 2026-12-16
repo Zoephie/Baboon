@@ -54,12 +54,20 @@ use super::scene_build::LevelScene;
 use blam_sim::camera::flying_camera::FlyingCamera;
 use blam_sim::camera::flying_camera::{FLYING_CAMERA_FOV_Y, FLYING_CAMERA_NEAR};
 use blam_sim::math::bounds::BoundingSphere;
-use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster, instance_sphere};
-use crate::app::model_preview::next::scene::instance::Picked as PickedKind;
+use blam_render::render::render_visibility::ClusterVolume;
+use blam_render::render::render_visibility::RegionCluster;
+use blam_render::render::render_visibility::instance_sphere;
+use blam_render::render::render_picking::Picked as PickedKind;
 use blam_sim::game::game_time::STILL_TIME;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene, VisibilityRegionView, VisibleSet, cull};
-use crate::app::model_preview::next::stages::FrameDesc;
-use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibilityRegionView;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_visibility::cull;
+use blam_render::render::FrameDesc;
+use blam_render::render::render_plain::PlainColour;
+use blam_render::render::render_plain::plain_frame;
 #[cfg(test)]
 use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
@@ -651,7 +659,7 @@ pub fn advance_level(scene: &LevelScene, camera: &FlyingCamera, size: [u32; 2], 
 /// at the window's aspect, about 1.13 at the app's usual 1.57 for Halo 3's
 /// 70°, where the game has 1.
 fn observer_lod_scale(camera: &FlyingCamera, reference: f32) -> f32 {
-    crate::app::model_preview::next::camera::game_fov::observer_fov_scale(fov_y(camera), reference)
+    blam_sim::render::render_cameras::observer_fov_scale(fov_y(camera), reference)
 }
 
 fn walk_level(
@@ -692,7 +700,7 @@ fn walk_level(
     // Reach: instanced geometry in the order the game collects it (the
     // static lighting's `ClusterTwoPass` keeps it; `games::reach::instance_order`).
     #[cfg(test)]
-    let arranged = !crate::app::model_preview::next::stages::executor::OWN_CLUSTER_KEYS.with(std::cell::Cell::get);
+    let arranged = !blam_render::render::render::OWN_CLUSTER_KEYS.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let arranged = true;
     if arranged && let Some(order) = scene.reach.as_ref().and_then(|reach| reach.instance_order.as_deref()) {
@@ -715,7 +723,7 @@ fn walk_level(
 /// ([`super::object_location::AttachedBounds`]).
 fn halo3_shadow_collection_of(level: &Level, scene: &LevelScene, region: Option<&VisibilityRegionView>) {
     use crate::app::model_preview::next::games::halo3::shadows::halo3_shadow_collection;
-    use crate::app::model_preview::next::scene::instance::PickId;
+    use blam_render::render::render_instance::PickId;
     let Some(halo3) = &scene.halo3 else { return };
     let Some(rig) = &halo3.rig else { return };
     let collected = region.map(|region| {
@@ -1011,18 +1019,18 @@ pub fn partition_objects(
 #[allow(clippy::too_many_arguments, reason = "run_frame's inputs")]
 #[cfg(test)]
 pub fn draw_until_ready(
-    gpu: &crate::app::model_preview::next::gpu::Gpu,
-    frame: &crate::app::model_preview::next::stages::FrameDesc,
+    gpu: &blam_render::rasterizer::Gpu,
+    frame: &blam_render::render::FrameDesc,
     scene: &Scene,
     visible: &VisibleSet,
-    caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+    caches: &mut blam_render::cache::ResourceCaches,
     view: &blam_sim::render::render_view::View,
-    targets: &crate::app::model_preview::next::gpu::SceneTargets,
-) -> crate::app::model_preview::next::stages::FrameStats {
+    targets: &blam_render::rasterizer::SceneTargets,
+) -> blam_render::render::FrameStats {
     let mut stats = Default::default();
     for _ in 0..60 {
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("draw until ready") });
-        stats = crate::app::model_preview::next::stages::run_frame(gpu, frame, scene, visible, caches, view, &mut encoder, targets);
+        stats = blam_render::render::run_frame(gpu, frame, scene, visible, caches, view, &mut encoder, targets);
         gpu.queue.submit([encoder.finish()]);
         caches.end_frame();
         if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
@@ -1070,11 +1078,12 @@ pub fn engine_point(p: [f32; 3]) -> RealPoint3d {
 #[cfg(all(test, target_os = "macos"))]
 mod level_shot {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::SceneTargets;
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [1280, 720];
@@ -1083,15 +1092,15 @@ mod level_shot {
     /// of `instance`'s passes `entries` (entry, stage name) as the executor
     /// draws them.
     fn pick_lit_pass(
-        scene: &crate::app::model_preview::next::scene::Scene,
+        scene: &blam_render::render::render_scene::Scene,
         view: &blam_sim::render::render_view::View,
         instance: u32,
         part: u32,
-        entries: &[(crate::app::model_preview::next::scene::EntryName, &'static str)],
+        entries: &[(blam_render::render_methods::render_method_submit::EntryName, &'static str)],
     ) {
-        use crate::app::model_preview::next::cache::shaders::StageSource;
-        use crate::app::model_preview::next::scene::DrawContext;
-        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+        use blam_render::render_methods::render_method_submit::DrawContext;
+        use blam_render::render::render::vertex_kind;
         let dump = std::env::var("BABOON_LEVEL_PICK_DUMP").ok();
         let placed = &scene.instances[instance as usize];
         let Some(mesh_part) = scene.meshes[placed.mesh.0 as usize].desc.parts.get(part as usize) else { return };
@@ -1138,9 +1147,9 @@ mod level_shot {
     /// `BABOON_LEVEL_PICK_TERMS` (see its use in [`level_shot`]).
     #[allow(clippy::too_many_arguments)]
     fn pick_terms(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        gpu: &blam_render::rasterizer::Gpu,
         caches: &mut ResourceCaches,
-        frame: &crate::app::model_preview::next::stages::FrameDesc,
+        frame: &blam_render::render::FrameDesc,
         targets: &SceneTargets,
         size: [u32; 2],
         spec: &str,
@@ -1152,9 +1161,10 @@ mod level_shot {
     ) {
         use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
         use blam_tags::math::half_to_f32;
-        use crate::app::model_preview::next::gpu::readback::{read_back};
-        use crate::app::model_preview::next::scene::{DrawContext, InstanceLighting};
-        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
+        use blam_render::render_methods::render_method_submit::DrawContext;
+        use blam_render::render::render_instance::InstanceLighting;
+        use blam_render::render::render::vertex_kind;
         let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
         let (px, py) = (v[0].max(0.0) as u32, v[1].max(0.0) as u32);
         let texel = |texture: &wgpu::Texture, extent: [u32; 2]| -> Result<Vec<f32>, String> {
@@ -1326,7 +1336,7 @@ mod level_shot {
         };
         let (game, scenario) = wanted.split_once(':').expect("<game id>:<scenario path>");
         let game = GameId::ALL.iter().copied().find(|g| format!("{g:?}") == game).expect("a game id such as Halo3");
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("level_shot") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("level_shot") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         // `BABOON_LEVEL_FIRST=<game id>:<scenario path>`: that level loaded,
         // drawn from its starting camera through the same caches and
@@ -1450,7 +1460,7 @@ mod level_shot {
             if let Ok(n) = std::env::var("BABOON_LEVEL_COPY_FROM") {
                 let n: u32 = n.trim().parse().expect("BABOON_LEVEL_COPY_FROM: a frame target index");
                 for stage in frame.stages.iter_mut().filter(|s| s.name == crate::app::model_preview::next::games::halo3::level_frame::ALBEDO_COPY) {
-                    stage.targets.inputs = vec![crate::app::model_preview::next::stages::TargetRef::Frame(n)];
+                    stage.targets.inputs = vec![blam_render::render::TargetRef::Frame(n)];
                 }
             }
             frame
@@ -1459,8 +1469,8 @@ mod level_shot {
         for stage in &frame.stages {
             println!("stage {:?} {:?} tags {:?} entry {:?}", stage.name, stage.kind, stage.select.tags, stage.entry.0);
         }
-        let sky = visible.visible.instances.iter().filter(|(i, _)| loaded.scene.scene.instances[*i as usize].tags.intersects(crate::app::model_preview::next::scene::DrawableTags::SKY)).count();
-        let skies = loaded.scene.scene.instances.iter().filter(|i| i.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::SKY)).count();
+        let sky = visible.visible.instances.iter().filter(|(i, _)| loaded.scene.scene.instances[*i as usize].tags.intersects(blam_render::render::render_instance::DrawableTags::SKY)).count();
+        let skies = loaded.scene.scene.instances.iter().filter(|i| i.tags.intersects(blam_render::render::render_instance::DrawableTags::SKY)).count();
         println!("sky instances: {sky} visible of {skies}");
         if let Some(halo3) = &loaded.scene.halo3 {
             println!("halo3 frame skies {:?}, view sky {:?}, scenario skies {}", halo3.frame.skies, halo3.state.view().sky, loaded.level.scenario.skies.len());
@@ -1472,7 +1482,7 @@ mod level_shot {
                 println!("bsp {:?} visible_sky per cluster: {:?}", bsp.index, row);
             }
             println!("zone set pvs present: {}", loaded.level.portals.zone_set_pvs.is_some());
-            for (i, inst) in loaded.scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::SKY)) {
+            for (i, inst) in loaded.scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(blam_render::render::render_instance::DrawableTags::SKY)) {
                 println!("  sky instance {i}: tags {:?}, visible {}", inst.tags, visible.visible.instances.iter().any(|(v, _)| *v as usize == i));
             }
         }
@@ -1540,7 +1550,7 @@ mod level_shot {
                                 part.kind,
                                 part.material,
                                 instance.fade,
-                                crate::app::model_preview::next::scene::cull::instance_sphere(scene, i).map(|sphere| instance.fade.alpha(&camera.view(size), &sphere)),
+                                blam_render::render::render_visibility::instance_sphere(scene, i).map(|sphere| instance.fade.alpha(&camera.view(size), &sphere)),
                                 instance.cluster
                             ),
                         ));
@@ -1670,7 +1680,7 @@ mod level_shot {
         // target of the frame's size (rows as the targets store them).
         if let Ok(spec) = std::env::var("BABOON_LEVEL_TEXELS") {
             use blam_tags::math::half_to_f32;
-            use crate::app::model_preview::next::gpu::readback::{read_back};
+            use blam_render::rasterizer::rasterizer_readback::read_back;
             let pixels: Vec<[u32; 2]> = spec
                 .split(';')
                 .map(|p| {
@@ -1715,7 +1725,8 @@ mod level_shot {
         // NaN or infinity the bloom spreads into a block-edged rectangle).
         if std::env::var("BABOON_LEVEL_NONFINITE").is_ok_and(|v| v == "1") {
             use blam_tags::math::half_to_f32;
-            use crate::app::model_preview::next::gpu::readback::{read_back, read_back_rgba16f};
+            use blam_render::rasterizer::rasterizer_readback::read_back;
+            use blam_render::rasterizer::rasterizer_readback::read_back_rgba16f;
             let scan = |name: &str, texels: &[f32], width: u32| {
                 let mut count = 0usize;
                 let mut bbox = [u32::MAX, u32::MAX, 0, 0];
@@ -1887,8 +1898,8 @@ mod level_shot {
             use crate::app::model_preview::next::editor::selection::{Selection, project_to_screen};
             use crate::app::model_preview::next::editor::selection_overlay;
             use blam_sim::scenario::scenario_subjects::SubjectRef;
-            use crate::app::model_preview::next::scene::PickId;
-            use crate::app::model_preview::next::stages::overlay::OverlayRenderer;
+            use blam_render::render::render_instance::PickId;
+            use blam_render::render::render_debug::OverlayRenderer;
             let index = PlacementIndex::build(&loaded.level, &loaded.scene);
             println!("placement index: {} created placements", index.len());
             let mut selection = Selection::new();
@@ -1935,7 +1946,8 @@ mod level_shot {
             use crate::app::model_preview::next::editor::selection::Selection;
             use blam_sim::scenario::scenario_subjects::SubjectRef;
             use crate::app::model_preview::next::overlay::{OverlayOut, grid, objects, ruler};
-            use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
+            use blam_render::render::render_debug::OverlayInput;
+            use blam_render::render::render_debug::OverlayRenderer;
             let numbers = |var: &str| -> Option<Vec<f32>> { std::env::var(var).ok().map(|s| s.split(',').map(|n| n.trim().parse().unwrap_or_else(|_| panic!("{var}: numbers"))).collect()) };
             let mut out = OverlayOut::default();
             let parts: Vec<objects::ModelPart> = [("collision_models", objects::ModelPart::Collision), ("physics_models", objects::ModelPart::Physics)]
@@ -2004,7 +2016,8 @@ mod level_shot {
             use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
             use crate::app::model_preview::next::editor::selection::Selection;
             use crate::app::model_preview::next::overlay::{self, OverlayCx, OverlayKey, OverlayState};
-            use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
+            use blam_render::render::render_debug::OverlayInput;
+            use blam_render::render::render_debug::OverlayRenderer;
             let named: Vec<OverlayKey> = if keys.contains(&"all") {
                 overlay::kinds_for(loaded.level.scenario.game).map(|kind| kind.key).collect()
             } else {
@@ -2062,7 +2075,8 @@ mod level_shot {
         // Sapien, so on unless `BABOON_LEVEL_OUTSIDE_BSP=0`.
         if std::env::var("BABOON_LEVEL_OUTSIDE_BSP").as_deref() != Ok("0") {
             use crate::app::model_preview::next::overlay::outside_bsp;
-            use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
+            use blam_render::render::render_debug::OverlayInput;
+            use blam_render::render::render_debug::OverlayRenderer;
             let eye = [camera.position.x, camera.position.y, camera.position.z];
             let lost = outside_bsp::camera_lost(&loaded.level, eye);
             println!("outside BSP: camera {}", if lost { "lost (no cluster): wireframe drawn" } else { "in the level" });
@@ -2093,11 +2107,12 @@ mod level_shot {
 #[cfg(test)]
 mod level_time {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::SceneTargets;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [480, 270];
@@ -2105,7 +2120,7 @@ mod level_time {
 
     /// `loaded` from `camera` at the still `time`, the visible instances
     /// `keep` keeps, drawn until every pipeline is built.
-    fn shoot_at(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, time: f32, keep: &dyn Fn(u32) -> bool) -> Vec<u8> {
+    fn shoot_at(loaded: &LoadedLevel, gpu: &blam_render::rasterizer::Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, time: f32, keep: &dyn Fn(u32) -> bool) -> Vec<u8> {
         let mut walk = CameraClusterState::default();
         let mut visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, true, &mut walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));
@@ -2138,7 +2153,7 @@ mod level_time {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_water_moves_with_the_level_clock") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("riverworld_water_moves_with_the_level_clock") else { return };
         let request = LevelRequest {
             tags_root: tags,
             kit_root: None,
@@ -2213,7 +2228,7 @@ mod level_time {
             crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("sanctuary_wet_rocks_do_not_flicker_on_their_second_uv") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("sanctuary_wet_rocks_do_not_flicker_on_their_second_uv") else { return };
         let load = |zero: bool| {
             second_uv_control::set_zero(zero);
             let loaded = load_level(LevelRequest {
@@ -2254,9 +2269,10 @@ mod level_time {
 #[cfg(test)]
 mod start_stills {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::SceneTargets;
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
     use crate::core::game::GameId;
@@ -2295,7 +2311,7 @@ mod start_stills {
 
     /// The level's start still, every layer on (the app's default), read back
     /// raw (the frame's own alpha kept).
-    fn start_still(game: GameId, scenario: &str, gpu: &crate::app::model_preview::next::gpu::Gpu) -> Vec<u8> {
+    fn start_still(game: GameId, scenario: &str, gpu: &blam_render::rasterizer::Gpu) -> Vec<u8> {
         let request = LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(game),
             kit_root: None,
@@ -2329,7 +2345,7 @@ mod start_stills {
     fn level_start_stills_are_not_saturated() {
         assert!(sane(&vec![255u8; 1000]).is_err(), "control: a white picture fails");
         assert!(sane(&vec![0u8; 1000]).is_err(), "control: a black picture fails");
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("level_start_stills_are_not_saturated") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("level_start_stills_are_not_saturated") else { return };
         let levels = [
             (GameId::Halo2, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa"),
             (GameId::Halo2, "scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls"),
@@ -2362,7 +2378,7 @@ mod start_stills {
 
     /// ca_zanzibar from the user's Sapien camera, (-16.24, -4.85, 6.37), at
     /// the game's field of view, upright as the app shows it.
-    fn zanzibar_from_sapiens_camera(gpu: &crate::app::model_preview::next::gpu::Gpu, loaded: &crate::app::model_preview::next::level::load::LoadedLevel, yaw: f32, pitch: f32) -> Vec<[f32; 3]> {
+    fn zanzibar_from_sapiens_camera(gpu: &blam_render::rasterizer::Gpu, loaded: &crate::app::model_preview::next::level::load::LoadedLevel, yaw: f32, pitch: f32) -> Vec<[f32; 3]> {
         let mut camera = loaded.start_camera();
         (camera.position.x, camera.position.y, camera.position.z) = (-16.24, -4.85, 6.37);
         (camera.yaw, camera.pitch) = (yaw, pitch);
@@ -2413,7 +2429,7 @@ mod start_stills {
             crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("ca_zanzibar_sky_reads_blue_away_from_the_sun") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("ca_zanzibar_sky_reads_blue_away_from_the_sun") else { return };
         let loaded = load_level(LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo2Amp),
             kit_root: None,
@@ -2464,7 +2480,7 @@ mod tests {
     /// only the view's time; the level's own is untouched.
     #[test]
     fn a_scene_at_a_time_differs_only_in_its_time() {
-        use crate::app::model_preview::next::scene::PickId;
+        use blam_render::render::render_instance::PickId;
         let scene = Scene {
             meshes: vec![unit_mesh()],
             instances: vec![placed([1.0, 2.0, 3.0], DrawableTags::STRUCTURE, PickId::NONE, Some((0, 1)))],
@@ -2524,11 +2540,11 @@ mod tests {
     }
 
     /// A unit box mesh (sphere radius √3).
-    fn unit_mesh() -> crate::app::model_preview::next::scene::MeshEntry {
+    fn unit_mesh() -> blam_render::render::render_mesh::MeshEntry {
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::scene::MeshDesc;
-        use crate::app::model_preview::next::scene::MeshEntry;
-        use crate::app::model_preview::next::scene::VertexLayout;
+        use blam_render::render::render_mesh::MeshDesc;
+        use blam_render::render::render_mesh::MeshEntry;
+        use blam_render::render::render_mesh::VertexLayout;
         MeshEntry {
             desc: MeshDesc {
                 layout: VertexLayout::plain(),
@@ -2541,8 +2557,11 @@ mod tests {
         }
     }
 
-    fn placed(at: [f32; 3], tags: DrawableTags, pick: crate::app::model_preview::next::scene::PickId, cluster: Option<(u8, u16)>) -> crate::app::model_preview::next::scene::Instance {
-        use crate::app::model_preview::next::scene::{FadeRange, Instance, InstanceLighting, MeshId};
+    fn placed(at: [f32; 3], tags: DrawableTags, pick: blam_render::render::render_instance::PickId, cluster: Option<(u8, u16)>) -> blam_render::render::render_instance::Instance {
+        use blam_sim::visibility::visibility_collection::FadeRange;
+        use blam_render::render::render_instance::Instance;
+        use blam_render::render::render_instance::InstanceLighting;
+        use blam_render::render::render_mesh::MeshId;
         Instance {
             mesh: MeshId(0),
             transform: blam_sim::math::bounds::translation(at),
@@ -2577,7 +2596,7 @@ mod tests {
     /// own location cluster does not keep it out.
     #[test]
     fn objects_join_every_cluster_their_sphere_reaches() {
-        use crate::app::model_preview::next::scene::PickId;
+        use blam_render::render::render_instance::PickId;
         let object = DrawableTags::OBJECT;
         let build = |second: PickId| Scene {
             meshes: vec![unit_mesh()],
@@ -2630,10 +2649,10 @@ mod tests {
     #[test]
     fn halo2_locates_an_object_from_its_position_when_its_centre_is_outside() {
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::scene::MeshDesc;
-        use crate::app::model_preview::next::scene::MeshEntry;
-        use crate::app::model_preview::next::scene::PickId;
-        use crate::app::model_preview::next::scene::VertexLayout;
+        use blam_render::render::render_mesh::MeshDesc;
+        use blam_render::render::render_mesh::MeshEntry;
+        use blam_render::render::render_instance::PickId;
+        use blam_render::render::render_mesh::VertexLayout;
         // A box 2 under its origin: centre z −2, radius √3.
         let sunk = MeshEntry {
             desc: MeshDesc {
@@ -2662,7 +2681,7 @@ mod tests {
 
     #[test]
     fn an_object_touching_too_many_clusters_keeps_the_first_256() {
-        use crate::app::model_preview::next::scene::PickId;
+        use blam_render::render::render_instance::PickId;
         let scene = Scene { meshes: vec![unit_mesh()], instances: vec![placed([0.5, 0.0, 0.0], DrawableTags::OBJECT, PickId::object(0), None)], ..Scene::default() };
         let wide = |_: ClusterReference, _: [f32; 3], _: f32, max: usize| -> Vec<ClusterReference> {
             (0..1000u16).map(|cluster| ClusterReference { bsp: 0, cluster }).take(max).collect()
@@ -2731,7 +2750,7 @@ mod tests {
     fn a_closed_door_hides_the_object_behind_it() {
         use blam_sim::scenario::scenario_constants::LevelFamily;
         use blam_sim::visibility::visibility_doors_level::{LevelMachine, level_doors_from};
-        use crate::app::model_preview::next::scene::PickId;
+        use blam_render::render::render_instance::PickId;
         let g = door_tunnel();
         let scene = door_scene(Scene {
             meshes: vec![unit_mesh()],
@@ -2788,20 +2807,27 @@ mod tests {
 #[cfg(test)]
 mod glass_floor {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use crate::app::model_preview::next::games::halo3::level_frame::{STATIC_LIGHTING, TRANSPARENT};
     use crate::app::model_preview::next::games::halo3::transparents::structure_transparents;
-    use crate::app::model_preview::next::gpu::SceneTargets;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
     use blam_sim::math::bounds::transform_point;
-    use crate::app::model_preview::next::cache::shaders::ShaderStage;
-    use crate::app::model_preview::next::gpu::ShaderId;
-    use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-    use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, PartKind, PassRef, VertexKind};
-    use crate::app::model_preview::next::stages::executor::vertex_kind;
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+    use blam_render::rasterizer::ShaderId;
+    use blam_render::render_methods::render_method_submit::MaterialTexture;
+    use blam_render::render_methods::render_method_submit::SortLayer;
+    use blam_render::render_methods::render_method_submit::DrawContext;
+    use blam_render::render_methods::render_method_submit::EntryName;
+    use blam_render::render_methods::render_method_submit::MaterialId;
+    use blam_render::render::render_mesh::PartKind;
+    use blam_render::render_methods::render_method_submit::PassRef;
+    use blam_render::render_methods::render_method_submit::VertexKind;
+    use blam_render::render::render::vertex_kind;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [480, 270];
@@ -2815,7 +2841,7 @@ mod glass_floor {
 
     /// `scene` (a moment of `loaded`'s) from `camera`, every cluster
     /// visible, drawn until every pipeline is built.
-    fn shoot(loaded: &LoadedLevel, scene: &Scene, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera) -> Vec<[u8; 4]> {
+    fn shoot(loaded: &LoadedLevel, scene: &Scene, gpu: &blam_render::rasterizer::Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera) -> Vec<[u8; 4]> {
         let mut walk = CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, true, &mut walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
@@ -2841,11 +2867,11 @@ mod glass_floor {
 
     /// Forwards a material, its blended passes drawn with `cull`.
     struct Culled {
-        inner: Arc<dyn crate::app::model_preview::next::scene::MaterialPasses>,
-        cull: crate::app::model_preview::next::gpu::pipeline::CullKey,
+        inner: Arc<dyn blam_render::render_methods::render_method_submit::MaterialPasses>,
+        cull: blam_render::rasterizer::rasterizer_states::CullKey,
     }
 
-    impl crate::app::model_preview::next::scene::MaterialPasses for Culled {
+    impl blam_render::render_methods::render_method_submit::MaterialPasses for Culled {
         fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
             let mut pass = self.inner.pass(entry, vertex)?;
             if entry == TRANSPARENT {
@@ -2880,7 +2906,7 @@ mod glass_floor {
     }
 
     /// `scene` with `glass`'s blended passes drawn with `cull`.
-    fn glass_culled(scene: &Scene, glass: &[MaterialId], cull: crate::app::model_preview::next::gpu::pipeline::CullKey) -> Scene {
+    fn glass_culled(scene: &Scene, glass: &[MaterialId], cull: blam_render::rasterizer::rasterizer_states::CullKey) -> Scene {
         let mut out = scene_at(scene, 0.0);
         for m in glass {
             let inner = Arc::clone(&out.materials[m.0 as usize].passes);
@@ -2890,7 +2916,7 @@ mod glass_floor {
     }
 
     /// The vertex normal of vertex `i` (after the position in every layout).
-    fn vertex_normal(desc: &crate::app::model_preview::next::scene::MeshDesc, i: usize) -> [f32; 3] {
+    fn vertex_normal(desc: &blam_render::render::render_mesh::MeshDesc, i: usize) -> [f32; 3] {
         let at = i * desc.layout.stride as usize + 12;
         std::array::from_fn(|k| f32::from_le_bytes(desc.vertices[at + 4 * k..at + 4 * k + 4].try_into().expect("four bytes")))
     }
@@ -2907,7 +2933,7 @@ mod glass_floor {
     /// front-only glass renders the same culled or not.
     #[test]
     fn riverworld_glass_draws_only_the_side_facing_the_eye() {
-        use crate::app::model_preview::next::gpu::pipeline::CullKey;
+        use blam_render::rasterizer::rasterizer_states::CullKey;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/riverworld/riverworld.scenario");
         if !file.exists() {
@@ -2960,7 +2986,7 @@ mod glass_floor {
             }
         }
         assert!(parts > 0);
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_glass_draws_only_the_side_facing_the_eye") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("riverworld_glass_draws_only_the_side_facing_the_eye") else { return };
         let cameras = [
             FlyingCamera { position: engine_point([80.0, -146.7, 3.2]), yaw: 0.0, pitch: -1.45, fov_y: 1.2, speed: 1.0 },
             FlyingCamera { position: engine_point([80.0, -146.7, 1.7]), yaw: 0.0, pitch: 1.45, fov_y: 1.2, speed: 1.0 },
@@ -3077,7 +3103,7 @@ mod glass_floor {
         }
         println!("  {parts} glass parts drawn, world box {lo:?}..{hi:?}, {flat} level triangles (a floor)");
         assert!(parts > 0 && count.parts >= parts, "the glass parts are among the structure's transparents");
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_glass_floor_draws_in_the_transparents") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("riverworld_glass_floor_draws_in_the_transparents") else { return };
         // The scene without the glass: the same meshes, the glass parts out.
         let with = scene_at(scene, 0.0);
         let mut without = scene_at(scene, 0.0);
@@ -3118,9 +3144,10 @@ mod sky_transparents {
     use crate::app::model_preview::next::games::halo3::sky::SKY_TAGS;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
     use blam_sim::math::bounds::transform_point;
-    use crate::app::model_preview::next::scene::PartKind;
-    use crate::app::model_preview::next::stages::desc::TargetFormats;
-    use crate::app::model_preview::next::stages::executor::{plan_frame, vertex_kind};
+    use blam_render::render::render_mesh::PartKind;
+    use blam_render::render::render_stages::TargetFormats;
+    use blam_render::render::render::plan_frame;
+    use blam_render::render::render::vertex_kind;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [1280, 720];
@@ -3210,13 +3237,13 @@ mod sky_transparents {
 #[cfg(test)]
 mod zz_docks_probe {
     use super::*;
-    use crate::app::model_preview::next::cache::shaders::StageSource;
+    use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
     use crate::app::model_preview::next::games::halo3::level_frame::{STATIC_LIGHTING, TRANSPARENT};
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
     use crate::app::model_preview::next::level::picking::ray_triangle;
     use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
     use blam_sim::math::bounds::transform_point;
-    use crate::app::model_preview::next::stages::executor::vertex_kind;
+    use blam_render::render::render::vertex_kind;
     use crate::core::game::GameId;
 
     #[test]
@@ -3301,10 +3328,11 @@ mod zz_docks_probe {
 #[cfg(test)]
 mod auto_exposure {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::camera_fx_settings::exposure_target;
     use crate::app::model_preview::next::games::halo3::exposure::read_exposure;
-    use crate::app::model_preview::next::gpu::SceneTargets;
+    use blam_render::rasterizer::SceneTargets;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
 
     const SIZE: [u32; 2] = [640, 400];
@@ -3317,7 +3345,7 @@ mod auto_exposure {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("construct_settles_at_the_games_fixed_point") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("construct_settles_at_the_games_fixed_point") else { return };
         let request = LevelRequest {
             tags_root: tags,
             kit_root: None,
@@ -3345,7 +3373,7 @@ mod auto_exposure {
                 // Dark: no draw stage (the cleared targets through the post
                 // chain; dropping only the lit stages leaves the sky's and the
                 // transparents' light, which meters brighter, not darker).
-                frame.stages.retain(|s| !matches!(s.kind, crate::app::model_preview::next::stages::StageKind::Draw));
+                frame.stages.retain(|s| !matches!(s.kind, blam_render::render::StageKind::Draw));
             }
             draw_until_ready(gpu, &frame, scene, &visible.visible, caches, &view, &targets);
             read_exposure(gpu, caches, &frame, SIZE)
@@ -3389,11 +3417,13 @@ mod auto_exposure {
 #[cfg(all(test, target_os = "macos"))]
 mod bsp_switch {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::{SceneTargets, with_error_scope};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::rasterizer::with_error_scope;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::run_frame;
     use blam_sim::scenario::scenario_zone_sets::BspSelection;
 
     const SIZE: [u32; 2] = [640, 400];
@@ -3405,7 +3435,7 @@ mod bsp_switch {
             return;
         }
         let scenario = std::env::var("BABOON_BSP_SWITCH").unwrap_or_else(|_| "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa".to_owned());
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("bsp_switch") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("bsp_switch") else { return };
         let targets = SceneTargets::new(gpu, SIZE);
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         for bsp in [0u8, 1, 0, 1, 0] {
@@ -3528,12 +3558,13 @@ mod halo2_object_location {
 #[cfg(all(test, target_os = "macos"))]
 mod live_post {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::SceneTargets;
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::run_frame;
 
     const SIZE: [u32; 2] = [640, 360];
 
@@ -3562,7 +3593,7 @@ mod live_post {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_turning_live_view_asks_for_no_new_pipelines_as_its_exposure_moves") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("a_turning_live_view_asks_for_no_new_pipelines_as_its_exposure_moves") else { return };
         let loaded = load_level(LevelRequest {
             tags_root: root,
             kit_root: None,
@@ -3663,10 +3694,10 @@ mod lod_bias_walk {
     use super::DebugColour;
     use blam_sim::bitmaps::bitmap_images::LodBias;
     use blam_sim::render_methods::render_method_types::LOD_BIAS_SUFFIX;
-    use crate::app::model_preview::next::harness::device;
+    use blam_render::harness::device;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::scene::DrawContext;
-    use crate::app::model_preview::next::stages::executor::vertex_kind;
+    use blam_render::render_methods::render_method_submit::DrawContext;
+    use blam_render::render::render::vertex_kind;
     use crate::core::game::GameId;
     use blam_shade::interface::UniformMember;
     use std::sync::Arc;
@@ -3722,7 +3753,7 @@ mod lod_bias_walk {
         let scene = &loaded.scene.scene;
         let view = loaded.start_camera().view(SIZE);
         let frame = loaded.scene.frame(DebugColour::Game);
-        let mut entries: Vec<(&'static str, crate::app::model_preview::next::scene::EntryName)> = Vec::new();
+        let mut entries: Vec<(&'static str, blam_render::render_methods::render_method_submit::EntryName)> = Vec::new();
         for stage in &frame.stages {
             if !entries.iter().any(|(_, entry)| *entry == stage.entry) {
                 entries.push((stage.name, stage.entry));

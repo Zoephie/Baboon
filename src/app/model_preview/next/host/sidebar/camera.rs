@@ -290,7 +290,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
 /// game's own measure) and a button back to the game's default; `fov` is
 /// `None` at the default.
 fn draw_fov(ui: &mut egui::Ui, game: GameId, fov: &mut Option<f32>) {
-    use crate::app::model_preview::next::camera::game_fov::default_horizontal_fov_degrees;
+    use blam_sim::render::render_cameras::default_horizontal_fov_degrees;
     let default = default_horizontal_fov_degrees(game);
     let mut degrees = fov.unwrap_or(default);
     ui.horizontal(|ui| {

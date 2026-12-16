@@ -49,12 +49,22 @@ use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::objects::object_definitions::Halo3ObjectModel;
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
-use crate::app::model_preview::next::gpu::SamplerState;
+use blam_render::rasterizer::SamplerState;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{
-    EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint,
-};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_objects::RegionMask;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
 use crate::core::source::TagSource;
 
 /// `vs_model_skinning_matrices` slots when no pass reads them (`[70][3]`).
@@ -565,7 +575,9 @@ impl<'a> H4ObjectMeshes<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::{DrawableTags, MeshId, PickId};
+    use blam_render::render::render_instance::DrawableTags;
+    use blam_render::render::render_mesh::MeshId;
+    use blam_render::render::render_instance::PickId;
 
     fn instance(lighting: InstanceLighting) -> Instance {
         Instance {
@@ -744,9 +756,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn h2amp_relic_scorpion_is_lit_like_sapien() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
@@ -758,7 +771,7 @@ mod tests {
             eprintln!("BLAM_TEST_H2AEK unset, skipped");
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("h2amp_relic_scorpion_is_lit_like_sapien") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("h2amp_relic_scorpion_is_lit_like_sapien") else { return };
         let request = LevelRequest {
             tags_root: tags,
             kit_root: None,

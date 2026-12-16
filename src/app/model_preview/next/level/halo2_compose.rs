@@ -131,7 +131,7 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, point3d, starting_camera};
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::h2::shader::level_resolve::{H2LevelResolver, H2LevelUse, H2LightmapMode};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use blam_sim::camera::flying_camera::FLYING_CAMERA_NEAR;
 use crate::app::model_preview::next::games::halo2::level::{
@@ -151,25 +151,34 @@ use crate::app::model_preview::next::games::halo2::shadows::H2ShadowShared;
 use crate::app::model_preview::next::games::halo2::rest_pose::{GroundRay, rest_skinning, skin_vertices, vehicle_rest_skinning};
 use crate::app::model_preview::next::games::halo2::objects::{H2ObjectFlare, object_flares, posed_markers};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::EntryName;
-use crate::app::model_preview::next::scene::FadeRange;
-use crate::app::model_preview::next::scene::Instance;
-use crate::app::model_preview::next::scene::InstanceLighting;
-use crate::app::model_preview::next::scene::MaterialEntry;
-use crate::app::model_preview::next::scene::MaterialId;
-use crate::app::model_preview::next::scene::MaterialPasses;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshEntry;
-use crate::app::model_preview::next::scene::MeshId;
-use crate::app::model_preview::next::scene::MeshPart;
-use crate::app::model_preview::next::scene::PartKind;
-use crate::app::model_preview::next::scene::PickId;
-use crate::app::model_preview::next::scene::SortPoint;
-use crate::app::model_preview::next::scene::VisibleSet;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use crate::core::source::TagSource;
 
 /// The far distance the depth digits and the fog's depth coordinates are
@@ -736,7 +745,7 @@ impl Halo2Part {
             frame.stages.insert(at, StageDesc {
                 name: "h2 water alpha clear",
                 kind: StageKind::Draw,
-                targets: TargetSet { color: vec![crate::app::model_preview::next::stages::TargetRef::Ldr], depth: None, inputs: Vec::new() },
+                targets: TargetSet { color: vec![blam_render::render::TargetRef::Ldr], depth: None, inputs: Vec::new() },
                 select: Select { tags: H2_SCREEN, pass: PassFilter::All },
                 entry: ALPHA_CLEAR,
                 order: DrawOrder::StateSorted,
@@ -750,7 +759,7 @@ impl Halo2Part {
             frame.stages.insert(at, StageDesc {
                 name: "h2 water edge blend",
                 kind: StageKind::Draw,
-                targets: TargetSet { color: vec![crate::app::model_preview::next::stages::TargetRef::Ldr], depth: Some(crate::app::model_preview::next::stages::TargetRef::Depth), inputs: Vec::new() },
+                targets: TargetSet { color: vec![blam_render::render::TargetRef::Ldr], depth: Some(blam_render::render::TargetRef::Depth), inputs: Vec::new() },
                 select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::All },
                 entry: WATER_EDGE_BLEND,
                 order: DrawOrder::BackToFront,
@@ -909,7 +918,7 @@ impl Halo2Part {
     /// bloom is on: an alpha-only clear to 0, then the layer's passes).
     fn add_late_layers(&self, frame: &mut FrameDesc, inputs: &H2FrameInputs, view_fog: &Halo2RenderFog, settings: &H2ViewSettings, toggles: H2FrameToggles) {
         use crate::app::model_preview::next::games::halo2::screen::H2_SCREEN;
-        use crate::app::model_preview::next::stages::TargetRef;
+        use blam_render::render::TargetRef;
         let patchy = self.view_patchy(view_fog).filter(|_| toggles.fog && toggles.patchy && settings.options.world && self.counts.patchy_passes > 0).map(|mut view| {
             if let Some(density) = toggles.patchy_density {
                 view.fog.density = density;
@@ -1065,7 +1074,7 @@ impl PlanarFlags {
 /// `structure_clusters_in_sphere`, H2 MCC `0x529710`), every cluster the
 /// object's sphere reaches from the one holding its centre. An object in no
 /// cluster is left out (the game draws it nowhere).
-pub fn object_cluster_lists(level: &Level, scene: &crate::app::model_preview::next::scene::Scene, objects: Range<u32>) -> Vec<(u32, Vec<(BspIndex, u16)>)> {
+pub fn object_cluster_lists(level: &Level, scene: &blam_render::render::render_scene::Scene, objects: Range<u32>) -> Vec<(u32, Vec<(BspIndex, u16)>)> {
     let partition = super::debug_frame::level_object_partition(level, scene);
     let mut lists: std::collections::BTreeMap<u32, Vec<(BspIndex, u16)>> = std::collections::BTreeMap::new();
     for (&cluster, instances) in &partition.clusters {
@@ -1502,7 +1511,7 @@ pub(in crate::app::model_preview) type H2PlacedCloth = (MeshId, Arc<blam_sim::mo
 
 /// `out`'s Halo 2 cloth: each of `placed` stepped on the level's clock in
 /// its mesh's level records (no PRT or bucket colours: a sheet has none).
-pub(in crate::app::model_preview) fn h2_level_cloth(placed: Vec<H2PlacedCloth>, scene: &crate::app::model_preview::next::scene::Scene) -> crate::app::model_preview::next::effects::cloth::LevelCloth {
+pub(in crate::app::model_preview) fn h2_level_cloth(placed: Vec<H2PlacedCloth>, scene: &blam_render::render::render_scene::Scene) -> crate::app::model_preview::next::effects::cloth::LevelCloth {
     let mut cloth = crate::app::model_preview::next::effects::cloth::LevelCloth::default();
     for (mesh, preview, rows) in placed {
         let Some(entry) = scene.meshes.get(mesh.0 as usize) else { continue };
@@ -3974,8 +3983,8 @@ fn h2_prt_lighting(prt: &blam_sim::geometry::geometry_definitions_halo2::H2Prt, 
 /// The scene's instances outside `structure` (a gate's control: the frame
 /// without Halo 2's structure).
 #[cfg(test)]
-pub fn without(visible: &crate::app::model_preview::next::scene::VisibleSet, structure: &Range<u32>) -> crate::app::model_preview::next::scene::VisibleSet {
-    crate::app::model_preview::next::scene::VisibleSet {
+pub fn without(visible: &blam_render::render::render_visibility::VisibleSet, structure: &Range<u32>) -> blam_render::render::render_visibility::VisibleSet {
+    blam_render::render::render_visibility::VisibleSet {
         instances: visible.instances.iter().copied().filter(|(i, _)| !structure.contains(i)).collect(),
         objects: visible.objects.clone(),
     }
@@ -4075,7 +4084,7 @@ mod tests {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::scene::instance::Picked;
+        use blam_render::render::render_picking::Picked;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
         let scenario = "scenarios\\multi\\zanzibar\\zanzibar";
         let file = tags.join("scenarios/multi/zanzibar/zanzibar.scenario");
@@ -4122,8 +4131,8 @@ mod tests {
         use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
         use blam_sim::scenario::scenario_zone_sets::BspSelection;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::scene::VertexKind;
-        use crate::app::model_preview::next::scene::instance::Picked;
+        use blam_render::render_methods::render_method_submit::VertexKind;
+        use blam_render::render::render_picking::Picked;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
         let scenario = "scenarios\\solo\\05a_deltaapproach\\05a_deltaapproach";
         let file = tags.join("scenarios/solo/05a_deltaapproach/05a_deltaapproach.scenario");
@@ -4139,7 +4148,7 @@ mod tests {
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         let group = |name: &str| entries::HOLOGRAM_GROUP.iter().find(|(_, entry)| entry.0 == name).expect("a group entry").1;
-        let colour_of = |instance: &crate::app::model_preview::next::scene::Instance| -> f32 {
+        let colour_of = |instance: &blam_render::render::render_instance::Instance| -> f32 {
             let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
             let stride = crate::app::model_preview::next::games::halo2::level::H2_LEVEL_STRIDE as usize;
             mesh.vertices.chunks_exact(stride).map(|v| (0..3).map(|k| f32::from_le_bytes(v[108 + 4 * k..112 + 4 * k].try_into().unwrap())).sum::<f32>()).sum()
@@ -4202,7 +4211,7 @@ mod tests {
         // `ModelLightData::in_hologram_group`): the throne's own engine
         // lights redraw no receiver of it. The control: those lights do
         // reach other objects' receivers.
-        let throne = |instance: &crate::app::model_preview::next::scene::Instance| match instance.pick.decode() {
+        let throne = |instance: &blam_render::render::render_instance::Instance| match instance.pick.decode() {
             Picked::Object(i) => level.scenario.placements[level.objects[i as usize].placement as usize]
                 .definition
                 .as_ref()
@@ -4225,7 +4234,7 @@ mod tests {
         use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
         use blam_sim::scenario::scenario_zone_sets::BspSelection;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use crate::app::model_preview::next::scene::instance::Picked;
+        use blam_render::render::render_picking::Picked;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
         let scenario = "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa";
         if !tags.join("scenarios/solo/03a_oldmombasa/03a_oldmombasa.scenario").exists() {
@@ -4433,7 +4442,7 @@ mod tests {
 
     #[test]
     fn without_drops_the_structure_copies() {
-        let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(1, 1.0), (5, 1.0), (9, 0.5)], objects: Vec::new() };
+        let visible = blam_render::render::render_visibility::VisibleSet { instances: vec![(1, 1.0), (5, 1.0), (9, 0.5)], objects: Vec::new() };
         assert_eq!(without(&visible, &(4..8)).instances, [(1, 1.0), (9, 0.5)]);
     }
 
@@ -4479,22 +4488,25 @@ mod tests {
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         use blam_tags::game::GameId;
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::visible_level;
-        use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-        use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::FrameStats;
+        use blam_render::render::run_frame;
 
         const SIZE: [u32; 2] = [640, 360];
 
-        fn draw(gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, part: &Halo2Part, scene: &Scene, visible: &VisibleSet, view: &View, fog: bool) -> (Vec<u8>, FrameStats) {
+        fn draw(gpu: &blam_render::rasterizer::Gpu, caches: &mut ResourceCaches, part: &Halo2Part, scene: &Scene, visible: &VisibleSet, view: &View, fog: bool) -> (Vec<u8>, FrameStats) {
             draw_desc(gpu, caches, &part.frame_with(fog), scene, visible, view)
         }
 
-        fn draw_desc(gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
+        fn draw_desc(gpu: &blam_render::rasterizer::Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
             let targets = SceneTargets::new(gpu, SIZE);
             let mut last = None;
             for _ in 0..24 {
@@ -4751,7 +4763,7 @@ mod tests {
         /// that frame back exactly (the composite adds `2·(blur·b)`, and
         /// `dst + 0·(1 − dst)` is `dst`). The view's own bloom's change is
         /// printed (a dark view need not bloom).
-        fn gate_bloom(scenario: &str, part: &Halo2Part, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, scene: &Scene, visible: &VisibleSet, view: &View) {
+        fn gate_bloom(scenario: &str, part: &Halo2Part, gpu: &blam_render::rasterizer::Gpu, caches: &mut ResourceCaches, scene: &Scene, visible: &VisibleSet, view: &View) {
             if part.screens.as_ref().is_none_or(|screens| screens.materials.iter().all(|m| m.role() != blam_shade::dxbc::Role::BloomComposite)) {
                 println!("  bloom: skipped (no kit bloom passes)");
                 return;
@@ -4858,7 +4870,7 @@ mod tests {
             assert_eq!(zero_changed, 0, "{scenario}: patchy fog of density 0 changed the picture");
         }
 
-        fn caches_for(gpu: &crate::app::model_preview::next::gpu::Gpu) -> ResourceCaches {
+        fn caches_for(gpu: &blam_render::rasterizer::Gpu) -> ResourceCaches {
             ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX })
         }
 
@@ -4912,7 +4924,7 @@ mod tests {
             let objects = scene.halo2.as_ref().expect("a Halo 2 part").objects.clone();
             let near: Vec<u32> = objects
                 .filter(|&i| {
-                    crate::app::model_preview::next::scene::cull::instance_sphere(&scene.scene, i).is_some_and(|sphere| {
+                    blam_render::render::render_visibility::instance_sphere(&scene.scene, i).is_some_and(|sphere| {
                         let p = [413.66f32, -3.63, -189.63];
                         (0..3).map(|k| (sphere.center[k] - p[k]).powi(2)).sum::<f32>().sqrt() < 30.0
                     })
@@ -5937,7 +5949,7 @@ mod tests {
         /// (3 wu back and 1.5 up from its bounds' centre, looking at it)
         /// gathers its leaf and draws it with no failed pipeline; the
         /// control, the same frame with the gather emptied, must differ.
-        fn gate_decorators(scenario: &str, level: &Level, scene: &LevelScene, part: &Halo2Part, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches) {
+        fn gate_decorators(scenario: &str, level: &Level, scene: &LevelScene, part: &Halo2Part, gpu: &blam_render::rasterizer::Gpu, caches: &mut ResourceCaches) {
             let counts = part.counts;
             println!(
                 "  decorators: {} placements, {} drawn, {} instances, {} materials",
@@ -6077,7 +6089,9 @@ mod tests {
                 part.frame_options(false, true, true).stages.iter().map(|stage| stage.name).filter(|name| name.contains("water")).collect::<Vec<_>>()
             );
             let probe = |compare: wgpu::CompareFunction, caches: &mut ResourceCaches| {
-                use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, PassState};
+                use blam_render::rasterizer::rasterizer_states::CompareKey;
+                use blam_render::rasterizer::rasterizer_states::CullKey;
+                use blam_render::rasterizer::rasterizer_states::PassState;
                 let mut desc = part.frame_options(false, true, true);
                 if let Some(stage) = desc.stages.iter_mut().find(|stage| stage.entry == entries::WATER) {
                     stage.state_override = Some(PassState { depth_compare: CompareKey::new(compare), cull: CullKey::NONE, depth_write: false, ..PassState::opaque() });
@@ -6105,7 +6119,7 @@ mod tests {
                 }
             }
             let reaches = probe(wgpu::CompareFunction::Always, &mut caches);
-            let tested = probe(crate::app::model_preview::next::gpu::DEPTH_COMPARE, &mut caches);
+            let tested = probe(blam_render::rasterizer::DEPTH_COMPARE, &mut caches);
             println!("  water probes: (a) no cull, depth always, no blend: {reaches} pixels; (b) depth tested: {tested} pixels");
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let name = scenario.rsplit('\\').next().unwrap_or("halo2");
@@ -6145,7 +6159,7 @@ mod tests {
 mod object_builder_tests {
     use super::*;
     use crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting;
-    use crate::app::model_preview::next::scene::instance::Picked;
+    use blam_render::render::render_picking::Picked;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};
     use blam_sim::scenario::scenario_zone_state::level_load;
@@ -6189,7 +6203,7 @@ mod object_builder_tests {
         format!("{:?} | {state:?} | {} {}", data.lighting, data.lightmap.is_some(), data.light.is_some())
     }
 
-    use crate::app::model_preview::next::scene::Scene;
+    use blam_render::render::render_scene::Scene;
 
     /// Every 07a object built alone (a fresh patch builder, its own
     /// caches and materials) gives the instance and instance data the level
@@ -6380,7 +6394,7 @@ mod preview_memo {
     use super::*;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
 
-    fn scene_print(scene: &crate::app::model_preview::next::scene::Scene) -> u64 {
+    fn scene_print(scene: &blam_render::render::render_scene::Scene) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         for mesh in &scene.meshes {

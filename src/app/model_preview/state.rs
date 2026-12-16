@@ -577,6 +577,19 @@ pub(in crate::app) enum ModelRenderMode {
     TexturedWireframe,
 }
 
+impl From<ModelRenderMode> for blam_render::render::render::RenderMode {
+    fn from(mode: ModelRenderMode) -> Self {
+        use blam_render::render::render::RenderMode;
+        match mode {
+            ModelRenderMode::Solid => RenderMode::Solid,
+            ModelRenderMode::Wireframe => RenderMode::Wireframe,
+            ModelRenderMode::SolidWireframe => RenderMode::SolidWireframe,
+            ModelRenderMode::Textured => RenderMode::Textured,
+            ModelRenderMode::TexturedWireframe => RenderMode::TexturedWireframe,
+        }
+    }
+}
+
 impl ModelRenderMode {
     pub(in crate::app) fn draws_shading(self) -> bool {
         !matches!(self, Self::Wireframe)

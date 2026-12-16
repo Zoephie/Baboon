@@ -304,7 +304,7 @@ pub(in crate::app::model_preview) const FOG_PLANAR_PASS: &str = "shaders\\shader
 /// `P = (position, 1)`; here `u_fog_rows` = c12, c16, c14, c13, and the
 /// position the draw's placement of the vertex (bone 0).
 pub(in crate::app::model_preview) fn fog_planar_stage_source() -> String {
-    let prelude = crate::app::model_preview::common::model_glsl::model_vertex_prelude(PASS_GLSL_VERSION);
+    let prelude = blam_render::render::render_mesh::model_vertex_prelude(PASS_GLSL_VERSION);
     let mut text = prelude;
     text.push_str("invariant gl_Position;\n");
     for name in ["v_color0", "v_color1", "v_tc0", "v_tc1", "v_tc2", "v_tc3", "v_tc4", "v_tc5", "v_tc6", "v_tc7"] {
@@ -515,7 +515,7 @@ impl H2LevelResolver {
             let frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)> = (0..count)
                 .filter_map(|index| {
                     let image = Arc::new(decode_image(&self.reader, path, kind, index)?);
-                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&self.reader, path, &tag, index, &image));
+                    let mips = blam_sim::bitmaps::bitmap_stored::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&self.reader, path, &tag, index, &image));
                     Some((image, Some(mips)))
                 })
                 .collect();

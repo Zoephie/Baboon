@@ -68,8 +68,10 @@ use blam_sim::render::render_view::View;
 use blam_sim::sky_atm::atmosphere::{WeatherEffect, weather_effects};
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::translation;
-use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
-use crate::app::model_preview::next::scene::{MaterialId, Scene};
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_scene::Scene;
 use blam_sim::effects::particles::read_particles;
 use blam_sim::effects::particles::sprite_frame;
 #[cfg(test)]
@@ -226,9 +228,9 @@ impl WeatherShelter {
     /// opaque; instanced streams left out).
     pub fn from_scene(scene: &Scene) -> Self {
         use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render_instance::DrawableTags;
         use blam_sim::math::bounds::transform_point;
-        use crate::app::model_preview::next::scene::mesh::PartKind;
+        use blam_render::render::render_mesh::PartKind;
         let mut triangles = Vec::new();
         for instance in &scene.instances {
             if !instance.tags.intersects(DrawableTags(DrawableTags::STRUCTURE.0 | DrawableTags::INSTANCE.0)) || instance.tags.intersects(DrawableTags::WATER) {
@@ -1129,7 +1131,7 @@ mod tests {
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::shader::CORNER_BYTES;
         use blam_sim::game::game_time::STILL_TIME;
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_stages::TargetRef;
         use blam_tags::math::RealPoint3d;
         use blam_sim::scenario::scenario_level_assembly::halo3_level_assembly;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);

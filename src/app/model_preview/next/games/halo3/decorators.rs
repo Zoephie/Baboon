@@ -64,18 +64,36 @@ use blam_sim::tag_files::{BackendTags, TagRef};
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::pipeline::{CullKey, StencilKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState};
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::instance::DistanceFade;
-use crate::app::model_preview::next::scene::material::SortLayer;
-use crate::app::model_preview::next::scene::mesh::VertexFormat;
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId,
-    MeshPart, PartKind, PickId, Scene, VertexLayout,
-};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind};
+use blam_sim::visibility::visibility_collection::DistanceFade;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageDesc;
+use blam_render::render::render_stages::StageKind;
 
 use super::level_frame::Halo3LevelState;
 use crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind;
@@ -224,7 +242,7 @@ pub const SINGLE_WIDE_FOV_SCALE: f32 = 0.785;
 /// horizontal one that at the observer's aspect, MCC Sapien's constant 4/3
 /// (`camera::game_fov`), not the view's; at least 0.001.
 pub fn camera_fov_scale(view: &View) -> f32 {
-    use crate::app::model_preview::next::camera::game_fov::observer_fov_scale;
+    use blam_sim::render::render_cameras::observer_fov_scale;
     let py = view.projection[1][1].abs();
     if py.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return 1.0;
@@ -915,10 +933,11 @@ mod tests {
     /// 6, eye (-26.75, -693.50, 7.73)): violet pixels (hue 248°–310°,
     /// saturation above 0.25), as a fraction of the picture.
     #[cfg(target_os = "macos")]
-    fn sc110_violet_fraction(gpu: &crate::app::model_preview::next::gpu::Gpu, sun_as_stored: bool) -> f32 {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    fn sc110_violet_fraction(gpu: &blam_render::rasterizer::Gpu, sun_as_stored: bool) -> f32 {
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
         use crate::app::model_preview::next::level::halo3_compose::DECORATOR_SUN_AS_STORED;
@@ -1084,7 +1103,7 @@ mod tests {
             crate::core::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("odst_sc110_sun_decorators_are_not_violet") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("odst_sc110_sun_decorators_are_not_violet") else { return };
         let fixed = sc110_violet_fraction(gpu, false);
         let control = sc110_violet_fraction(gpu, true);
         println!("sc110 violet pixels: fixed {:.4}%, control (the sun as stored) {:.4}%", fixed * 100.0, control * 100.0);

@@ -435,7 +435,7 @@ pub(in crate::app::tests) fn smoke_scenario_key(h: &Harness) -> String {
 /// egui's: a scenario's preview tab is then the level panel.
 pub(in crate::app::tests) fn scenario_panel_kit(h: &mut Harness) {
     loose_kit(h);
-    let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a GPU case runs on an adapter");
+    let gpu = blam_render::harness::device::gpu().expect("a GPU case runs on an adapter");
     let resources = crate::app::model_preview::next::host::state::install_on(&h.ctx, gpu.clone(), wgpu::TextureFormat::Rgba8Unorm);
     assert!(resources.failure().is_none(), "the renderer's pipelines: {:?}", resources.failure());
 }

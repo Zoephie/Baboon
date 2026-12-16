@@ -74,7 +74,7 @@ use blam_sim::render::render_quads::AntennaQuad;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_sim::effects::strips::Gen3StripAt;
 use blam_sim::effects::strips::Gen3StripField;
@@ -85,8 +85,11 @@ use crate::app::model_preview::particles::cheap::{CheapField, CheapRenderTexture
 use blam_sim::effects::particles::ParticleDraw;
 use blam_sim::effects::particles::ParticleField;
 use blam_sim::effects::particles::SimFrame;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial, map_texture};
@@ -94,16 +97,46 @@ use crate::app::model_preview::next::effects::shader::{depth_terms, pack_corners
 use blam_sim::render::render_view::view_frame_of;
 use crate::app::model_preview::next::games::halo3::materials::pass_state;
 use crate::app::model_preview::next::games::halo_ce::materials::image_texture;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::TextureKind;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, SortPoint,
-    VertexKind,
-};
-use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 use blam_shade::interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
 
 /// The antennas' entry and stage.
@@ -454,7 +487,7 @@ impl StripState {
         let values = |object: u8| frame.function_values_of_object(object);
         let systems = &frame.preview.particles;
         if !systems.is_empty() {
-            let ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
+            let ground = blam_sim::effects::particles::particle_ground(&frame.preview);
             let sim = SimFrame { bones, eye: view.eye, time: frame.time, load: frame.geometry_id };
             self.tracks.advance(systems, values, &mut self.track_onsets, sim, ground);
         }
@@ -970,11 +1003,11 @@ pub(super) fn after_sprites(frame: &FrameDesc) -> usize {
 /// it, and in place of a stand-in already there (the Reach object frame's
 /// own stages keep their slots fixed: `object_features::CAMO_BEHIND` is
 /// `Frame(12)`, the post stages 13 to 15, the flares' result 16).
-pub(super) fn put_target(frame: &mut FrameDesc, target: TargetRef, desc: crate::app::model_preview::next::stages::TargetDesc) {
+pub(super) fn put_target(frame: &mut FrameDesc, target: TargetRef, desc: blam_render::render::TargetDesc) {
     let TargetRef::Frame(index) = target else { panic!("{target:?} is not one of the frame's own targets") };
     let index = index as usize;
     while frame.targets.len() < index {
-        frame.targets.push(crate::app::model_preview::next::stages::TargetDesc { name: "unused", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([1, 1]) });
+        frame.targets.push(blam_render::render::TargetDesc { name: "unused", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([1, 1]) });
     }
     if frame.targets.len() == index {
         frame.targets.push(desc);
@@ -1141,19 +1174,23 @@ pub(super) mod gate {
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::DepthConvention;
     use crate::app::model_preview::next::effects::flare_resolve::FlareResolver;
     use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
     use crate::app::model_preview::next::games::reach::object_flares::ReachObjectFlares;
     use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, reach_object_scene};
     use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::device;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::device;
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use crate::app::model_preview::next::harness::shot::{Shot as Picture, shoot_into};
-    use crate::app::model_preview::next::scene::VisibleSet;
-    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use blam_render::harness::shot::Shot as Picture;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     pub const DRAWN_MATCH: f64 = 0.98;

@@ -51,15 +51,38 @@ use super::receivers::{gather, meets_box, place};
 use super::sky_animation::CeSkyAnimation;
 use super::structure::{CeLinkedPass, CeStructureBuilder, SHADOW_BLUR, SHADOW_MAP, STRUCTURE_CULL, by_slot, put_view, structure_layout};
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::StageDesc;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::ClearValues;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::StageDesc;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use blam_tags::bitmap::SamplerKind;
 
@@ -414,7 +437,7 @@ pub struct CasterInput {
     pub matrix: Halo1ShadowMatrix,
     pub shadow_color: [f32; 3],
     /// Its mirror mesh (a part per `shader_model` part) and placement.
-    pub mirror_mesh: crate::app::model_preview::next::scene::MeshId,
+    pub mirror_mesh: blam_render::render::render_mesh::MeshId,
     pub placement: [f32; 12],
 }
 
@@ -491,15 +514,15 @@ pub(in crate::app::model_preview) fn ce_place_shadows(builder: &mut CeStructureB
         scene.materials.push(MaterialEntry { passes: material.clone() });
         let receivers = place(scene, gathered.into_iter().map(|g| (g, id)).collect(), SHADOW_RECEIVER, SHADOW_PICK_KIND);
         let mirror = scene.instances.len() as u32;
-        scene.instances.push(crate::app::model_preview::next::scene::Instance {
+        scene.instances.push(blam_render::render::render_instance::Instance {
             mesh: caster.mirror_mesh,
             transform: shadow_projection(&m, &caster.placement),
-            lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
+            lighting: blam_render::render::render_instance::InstanceLighting::None,
             cubemap: None,
-            fade: crate::app::model_preview::next::scene::FadeRange::default(),
+            fade: blam_sim::visibility::visibility_collection::FadeRange::default(),
             cluster: None,
             tags: SHADOW_MIRROR,
-            pick: crate::app::model_preview::next::scene::PickId::new(SHADOW_PICK_KIND, mirror),
+            pick: blam_render::render::render_instance::PickId::new(SHADOW_PICK_KIND, mirror),
         });
         out.casters.push(CeShadowCaster { object: caster.object, mirror, receivers, material, triangles });
     }

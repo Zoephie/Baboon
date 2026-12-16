@@ -75,23 +75,50 @@ use blam_sim::render::parameter_animation_gen3::Gen3Animation;
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_tags::render_method::RenderMethodDefinition;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, Mat4};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId, StencilKey, TextureKind};
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry,
-    ObjectInstance, PassRef, VertexKind,
-};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::plain::PlainMaterial;
-use crate::app::model_preview::next::stages::{
-    ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet,
-};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::StencilKey;
+use blam_render::rasterizer::TextureKind;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_objects::ObjectInstance;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_plain::PlainMaterial;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
@@ -220,14 +247,14 @@ pub struct Halo3Layer {
     /// The layer's instances that move with the clock (layer-local
     /// indices; the scene's [`Scene::moving`] once added).
     ///
-    /// [`Scene::moving`]: crate::app::model_preview::next::scene::Scene::moving
-    pub moving: std::collections::HashMap<u32, std::sync::Arc<dyn crate::app::model_preview::next::scene::InstanceMotion>>,
+    /// [`Scene::moving`]: blam_render::render::render_scene::Scene::moving
+    pub moving: std::collections::HashMap<u32, std::sync::Arc<dyn blam_render::render::render_scene::InstanceMotion>>,
 }
 
 /// A scene and the stages layers added to it.
 #[derive(Default)]
 pub struct Halo3Scene {
-    pub scene: crate::app::model_preview::next::scene::Scene,
+    pub scene: blam_render::render::render_scene::Scene,
     pub stages: Vec<(Halo3Slot, StageDesc)>,
     pub shaders: Vec<ShaderStage>,
     /// Layer names, in the order added.
@@ -1276,7 +1303,7 @@ impl BitmapSource {
 impl TextureSource for BitmapSource {
     fn load(&self) -> Result<OwnedTexture, String> {
         // Read once for every image of the bitmap a burst decodes (TAG-LOAD W1).
-        let tag = crate::app::model_preview::next::cache::burst_tags::bitmap_tag(&self.source, &self.path)?;
+        let tag = blam_render::cache::texture_cache_burst_tags::bitmap_tag(&self.source, &self.path)?;
         let bitmap = blam_tags::bitmap::Bitmap::new(&tag).map_err(|e| format!("{}: {e}", self.path))?;
         // `render_method_submit`: an index past the last image takes the last.
         let count = (0..).take_while(|i| bitmap.image(*i).is_some()).count();
@@ -1575,7 +1602,7 @@ pub struct Halo3LevelMaterial {
     sort_layer: SortLayer,
     state: Arc<Halo3LevelState>,
     plain: PlainMaterial,
-    layout: crate::app::model_preview::next::gpu::VertexLayoutId,
+    layout: blam_render::rasterizer::VertexLayoutId,
 }
 
 impl Halo3LevelMaterial {
@@ -2312,7 +2339,7 @@ pub struct BuiltMethod {
     pub options: Vec<usize>,
     /// The vertex types its instances draw on.
     pub vertices: Vec<VertexKind>,
-    pub layout: crate::app::model_preview::next::gpu::VertexLayoutId,
+    pub layout: blam_render::rasterizer::VertexLayoutId,
     /// Blended: not an opaque pass ODST's fade wraps.
     pub transparent: bool,
 }
@@ -3002,7 +3029,8 @@ mod tests {
     fn foliage_is_wound_both_ways_and_the_brace_is_not() {
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, mesh_vertex_position};
-        use crate::app::model_preview::next::scene::{DrawableTags, PartKind};
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_render::render::render_mesh::PartKind;
         use crate::core::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join("levels/multi/riverworld/riverworld.scenario");
@@ -3360,14 +3388,16 @@ mod tests {
 
     #[test]
     fn layers_are_moved_past_the_scene() {
-        use crate::app::model_preview::next::stages::executor::tests::{cube, material, place};
+        use blam_render::render::render::tests::cube;
+        use blam_render::render::render::tests::material;
+        use blam_render::render::render::tests::place;
         let mut scene = Halo3Scene::default();
-        scene.scene.meshes.push(cube(MaterialId(0), crate::app::model_preview::next::scene::PartKind::Opaque, 1.0));
+        scene.scene.meshes.push(cube(MaterialId(0), blam_render::render::render_mesh::PartKind::Opaque, 1.0));
         scene.scene.materials.push(material([1.0; 4]));
         scene.scene.instances.push(place(0, blam_sim::math::bounds::IDENTITY_TRANSFORM, 0));
         let layer = Halo3Layer {
             name: "test",
-            meshes: vec![cube(MaterialId(0), crate::app::model_preview::next::scene::PartKind::Opaque, 2.0)],
+            meshes: vec![cube(MaterialId(0), blam_render::render::render_mesh::PartKind::Opaque, 2.0)],
             materials: vec![material([0.0, 1.0, 0.0, 1.0])],
             instances: vec![place(0, blam_sim::math::bounds::IDENTITY_TRANSFORM, 9)],
             stages: vec![(Halo3Slot::Water, draw_stage("water", vec![TargetRef::Hdr], PassFilter::All, EntryName("water"), DrawOrder::StateSorted))],
@@ -3484,7 +3514,9 @@ mod tests {
     #[test]
     fn dynamic_cubemaps_follow_the_instance() {
         use blam_sim::cubemaps::cubemap::{BspCubemaps, DEFAULT_DYNAMIC_CUBE_MAP};
-        use crate::app::model_preview::next::scene::{FadeRange, MeshId, PickId};
+        use blam_sim::visibility::visibility_collection::FadeRange;
+        use blam_render::render::render_mesh::MeshId;
+        use blam_render::render::render_instance::PickId;
         let state = Halo3LevelState {
             cubemaps: Halo3Cubemaps {
                 bsps: vec![BspCubemaps { bsp: 0, bitmap: Some(TagRef { group: "bitmap".into(), path: "a\\cubes".into() }), images: Some(3) }],

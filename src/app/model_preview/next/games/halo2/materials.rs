@@ -73,18 +73,36 @@ use crate::app::model_preview::dx9::passes::normalization_face;
 use crate::app::model_preview::dx9::shadow_light::{dx9_shadow_toward, shadow_matrix};
 #[cfg(test)]
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::materials::mip_below;
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
+use blam_render::rasterizer::rasterizer_textures::mip_below;
 use crate::app::model_preview::next::games::halo3::materials::{SKINNED_STRIDE, skinned_layout};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, StencilKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::mesh::{StreamDesc, StreamKind, StreamStep, VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::TextureKind;
+use blam_render::rasterizer::VertexLayoutId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::StreamDesc;
+use blam_render::render::render_mesh::StreamKind;
+use blam_render::render::render_mesh::StreamStep;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render::HEADER_BYTES;
 use blam_shade::hlsl::wgpu_layout::attribute_location;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 
@@ -462,7 +480,7 @@ impl TextureSource for H2ImageSource {
         // MIP-RULE: the levels the bitmap stores (`mips`, else its decode's)
         // up to one cut short, as `upload_dx9_image` takes them; a chain only
         // for an image no bitmap stores.
-        let levels = crate::app::model_preview::materials::upload_levels(&self.image, self.mips.as_deref());
+        let levels = blam_render::rasterizer::rasterizer_textures::upload_levels(&self.image, self.mips.as_deref());
         let stored = levels.as_deref();
         Ok(match &*self.image {
             Image::Flat(image) => {
@@ -1029,10 +1047,10 @@ impl MaterialPasses for H2PassMaterial {
 mod tests {
     use super::*;
     use blam_sim::bitmaps::bitmap_images::ImageTexels;
-    use crate::app::model_preview::materials::generated_mips;
+    use blam_render::rasterizer::rasterizer_textures::generated_mips;
     use crate::app::model_preview::next::games::halo3::materials::next_level;
     use crate::app::model_preview::dx9::passes::Dx9Depth;
-    use crate::app::model_preview::next::cache::shaders::StageSource;
+    use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 
     fn pass() -> Dx9DrawPass {
         Dx9DrawPass::new(Dx9VertexStage::Default, String::from("#version 330\nvoid main() {}\n"), Dx9Depth::default())
@@ -1270,7 +1288,7 @@ mod tests {
     /// the level's link refuses the same pass (its vertex has no stream).
     #[test]
     fn a_prt_stage_links_beside_its_stream() {
-        use crate::app::model_preview::next::scene::mesh::layout_id_with;
+        use blam_render::render::render_mesh::layout_id_with;
         let pass = Dx9DrawPass::new(Dx9VertexStage::Prt, PIXEL.to_owned(), Dx9Depth::default());
         assert!(super::super::shaders::level_pass_stages(&pass).is_err(), "the control: the level's link refuses PRT");
         let stages = object_pass_stages(&pass).unwrap();

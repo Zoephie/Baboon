@@ -59,25 +59,53 @@ use blam_tags::math::RealPoint3d;
 
 use super::level_frame::{ReachSlot, TRANSPARENT};
 use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted};
-use crate::app::model_preview::next::scene::material::SortLayer;
-use crate::app::model_preview::next::scene::PartKind;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::PartKind;
 use super::shadows::{DRAW_HEADER_WGSL, WORLD_AT_WGSL, block, mat4_floats, wgsl_stage};
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
-use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
+use blam_render::rasterizer::BlendKey;
+use blam_render::rasterizer::CompareKey;
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::cross;
 use blam_sim::math::bounds::dot;
 use blam_sim::math::bounds::normalize;
 use blam_sim::math::bounds::sub;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId, Scene, VertexKind, VisibleSet,
-};
-use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
 
@@ -1128,13 +1156,19 @@ mod tests {
     /// `1 − 2·frag.y/h`, reads the upper row (50) there.
     #[test]
     fn the_prepass_noise_is_upright() {
-        use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-        use crate::app::model_preview::next::gpu::TextureKind;
+        use blam_render::cache::texture_cache::OwnedTexture;
+        use blam_render::cache::texture_cache::TextureKey;
+        use blam_render::cache::texture_cache::TextureSource;
+        use blam_render::rasterizer::TextureKind;
         use blam_tags::bitmap::SubresourceOrder;
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_render::rasterizer::Gpu;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::read_back_rgba8;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
 
         struct TwoRows;
         impl TextureSource for TwoRows {

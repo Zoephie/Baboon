@@ -5,10 +5,10 @@ use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
 use crate::app::ui_kit::style::{
     foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
 };
-use crate::app::model_preview::{
-    materials::ResolvedMaterial,
-    data::{ModelPreviewData},
-    state::ModelPreviewState, viewport::draw_model_viewport};
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::viewport::draw_model_viewport;
 use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial};
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 use eframe::egui;

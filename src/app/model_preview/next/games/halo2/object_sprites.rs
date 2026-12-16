@@ -50,7 +50,7 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_quads::AntennaQuad;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::effects::contrails_halo2::H2ContrailField;
 use blam_sim::effects::contrails_halo2::H2ContrailQuad;
@@ -60,8 +60,9 @@ use crate::app::model_preview::next::games::halo_ce::object_sprites::draws_objec
 use crate::app::model_preview::next::games::halo_ce::sprite_quads::{
     OcclusionFactor, QuadFlare, QuadFeed, QuadLook, QuadPatch, QuadSlots, QuadSprite, add_quad_slots, flare_quad, quad_stage,
 };
-use crate::app::model_preview::next::scene::{EntryName, Scene};
-use crate::app::model_preview::next::stages::StageDesc;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::StageDesc;
 
 /// The sprites' stage entry.
 pub const H2_OBJECT_SPRITES: EntryName = EntryName("h2 object sprites");
@@ -268,7 +269,8 @@ mod tests {
     /// stage reads the depth.
     #[test]
     fn the_slots_answer_the_sprite_stage() {
-        use crate::app::model_preview::next::scene::{MaterialPasses, VertexKind};
+        use blam_render::render_methods::render_method_submit::MaterialPasses;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         let mut scene = Scene::default();
         let added = add_h2_sprite_slots(&mut scene);
         assert!(added.slots.materials[0].pass(H2_OBJECT_SPRITES, VertexKind::World).is_none());

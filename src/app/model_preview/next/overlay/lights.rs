@@ -74,7 +74,7 @@ use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel};
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
-use crate::app::model_preview::next::stages::overlay::OverlayLines;
+use blam_render::render::render_debug::OverlayLines;
 
 // ---------------------------------------------------------------------------
 // Kinds

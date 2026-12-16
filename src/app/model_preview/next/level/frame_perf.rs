@@ -15,15 +15,20 @@ mod tests {
     use std::time::Instant;
 
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use crate::app::model_preview::next::level::scene_build::starting_camera;
-    use crate::app::model_preview::next::stages::executor::{FRAME_CACHES_OFF, STAGE_TIMER, StageTimer};
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use blam_render::render::render::FRAME_CACHES_OFF;
+    use blam_render::render::render::STAGE_TIMER;
+    use blam_render::render::render::StageTimer;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use blam_sim::visibility::visibility_collection::CameraClusterState;
     use crate::core::game::GameId;
 
@@ -153,7 +158,7 @@ mod tests {
             .ok()
             .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.trim().parse().ok()?, h.trim().parse().ok()?])))
             .unwrap_or([2460, 1568]);
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("level_frame_perf") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("level_frame_perf") else { return };
         let timed_gpu = gpu.has(wgpu::Features::TIMESTAMP_QUERY);
         let loaded = load(game, scenario, selection);
         println!("perf {wanted}: loaded in {:.2} s; {} instances, {} meshes, {} materials; size {size:?}, moving {moving}, GPU timestamps {timed_gpu}", loaded.elapsed.as_secs_f64(), loaded.scene.scene.instances.len(), loaded.scene.scene.meshes.len(), loaded.scene.scene.materials.len());
@@ -322,14 +327,15 @@ mod tests {
     /// frame makes under half the bind groups of one with them all off.
     /// Control: dropping the `control` stage differs.
     fn same_picture_with_the_frame_caches(game: GameId, var: &str, scenario: &str, at: Option<(f32, f32, f32, f32, f32)>, control: &str, expected: &[(&str, u8)]) {
-        use crate::app::model_preview::next::stages::executor::{FRAME_PART_OFF, FRAME_PARTS};
+        use blam_render::render::render::FRAME_PART_OFF;
+        use blam_render::render::render::FRAME_PARTS;
         let tags = crate::core::test_kits::kit_tags(game);
         let file = format!("{}.scenario", scenario.replace('\\', "/"));
         if !tags.join(&file).exists() {
             crate::core::test_kits::skip_missing(var, &tags.join(&file));
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("same_picture_with_the_frame_caches") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("same_picture_with_the_frame_caches") else { return };
         const SIZE: [u32; 2] = [640, 400];
         let loaded = load(game, scenario, None);
         let mut camera = loaded.start_camera();
@@ -343,7 +349,7 @@ mod tests {
         let timed = scene_at(&loaded.scene.scene, 0.0);
         let view = camera.view(SIZE);
         let targets = SceneTargets::new(gpu, SIZE);
-        let draw = |caches: &mut ResourceCaches, frame: &crate::app::model_preview::next::stages::FrameDesc| {
+        let draw = |caches: &mut ResourceCaches, frame: &blam_render::render::FrameDesc| {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame caches") });
             let stats = run_frame(gpu, frame, &timed, &visible.visible, caches, &view, &mut encoder, &targets);
             gpu.queue.submit([encoder.finish()]);
@@ -363,7 +369,7 @@ mod tests {
             FRAME_PART_OFF.set(None);
             FRAME_CACHES_OFF.set(false);
             // The HDR's non-finite pixels (what the composite clamps).
-            let hdr = crate::app::model_preview::next::gpu::readback::read_back_rgba16f(gpu, &targets.hdr);
+            let hdr = blam_render::rasterizer::rasterizer_readback::read_back_rgba16f(gpu, &targets.hdr);
             let non_finite = hdr.chunks(4).filter(|p| p[..3].iter().any(|&h| !blam_tags::math::half_to_f32(h).is_finite())).count();
             println!("frame caches: part {part:?} all off {all_off}: {non_finite} HDR pixels not finite");
             (first, second, pixels, frame, caches)

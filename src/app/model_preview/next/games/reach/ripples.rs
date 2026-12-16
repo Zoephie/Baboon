@@ -66,17 +66,23 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
 
 use super::shaders::{ReachExplicit, ReachShaders};
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
 use blam_sim::effects::ripples::Halo3Ripples;
 use crate::app::model_preview::next::games::halo3::transparents::ExplicitMaterial;
 use crate::app::model_preview::next::games::halo3::water::{RIPPLE_APPLY_ENTRY, RIPPLE_SLOPE_ENTRY, RippleMaterial, WaterFrame, push_screen_drawable, ripple_apply_layout_id, ripple_apply_mesh, ripple_apply_state, ripple_apply_textures, ripple_slope_state, ripple_slope_textures, screen_strip, screen_strip_layout};
 use blam_sim::effects::ripples::RippleRules;
 use blam_sim::physics::water_physics::WaterVolumes;
-use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::material::SortLayer;
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, Scene};
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_stages::TargetRef;
 use crate::core::source::TagSource;
 
 /// The ripple parts of `level`'s started attachments (`loader`'s) over

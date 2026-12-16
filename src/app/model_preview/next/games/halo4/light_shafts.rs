@@ -41,16 +41,32 @@ use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
-use crate::app::model_preview::next::gpu::pipeline::CullKey;
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
@@ -70,9 +86,9 @@ pub const SHAFT_MARCH: EntryName = EntryName("halo4_shaft_march");
 /// what the march reads) clamp to [0, 1] in 8 bits. Halo 4's table
 /// (halo4_tag_test `0x1424A6008`) makes the two temps R16G16B16A16_UNORM
 /// (11): Rgba16Unorm where the device has `TEXTURE_FORMAT_16BIT_NORM`
-/// ([`Gpu::unorm16_targets`](crate::app::model_preview::next::gpu::Gpu::unorm16_targets)).
+/// ([`Gpu::unorm16_targets`](blam_render::rasterizer::Gpu::unorm16_targets)).
 pub fn shaft_targets(game: crate::core::game::GameId) -> Vec<TargetDesc> {
-    shaft_targets_for(game, crate::app::model_preview::next::gpu::Gpu::unorm16_targets())
+    shaft_targets_for(game, blam_render::rasterizer::Gpu::unorm16_targets())
 }
 
 /// [`shaft_targets`] with the device's UNORM16 support given. Without it,
@@ -502,7 +518,7 @@ mod tests {
     #[test]
     fn the_sun_lands_on_the_quads_texcoords() {
         use super::super::fog::fog_quad;
-        use crate::app::model_preview::next::scene::MaterialId;
+        use blam_render::render_methods::render_method_submit::MaterialId;
         let view = level_view();
         let quad = fog_quad(&[MaterialId(0)]);
         // (clip y, texcoord v) of each corner: floats 1 and 3 of 8.
@@ -568,14 +584,14 @@ mod tests {
     /// alone and panicked on Apple M5 (Metal), where it isn't renderable.
     #[test]
     fn halo4_shaft_temps_are_renderable_here() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("halo4_shaft_temps_are_renderable_here") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("halo4_shaft_temps_are_renderable_here") else { return };
         let h4 = shaft_targets(GameId::Halo4);
-        let unorm16 = crate::app::model_preview::next::gpu::Gpu::unorm16_targets();
+        let unorm16 = blam_render::rasterizer::Gpu::unorm16_targets();
         let want = if unorm16 { wgpu::TextureFormat::Rgba16Unorm } else { wgpu::TextureFormat::Rgba8Unorm };
         assert_eq!((h4[0].format, h4[1].format), (want, want));
         assert!(!unorm16 || gpu.has(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM));
         eprintln!("Halo 4 shaft temps on {}: {want:?}", gpu.info.name);
-        let made = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+        let made = blam_render::rasterizer::with_error_scope(gpu, || {
             for target in &h4 {
                 let _ = gpu.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("shaft format check"),

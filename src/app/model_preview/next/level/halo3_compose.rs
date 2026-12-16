@@ -65,7 +65,7 @@ use blam_sim::scenario::scenario_level_assembly::Halo3LevelAssembly;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
 
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::decorators::{decorator_models_load, decorator_sun, halo3_decorators_layer};
@@ -95,12 +95,21 @@ use crate::app::model_preview::next::games::halo3::transparents::{
 use crate::app::model_preview::next::games::halo3::water::{WaterSetup, halo3_water_layer_with, water_inputs_load};
 use blam_sim::physics::water_physics::water_volumes_load;
 use blam_sim::effects::ripples::Halo3Ripples;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, RegionMask, Scene, VertexKind};
-use crate::app::model_preview::next::scene::mesh::MeshId;
-use crate::app::model_preview::next::stages::{StageDesc, TargetDesc};
-use crate::app::model_preview::next::scene::VisibleSet;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_objects::RegionMask;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::StageDesc;
+use blam_render::render::TargetDesc;
+use blam_render::render::render_visibility::VisibleSet;
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts as EffectCounts, SetFeed};
 use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
 use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted, sort_effects};
@@ -115,7 +124,7 @@ use crate::app::model_preview::next::effects::distortion::{
 };
 use crate::app::model_preview::next::effects::flocks::{FlockPlacement, append_flock_creatures, flock_instances_read, level_flock_creatures};
 use crate::app::model_preview::next::games::halo3::level_frame::SCENE_COPY;
-use crate::app::model_preview::next::stages::TargetRef;
+use blam_render::render::TargetRef;
 use blam_sim::render::render_objects_static_lighting::ravi_constants;
 #[cfg(test)]
 use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
@@ -727,7 +736,8 @@ pub fn compose_halo3_layers(
     // The level's winds by Halo 3's rule (`games::halo3::decorators`, "Wind").
     let decorator_wind = {
         use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
-        use crate::app::model_preview::next::gpu::{Filter, SamplerState};
+        use blam_render::rasterizer::Filter;
+        use blam_render::rasterizer::SamplerState;
         use crate::app::model_preview::next::games::halo3::transparents::LayerMaterials as _;
         let bilinear = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };
         let mut texture = |path: &str| materials.bitmap(path, bilinear);
@@ -860,9 +870,9 @@ pub fn compose_halo3_layers(
 /// Hang each moving flare's motion on its quad ([`Scene::moving`]): the
 /// rig layer from `base` picks its quads by their source's index
 /// (`add_flare_quads`' `PickId::new(10, source)`).
-fn hang_moving_flares(scene: &mut Scene, base: u32, moving: Vec<(u32, Arc<dyn crate::app::model_preview::next::scene::InstanceMotion>)>) {
+fn hang_moving_flares(scene: &mut Scene, base: u32, moving: Vec<(u32, Arc<dyn blam_render::render::render_scene::InstanceMotion>)>) {
     for (source, motion) in moving {
-        let pick = crate::app::model_preview::next::scene::PickId::new(10, source);
+        let pick = blam_render::render::render_instance::PickId::new(10, source);
         let quad = scene.instances.iter().enumerate().skip(base as usize).find(|(_, instance)| instance.pick == pick && instance.tags.intersects(DrawableTags::FLARE));
         if let Some((index, _)) = quad {
             scene.moving.insert(index as u32, motion);
@@ -983,8 +993,10 @@ fn compose_effects(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::executor::tests::{cube, material, place};
-    use crate::app::model_preview::next::scene::PartKind;
+    use blam_render::render::render::tests::cube;
+    use blam_render::render::render::tests::material;
+    use blam_render::render::render::tests::place;
+    use blam_render::render::render_mesh::PartKind;
     use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 
     /// F11-OBJECTS: riverworld's man cannons (plain scenery attaching an
@@ -1058,7 +1070,7 @@ mod tests {
     #[test]
     fn layer_counts_follow_the_tags() {
         let mut scene = Scene::default();
-        scene.meshes.push(cube(crate::app::model_preview::next::scene::MaterialId(0), PartKind::Opaque, 1.0));
+        scene.meshes.push(cube(blam_render::render_methods::render_method_submit::MaterialId(0), PartKind::Opaque, 1.0));
         scene.materials.push(material([1.0; 4]));
         for tags in [DrawableTags::OBJECT, DrawableTags::DECAL, DrawableTags::DECAL_LIT, DrawableTags::DECORATOR, DrawableTags::STRUCTURE] {
             let mut instance = place(0, IDENTITY_TRANSFORM, 0);
@@ -1076,7 +1088,8 @@ mod tests {
 
     impl MaterialPasses for Answers {
         fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
-            use crate::app::model_preview::next::stages::plain::{MATERIAL, PlainMaterial};
+            use blam_render::render::render_plain::MATERIAL;
+            use blam_render::render::render_plain::PlainMaterial;
             (entry == self.0).then(|| PlainMaterial::new([1.0; 4]).pass(MATERIAL, vertex)).flatten()
         }
     }
@@ -1096,10 +1109,12 @@ mod tests {
         use blam_sim::render::camera_fx_settings::CameraFxValues;
         use crate::app::model_preview::next::games::halo3::level_frame::{SCENE_DRAWABLES, TRANSPARENTS_STAGE, halo3_frame};
         use blam_sim::math::bounds::translation;
-        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
-        use crate::app::model_preview::next::stages::desc::TargetFormats;
-        use crate::app::model_preview::next::stages::executor::plan_frame;
-        use crate::app::model_preview::next::stages::{FrameDesc, TargetRef};
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render::render_stages::TargetFormats;
+        use blam_render::render::render::plan_frame;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::TargetRef;
         use blam_tags::math::RealPoint3d;
         let view = FlyingCamera { position: RealPoint3d { x: -0.14, y: 0.19, z: 17.29 }, yaw: 3.15, pitch: -0.32, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
         let ahead = |d: f32| -> [f32; 3] { std::array::from_fn(|k| view.position[k] + view.forward[k] * d) };
@@ -1151,7 +1166,8 @@ mod tests {
     fn patchy_fog_sorts_its_distance_ahead_of_each_view() {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
-        use crate::app::model_preview::next::stages::sort::{SortKey, back_to_front};
+        use blam_render::render::render_sort::SortKey;
+        use blam_render::render::render_sort::back_to_front;
         use blam_tags::math::RealPoint3d;
         let built = FlyingCamera { position: RealPoint3d { x: -40.0, y: -6.0, z: 2.0 }, yaw: 0.2, pitch: 0.1, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
         let view = FlyingCamera { position: RealPoint3d { x: -0.18, y: 0.45, z: 17.29 }, yaw: 3.30, pitch: -0.25, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
@@ -1245,7 +1261,7 @@ mod tests {
         use blam_tags::math::RealPoint3d;
         let built = FlyingCamera { position: RealPoint3d { x: -61.0, y: -74.0, z: 40.0 }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
         let view = FlyingCamera { position: RealPoint3d { x: 7.62, y: -3.20, z: 19.14 }, yaw: 2.1, pitch: 0.2, fov_y: 0.9, speed: 1.0 }.view([2460, 1568]);
-        let point = |quad: &crate::app::model_preview::next::scene::MeshDesc, t: [f32; 2]| -> [f32; 3] {
+        let point = |quad: &blam_render::render::render_mesh::MeshDesc, t: [f32; 2]| -> [f32; 3] {
             let corner = |i: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[i * 24 + k * 4..i * 24 + k * 4 + 4].try_into().expect("four bytes"))) };
             let (u, v) = ((t[0] + 1.0) / 2.0, (t[1] + 1.0) / 2.0);
             let lerp = |a: [f32; 3], b: [f32; 3], s: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s) };
@@ -1336,14 +1352,16 @@ mod tests {
     /// shows its particles. Prints the counts.
     #[test]
     fn spacecamp_particles_change_the_level_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
         use crate::core::game::GameId;
         const SIZE: [u32; 2] = [640, 360];
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -1426,23 +1444,26 @@ mod tests {
     mod w4 {
         use super::*;
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::render::render_view::View;
         use crate::app::model_preview::next::effects::flocks::flock_instances_read;
         use blam_sim::render::camera_fx_settings::{CameraFxValues, camera_fx_values};
         use blam_sim::render::color_grading::ColorGrading;
         use crate::app::model_preview::next::level::halo3_compose::LayerCounts;
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render_instance::DrawableTags;
         use std::sync::Arc;
         use crate::app::model_preview::next::games::halo3::level_frame::halo3_frame;
-        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::Gpu;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-        use crate::app::model_preview::next::scene::PickId;
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_render::render::render_instance::PickId;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
         use crate::core::game::GameId;
 
         const SIZE: [u32; 2] = [480, 270];
@@ -1490,7 +1511,7 @@ mod tests {
             camera: FlyingCamera,
             frame_of: Option<&dyn Fn(&View) -> FrameDesc>,
             keep: &dyn Fn(u32) -> bool,
-        ) -> (Vec<u8>, crate::app::model_preview::next::stages::executor::FrameStats) {
+        ) -> (Vec<u8>, blam_render::render::render::FrameStats) {
             let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
             let view = camera.view(SIZE);
@@ -1626,7 +1647,7 @@ mod tests {
                 let textures = &fog.fog.material.textures;
                 let keys: Vec<String> = textures.iter().map(|t| format!("{}#{}", t.key.tag, t.key.image)).collect();
                 println!("  patchy fog binds {keys:?}");
-                let depth = crate::app::model_preview::next::stages::TargetRef::Depth;
+                let depth = blam_render::render::TargetRef::Depth;
                 assert!(textures.iter().any(|t| t.frame_target() == Some(depth)), "patchy fog does not bind the scene depth: {keys:?}");
                 assert!(!textures.iter().any(|t| t.key.tag.starts_with("<frame:")), "patchy fog binds a missing texture: {keys:?}");
             }
@@ -1747,7 +1768,7 @@ mod tests {
         #[test]
         fn halo3_structure_lit_passes_read_the_albedo_target() {
             use crate::app::model_preview::next::games::halo3::level_frame::{ALBEDO, ALBEDO_TARGET};
-            use crate::app::model_preview::next::scene::MaterialId;
+            use blam_render::render_methods::render_method_submit::MaterialId;
             let Some((loaded, _gpu)) = kit_level("levels\\multi\\guardian\\guardian", "halo3_structure_lit_passes_read_the_albedo_target") else { return };
             let scene = &loaded.scene.scene;
             let mut materials: Vec<MaterialId> = scene
@@ -2256,9 +2277,9 @@ mod tests {
         use blam_sim::math::bounds::plane_distance;
         use blam_sim::math::bounds::sub;
         use blam_sim::math::bounds::transform_point;
-        use crate::app::model_preview::next::stages::desc::TargetFormats;
-        use crate::app::model_preview::next::stages::executor::plan_frame;
-        use crate::app::model_preview::next::stages::sort::SortKey;
+        use blam_render::render::render_stages::TargetFormats;
+        use blam_render::render::render::plan_frame;
+        use blam_render::render::render_sort::SortKey;
         use crate::core::game::GameId;
         const SIZE: [u32; 2] = [1280, 720];
         const SPLASH: [f32; 3] = [-7.5, 5.9, -10.0];

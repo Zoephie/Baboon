@@ -2,7 +2,7 @@
 //! the panel's plays of its event effects.
 
 use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 
 /// What a frame holds of Halo CE's.
 #[derive(Clone, Default)]

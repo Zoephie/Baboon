@@ -316,21 +316,26 @@ mod tests {
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         use blam_tags::game::GameId;
 
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
         use crate::app::model_preview::next::games::halo2::lens_flares::LENS_FLARE_STAGE;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::visible_level;
         use crate::app::model_preview::next::level::halo2_compose::{H2FrameToggles, build_halo2_level_scene};
         use crate::app::model_preview::next::level::scene_build::point3d;
         use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-        use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-        use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, StageView, run_frame};
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::FrameStats;
+        use blam_render::render::StageView;
+        use blam_render::render::run_frame;
 
         const SIZE: [u32; 2] = [640, 360];
-        fn draw(gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
+        fn draw(gpu: &blam_render::rasterizer::Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
             let targets = SceneTargets::new(gpu, SIZE);
             let mut last = None;
             for _ in 0..24 {

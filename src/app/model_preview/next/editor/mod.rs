@@ -16,8 +16,12 @@ pub mod sync;
 
 use crate::app::model_preview::next::level::picking::AnalyticSubject;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::Scene;
-use crate::app::model_preview::next::stages::overlay::{HOVER_COLOUR, OverlayInput, OverlayLines, PLACEMENT_COLOUR, SELECTION_COLOUR};
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_debug::HOVER_COLOUR;
+use blam_render::render::render_debug::OverlayInput;
+use blam_render::render::render_debug::OverlayLines;
+use blam_render::render::render_debug::PLACEMENT_COLOUR;
+use blam_render::render::render_debug::SELECTION_COLOUR;
 use placement_index::PlacementIndex;
 use selection::Selection;
 use blam_sim::scenario::scenario_subjects::SubjectRef;

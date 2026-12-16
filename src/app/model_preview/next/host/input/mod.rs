@@ -250,7 +250,8 @@ pub struct ViewportState {
 /// (`camera::game_fov::game_vertical_fov`). Without a game, the free
 /// camera's own.
 pub fn level_fov_y(game: Option<crate::core::game::GameId>, fov_degrees: Option<f32>, size: [u32; 2]) -> f32 {
-    use crate::app::model_preview::next::camera::game_fov::{default_horizontal_fov_degrees, game_vertical_fov};
+    use blam_sim::render::render_cameras::default_horizontal_fov_degrees;
+    use blam_sim::render::render_cameras::game_vertical_fov;
     let Some(game) = game else { return blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y };
     let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
     game_vertical_fov(game, fov_degrees.unwrap_or_else(|| default_horizontal_fov_degrees(game)), aspect)

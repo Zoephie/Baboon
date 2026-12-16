@@ -29,18 +29,33 @@ use std::sync::Arc;
 
 use super::shaders::OdstShaders;
 use blam_tags::render_method::RenderMethodDefinition;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{
     ALBEDO, BlockValue, BitmapSource, Halo3LevelState, STATIC_LIGHTING, constant_texture, halo3_global, node_rows, write_block,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
-use crate::app::model_preview::next::gpu::{SamplerState, ShaderId, StencilKey, VertexLayoutId};
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::StencilKey;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::cull::instance_sphere;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, StageDesc, StageView, TargetSet};
+use blam_render::render::render_visibility::instance_sphere;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
+use blam_render::render::StageView;
+use blam_render::render::TargetSet;
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
@@ -406,7 +421,7 @@ pub fn insert_stipple_stages(frame: &mut FrameDesc, view: &View, sets: &StippleS
         let Some(at) = frame.stages.iter().position(|s| s.name == name) else { continue };
         let main = frame.stages[at].clone();
         frame.stages[at].view = own(&sets.whole);
-        let faded_select = crate::app::model_preview::next::stages::Select { tags: DrawableTags::INSTANCE, ..main.select };
+        let faded_select = blam_render::render::Select { tags: DrawableTags::INSTANCE, ..main.select };
         let pre = StageDesc {
             name: pre_name,
             targets: TargetSet { color: Vec::new(), depth: main.targets.depth, inputs: Vec::new() },
@@ -440,7 +455,9 @@ pub fn insert_stipple_stages(frame: &mut FrameDesc, view: &View, sets: &StippleS
 mod tests {
     use super::*;
     use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
-    use crate::app::model_preview::next::stages::{PassFilter, Select, StageKind};
+    use blam_render::render::PassFilter;
+    use blam_render::render::Select;
+    use blam_render::render::StageKind;
 
     /// The modes as the decode reads them; 22 passes where the pre-pass
     /// wrote bit 0 (reference 0 ≠ stencil & 1), 23 tests nothing.
@@ -540,7 +557,7 @@ mod tests {
         StageDesc {
             name,
             kind: StageKind::Draw,
-            targets: TargetSet { color: vec![crate::app::model_preview::next::stages::TargetRef::Hdr], depth: Some(crate::app::model_preview::next::stages::TargetRef::Depth), inputs: Vec::new() },
+            targets: TargetSet { color: vec![blam_render::render::TargetRef::Hdr], depth: Some(blam_render::render::TargetRef::Depth), inputs: Vec::new() },
             select: Select { tags: DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE), pass: PassFilter::Opaque },
             entry: ALBEDO,
             ..StageDesc::default()

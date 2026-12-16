@@ -1418,8 +1418,8 @@ fn kit_the_render_texture_reads_on_demand_as_before() {
         assert!(lazy.as_slice() == eager(level as u32).as_slice(), "level {level}");
     }
     {
-        use crate::app::model_preview::next::cache::textures::OwnedTexture;
-        use crate::app::model_preview::next::gpu::TextureKind;
+        use blam_render::cache::texture_cache::OwnedTexture;
+        use blam_render::rasterizer::TextureKind;
         let blocks = render.blocks.as_ref().expect("the array's stored blocks");
         let Ok(OwnedTexture::Bitmap { kind, width, height, mips, bytes, order, .. }) = blocks.load() else { panic!("the array as stored") };
         assert_eq!((kind, width, height, mips), (TextureKind::D2Array(14), image.width(), image.height(), 7));

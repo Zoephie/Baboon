@@ -50,16 +50,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::render::render_view::camera_view_frame;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::render::render_hud_camera_view_odst::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3Vision, H3VisionConstants, inverted};
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::held_bloom::hold_window;
 use crate::app::model_preview::next::games::odst::visr::visr_blend;
-use crate::app::model_preview::next::gpu::PassState;
+use blam_render::rasterizer::PassState;
 use crate::app::model_preview::next::host::object_view::{FramePass, FramePassCx};
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, StageKind, TargetDesc, TargetRef, TargetSet};
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 
 /// The suck's stages and its copy of the picture.
 pub const SUCK_COPY: &str = "picture suck copy";
@@ -574,7 +580,7 @@ mod tests {
         use super::super::*;
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
-        use crate::app::model_preview::next::harness::device::gpu_for;
+        use blam_render::harness::device::gpu_for;
         use crate::app::model_preview::next::harness::object_shot::ObjectRig;
         use crate::core::game::GameId;
 

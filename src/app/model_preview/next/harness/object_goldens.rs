@@ -23,7 +23,7 @@
 //! committed one: with a scratch folder, a run that keeps every gate's
 //! picture to look at. Each line records the test that drew it.
 //!
-//! - `<adapter>`: [`Gpu::adapter_key`](crate::app::model_preview::next::gpu::Gpu::adapter_key)
+//! - `<adapter>`: [`Gpu::adapter_key`](blam_render::rasterizer::Gpu::adapter_key)
 //!   (`apple-m5-metal`); `BABOON_OBJECT_GOLDENS_ADAPTER` overrides it.
 //! - `<gate>`: the gate's name, given by the caller: two gates may draw one
 //!   shot through different stages, so each keeps its own golden.
@@ -43,8 +43,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, save_shot_png};
-use crate::app::model_preview::next::harness::device;
-use crate::app::model_preview::next::harness::gates::sha256_hex;
+use blam_render::harness::device;
+use blam_render::harness::gates::sha256_hex;
 
 /// Set to `1`: this run records each gate's picture as its golden.
 pub(in crate::app::model_preview) const BLESS_VAR: &str = "BABOON_OBJECT_GOLDENS_BLESS";

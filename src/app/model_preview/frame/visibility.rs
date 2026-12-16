@@ -1,8 +1,8 @@
 //! Which batches, instances, markers and layers a frame draws.
 
 use blam_sim::models::models::LoadedRenderModel;
-use crate::app::model_preview::{
-    materials::ResolvedMaterial, state::ModelPreviewState};
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::models::RenderModelLayer;
 
 /// Leave out what only a shield draws, once the materials are known.
@@ -151,7 +151,7 @@ pub(in crate::app::model_preview) fn model_layer_visible(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::materials::ResolvedMaterial;
+    use blam_render::render_methods::render_method_submit::ResolvedMaterial;
     use blam_sim::models::models::RenderModelLayer;
     use blam_sim::models::models::LoadedRenderModel;
     use blam_sim::models::models::RenderModelBatch;

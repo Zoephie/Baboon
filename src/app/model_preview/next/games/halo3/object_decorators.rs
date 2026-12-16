@@ -40,19 +40,39 @@ use super::object_frame::{CompositeSettings, composite_stage, composite_state};
 use super::shaders::Halo3Shaders;
 use super::transparents::{LayerMaterials, LayerTargets, MethodRef};
 use crate::app::model_preview::decorators::{DecoratorSet, DecoratorShader, INSTANCE_BYTES, InstanceLayout, Placement, baked_light, pack, placement_light};
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, SamplerState, ShaderId};
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
-use crate::app::model_preview::next::scene::cull::cull;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialPasses, MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::{EntryName, PassRef, Scene, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
-use crate::app::model_preview::next::scene::DrawableTags;
+use blam_render::render::render_visibility::cull;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
+use blam_render::render::render_instance::DrawableTags;
 use crate::core::game::GameId;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use crate::core::source::TagSource;
@@ -91,7 +111,7 @@ pub fn direct_view(view: &View) -> View {
 /// ([`direct_view`]), the frame's visible set kept.
 pub(in crate::app::model_preview) fn draw_from_direct_view(stage: &mut StageDesc, frame: &ModelGpuFrame, size: [u32; 2]) {
     let view = direct_view(&View::of_orbit(&frame.camera, size));
-    stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view, visible: None, viewport: None }));
+    stage.view = Some(Arc::new(blam_render::render::StageView { view, visible: None, viewport: None }));
 }
 
 /// `render shader`'s index as the level's definition reads it
@@ -704,7 +724,7 @@ mod tests {
         assert_eq!(plain[0].name(), "plain", "the control: Game Shaders off");
         let mut bare = (*frame.preview).clone();
         bare.decorators = None;
-        let bare_frame = crate::app::model_preview::frame::ModelGpuFrame { preview: Arc::new(bare), ..frame.clone() };
+        let bare_frame = blam_render::render::render::ModelGpuFrame { preview: Arc::new(bare), ..frame.clone() };
         assert!(halo3_decorator_set_draw(&source, &bare_frame).is_none(), "the control: no set, no decorator draw");
     }
 }

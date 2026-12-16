@@ -34,18 +34,37 @@ use crate::app::model_preview::dx9::passes::normalization_face;
 use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use blam_sim::objects::object_functions::FunctionValues;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::next_level;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey, PolygonKey, StencilKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::rasterizer_states::PolygonKey;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::TextureKind;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::cross;
 use blam_sim::math::bounds::normalize;
-use crate::app::model_preview::next::scene::instance::Picked;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::render::render_picking::Picked;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock};
 use blam_shade::translate::wgpu_pixel_stage;
 
@@ -347,7 +366,7 @@ impl TextureSource for CeImageSource {
         }
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let order = SubresourceOrder::ChainMajor;
-        let levels = crate::app::model_preview::materials::upload_levels(&self.image, None);
+        let levels = blam_render::rasterizer::rasterizer_textures::upload_levels(&self.image, None);
         let stored = levels.as_deref();
         match &*self.image {
             Image::Flat(flat) => {
@@ -899,7 +918,7 @@ impl CePassMaterial {
 
     /// The values a draw of scene instance `instance` reads (see
     /// [`Self::values_for`]).
-    fn values_of(&self, scene: &crate::app::model_preview::next::scene::Scene, instance: u32) -> Arc<CeObjectValues> {
+    fn values_of(&self, scene: &blam_render::render::render_scene::Scene, instance: u32) -> Arc<CeObjectValues> {
         let table = self.objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(table) = table.as_ref()
             && let Some(instance) = scene.instances.get(instance as usize)
@@ -1064,7 +1083,7 @@ impl MaterialPasses for CePassMaterial {
     /// The bones [`Self::block_for`] skins the instance by at the scene's
     /// time: its animation's (a sky's or a scenery's loop), else the fixed
     /// bones.
-    fn pose(&self, scene: &crate::app::model_preview::next::scene::Scene, instance: u32) -> Option<Arc<Vec<[f32; 4]>>> {
+    fn pose(&self, scene: &blam_render::render::render_scene::Scene, instance: u32) -> Option<Arc<Vec<[f32; 4]>>> {
         let values = self.values_of(scene, instance);
         let time = values.time.unwrap_or(scene.constants.view.time);
         values.animation.as_ref().map(|animation| animation.bones_at(time)).or_else(|| values.bones.clone())
@@ -1126,7 +1145,7 @@ mod tests {
     #[test]
     fn a_halo_ce_map_loads_its_stored_levels_only() {
         use blam_sim::bitmaps::bitmap_texels::TextureImage;
-        use crate::app::model_preview::materials::register_flat_levels;
+        use blam_sim::bitmaps::bitmap_stored::register_flat_levels;
         use crate::app::model_preview::materials::register_whole_levels;
         let flat = |rgba: Arc<blam_sim::bitmaps::bitmap_texels::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
         let load = |image: Arc<Image>| match (CeImageSource { image }).load().unwrap() {
@@ -1265,10 +1284,10 @@ mod tests {
     }
 
     /// Register `register` of `material`'s block for a draw from `view` at `time`.
-    fn ripple_register(material: &CePassMaterial, view: &blam_sim::render::render_view::View, scene: &crate::app::model_preview::next::scene::Scene, register: u32) -> [f32; 4] {
+    fn ripple_register(material: &CePassMaterial, view: &blam_sim::render::render_view::View, scene: &blam_render::render::render_scene::Scene, register: u32) -> [f32; 4] {
         let pass = material.pass(material.entry, VertexKind::World).expect("its pass");
         let instances = [0];
-        let draw = DrawContext { stage: "transparent water", view, scene, instance: 0, instances: &instances, mesh: crate::app::model_preview::next::scene::MeshId(0), part: 0, pass: &pass };
+        let draw = DrawContext { stage: "transparent water", view, scene, instance: 0, instances: &instances, mesh: blam_render::render::render_mesh::MeshId(0), part: 0, pass: &pass };
         // As the executor prepares a draw: its textures, then its block.
         let _ = material.draw_textures(material.entry, &draw);
         let block = material.block_for(&draw);
@@ -1295,7 +1314,7 @@ mod tests {
         ) else {
             return;
         };
-        let mut scene = crate::app::model_preview::next::scene::Scene::default();
+        let mut scene = blam_render::render::render_scene::Scene::default();
         scene.constants.view.time = 7.0;
         let view = |forward: [f32; 3]| blam_sim::render::render_view::View {
             position: [0.0; 3],
