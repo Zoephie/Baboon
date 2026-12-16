@@ -1453,12 +1453,12 @@ pub(in crate::app::model_preview) fn ce_water(
 pub(in crate::app::model_preview) fn ce_effect_lights(
     sets: &[CeScenerySet],
     reader: &crate::app::model_preview::load::TagReader,
-    looks: &mut crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks,
+    looks: &mut blam_sim::objects::lights_halo1::dynamic_light::CeLightLooks,
 ) -> CeEffectLights {
     use blam_sim::scenario::scenario_level_assembly_halo1::halo1_light_definition_read;
     use blam_sim::effects::effects_halo1::CeParticleField;
     use blam_sim::render::render_view::posed_on;
-    use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeDynamicLight, CeLiveLight};
+    use blam_sim::objects::lights_halo1::dynamic_light::{CeDynamicLight, CeLiveLight};
     let mut definitions: HashMap<String, Option<blam_sim::scenario::scenario_level_assembly_halo1::Halo1LightDefinition>> = HashMap::new();
     let mut out = CeEffectLights::default();
     for (at, set) in sets.iter().enumerate() {
@@ -1557,7 +1557,7 @@ pub(in crate::app::model_preview) fn ce_probe_decal_cells(
 /// keeps them up to date from ([`CeSceneryFeed::set_light_slots`]).
 #[derive(Default)]
 pub(in crate::app::model_preview) struct CeEffectLights {
-    pub lights: Vec<crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeDynamicLight>,
+    pub lights: Vec<blam_sim::objects::lights_halo1::dynamic_light::CeDynamicLight>,
     pub slots: Vec<CeLightSlot>,
 }
 
@@ -1568,7 +1568,7 @@ pub(in crate::app::model_preview) struct CeLightSlot {
     pub place: blam_sim::effects::effects_halo1::CeLightPlace,
     /// Which of the place's lights, newest first.
     pub rank: usize,
-    pub live: Arc<crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLiveLight>,
+    pub live: Arc<blam_sim::objects::lights_halo1::dynamic_light::CeLiveLight>,
 }
 
 /// Each slot's light as its set has it now.
@@ -2430,7 +2430,7 @@ mod tests {
     /// light parts, gives none at rest.
     #[test]
     fn ce_x10_space_battle_lights_join_the_dynamic_lights() {
-        use crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks;
+        use blam_sim::objects::lights_halo1::dynamic_light::CeLightLooks;
         let Some((level, source)) = kit_level(GameId::HaloCe, "levels\\a10\\x10") else { return };
         let reader = crate::app::model_preview::load::TagReader::new(&source);
         let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);

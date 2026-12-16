@@ -18,6 +18,7 @@ use blam_tags::bitmap::SubresourceOrder;
 
 use super::stages::{LinkedStages, PIXEL_VARYINGS, link, object_vertex_stage};
 use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctionState;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
 use crate::app::model_preview::dx9::passes::Dx9Address;
@@ -109,25 +110,6 @@ pub(in crate::app::model_preview) struct CeObjectValues {
     /// are worked out each draw at the draw's time in place of
     /// [`Self::bones`] (`sky_animation`).
     pub animation: Option<Arc<super::sky_animation::CeSkyAnimation>>,
-}
-
-/// A level object's functions at rest (`object_compute_function_values`,
-/// the GL preview's `CeObjectFunctions`): its inputs as the type's
-/// `*_export_function_values` leave them (a device's power and position as
-/// the scenario places it), and its clock offset (57 ticks per object, as
-/// the game offsets each datum).
-#[derive(Debug, Clone)]
-pub(in crate::app::model_preview) struct CeObjectFunctionState {
-    pub functions: blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions,
-    pub inputs: [f32; 4],
-    pub clock_offset: f32,
-}
-
-impl CeObjectFunctionState {
-    /// `A out`…`D out` at scene time `time`.
-    pub fn outputs(&self, time: f32) -> [f32; 4] {
-        self.functions.outputs(&self.inputs, time + self.clock_offset)
-    }
 }
 
 /// What `render_lighting` hands the lit model stages (`model.vsh`'s

@@ -47,7 +47,8 @@ use blam_sim::objects::object_attachments_halo1::{
 };
 use blam_sim::render::render_objects_static_lighting_halo1::brightness;
 
-use super::dynamic_lights::{CeDynamicLight, LIGHT_PICK_KIND, LIGHT_RECEIVER, rasterizer_data_map};
+use super::dynamic_lights::{LIGHT_PICK_KIND, LIGHT_RECEIVER, rasterizer_data_map};
+use blam_sim::objects::lights_halo1::dynamic_light::CeDynamicLight;
 use super::materials::{clamp_bilinear, image_texture, put, put_register, solid};
 use super::receivers::{GatheredPart, gather, meets_sphere, place};
 use super::structure::{

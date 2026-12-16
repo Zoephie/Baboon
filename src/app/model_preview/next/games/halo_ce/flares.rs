@@ -85,8 +85,9 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1LevelAssembly, SKY_
 
 use blam_sim::objects::object_attachments_halo1::Halo1Attachment;
 
-use super::dynamic_lights::{CeDynamicLight, CeLightLooks};
-use super::materials::{CeObjectFunctionState, image_texture, solid};
+use blam_sim::objects::lights_halo1::dynamic_light::{CeDynamicLight, CeLightLooks};
+use super::materials::{image_texture, solid};
+use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctionState;
 use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 use blam_sim::tag_files::tag_options_halo1::CeOption;
 use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
@@ -1086,7 +1087,7 @@ mod tests {
     /// upper `(1, 0.5, 0.25)`; `primary` its `primary scale` slot (with no
     /// functions an output reads 0).
     fn light_flare(primary: Option<u8>, marker_scale: f32) -> CeLightFlare {
-        use super::super::dynamic_lights::CeLightLook;
+        use blam_sim::objects::lights_halo1::dynamic_light::CeLightLook;
         use blam_sim::scenario::scenario_level_assembly_halo1::Halo1LightDefinition;
         CeLightFlare {
             light: CeDynamicLight {

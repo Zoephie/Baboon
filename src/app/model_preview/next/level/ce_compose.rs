@@ -596,7 +596,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             let mut decal_cells = crate::app::model_preview::next::effects::scenery::ce_probe_decal_cells(&sets);
             {
                 let reader = source.reader();
-                let mut looks = crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks::default();
+                let mut looks = blam_sim::objects::lights_halo1::dynamic_light::CeLightLooks::default();
                 let effect_lights = crate::app::model_preview::next::effects::scenery::ce_effect_lights(&sets, &reader, &mut looks);
                 notes.push(format!("effect lights: {} places on the level clock", effect_lights.lights.len()));
                 objects.lights.extend(effect_lights.lights.into_iter().map(Arc::new));
