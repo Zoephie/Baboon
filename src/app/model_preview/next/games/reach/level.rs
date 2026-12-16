@@ -437,7 +437,7 @@ impl ReachStructureBuilder {
     /// Every requested material, in request order; `None` where its method
     /// did not resolve or translate (the reason is in the stats returned).
     /// `bindings` are per BSP; `sky_lights` per BSP the light table index a
-    /// draw lit by no probe reads (its BSP's sky, `reach_compose::structure_sky_index`);
+    /// draw lit by no probe reads (its BSP's sky, `scenario_sky::structure_sky_index`);
     /// `shaders` translate.
     pub fn finish(mut self, shaders: &mut ReachShaders, bindings: &[BspBindings], sky_lights: &[(u8, u32)]) -> (Vec<StructureMaterial>, StructureBuildStats) {
         let requests = std::mem::take(&mut self.requests);

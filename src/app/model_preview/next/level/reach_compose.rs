@@ -70,10 +70,14 @@
 //! water layers ([`ReachPart::view_camera_fx`]); effect scenery keeps the
 //! starting camera's.
 
+use blam_sim::render::camera_fx_settings_reach::{ReachViewTable, reach_camera_fx};
+use blam_sim::render::render_sky_reach::sky_camera_parallax;
+use blam_sim::scenario::scenario_sky::structure_sky_index;
+use blam_sim::structures::structure_runtime_decals_reach::reach_decal_specular_writes;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use blam_sim::scenario::scenario_level_assembly_reach::{ReachLevelAssembly, reach_bloom_override_applies};
+use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
 use crate::app::model_preview::next::games::reach::level_frame::{DISTORTION_TARGET, ReachBloomSettings, reach_bloom_chain, reach_level_frame_with_bloom};
 use crate::app::model_preview::next::games::reach::object_frame::reach_bloomed_composite_stage;
 use crate::app::model_preview::next::games::reach::patchy_fog::{ReachPlanarFogs, reach_planar_fogs_load};
@@ -86,13 +90,13 @@ use super::debug_frame::material_colour;
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, starting_camera};
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use blam_sim::render::render_view::DepthConvention;
-use blam_sim::render::camera_fx_settings::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
+use blam_sim::render::camera_fx_settings::CameraFxValues;
 use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState, LevelSource};
 use crate::app::model_preview::next::games::halo3::transparents::{FrameSlot, Layer, LayerTargets};
 use crate::app::model_preview::next::games::halo3::water::{WaterFrame, WaterSetup, WaterSwitches};
 use crate::app::model_preview::next::games::reach::water::{ReachWaterSetup, reach_underwater_fog, reach_water_layer_with};
-use blam_sim::structures::structure_runtime_decals::{RuntimeDecalInputs, runtime_decal_inputs_load};
+use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
 use crate::app::model_preview::next::games::halo3::objects::{PlacedObjects, halo3_level_objects, halo3_place_object_meshes};
 use blam_sim::objects::object_placement::Halo3ObjectInputs;
 use blam_sim::objects::object_definitions::{Halo3ObjectModel, halo3_object_definition};
@@ -271,53 +275,6 @@ pub struct ReachPart {
     /// the level's clock (`debug_frame::advance_level`); their surfaces
     /// follow the patchy fog's ([`ripple_targets`]).
     pub ripples: Option<Arc<blam_sim::effects::ripples::Halo3Ripples>>,
-}
-
-/// Per cluster, what a view in it takes (`setup_camera_fx_parameters`,
-/// `sample_atmosphere`): the camera effects of its palette entry (one set a
-/// palette index) and its stored atmosphere index.
-#[derive(Debug, Clone, Default)]
-pub struct ReachViewTable {
-    /// The cluster the starting camera is in.
-    pub start: Option<ClusterReference>,
-    /// The camera effects of a view in no cluster.
-    pub outside: CameraFxValues,
-    /// Per palette index (`None`: a cluster with none), its camera effects.
-    pub by_palette: Vec<(Option<u16>, CameraFxValues)>,
-    /// Per `(bsp, cluster)`: its palette index and stored atmosphere index.
-    pub clusters: std::collections::HashMap<(u8, u16), (Option<u16>, Option<i16>)>,
-}
-
-impl ReachViewTable {
-    /// Every active BSP's clusters over `assembly`.
-    pub fn build(assembly: &ReachLevelAssembly, start: Option<ClusterReference>) -> Self {
-        let mut out = Self { start, outside: reach_camera_fx(assembly, None), ..Self::default() };
-        for bsp in &assembly.bsps {
-            let count = bsp.camera_fx.len().max(bsp.atmosphere.len());
-            for c in 0..count {
-                let palette = bsp.camera_fx.get(c).copied().flatten();
-                let atmosphere = bsp.atmosphere.get(c).copied().flatten();
-                let cluster = ClusterReference { bsp: bsp.index, cluster: c as u16 };
-                if !out.by_palette.iter().any(|(p, _)| *p == palette) {
-                    out.by_palette.push((palette, reach_camera_fx(assembly, Some(cluster))));
-                }
-                out.clusters.insert((bsp.index, c as u16), (palette, atmosphere));
-            }
-        }
-        out
-    }
-
-    /// The camera effects of a view in `cluster`.
-    pub fn camera_fx(&self, cluster: Option<ClusterReference>) -> CameraFxValues {
-        let Some(c) = cluster else { return self.outside };
-        let palette = self.clusters.get(&(c.bsp, c.cluster)).and_then(|(p, _)| *p);
-        self.by_palette.iter().find(|(p, _)| *p == palette).map_or(self.outside, |(_, v)| *v)
-    }
-
-    /// The stored atmosphere index of `cluster`.
-    pub fn atmosphere(&self, cluster: Option<ClusterReference>) -> Option<i16> {
-        cluster.and_then(|c| self.clusters.get(&(c.bsp, c.cluster))).and_then(|(_, a)| *a)
-    }
 }
 
 impl ReachPart {
@@ -787,25 +744,6 @@ fn structure_sky_light(assembly: &ReachLevelAssembly, sky: usize, base: &ReachOb
     ReachObjectLighting { gel_sky: u8::try_from(sky).ok(), ..level_analytical_light(base, assembly.skies.get(sky).and_then(|s| s.sun), weather_sun_scale) }
 }
 
-/// The sky whose sun a structure draw of `bsp` reads (CAVE-SUN): MCC Reach
-/// Sapien `render_cluster_mesh_part` (`0x140B65910`) and the fallback of
-/// `0x140B67CA0` pass `*(u16 *)(scenario structure bsps[bsp] + 82) |
-/// 0xFFBEEF00` (+82 is the reference's `default sky`, a short block index,
-/// −1 for none); `set_lightmap_analytical_light_by_id` (`0x140B7DAC0`)
-/// keeps its low byte and `sky_analytical_light_and_dual_vmf_get`
-/// (`0x140B7BD50`) takes skies[`byte % sky count`] (X360
-/// `update_current_gel_texture` reads the gel by the same rule). So a BSP
-/// with no default sky reads sky `255 % count`, not sky 0. `None` with no
-/// skies.
-pub(crate) fn structure_sky_index(level: &Level, bsp: u8) -> Option<usize> {
-    let count = level.scenario.skies.len();
-    if count == 0 {
-        return None;
-    }
-    let word = level.scenario.bsps.get(usize::from(bsp)).and_then(|b| b.default_sky).unwrap_or(u16::MAX);
-    Some(usize::from(word & 0xFF) % count)
-}
-
 /// The sky's pass light: its `default dual vmf` with its sun (1-reach
 /// §3.6–3.7, `get_0th_scenario_sky_light`), the preview's default sample
 /// where the sky has none.
@@ -821,27 +759,6 @@ fn sky_light_at(assembly: &ReachLevelAssembly, k: usize) -> ReachObjectLighting 
         Some(terms) => reach_pass_light(&terms, sky.and_then(|s| s.sun)),
         None => reach_default_object_lighting(0.0),
     }
-}
-
-/// The camera effects a view in `cluster` holds: each parameter over the
-/// cluster's, the scenario's and the globals' tags, then the cluster
-/// palette entry's overrides, its bloom override by Reach's rule.
-pub fn reach_camera_fx(assembly: &ReachLevelAssembly, cluster: Option<ClusterReference>) -> CameraFxValues {
-    let chain = assembly.camera_fx_chain(cluster);
-    let layer = |settings: Option<&blam_sim::render::camera_fx_settings::CameraFxSettings>| settings.map(CameraFxLayer::from_tag);
-    let (own, scenario, default) = (layer(chain.cluster), layer(chain.scenario), layer(chain.default));
-    let palette = chain.palette_entry.map(|e| PaletteOverride {
-        force_exposure: e.force_exposure,
-        force_auto_exposure: e.force_auto_exposure,
-        override_exposure_bounds: e.override_exposure_bounds,
-        override_inherent_bloom: reach_bloom_override_applies(e),
-        forced_exposure: e.forced_exposure,
-        exposure_min: e.exposure_bounds.0,
-        exposure_max: e.exposure_bounds.1,
-        inherent_bloom: e.inherent_bloom,
-        bloom_intensity: e.bloom_intensity,
-    });
-    camera_fx_values(own.as_ref(), scenario.as_ref(), default.as_ref(), palette.as_ref())
 }
 
 /// `level`'s scene with Reach's frame (module doc), from R-E's `assembly`.
@@ -1881,20 +1798,6 @@ fn add_skies(level: &Level, provider: &mut blam_sim::tag_files::BackendTags, sce
     out
 }
 
-/// A sky's `Sky parallax percent` where its model sets `If sky attaches to
-/// camera` (by name, from the model tag's own layout), else `None`.
-/// `get_object_values` (the 360's 0x830701b8) sets the render value flag
-/// `adjust_sky_object_position` reads from that model flag and stores the
-/// parallax × 255 beside it.
-pub(crate) fn sky_camera_parallax(provider: &mut blam_sim::tag_files::BackendTags, scenery: &str) -> Option<f32> {
-    let tag = provider.read_tag("scenery", scenery).ok()?;
-    let model = tag.root().field("object").and_then(|f| f.as_struct())?.read_tag_ref_path("model")?;
-    let model = provider.read_tag("model", &model).ok()?;
-    let root = model.root();
-    let attached = root.read_flag_names("flags")?.iter().any(|(_, name)| name.starts_with("If sky attaches to camera"));
-    attached.then(|| root.read_real("Sky parallax percent").unwrap_or(0.0))
-}
-
 /// Reach's frame targets as B-8's layer stages use them: albedo and normal
 /// (frame 0, 1), the accumulation, the depth, the scene copy (frame 3).
 pub fn reach_layer_targets() -> LayerTargets {
@@ -1950,32 +1853,11 @@ fn merge_layer(
     layers.push(name);
 }
 
-/// Reach's rule for which pre-lighting decals write the albedo target's
-/// alpha (the specular mask), applied to `systems` before Halo 3's decal
-/// layer reads `specular_modulate`. Halo 3 writes it for every decal whose
-/// `specular` option is `modulate` (Ares `effects/decals.cpp`
-/// `c_decal::render`). Reach's decal postprocess (M `0x1407F3870`) keeps
-/// `real_alpha_to_pixel32(clamp(specular_multiplier, 0, 1))` (1 for
-/// `leave`), and `c_decal::render_core` (M `0x1404C2660`) writes only the
-/// colour when that is `0xFF000000`, else all four channels with the
-/// alpha to the constant: a `modulate` decal whose multiplier is 1
-/// leaves the specular mask alone. Without the rule such a decal
-/// (m10's `scorch_1`: multiply, `modulate`, its multiplier a constant
-/// 1) set the mask across its whole quad, a darker rectangle where the
-///    lit pass reads it.
-pub fn reach_decal_specular_writes(systems: &mut RuntimeDecalInputs) {
-    for system in systems.systems.values_mut() {
-        for decal in &mut system.decals {
-            // `(int)(m · 255) << 24` against `0xFF000000`: the byte, truncated.
-            let byte = (decal.specular_multiplier.clamp(0.0, 1.0) * 255.0) as u32;
-            decal.specular_modulate &= byte != 255;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::render::camera_fx_settings::{PaletteOverride, camera_fx_values};
+    use blam_sim::scenario::scenario_level_assembly_reach::reach_bloom_override_applies;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
     use blam_sim::scenario::scenario_zone_state::level_load;
@@ -3630,25 +3512,6 @@ mod tests {
     fn sword_slayer_composes_through_reachs_frame() {
         reach_level_gate("levels\\multi\\20_sword_slayer\\20_sword_slayer", false, false, false, false, false, false);
     }
-    /// Reach's specular rule (`reach_decal_specular_writes`): a `modulate`
-    /// decal whose multiplier is 1 writes colour alone, one below 1 (and
-    /// one truncating below 255) still writes the mask, a `leave` decal
-    /// never. Control: Halo 3's rule, the option alone, has all three
-    /// `modulate` decals write it.
-    #[test]
-    fn a_reach_decal_with_multiplier_one_leaves_the_specular_mask() {
-        use blam_sim::structures::structure_runtime_decals::{DecalDefinition, DecalSystemDefinition};
-        let decal = |modulate: bool, multiplier: f32| DecalDefinition { specular_modulate: modulate, specular_multiplier: multiplier, ..DecalDefinition::default() };
-        let system = DecalSystemDefinition { decals: vec![decal(true, 1.0), decal(true, 0.5), decal(true, 0.999), decal(false, 0.5)], ..DecalSystemDefinition::default() };
-        let mut systems = RuntimeDecalInputs::default();
-        systems.systems.insert("scorch".to_owned(), system);
-        let halo3: Vec<bool> = systems.systems["scorch"].decals.iter().map(|d| d.specular_modulate).collect();
-        assert_eq!(halo3, [true, true, true, false], "control: the option alone");
-        reach_decal_specular_writes(&mut systems);
-        let reach: Vec<bool> = systems.systems["scorch"].decals.iter().map(|d| d.specular_modulate).collect();
-        assert_eq!(reach, [false, true, true, false]);
-    }
-
     /// CAVE-SUN: a structure draw reads its BSP's sky, MCC Reach's
     /// `(u8)(default sky | 0xFFBEEF00) % sky count` (Sapien
     /// `render_cluster_mesh_part` 0x140B65910, `0x140B7BD50`): ff45_corvette's

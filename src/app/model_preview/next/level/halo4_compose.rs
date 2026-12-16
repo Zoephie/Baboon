@@ -2466,7 +2466,7 @@ fn add_skies(
             });
         }
         let range = first..scene.instances.len() as u32;
-        if let Some(parallax) = super::reach_compose::sky_camera_parallax(provider, &reference.path) {
+        if let Some(parallax) = blam_sim::render::render_sky_reach::sky_camera_parallax(provider, &reference.path) {
             let root = model.nodes.first().map_or([0.0; 3], |node| node.bind_translation);
             follow.extend(range.clone().map(|i| (i, (root, parallax))));
             notes.push(format!("sky {k}: follows the camera, parallax {parallax}"));
