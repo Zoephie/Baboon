@@ -125,7 +125,7 @@ use crate::app::model_preview::next::games::halo4::level_frame::{
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4Material, h4_level_layout};
 use crate::app::model_preview::next::games::halo4::decorators::{H4SinglePassComposite, composite_quad, composite_stage, decorator_stage, h4_decorators_layer};
 use crate::app::model_preview::next::games::halo4::level_frame::{H4ExposedGlobals, H4Exposure, H4Slot, frame_targets};
-use crate::app::model_preview::next::games::halo4::flares::{halo4_effect_flag_flares, halo4_flare_sources};
+use blam_sim::render::render_lens_flares_halo4::{halo4_effect_flag_flares, halo4_flare_sources};
 use crate::app::model_preview::next::games::halo4::forward_lights::{H4ForwardGlobals, H4ForwardLights, H4ForwardSpot, forward_gobo_textures, h4_forward_layer, h4_forward_spots};
 use crate::app::model_preview::next::games::halo4::materials::SPOTLIGHT;
 use crate::app::model_preview::next::games::halo4::shadows::{H4ObjectShadows, h4_object_shadows_layer};
@@ -933,7 +933,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         step("halo4 object shadows", &mut timings);
 
         // 9. Lens flares: the flags' and the attachments'.
-        let mut sources = halo4_flare_sources(level, &objects, &assembly.lens_flares, &provider);
+        let mut sources = halo4_flare_sources(level, &objects, &assembly.lens_flares, &provider, &crate::app::model_preview::load::rules(Some(provider.game())).sim);
         halo4_effect_flag_flares(&mut sources, &assembly.effects, &provider);
         notes.extend(sources.warnings.iter().take(20).map(|w| format!("flares: {w}")));
         stats.flare_sources = sources.sources.len();
