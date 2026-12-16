@@ -23,7 +23,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::SortLayer;
     #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::skinned_layout;
+    use blam_render::rasterizer::rasterizer_vertex_definitions::skinned_layout;
     #[allow(unused_imports)]
     use blam_shade::translate::Target;
     #[allow(unused_imports)]

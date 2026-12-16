@@ -253,7 +253,7 @@ mod stored_pose_tests {
             let made = scene.meshes.len() as u32;
             scene.meshes.push(blam_render::render::render_mesh::MeshEntry {
                 desc: blam_render::render::render_mesh::MeshDesc {
-                    layout: blam_render::render_methods::render_method_submit::skinned_layout(),
+                    layout: blam_render::rasterizer::rasterizer_vertex_definitions::skinned_layout(),
                     vertices: Arc::from(Vec::<u8>::new()),
                     indices: Arc::from(Vec::<u32>::new()),
                     parts: Vec::new(),
