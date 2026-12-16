@@ -404,7 +404,7 @@ impl ObjectBuilder for H3Adapter<'_> {
         use crate::app::model_preview::next::games::halo3::objects::{halo3_dead_rest_poses, halo3_place_object_meshes, halo3_single_object};
         use blam_sim::objects::object_placement::{Halo3ObjectInputs, ObjectsLevel};
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-        use crate::app::model_preview::next::games::halo3::sky::sky_children;
+        use blam_sim::scenario::scenario_sky::sky_children;
         let level = &self.loaded.level;
         let part = self.loaded.scene.halo3.as_ref().ok_or("not a Halo 3 level")?;
         let rig = part.rig.as_ref().ok_or("the level has no object table")?;

@@ -67,7 +67,8 @@ use super::cubemaps::{CubemapSource, cubemap_sampler};
 use blam_sim::cubemaps::cubemap::{CubemapChoice, Halo3Cubemaps};
 use blam_sim::render::lighting_interface::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
-use super::sky::{self, SkyLight};
+use blam_sim::sky_atm::atmosphere::{SkyLight, camera_bsp_sun, sky_lights};
+use blam_sim::scenario::scenario_sky::visible_sky;
 use crate::app::model_preview::gen3::materials::parameter_animations;
 use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::parameter_animation_gen3::Gen3Animation;
@@ -1029,7 +1030,7 @@ impl Halo3LevelState {
     /// an eye, the camera's cluster alone.
     pub fn view_at(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference], eye: Option<[f32; 3]>) -> Halo3ViewGlobals {
         let selections = camera.and_then(|c| self.clusters.iter().find(|(bsp, _)| *bsp == c.bsp).map(|(_, s)| (s, usize::from(c.cluster))));
-        let sun = sky::camera_bsp_sun(level, &self.skies, camera.map(|c| c.bsp));
+        let sun = camera_bsp_sun(level, &self.skies, camera.map(|c| c.bsp));
         let atmosphere = match (&self.atmosphere, camera) {
             (Some(atmosphere), Some(start)) => {
                 let clusters = self.atmosphere_clusters(level, atmosphere, start, eye);
@@ -1059,7 +1060,7 @@ impl Halo3LevelState {
         if let Some(view) = self.frame_view() {
             camera_fx = camera_fx.with_view(&view);
         }
-        let sky = sky::visible_sky(level, visible);
+        let sky = visible_sky(level, visible);
         let default_lighting =
             sky.and_then(|s| self.skies.get(usize::from(s))).map_or_else(ProbeLighting::engine_default, SkyLight::default_lighting);
         Halo3ViewGlobals {
@@ -2874,11 +2875,11 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
         }
     };
     state.single_cluster_atmosphere = multiplayer && assembly.atmosphere_palette.len() <= 1;
-    state.skies = sky::sky_lights(level, &provider, warnings);
+    state.skies = sky_lights(level, &provider, warnings);
     if let Some(atmosphere) = &state.atmosphere {
         // A custom setting's sun is the camera BSP's sky's; the first BSP's
         // stands in (the custom sets are made once).
-        let sun = sky::camera_bsp_sun(level, &state.skies, level.bsps.first().map(|b| b.index));
+        let sun = camera_bsp_sun(level, &state.skies, level.bsps.first().map(|b| b.index));
         state.custom_fog = (0..atmosphere.settings.len() as i32).map(|i| atmosphere::custom_constants(atmosphere, i, sun)).collect();
     }
     state

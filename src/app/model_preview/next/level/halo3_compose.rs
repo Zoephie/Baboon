@@ -606,8 +606,8 @@ pub fn compose_halo3_layers(
         }
         Err(error) => out.notes.push(format!("flocks: {}: {error:?}", level.scenario.path)),
     }
-    // The objects hanging from a sky draw with it (`sky::sky_children`).
-    let sky_children = sky::sky_children(level, &objects);
+    // The objects hanging from a sky draw with it (`scenario_sky::sky_children`).
+    let sky_children = blam_sim::scenario::scenario_sky::sky_children(level, &objects);
     let first_material = scene.scene.materials.len();
     let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
     let mut shaders = Halo3Shaders::new(&tag_source);

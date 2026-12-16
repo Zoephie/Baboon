@@ -414,13 +414,13 @@ pub const NO_SKY_LIGHT_SUN: ([f32; 3], [f32; 3]) = ([0.0, 0.0, -1.0], [1.0; 3]);
 /// `0x14093F690`): `sky` is the cluster's zone-set visible sky index
 /// (`scenario_zone_set_structure_bsp_cluster_visible_sky_index_get`,
 /// atlas_tag_test `0x1404EB300`: the zone set's `visible sky indices`),
-/// `skies` each scenario sky's light ([`super::sky::sky_lights`], its sun
+/// `skies` each scenario sky's light ([`sky_lights`](blam_sim::sky_atm::atmosphere::sky_lights), its sun
 /// stored `(intensity, direction)`). The sky's last `sky lights` element
 /// gives the direction and `intensity × solid angle × 0.2` the colour;
 /// a sky without one [`NO_SKY_LIGHT_SUN`]. `None` for a cluster with no
 /// visible sky (−1): the game binds nothing there, keeping the sun last
 /// bound (the caller takes [`FRAME_START_SUN`]).
-pub fn decorator_sun(sky: Option<i16>, skies: &[super::sky::SkyLight]) -> Option<([f32; 3], [f32; 3])> {
+pub fn decorator_sun(sky: Option<i16>, skies: &[blam_sim::sky_atm::atmosphere::SkyLight]) -> Option<([f32; 3], [f32; 3])> {
     let sky = usize::try_from(sky?).ok()?;
     Some(skies.get(sky).and_then(|s| s.sun).map_or(NO_SKY_LIGHT_SUN, |(intensity, direction)| (direction, intensity)))
 }
@@ -994,7 +994,7 @@ mod tests {
     /// colour 0) is not the game's.
     #[test]
     fn a_sky_without_lights_gives_the_games_white_sun_straight_down() {
-        use super::super::sky::SkyLight;
+        use blam_sim::sky_atm::atmosphere::SkyLight;
         let lit = SkyLight { probe: None, sun: Some(([0.5, 0.4, 0.3], [0.3, 0.4, 0.866])) };
         let skies = [SkyLight::default(), lit];
         assert_eq!(decorator_sun(Some(0), &skies), Some(([0.0, 0.0, -1.0], [1.0; 3])), "an unlit sky: white, straight down");
@@ -1013,7 +1013,7 @@ mod tests {
     /// what was bound before, differs for those clusters.
     #[test]
     fn the_decorator_sun_follows_the_clusters_visible_sky() {
-        use super::super::sky::SkyLight;
+        use blam_sim::sky_atm::atmosphere::SkyLight;
         let a = SkyLight { probe: None, sun: Some(([1.0, 0.9, 0.8], [0.0, 0.6, 0.8])) };
         let b = SkyLight { probe: None, sun: Some(([0.2, 0.3, 0.9], [0.6, 0.0, 0.8])) };
         let skies = [a, b];

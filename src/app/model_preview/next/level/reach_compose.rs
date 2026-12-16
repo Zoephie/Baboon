@@ -362,7 +362,7 @@ impl ReachPart {
 
     /// Keep in `visible` only the view's `skies[0]`: the attached sky of the
     /// first cluster, in the walk's order, that has one (`clusters`; Halo 3's
-    /// rule, [`crate::app::model_preview::next::games::halo3::sky::visible_sky`]).
+    /// rule, `scenario_sky::visible_sky`).
     /// MCC Reach: `calculate_sky_object_cluster_visibility` (the 360's
     /// 0x8320cd00) lists a sky object only in the clusters whose zone-set
     /// attached sky index is its own, `sky_object_try_and_add_to_collection`
@@ -370,7 +370,7 @@ impl ReachPart {
     /// `expand_sky_object_into_real_object` (0x83036a18) draws that one.
     pub fn keep_visible_sky(&self, level: &Level, visible: &mut crate::app::model_preview::next::scene::VisibleSet, clusters: &[ClusterReference]) {
         use crate::app::model_preview::next::games::halo3::sky;
-        sky::keep_visible_sky(visible, &self.skies, sky::visible_sky(level, clusters));
+        sky::keep_visible_sky(visible, &self.skies, blam_sim::scenario::scenario_sky::visible_sky(level, clusters));
     }
 
     /// Add to the culled set what the sorted transparents draw from it

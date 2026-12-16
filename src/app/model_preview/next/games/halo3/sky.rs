@@ -15,7 +15,7 @@
 //!   `scenario_sky.cpp:144`, replacing its cluster set in
 //!   `objects.cpp:8454`), so `skies[0]` is the attached sky of the first
 //!   walked cluster that has one; the visible sky index plays no part
-//!   ([`visible_sky`], F9-SKYVIS).
+//!   (`scenario_sky::visible_sky`, F9-SKYVIS).
 //! - Default lighting (`c_lighting_interface::setup_default_lighting`, MCC
 //!   `0x1802992EC`): the visible sky's render model `default lightprobe
 //!   r/g/b` with the dominant light derived from it
@@ -60,16 +60,14 @@
 
 use std::collections::HashMap;
 
-use blam_sim::geometry::geometry_sampling::{Sh9Light, render_model_default_lightprobe, render_model_of};
-use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
+use blam_sim::geometry::geometry_sampling::Sh9Light;
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use blam_sim::tag_files::BackendTags;
 
 use blam_sim::objects::object_placement::ObjectType;
 
-use blam_sim::render::lighting_interface::ProbeLighting;
 use super::objects::{Halo3LevelObjects, ObjectMeshes, region_mask};
+use blam_sim::sky_atm::atmosphere::SkyLight;
 use blam_sim::render::render_objects::ObjectFade;
 use blam_sim::objects::object_placement::LevelObject;
 use blam_sim::render::render_objects_static_lighting::Halo3ObjectLight;
@@ -81,74 +79,6 @@ use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::transform_point;
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 use crate::app::model_preview::next::scene::mesh::MeshId;
-
-/// The frame's `skies[0]`, as a `ScenarioModel::skies` index: the attached
-/// sky of the first cluster, in the walk's order, that has one. The sky
-/// object lives only in its attached clusters, and the camera collection
-/// keeps the first sky object it meets walking the region's clusters
-/// (`collect_objects_and_lights_from_regions`, MCC `0x180252100`). A
-/// cluster's visible sky index (which tool widens over every cluster that
-/// can see a sky cluster) does not make the sky draw.
-pub fn visible_sky(level: &Level, clusters: &[ClusterReference]) -> Option<u16> {
-    let count = level.scenario.skies.len();
-    clusters.iter().find_map(|c| {
-        let cluster = level.portals.bsp(c.bsp)?.clusters.get(usize::from(c.cluster))?;
-        cluster.attached_sky.and_then(|s| u16::try_from(s).ok()).filter(|s| usize::from(*s) < count)
-    })
-}
-
-/// What a scenario sky lights the level with.
-#[derive(Debug, Clone, Default)]
-pub struct SkyLight {
-    /// The render model's default lightprobe.
-    pub probe: Option<Sh9Rgb>,
-    /// `(intensity, direction toward the sun)` from the last `sky lights`
-    /// element.
-    pub sun: Option<([f32; 3], [f32; 3])>,
-}
-
-impl SkyLight {
-    /// The parts' default lighting under this sky
-    /// (`setup_default_lighting`).
-    pub fn default_lighting(&self) -> ProbeLighting {
-        match self.probe {
-            Some(probe) => ProbeLighting::from_light(&Sh9Light::from_sh(probe)),
-            None => ProbeLighting::engine_default(),
-        }
-    }
-}
-
-/// Every scenario sky's light, read through `provider` (the sky scenery,
-/// its model, its render model); a sky that will not read lights nothing
-/// and leaves a warning.
-pub fn sky_lights(level: &Level, provider: &BackendTags, warnings: &mut Vec<String>) -> Vec<SkyLight> {
-    level
-        .scenario
-        .skies
-        .iter()
-        .map(|sky| {
-            let Some(render_model) = sky.sky.as_ref().and_then(|s| render_model_of(provider, s, warnings)) else {
-                return SkyLight::default();
-            };
-            let root = render_model.root();
-            let sun = root.field("sky lights").and_then(|f| f.as_block()).and_then(|b| b.element(b.len().checked_sub(1)?)).map(|l| {
-                let d = l.read_vec3("direction");
-                let i = l.read_vec3("intensity");
-                let k = l.read_real("solid angle").unwrap_or(0.0) * 0.2;
-                ([i.i * k, i.j * k, i.k * k], [d.i, d.j, d.k])
-            });
-            SkyLight { probe: render_model_default_lightprobe(&root), sun }
-        })
-        .collect()
-}
-
-/// The sun the atmosphere uses with the camera in `camera_bsp`: the BSP's
-/// `default sky`'s (D.3.2), `None` where it has none (the caller's white
-/// straight down).
-pub fn camera_bsp_sun(level: &Level, skies: &[SkyLight], camera_bsp: Option<u8>) -> Option<([f32; 3], [f32; 3])> {
-    let bsp = level.scenario.bsps.get(usize::from(camera_bsp?))?;
-    skies.get(usize::from(bsp.default_sky?))?.sun
-}
 
 /// The sort offset a sky object's transparent parts add
 /// (`add_transparent_mesh_part`: `offset += 100000` when the part is the
@@ -250,40 +180,6 @@ pub fn append_sky_objects(
     out
 }
 
-/// The placed objects that hang from a sky object, each with that sky's
-/// index: every object whose ultimate parent's placement names a scenario
-/// sky as its `parent object` (`build_objects` attached it at the sky's
-/// marker; no created object holds the name). Construct's waterfalls
-/// (`070_waste\sky\waterfall`) hang from its sky's `waterfall` marker.
-///
-/// The game draws them with the sky, not as objects of the level's
-/// clusters: `scenario_objects_synchronize_parent_placement` attaches them
-/// to the sky object; the cluster walk never lists them (a child is no
-/// root of the cluster partition); `expand_sky_object` adds the sky as a
-/// root, never faded (`lod_transparency` 255, radius 999999), and
-/// `object_add_to_items` walks its `first_child_object_index` chain with
-/// the sky's per-child frustum test (Ares
-/// `visibility_collection_objects.cpp:240-560`); `submit_object_hierarchy`
-/// takes `is_sky` from the root, so every part of the hierarchy draws in
-/// the sky's passes with the `+100000` transparent offset, under the
-/// root's lighting (`render_context->lighting = root_object_lighting`,
-/// `render_objects.cpp:719-750`).
-pub fn sky_children(level: &Level, objects: &Halo3LevelObjects) -> Vec<(u32, u16)> {
-    let skies = &level.scenario.skies;
-    let mut out = Vec::new();
-    for (index, object) in objects.objects.iter().enumerate() {
-        let Some(root) = objects.objects.get(object.root as usize) else { continue };
-        // A sky parent resolves to no object: the root keeps `parent` None.
-        if root.parent.is_some() {
-            continue;
-        }
-        let Some(parent) = level.scenario.placements.get(root.placement as usize).and_then(|p| p.parent.as_ref()) else { continue };
-        let Some(sky) = skies.iter().position(|s| s.name == Some(parent.name)).and_then(|k| u16::try_from(k).ok()) else { continue };
-        out.push((index as u32, sky));
-    }
-    out
-}
-
 /// Each sky object's scene instances: its sky index and the range of
 /// `Scene::instances` its meshes went to (its hierarchy's: the sky's own
 /// meshes, then its [`sky_children`]'s).
@@ -366,6 +262,10 @@ pub fn keep_visible_sky(visible: &mut crate::app::model_preview::next::scene::Vi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::sky_atm::atmosphere::sky_lights;
+    use blam_sim::scenario::scenario_sky::{sky_children, visible_sky};
+    use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
+    use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
     /// A sky's probe gives the default lighting its own light; with none,
     /// the engine default lights from straight down, white.

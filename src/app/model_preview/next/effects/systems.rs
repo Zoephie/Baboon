@@ -793,6 +793,7 @@ fn place_corner(transform: &[f32; 12], corner: &mut ParticleCorner) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::math::bounds::cross;
 
     /// With the Reach and Halo 3 kits: a level's throttle is entry 0 of its
     /// scenario's `performance throttles` (`level_particle_throttle`).
