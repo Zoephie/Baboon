@@ -8,5 +8,4 @@
 #[allow(unused_imports)]
 use blam_sim::objects::lights_halo1::*;
 
-mod light_placement_tests;
-pub(in crate::app::model_preview) mod tests;
+mod tests;

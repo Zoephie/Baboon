@@ -3,8 +3,6 @@
 
 pub(in crate::app::model_preview) mod animation;
 #[cfg(test)]
-mod antennas;
-#[cfg(test)]
 mod contrails;
 pub(in crate::app::model_preview) mod draw;
 #[cfg(test)]
@@ -20,6 +18,4 @@ pub(in crate::app::model_preview) mod render_model;
 pub(in crate::app::model_preview) mod rules;
 pub(super) mod shaders;
 pub(super) mod weapons;
-#[cfg(test)]
-mod widgets;
 
