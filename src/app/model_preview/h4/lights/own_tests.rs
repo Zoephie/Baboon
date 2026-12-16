@@ -107,6 +107,7 @@ fn attached(tag: H4LightTag) -> H4Light {
         change_color: None,
         lone_weapon: false,
         tag: Arc::new(tag),
+        tick_rate: blam_sim::game::game_rules::HALO4_TICK_RATE,
     }
 }
 
