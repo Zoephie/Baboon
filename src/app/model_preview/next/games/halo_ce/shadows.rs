@@ -4,7 +4,7 @@
 //!
 //! 1. **Who** (`render_object` MCC `0x82FDE0`): a rendered object whose
 //!    object flag `0x40000` is clear (CE-E's `casts_shadow`), not hidden
-//!    without a parent ([`object_may_cast_shadow`]), more than 30
+//!    without a parent ([`object_may_cast_shadow`](blam_sim::render::render_objects_static_lighting_halo1::object_may_cast_shadow)), more than 30
 //!    pixels tall (`object_get_level_of_detail_pixels`), whose lighting's
 //!    `1 − brightness(shadow colour)` is above 0.19; fade `clamp01((px −
 //!    30)/15) × clamp01((darkness − 0.19)/0.11)`, colour sent `shadow colour
@@ -44,10 +44,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use blam_sim::objects::object_attachments_halo1::{HALO1_SHADOW_MAP_SIZE, Halo1ShadowMatrix, halo1_level_of_detail_pixels, halo1_shadow_color_sent};
-use blam_sim::render::render_objects_static_lighting_halo1::{brightness, halo1_shadow_fade};
+use blam_sim::render::render_objects_static_lighting_halo1::halo1_shadow_fade;
 
 use super::materials::{clamp_bilinear, image_texture, put, put_register, solid};
-use super::receivers::{gather, meets_box, place};
+use super::receivers::{gather, place};
+use blam_sim::structures::structures_halo1::meets_box;
+use blam_sim::render::render_objects_static_lighting_halo1::dark_enough;
 use super::sky_animation::CeSkyAnimation;
 use super::structure::{CeLinkedPass, CeStructureBuilder, SHADOW_BLUR, SHADOW_MAP, STRUCTURE_CULL, by_slot, put_view, structure_layout};
 use blam_sim::bitmaps::bitmap_images::Image;
@@ -437,24 +439,6 @@ pub struct CeShadows {
     pub notes: Vec<String>,
 }
 
-/// Whether an object may cast a shadow by its object flags, as `render_object`
-/// (MCC `0x82FDE0`) tests them before its size and darkness: `0x40000` clear
-/// (`casts_shadow`, `halo1_casts_shadow`), and not hidden (flag bit 0,
-/// which `object_set_visibility`, X360 `HCEX_Release` `0x836EF1F0`, sets
-/// while the object is not visible; `object_new` hides an object whose
-/// definition has no model) unless it has a parent (object + 212 in MCC
-/// is not NONE). Not ported: the first-person player unit's skip (the
-/// preview has no player).
-pub fn object_may_cast_shadow(casts_shadow: bool, hidden: bool, has_parent: bool) -> bool {
-    casts_shadow && (!hidden || has_parent)
-}
-
-/// Whether a caster may ever cast: its shadow colour is dark enough
-/// (`1 − brightness > 0.19`).
-pub fn dark_enough(shadow_color: [f32; 3]) -> bool {
-    1.0 - brightness(shadow_color) > 0.19
-}
-
 /// The casters' mirrors and receivers into `scene` (module doc).
 pub(in crate::app::model_preview) fn ce_place_shadows(builder: &mut CeStructureBuilder, scene: &mut Scene, structure_instances: u32, casters: Vec<CasterInput>) -> CeShadows {
     let mut out = CeShadows::default();
@@ -596,25 +580,6 @@ mod tests {
         assert_eq!(s.cull, STRUCTURE_CULL);
         let b = s.blend[0].state().expect("blended");
         assert_eq!((b.color.src_factor, b.color.dst_factor), (wgpu::BlendFactor::Zero, wgpu::BlendFactor::OneMinusSrc));
-    }
-
-    /// Bright lighting under an object never casts; a dark one does.
-    /// `render_object`'s flag gate: a hidden object with no parent casts
-    /// nothing; the control, the same object attached to a parent, or
-    /// shown, casts; flag `0x40000` stops either.
-    #[test]
-    fn a_hidden_object_without_a_parent_casts_no_shadow() {
-        assert!(!object_may_cast_shadow(true, true, false), "hidden, no parent");
-        assert!(object_may_cast_shadow(true, true, true), "control: hidden with a parent casts");
-        assert!(object_may_cast_shadow(true, false, false), "control: shown casts");
-        assert!(!object_may_cast_shadow(false, false, true), "flag 0x40000 set");
-    }
-
-    #[test]
-    fn only_dark_shadow_colours_cast() {
-        assert!(!dark_enough([1.0; 3]));
-        assert!(!dark_enough([0.85; 3]));
-        assert!(dark_enough([0.5; 3]));
     }
 
     /// The map and blur sources parse in naga.

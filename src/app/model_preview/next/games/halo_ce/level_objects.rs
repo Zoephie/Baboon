@@ -67,7 +67,8 @@ use blam_sim::render::render_objects_static_lighting_halo1::{CeObjectLighting, H
 use super::sky_animation::{CeSkyAnimation, SkyAnimationRead, animation_weights, scenery_draw, scenery_permutation};
 use crate::app::model_preview::next::level::picking::skinned_vertex_position;
 use blam_tags::math::RealPoint3d;
-use super::shadows::{CasterInput, CeShadowMapMaterial, object_may_cast_shadow, shadow_map_source};
+use super::shadows::{CasterInput, CeShadowMapMaterial, shadow_map_source};
+use blam_sim::render::render_objects_static_lighting_halo1::object_may_cast_shadow;
 use blam_sim::objects::object_markers_halo1::CeMarker;
 use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 use blam_sim::models::models::RenderModelMaterial;

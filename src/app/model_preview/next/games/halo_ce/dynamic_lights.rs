@@ -43,7 +43,8 @@ use blam_sim::objects::lights_halo1::dynamic_light::CeDynamicLight;
 use blam_sim::objects::object_attachments_halo1::{halo1_diffuse_light_constants, halo1_light_bounding_sphere};
 
 use super::materials::{clamp_bilinear, image_texture, put, put_register, solid};
-use super::receivers::{GatheredPart, gather, meets_sphere, place};
+use super::receivers::{GatheredPart, gather, place};
+use blam_sim::structures::structures_halo1::meets_sphere;
 use super::structure::{
     CeEnvironmentLook, CeLinkedPass, CeStructureBuilder, CeStructureMaterial, STRUCTURE_CULL, TEXSCALE, UvAnimation, by_slot, normalization, put_component,
     put_view, structure_layout, texture_or, wrap,

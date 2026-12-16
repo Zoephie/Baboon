@@ -84,29 +84,6 @@ pub fn gather(scene: &Scene, structure_instances: u32, meets: impl Fn(&[[f32; 3]
     out
 }
 
-/// Whether a triangle's bounds meet the sphere at `center` of `radius`.
-pub fn meets_sphere(corners: &[[f32; 3]; 3], center: [f32; 3], radius: f32) -> bool {
-    let mut d2 = 0.0;
-    for k in 0..3 {
-        let lo = corners.iter().map(|p| p[k]).fold(f32::INFINITY, f32::min);
-        let hi = corners.iter().map(|p| p[k]).fold(f32::NEG_INFINITY, f32::max);
-        let d = if center[k] < lo { lo - center[k] } else if center[k] > hi { center[k] - hi } else { 0.0 };
-        d2 += d * d;
-    }
-    d2 <= radius * radius
-}
-
-/// Whether a triangle's bounds, in the frame of `axes` round `origin`, meet
-/// the box `lower..=upper` along each axis.
-pub fn meets_box(corners: &[[f32; 3]; 3], origin: [f32; 3], axes: &[[f32; 3]; 3], lower: [f32; 3], upper: [f32; 3]) -> bool {
-    (0..3).all(|k| {
-        let along = corners.map(|p| (p[0] - origin[0]) * axes[k][0] + (p[1] - origin[1]) * axes[k][1] + (p[2] - origin[2]) * axes[k][2]);
-        let lo = along.iter().copied().fold(f32::INFINITY, f32::min);
-        let hi = along.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        hi >= lower[k] && lo <= upper[k]
-    })
-}
-
 /// `parts` placed in `scene`: per source instance one mesh (the cluster
 /// mesh's vertices, the gathered indices, one opaque part per entry drawn by
 /// its material), placed at the identity in the source's cluster with
@@ -152,24 +129,6 @@ pub fn place(scene: &mut Scene, parts: Vec<(GatheredPart, MaterialId)>, tags: Dr
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A triangle beside the sphere meets it; one past its reach does not.
-    #[test]
-    fn triangles_meet_a_sphere_by_their_bounds() {
-        let near = [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
-        assert!(meets_sphere(&near, [0.0; 3], 1.5));
-        assert!(!meets_sphere(&near, [0.0; 3], 0.5), "the control: out of reach");
-    }
-
-    /// The box test reads the triangle in the box's own frame.
-    #[test]
-    fn triangles_meet_a_box_in_its_frame() {
-        let axes = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
-        let floor = [[0.0, 0.0, -1.0], [0.2, 0.0, -1.0], [0.0, 0.2, -1.0]];
-        // One unit below: along the third axis (down) it is +1.
-        assert!(meets_box(&floor, [0.0; 3], &axes, [-0.5, -0.5, -0.25], [0.5, 0.5, 2.0]));
-        assert!(!meets_box(&floor, [0.0; 3], &axes, [-0.5, -0.5, -0.25], [0.5, 0.5, 0.5]), "the control: past the box's end");
-    }
 
     #[test]
     fn records_give_their_position() {
