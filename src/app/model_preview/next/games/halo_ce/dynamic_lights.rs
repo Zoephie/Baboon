@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::CeStructureBuilder;
     use blam_render::render::render_lights_halo1::*;
 
     /// With the CE kit: the diffuse light pair (`environment_diffuse_light.vsh`

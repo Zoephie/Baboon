@@ -3,9 +3,32 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::decorators::decorators::decorator_layout;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Decorator;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Shaders;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    #[allow(unused_imports)]
+    use blam_render::render::camera_fx_settings::read_exposure;
+    #[allow(unused_imports)]
+    use blam_render::render::render_mesh::VertexFormat;
+    #[allow(unused_imports)]
+    use blam_render::render::render_mesh::VertexLayout;
+    #[allow(unused_imports)]
+    use blam_sim::decorators::decorator_bake::DecoratorGroup;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_view::View;
+    #[allow(unused_imports)]
+    use blam_sim::visibility::visibility_collection::DistanceFade;
+    #[allow(unused_imports)]
+    use blam_sim::visibility::visibility_collection::FadeRange;
     use blam_render::decorators::decorators::*;
     use blam_sim::decorators::decorator_bake::{decode_position, decode_scale, encode_instance};
     use blam_tags::math::{RealPoint2d, RealPoint3d, RealQuaternion, RealVector3d};
+    use blam_tags::render_model::DecoratorSubpartGeometry;
     use blam_tags::render_model::RenderVertex;
 
     fn geometry() -> DecoratorSubpartGeometry {
@@ -144,7 +167,7 @@ mod tests {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let scenario = tags.join("levels/multi/riverworld/riverworld.scenario");
         if !scenario.is_file() {
-            blam_tags::test_kits::skip_missing_kit_file("halo3_mcc", &scenario);
+            crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &scenario);
             return;
         }
         let request = LevelRequest {
@@ -497,7 +520,7 @@ mod tests {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3Odst);
         let scenario = tags.join("levels/atlas/sc110/sc110.scenario");
         if !scenario.is_file() {
-            blam_tags::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
+            crate::core::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
             return;
         }
         let loaded = load_level(LevelRequest {
@@ -539,7 +562,7 @@ mod tests {
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3Odst);
         let scenario = tags.join("levels/atlas/sc110/sc110.scenario");
         if !scenario.is_file() {
-            blam_tags::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
+            crate::core::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
             return;
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("odst_sc110_sun_decorators_are_not_violet") else { return };

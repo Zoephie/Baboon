@@ -32,7 +32,7 @@ mod kit_tests {
     use blam_render::render_methods::render_method_submit::VertexKind;
     use blam_render::render::render_stages::TargetRef;
     use blam_shade::dxbc::{Library, Role};
-    use blam_tags::tag_source::TagSource;
+    use blam_tags::tag_file_backends::TagSource;
     use blam_sim::camera::flying_camera::FlyingCamera;
 
     /// Every patchy role translates from the user's kit, re-binds, and

@@ -117,8 +117,6 @@ mod tests {
     use blam_tags::tag_file_backends::TagSource;
     #[allow(unused_imports)]
     use blam_render::render::render_instance::{DrawableTags, PickId};
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshId;
 
     /// Diagnostic for the over-lit H2AMP vehicles: ca_relic's scorpion and
     /// warthog, the rule that lit each (`Halo4LightingSource`), its sample,
@@ -200,14 +198,14 @@ mod tests {
         use blam_render::cache::{Budget, ResourceCaches};
         use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
         use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
-        use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
+        use blam_render::render::render_layer_filter::{LevelLayers, layered_frame};
         use blam_render::render::render_debug_structure::DebugColour;
         use blam_render::render::render::LevelMoment;
         use blam_render::render::render::advance_level;
         use blam_render::render::render::draw_until_ready;
         use blam_render::render::render::scene_at;
         use blam_render::render::render_visibility::visible_level;
-        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use blam_render::main::main_game::{LevelRequest, load_level};
         use blam_tags::game::GameId;
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         const SIZE: [u32; 2] = [1476, 946];

@@ -2,12 +2,24 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_shader_definitions::ResolveCaches;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+    #[allow(unused_imports)]
+    use blam_sim::render::pass_animation_halo1::CeNumeric;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_method_resolve_halo1::ModelShaderScales;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_sim::render_methods::render_state_dx9::Dx9Compare;
     use blam_sim::render_methods::render_state_dx9::Dx9Depth;
     use blam_render::rasterizer::dx9::compile_vertex_shaders::Dx9VertexStage;
     use blam_render::render_methods::render_method_submit_halo1::resolve::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use blam_tags::game::GameId;
+    use blam_tags::bitmap::SamplerKind;
+    use crate::app::model_preview::load::TagReader;
 
     /// A `shader_model`'s map scales as `shader_model_postprocess` (MCC
     /// 0x5A6250) leaves them: a 0 `map u-scale` takes `map v-scale` (and the

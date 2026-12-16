@@ -78,8 +78,6 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::write_member;
     #[allow(unused_imports)]
-    use blam_render::render::render_layer_filter::pick_kind;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::BlendKey;
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::CullKey;

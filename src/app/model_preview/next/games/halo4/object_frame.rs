@@ -221,7 +221,7 @@ mod gate {
     use blam_tags::tag_file_backends::TagSource;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
-    use blam_render::harness::shot::Shot;
+    use crate::app::model_preview::harness::shot::Shot;
     use crate::app::model_preview::harness::shot::ShotOptions;
     use crate::app::model_preview::harness::shot::shot_frame;
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;

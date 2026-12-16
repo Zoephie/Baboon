@@ -50,7 +50,7 @@ mod kit_tests {
     use blam_shade::interface::{
         Attribute, SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, sampler_binding, texture_binding,
     };
-    use blam_tags::tag_source::TagSource;
+    use blam_tags::tag_file_backends::TagSource;
 
     /// The kit's `lens_flare.flare` translates and re-binds: one texture,
     /// 18 rows, `color0` written at byte 256 and the tint at 284 (the
@@ -230,7 +230,7 @@ mod kit_tests {
             let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
             let targets = blam_render::rasterizer::rasterizer_render_targets::SceneTargets::new(gpu, view.size);
             let mut caches = ResourceCaches::new(gpu, Budget::UNLIMITED);
-            let visible = blam_render::render::render_visibility(scene, view, None);
+            let visible = blam_render::render::render_visibility::cull(scene, view, None);
             let mut last = None;
             for _ in 0..16 {
                 let shot = blam_render::harness::shot::shoot_into(gpu, &targets, |encoder| {

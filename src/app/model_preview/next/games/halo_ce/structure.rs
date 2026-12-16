@@ -2,7 +2,51 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::read_source;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    #[allow(unused_imports)]
+    use blam_render::render::render_instance::DrawableTags;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::DrawOrder;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::FrameDesc;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::TargetRef;
+    #[allow(unused_imports)]
+    use blam_render::render::render_visibility::VisibleSet;
+    #[allow(unused_imports)]
+    use blam_render::render::views::render_player_view_halo1::level_view::CeLevelView;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::SortLayer;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::skinned_layout;
+    #[allow(unused_imports)]
+    use blam_shade::translate::Target;
+    #[allow(unused_imports)]
+    use blam_shade::translate::translate_halo1::translate_fx_for;
+    #[allow(unused_imports)]
+    use blam_sim::geometry::geometry_definitions::LevelGeometry;
+    #[allow(unused_imports)]
+    use blam_sim::geometry::geometry_definitions::LevelVertex;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_view::View;
+    #[allow(unused_imports)]
+    use blam_sim::scenario::scenario_level_assembly_halo1::Halo1ShaderFacts;
+    #[allow(unused_imports)]
+    use blam_sim::scenario::scenario_lightmap::LightmapBsp;
+    #[allow(unused_imports)]
+    use blam_sim::structures::structures::StructureBspModel;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_render::render::render_structure_halo1::*;
+    use blam_render::render_methods::render_method_submit_halo1::materials::TRANSPARENT;
+    use blam_sim::scenario::scenario_level_assembly_halo1::Halo1ShaderType;
+    use crate::core::source::TagSource;
+    use crate::app::model_preview::load::TagReader;
 
     /// Under the y turn a Direct3D cull on the BSP's order is the other wgpu
     /// face; no cull stays none; the opaque passes' rule is the turned
@@ -210,7 +254,7 @@ mod tests {
                     }
                     let StageSource::Glsl { source, .. } = &stage.source else { continue };
                     checked += 1;
-                    if let Err(why) = naga_check(source, kind) {
+                    if let Err(why) = naga_check(&source[..], kind) {
                         failures.push(format!("{}: {why}\n{source}", material.shader));
                     }
                 }

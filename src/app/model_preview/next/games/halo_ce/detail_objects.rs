@@ -2,6 +2,10 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::CeStructureBuilder;
     use blam_render::structures::structure_detail_objects_halo1::level::*;
 
     /// Six vertices an instance, the data's x frame, y type, z corner in

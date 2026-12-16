@@ -3,6 +3,59 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Vertex;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::BlendKey;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::PassState;
+    #[allow(unused_imports)]
+    use blam_render::render::render::FrameSlot;
+    #[allow(unused_imports)]
+    use blam_render::render::render::LayerMaterial;
+    #[allow(unused_imports)]
+    use blam_render::render::render::LayerTargets;
+    #[allow(unused_imports)]
+    use blam_render::render::render::MethodRef;
+    #[allow(unused_imports)]
+    use blam_render::render::render::pick_kind;
+    #[allow(unused_imports)]
+    use blam_render::render::render_instance::DrawableTags;
+    #[allow(unused_imports)]
+    use blam_render::render::render_instance::PickId;
+    #[allow(unused_imports)]
+    use blam_render::render::render_mesh::VertexLayout;
+    #[allow(unused_imports)]
+    use blam_render::render::render_scene::Scene;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::StageDesc;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::TargetRef;
+    #[allow(unused_imports)]
+    use blam_render::render::render_transparents::DECAL_BUMP;
+    #[allow(unused_imports)]
+    use blam_render::render::render_transparents::DECAL_LIT;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::EntryName;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::MaterialEntry;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::MaterialId;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_blend::Gen3Blend;
+    #[allow(unused_imports)]
+    use blam_sim::structures::structure_runtime_decals::DecalMesh;
+    #[allow(unused_imports)]
+    use blam_sim::structures::structure_runtime_decals::DecalPass;
+    #[allow(unused_imports)]
+    use blam_sim::structures::structure_runtime_decals::DecalSystemDefinition;
+    #[allow(unused_imports)]
+    use blam_sim::structures::structure_runtime_decals::RuntimeDecalInputs;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
+    use blam_render::render::render::LayerMaterials;
     use blam_render::effects::decals::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::math::bounds::BoundingSphere;

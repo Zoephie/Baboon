@@ -152,12 +152,12 @@ mod kit_tests {
         eprintln!("NOTE water {shader}: reflection stages {reflection:?}, {} textures, cull {cull:?}", pass.textures.len());
         assert_eq!(cull, Some(CullKey::NONE), "water_static's cull state is none");
         assert!(!reflection.is_empty(), "the reflection extern is bound at a stage");
-        let stages = blam_shade::link_dx9::link_translated(pass.vertex_source.as_deref().expect("translated"), pass.fragment.glsl()).unwrap_or_else(|why| panic!("{why}"));
+        let stages = blam_shade::link_dx9::link_translated(pass.vertex_source.as_deref().expect("translated"), pass.fragment.glsl()).map(blam_render::rasterizer::rasterizer_shader_definitions_halo2::H2Stages::from).unwrap_or_else(|why| panic!("{why}"));
         use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         use blam_shade::hlsl::emit::Stage;
         for (stage, kind) in [(&stages.vertex, Stage::Vertex), (&stages.fragment, Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("not GLSL") };
-            blam_shade::hlsl::naga_check::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
+            blam_shade::hlsl::naga_check::naga_check(&source[..], kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
         }
         assert!(water_pass(&reader, "shaders\\none\\such").is_err());
     }

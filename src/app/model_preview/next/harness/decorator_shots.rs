@@ -272,7 +272,7 @@ mod behaviour {
     fn reach_block_choices(source: &TagSource, path: &str, frame: &ModelGpuFrame) -> (Vec<blam_sim::decorators::decorator_bake_reach::DecoratorLod>, Vec<(f32, f32, Option<(usize, f32, bool)>)>) {
         use crate::app::model_preview::load::TagReader;
         use blam_sim::render::render_view::View;
-        use crate::app::model_preview::next::games::halo3::object_decorators::direct_view;
+        use blam_render::decorators::decorators::direct_view;
         use blam_render::decorators::decorators::gen3_set;
         use blam_render::decorators::decorators::shown_types;
         use blam_render::decorators::decorators_reach::DECORATOR_THROTTLE;

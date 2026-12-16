@@ -64,6 +64,8 @@ use blam_render::render_methods::render_method_submit::MaterialEntry;
 /// see-through pass (P1-C).
 #[cfg(all(test, target_os = "macos"))]
 mod level_shot {
+    #[allow(unused_imports)]
+    use blam_render::render::camera_fx_settings::read_exposure;
     use super::*;
     use blam_render::cache::cache_budget::Budget;
     use blam_render::cache::ResourceCaches;
@@ -562,14 +564,14 @@ mod level_shot {
         // block's lighting members; `BABOON_LEVEL_PICK_DUMP=<dir>` writes the
         // pass's stages there.
         if let Some((_, instance, part, _)) = picked_nearest {
-            use blam_render::rasterizer::rasterizer_shader_definitions_odst::halo3;
-            use crate::app::model_preview::next::games::halo4;
-            use halo4::decals::{H4_DECAL_ALBEDO, H4_DECAL_LIT};
+            use blam_render::render::views::render_player_view as halo3_level_frame;
+            use blam_render::render::views::render_player_view_halo4 as halo4_level_frame;
+            use blam_render::effects::decals_halo4::{H4_DECAL_ALBEDO, H4_DECAL_LIT};
             if loaded.scene.halo4.is_some() {
                 let entries = [
-                    (halo4::level_frame::ALBEDO, "albedo"),
-                    (halo4::level_frame::STATIC_LIGHTING, "static lighting"),
-                    (halo4::level_frame::TRANSPARENT, "transparents"),
+                    (halo4_level_frame::ALBEDO, "albedo"),
+                    (halo4_level_frame::STATIC_LIGHTING, "static lighting"),
+                    (halo4_level_frame::TRANSPARENT, "transparents"),
                     (H4_DECAL_ALBEDO, "decals"),
                     (H4_DECAL_LIT, "decals post lighting"),
                 ];
@@ -577,9 +579,9 @@ mod level_shot {
             } else if loaded.scene.halo3.is_some() {
                 // BRIGHT (f16): a Halo 3 part's albedo and lit passes.
                 let entries = [
-                    (halo3::level_frame::ALBEDO, "halo3 albedo"),
-                    (halo3::level_frame::STATIC_LIGHTING, "halo3 static lighting"),
-                    (halo3::level_frame::TRANSPARENT, halo3::level_frame::TRANSPARENTS_STAGE),
+                    (halo3_level_frame::ALBEDO, "halo3 albedo"),
+                    (halo3_level_frame::STATIC_LIGHTING, "halo3 static lighting"),
+                    (halo3_level_frame::TRANSPARENT, halo3_level_frame::TRANSPARENTS_STAGE),
                 ];
                 pick_lit_pass(&loaded.scene.scene, &view, instance, part, &entries);
             }
@@ -1089,7 +1091,7 @@ mod level_shot {
             println!("outside BSP: camera {}", if lost { "lost (no cluster): wireframe drawn" } else { "in the level" });
             if lost {
                 let bounds = outside_bsp::level_world_bounds(&loaded.level, &loaded.source);
-                let out = outside_bsp::compose(&outside_bsp::geometry_out(&loaded.level), bounds.as_ref());
+                let out: blam_render::render::render_debug_commands::OverlayOut = outside_bsp::compose(&outside_bsp::geometry_out(&loaded.level), bounds.as_ref());
                 println!("outside BSP: {} edges, {} invisible-surface triangles, world bounds {bounds:?}", out.lines.len(), out.lines.triangles.len() / 3);
                 let input = OverlayInput { lines: out.lines, see_through: false, ..OverlayInput::default() };
                 let renderer = OverlayRenderer::new(gpu, targets.depth.format);

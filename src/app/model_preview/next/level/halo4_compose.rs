@@ -71,7 +71,7 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo4::resolve_h4_water_material;
     #[allow(unused_imports)]
-    use crate::app::model_preview::materials::resolve::resolve_caches;
+    use blam_render::host::resolve_caches;
     #[allow(unused_imports)]
     use blam_sim::render::render_view::DepthConvention;
     #[allow(unused_imports)]
@@ -458,7 +458,7 @@ mod tests {
     /// `ca_warhouse` (no override, the control) keeps the default.
     #[test]
     fn halo4_zone_sets_pick_the_lit_clear() {
-        use blam_render::render::views::render_player_view_halo4::DEFAULT_LIT_CLEAR;
+        use blam_sim::render::lighting_interface_halo4::DEFAULT_LIT_CLEAR;
         use blam_tags::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
             eprintln!("no Halo 4 kit, skipped");
@@ -1994,7 +1994,7 @@ mod tests {
             let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("loads");
             let assembly = halo4_level_assembly(&level, &provider);
             let mut scene = blam_render::render::render_structure::build_level_scene(&level);
-            dress_halo4(&level, &mut scene, &source, Some(&assembly))
+            dress_halo4(&level, &mut scene, &source, Some(&assembly), &BaboonH4Host)
         };
         let part = dress("levels\\multi\\z11_valhalla\\z11_valhalla");
         println!("z11_valhalla water: {} parts, {} triangles, {} left out", part.stats.water_parts, part.stats.water_triangles, part.stats.water_left_out);
@@ -2088,7 +2088,7 @@ mod tests {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
         use blam_render::render::views::render_player_view::bitmap_control::set_white_2d_as_array;
-        use blam_render::render::render_structure_halo4::control::clear_probe_sh;
+        use blam_render::render::views::render_player_view_halo4::control::clear_probe_sh;
         use blam_render::harness::device;
         use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_instance::InstanceLighting;

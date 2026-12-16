@@ -145,7 +145,6 @@ mod tests {
     use blam_render::render::render_debug_label_occlusion::{LabelProbe, ROW};
     use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::render::render_view::DepthConvention;
-use blam_render::harness::device;
     use blam_tags::math::RealPoint3d;
 
     const SIZE: [u32; 2] = [320, 240];

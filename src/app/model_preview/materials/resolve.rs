@@ -9,6 +9,9 @@ use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use crate::app::model_preview::materials::Values;
 use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::load::TagReader;
+use blam_sim::tag_files::tag_loader::TagLoader;
+use blam_render::host::RenderLoader as _;
+use crate::app::model_preview::load::reader::PreviewLoader as _;
 use crate::app::editor::cached_render_method_definition;
 use crate::app::editor::cached_render_method_option;
 #[cfg(test)]
@@ -65,7 +68,7 @@ pub(crate) fn resolve_model_textures(
 /// level resolving many models decodes each bitmap and reads the kit's
 /// names once (the wgpu level view's object builder).
 pub(in crate::app::model_preview) fn resolve_model_textures_with(
-    reader: &TagReader,
+    reader: &TagLoader,
     caches: &mut ResolveCaches,
     materials: &[RenderModelMaterial],
 ) -> Vec<ResolvedMaterial> {
@@ -76,15 +79,7 @@ pub(in crate::app::model_preview) fn resolve_model_textures_with(
 
 /// The caches one model's resolve shares across its materials, with the
 /// kit's own group names.
-pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> ResolveCaches {
-    ResolveCaches {
-        kit_names: source
-            .definitions_root()
-            .zip(source.game())
-            .and_then(|(definitions_root, game)| TagNameIndex::load_game(definitions_root, game).ok()),
-        ..Default::default()
-    }
-}
+pub(in crate::app::model_preview) use blam_render::host::resolve_caches;
 
 /// [`resolve_one_material`], guarded.
 ///
@@ -101,7 +96,7 @@ pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> Resol
 /// What a deep reader left out of this material (`TagReader::note`, such as
 /// a camo pass that could not be rewritten) joins its error, so the panel
 /// names the material it belongs to.
-fn guarded_resolve(reader: &TagReader, material: &RenderModelMaterial, caches: &mut ResolveCaches) -> ResolvedMaterial {
+fn guarded_resolve(reader: &TagLoader, material: &RenderModelMaterial, caches: &mut ResolveCaches) -> ResolvedMaterial {
     let mut textures = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
         .unwrap_or_else(|panic| {
             // Any reader can crash here, not only on names this build does
@@ -203,7 +198,7 @@ fn material_extension(material: &RenderModelMaterial, caches: &ResolveCaches) ->
 }
 
 fn resolve_one_material(
-    reader: &TagReader,
+    reader: &TagLoader,
     material: &RenderModelMaterial,
     caches: &mut ResolveCaches,
 ) -> ResolvedMaterial {
@@ -246,7 +241,7 @@ fn resolve_one_material(
         &mut caches.definitions,
     );
     if let Some(definition) = &definition
-        && reader.rules().sim.reference_shaders
+        && reader.game_rules().sim.reference_shaders
     {
         shader_version_update(&mut render_method, definition);
         let reference = reference_shader(

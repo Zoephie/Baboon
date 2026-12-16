@@ -1,9 +1,18 @@
 //! Tests of the renderer's synthetic gates (`blam_render::harness::synthetic`)
 //! that read a kit through the app's loader.
-
 #![allow(unused_imports)]
+#[allow(unused_imports)]
+use blam_render::harness::device::gpu_for;
+#[allow(unused_imports)]
+use blam_render::rasterizer::rasterizer_states::PipelineCache;
+#[allow(unused_imports)]
+use blam_render::rasterizer::rasterizer_textures::TextureKind;
+#[allow(unused_imports)]
+use blam_render::rasterizer::rasterizer_textures::TextureUpload;
+
 
 use blam_render::harness::synthetic::*;
+use blam_tags::bitmap::BitmapFormat;
 
 /// H4-WARTHOG, with `BLAM_TEST_H4EK`: the storm warthog's normal map goes up
 /// as its stored blocks: the PC's signed `dxn` at its own 2048×1024 with every

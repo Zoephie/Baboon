@@ -303,6 +303,8 @@ fn build_performances(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::render::render_debug_commands::add;
     use super::*;
     use blam_sim::scenario::scenario_ai_shapes::read_ai_shapes;
     use blam_sim::scenario::scenario_subjects::read_subjects;

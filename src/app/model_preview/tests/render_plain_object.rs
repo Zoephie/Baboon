@@ -1,7 +1,23 @@
 //! Tests of the renderer's plain object frame (`blam_render::render::render_plain_object`)
 //! that build their frames through the app's loads and kits.
-
 #![allow(unused_imports)]
+#[allow(unused_imports)]
+use blam_render::rasterizer::rasterizer_render_targets::DEPTH_CLEAR;
+#[allow(unused_imports)]
+use blam_render::rasterizer::rasterizer_states::CullKey;
+#[allow(unused_imports)]
+use blam_render::render::render_debug::grid_line_color;
+#[allow(unused_imports)]
+use blam_render::render::render_scene::Scene;
+#[allow(unused_imports)]
+use blam_render::render::render_stages::StageKind;
+#[allow(unused_imports)]
+use blam_render::render::render_visibility::VisibleSet;
+#[allow(unused_imports)]
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+#[allow(unused_imports)]
+use blam_sim::models::models::BatchOutline;
+
 
 use std::sync::{Arc, RwLock};
 
@@ -112,12 +128,18 @@ fn merging_moves_ids_past_the_scenes() {
 /// camera turned 0.3 radians.
 #[cfg(all(test, target_os = "macos"))]
 mod plain_object_gate {
+    #[allow(unused_imports)]
+    use blam_render::render::render::ModelGpuFrame;
+    #[allow(unused_imports)]
+    use blam_render::render::render::RenderMode;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_view::View;
     use blam_render::render::render_plain_object::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::next::harness::object_shot::SHOT_SIZE;
-    use crate::app::model_preview::next::harness::object_shot::Shot;
-    use crate::app::model_preview::next::harness::object_shot::ShotOptions;
-    use crate::app::model_preview::next::harness::object_shot::shot_frame;
+    use crate::app::model_preview::harness::shot::SHOT_SIZE;
+    use crate::app::model_preview::harness::shot::Shot;
+    use crate::app::model_preview::harness::shot::ShotOptions;
+    use crate::app::model_preview::harness::shot::shot_frame;
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use blam_render::cache::Budget;
     use blam_render::cache::ResourceCaches;
@@ -128,6 +150,7 @@ mod plain_object_gate {
     use blam_render::render::FrameStats;
     use blam_render::render::run_frame;
     use blam_tags::game::GameId;
+    use crate::app::model_preview::state::ModelRenderMode;
 
     const DRAWN_MATCH: f64 = 0.98;
     const TOLERANCE: f32 = 1.5 / 255.0;
@@ -136,24 +159,24 @@ mod plain_object_gate {
         game: GameId,
         model: &'static str,
         kind: &'static str,
-        mode: RenderMode,
+        mode: ModelRenderMode,
         grid: bool,
         highlight: bool,
     }
 
-    const fn case(game: GameId, model: &'static str, kind: &'static str, mode: RenderMode, grid: bool, highlight: bool) -> Case {
+    const fn case(game: GameId, model: &'static str, kind: &'static str, mode: ModelRenderMode, grid: bool, highlight: bool) -> Case {
         Case { game, model, kind, mode, grid, highlight }
     }
 
     const CASES: [Case; 8] = [
-        case(GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped", RenderMode::Textured, false, false),
-        case(GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped", RenderMode::SolidWireframe, true, false),
-        case(GameId::Halo3, "objects\\vehicles\\phantom\\phantom", "vehicle", RenderMode::Wireframe, false, false),
-        case(GameId::Halo3, "objects\\vehicles\\phantom\\phantom", "vehicle", RenderMode::Textured, false, true),
-        case(GameId::HaloCe, "characters\\cyborg\\cyborg", "biped", RenderMode::Textured, false, false),
-        case(GameId::Halo2, "objects\\characters\\masterchief\\masterchief", "biped", RenderMode::Textured, false, false),
-        case(GameId::HaloReach, "objects\\characters\\spartans\\spartans", "biped", RenderMode::Textured, true, false),
-        case(GameId::Halo4, "objects\\characters\\storm_masterchief\\storm_masterchief", "biped", RenderMode::Textured, false, false),
+        case(GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped", ModelRenderMode::Textured, false, false),
+        case(GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped", ModelRenderMode::SolidWireframe, true, false),
+        case(GameId::Halo3, "objects\\vehicles\\phantom\\phantom", "vehicle", ModelRenderMode::Wireframe, false, false),
+        case(GameId::Halo3, "objects\\vehicles\\phantom\\phantom", "vehicle", ModelRenderMode::Textured, false, true),
+        case(GameId::HaloCe, "characters\\cyborg\\cyborg", "biped", ModelRenderMode::Textured, false, false),
+        case(GameId::Halo2, "objects\\characters\\masterchief\\masterchief", "biped", ModelRenderMode::Textured, false, false),
+        case(GameId::HaloReach, "objects\\characters\\spartans\\spartans", "biped", ModelRenderMode::Textured, true, false),
+        case(GameId::Halo4, "objects\\characters\\storm_masterchief\\storm_masterchief", "biped", ModelRenderMode::Textured, false, false),
     ];
 
     fn draw(gpu: &Gpu, caches: &mut ResourceCaches, frame: &ModelGpuFrame, built: &PlainObjectScene) -> (Vec<u8>, FrameStats) {

@@ -1,36 +1,28 @@
 //! What one preview load reads tags through: the engine's per-load reader
-//! ([`TagLoader`]), with what the preview still keeps beside it: the source
-//! it reads (for the preview's own reads of it), the kit's root folder, and
-//! the material resolver's caches, held as the loader's host state.
-
-use std::cell::RefCell;
-use std::sync::Arc;
+//! ([`TagLoader`]) as blam-render makes it (`blam_render::host::loader_for`:
+//! the tag store's instance table through Baboon's render host, with the
+//! renderer's load state: the source, the kit's root and the material
+//! resolver's caches).
 
 #[cfg(test)]
+use std::sync::Arc;
+
+use blam_shade::ShaderSources as _;
+#[cfg(test)]
 use blam_tags::TagFile;
+use blam_render::host::RenderLoader as _;
 use blam_sim::tag_files::tag_loader::TagLoader;
 use crate::core::source::TagSource;
 
 /// The source a preview load reads from: the engine's [`TagLoader`], which
 /// keeps the tags the load has read, its notes and its render method and
-/// bitmap caches, over the preview's own state ([`Preview`]). Made when a
-/// load starts and dropped when it ends, so an edit or a reload never sees a
-/// tag read before it.
+/// bitmap caches, over the renderer's load state. Made when a load starts
+/// and dropped when it ends, so an edit or a reload never sees a tag read
+/// before it.
 ///
 /// A loader the simulation hands back answers the preview's own questions
 /// through [`PreviewLoader`].
 pub(in crate::app) struct TagReader(TagLoader);
-
-/// The preview's half of a load's reader, kept as the loader's host state:
-/// the source, the kit's root and the material resolver's caches.
-struct Preview {
-    source: TagSource,
-    /// See [`TagReader::kit_root`].
-    kit_root: Option<std::path::PathBuf>,
-    /// See [`TagReader::with_resolve_caches`]; made on first use (a
-    /// `Gen3Sources` holds a reader of its own, and the caches hold one).
-    resolve_caches: RefCell<Option<Box<crate::app::model_preview::materials::ResolveCaches>>>,
-}
 
 impl std::ops::Deref for TagReader {
     type Target = TagLoader;
@@ -55,8 +47,8 @@ impl TagReader {
         Self::with_game_shaders(source, true)
     }
 
-    /// The engine's loader this reader wraps, its preview state kept as the
-    /// loader's host state (for a renderer that takes a [`TagLoader`]).
+    /// The engine's loader this reader wraps (for a renderer that takes a
+    /// [`TagLoader`]).
     pub(in crate::app::model_preview) fn into_loader(self) -> TagLoader {
         self.0
     }
@@ -71,36 +63,26 @@ impl TagReader {
         // Before anything translates through this reader (Halo 4's passes,
         // now blam-render's, no longer install it themselves).
         crate::app::model_preview::common::shader_cache_policy::install();
-        let preview = Preview { source: source.clone(), kit_root: None, resolve_caches: RefCell::new(None) };
-        let loader = TagLoader::new(
-            Arc::new(source.clone()),
-            crate::core::game_cache::bundled_definitions_root(),
-            &super::rules(source.game()).sim,
-            game_shaders,
-        )
-        .with_host_state(Box::new(preview))
-        .with_instances(crate::core::source::store::instances().clone(), crate::core::source::store::current);
-        Self(loader)
+        super::render_host::install_render_host();
+        Self(blam_render::host::loader_for(source, game_shaders))
     }
 
     /// The source the load reads ([`PreviewLoader::source`]).
     pub(in crate::app::model_preview) fn source(&self) -> &TagSource {
-        PreviewLoader::source(&self.0)
+        self.0.source()
     }
 
     /// The reader, for a source whose editing kit's root is `kit_root`: the
     /// folder its tools and source files live in, which the kit names when
     /// its tags folder isn't the root's own `tags`.
     pub(in crate::app::model_preview) fn with_kit_root(mut self, kit_root: Option<std::path::PathBuf>) -> Self {
-        let preview: &mut Preview =
-            self.0.host_state_mut().and_then(|state| state.downcast_mut()).expect("a preview loader's host state is the preview");
-        preview.kit_root = kit_root;
+        blam_render::host::set_kit_root(&mut self.0, kit_root);
         self
     }
 
     /// [`PreviewLoader::kit_root`].
     pub(in crate::app::model_preview) fn kit_root(&self) -> Option<std::path::PathBuf> {
-        PreviewLoader::kit_root(&self.0)
+        self.0.kit_root()
     }
 
     /// [`PreviewLoader::with_resolve_caches`].
@@ -108,7 +90,7 @@ impl TagReader {
         &self,
         use_caches: impl FnOnce(&mut crate::app::model_preview::materials::ResolveCaches) -> R,
     ) -> R {
-        PreviewLoader::with_resolve_caches(&self.0, use_caches)
+        self.0.with_resolve_caches(use_caches)
     }
 
     /// The kit's game's load rules: the simulation's
@@ -118,90 +100,36 @@ impl TagReader {
     }
 }
 
-/// What the preview keeps beside a loader it made ([`TagReader`]), asked of
-/// the loader itself: a loader the simulation hands back (Halo 4's particle
-/// material and light volume readers are its `SimRules`' entries) is one the
-/// preview made, whose host state is the preview's.
+/// What the preview keeps beside a loader, asked of the loader itself: a
+/// loader the simulation hands back (Halo 4's particle material and light
+/// volume readers are its `SimRules`' entries) is one blam-render made, with
+/// its load state. The source, kit root and resolve caches are blam-render's
+/// ([`blam_render::host::RenderLoader`]); the preview adds its game rules.
 pub(in crate::app::model_preview) trait PreviewLoader {
-    /// The source the load reads.
-    fn source(&self) -> &TagSource;
-
-    /// The editing kit's root folder: the one the kit names, or else its tags
-    /// folder's parent, as a kit is laid out by default. `None` for a source
-    /// that isn't a loose folder.
-    fn kit_root(&self) -> Option<std::path::PathBuf>;
-
-    /// `use_caches` over the caches this load's effect materials and
-    /// explicit shaders share ([`ResolveCaches`](crate::app::model_preview::materials::ResolveCaches)),
-    /// so a shader every particle, tracer or light volume names is read and
-    /// parsed once per load. A use inside another (which nothing does) gets
-    /// fresh caches rather than a borrow panic.
-    fn with_resolve_caches<R>(
-        &self,
-        use_caches: impl FnOnce(&mut crate::app::model_preview::materials::ResolveCaches) -> R,
-    ) -> R;
-
     /// The kit's game's load rules: the simulation's
     /// ([`TagLoader::rules`]) with the preview's own.
     fn game_rules(&self) -> &'static super::GameRules;
 }
 
-fn preview(loader: &TagLoader) -> &Preview {
-    loader.host_state().and_then(|state| state.downcast_ref()).expect("a preview loader's host state is the preview")
-}
-
 impl PreviewLoader for TagLoader {
-    fn source(&self) -> &TagSource {
-        &preview(self).source
-    }
-
-    fn kit_root(&self) -> Option<std::path::PathBuf> {
-        let preview = preview(self);
-        let root = preview.source.loose_root()?;
-        preview.kit_root.clone().or_else(|| root.parent().map(std::path::Path::to_path_buf))
-    }
-
-    fn with_resolve_caches<R>(
-        &self,
-        use_caches: impl FnOnce(&mut crate::app::model_preview::materials::ResolveCaches) -> R,
-    ) -> R {
-        match preview(self).resolve_caches.try_borrow_mut() {
-            Ok(mut caches) => use_caches(caches.get_or_insert_with(Default::default)),
-            Err(_) => use_caches(&mut Default::default()),
-        }
-    }
-
     fn game_rules(&self) -> &'static super::GameRules {
-        super::rules(PreviewLoader::source(self).game())
+        super::rules(self.source().game())
     }
 }
 
-/// blam-shade reads a kit's shader source through the reader: the
-/// `hlsl_include` tags, the sources a `material_shader` embeds, and the
-/// loose kit's tags folder that keys the memo and the disk cache.
+/// blam-shade reads a kit's shader source through the reader, as through
+/// any loader blam-render made ([`blam_render::host::LoaderSources`]).
 impl blam_shade::ShaderSources for TagReader {
     fn hlsl_include(&self, path: &str) -> Option<Vec<u8>> {
-        let tag = self.load(path, "hlsl_include", *b"hlsl").ok()?;
-        Some(tag.root().field("include file")?.as_data()?.to_vec())
+        blam_render::host::LoaderSources(&self.0).hlsl_include(path)
     }
 
     fn render_method_definition(&self, path: &str) -> Option<blam_tags::render_method::RenderMethodDefinition> {
-        crate::app::model_preview::gen3::shaders::read_h3_definition(self, path)
+        blam_render::host::LoaderSources(&self.0).render_method_definition(path)
     }
 
     fn material_shader_files(&self, path: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-        let tag = self.load(path, "material_shader", *b"mats").map_err(|error| error.to_string())?;
-        Ok(blam_sim::tag_files::tag_fields::elements(tag.root(), "source shader files")
-            .into_iter()
-            .filter_map(|file| {
-                let name = file.read_long_string("shader path")?;
-                let data = file
-                    .field("shader data")
-                    .and_then(|field| field.as_data().map(<[u8]>::to_vec))
-                    .unwrap_or_default();
-                Some((name, data))
-            })
-            .collect())
+        blam_render::host::LoaderSources(&self.0).material_shader_files(path)
     }
 
     fn loose_root(&self) -> Option<std::path::PathBuf> {

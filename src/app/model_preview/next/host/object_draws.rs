@@ -20,19 +20,6 @@ use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::data::model_preview_data;
 use crate::app::model_preview::frame::build_frame;
 use crate::app::model_preview::state::{ModelPreviewState, ModelRenderMode};
-use blam_render::render::render::ModelGpuFrame;
-use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
-use blam_render::render::TargetRef;
-use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};  // MERGE: partially used: H4ObjectFeatures
-use crate::app::model_preview::next::games::halo_ce::object_frame::CeObjectScene;  // MERGE: partially used: ce_object_frame
-use crate::app::model_preview::next::games::halo_ce::object_frame::ce_object_frame;
-use blam_render::render::views::object_view_halo1::ce_object_scene_after;
-use blam_render::render::views::object_view_reach::features::ObjectFeatureSwitches;  // MERGE: partially used: ObjectFeatureSwitches
-use blam_render::render::views::object_view_reach::features::ReachObjectFeatures;
-use blam_render::render::render_scene::Scene;
-use blam_render::render::render_visibility::VisibleSet;
-use blam_render::render::FrameDesc;
-use blam_render::render::render_plain_object::plain_object_scene;
 use crate::core::game::GameId;
 
 fn frame_of(state: &ModelPreviewState, time: f32) -> ModelGpuFrame {
@@ -64,7 +51,7 @@ fn only_what_the_builders_read_rebuilds() {
     assert_ne!(scene_key(&plain, true), key, "Game Shaders rebuilds");
     assert_ne!(scene_key(&frame, false), key, "a source given or taken rebuilds");
     let mut wire = frame;
-    wire.render_mode = ModelRenderMode::Wireframe;
+    wire.render_mode = blam_render::render::render::RenderMode::Wireframe;
     assert_ne!(scene_key(&wire, true), key, "another look rebuilds");
 }
 
@@ -76,13 +63,13 @@ fn game_passes_need_game_shaders_textures_and_a_textured_look() {
     let mut frame = frame_of(&state, 0.0);
     frame.textures = Some(Arc::new(Vec::new()));
     frame.game_shaders = true;
-    frame.render_mode = ModelRenderMode::Textured;
+    frame.render_mode = blam_render::render::render::RenderMode::Textured;
     assert!(draws_game_passes(&frame));
     let mut off = frame.clone();
     off.game_shaders = false;
     assert!(!draws_game_passes(&off));
     let mut solid = frame.clone();
-    solid.render_mode = ModelRenderMode::Solid;
+    solid.render_mode = blam_render::render::render::RenderMode::Solid;
     assert!(!draws_game_passes(&solid));
     let mut unresolved = frame.clone();
     unresolved.textures = None;
@@ -103,7 +90,7 @@ fn build_time_features_rebuild() {
     let mut frame = frame_of(&state, 0.0);
     frame.textures = Some(Arc::new(Vec::new()));
     frame.game_shaders = true;
-    frame.render_mode = ModelRenderMode::Textured;
+    frame.render_mode = blam_render::render::render::RenderMode::Textured;
     let as_game = |frame: &ModelGpuFrame, game: GameId| {
         let mut frame = frame.clone();
         Arc::make_mut(&mut frame.preview).game = Some(game);

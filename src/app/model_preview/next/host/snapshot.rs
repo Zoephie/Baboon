@@ -26,6 +26,8 @@
 //! otherwise bloom, and a tile's own bloom would stop at its edges.
 //!
 //! The tiles, their placing and the matte are blam-render's (`blam_render::main::screenshot`).
+#[allow(unused_imports)]
+use blam_render::main::screenshot::snapshot_size_limit;
 
 use eframe::egui;
 use eframe::egui_wgpu;

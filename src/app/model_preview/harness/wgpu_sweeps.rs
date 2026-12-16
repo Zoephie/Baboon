@@ -11,7 +11,7 @@
 
 use super::kit::{kit_root, kit_source_at, tags_under};
 use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
-use crate::app::model_preview::gen3::shaders::read_h3_definition;
+use blam_sim::render_methods::render_method_types::read_gen3_definition as read_h3_definition;
 use blam_shade::shader_compiler::shader_compiler_gen3::{VERTEX_RIGID, VERTEX_SKINNED};
 use blam_shade::shader_compiler::material_shader_halo4::{H4_DEFINES, H4ShaderSource};
 use crate::core::game::GameId;

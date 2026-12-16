@@ -91,9 +91,11 @@ pub fn load_level_job_with_documents(ctx: &egui::Context, request: LevelRequest,
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::render::views::render_player_view::LayerCounts;
     use super::*;
     use std::path::PathBuf;
-    use blam_render::main::main_game::{LOAD_CANCELLED, LoadedLevel, load_level, load_level_cancellable};
+    use blam_render::main::main_game::{LOAD_CANCELLED, LoadedLevel, load_level, load_level_cancellable, load_level_memoized};
     use blam_tags::game::GameId;
     use std::time::{Duration, Instant};
 
@@ -319,7 +321,7 @@ mod tests {
     /// the portal walk from the same point is printed beside the total.
     fn level_gate(game: GameId, scenario: &str, var: &str, pick_zone_set: Option<&str>, single_bsp: bool) {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use blam_render::render::render_visibility::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_structure::starting_camera;
         let tags = crate::core::test_kits::kit_tags(game);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -665,7 +667,11 @@ use blam_render::render::render_visibility::visible_level;
             };
             let memoized = load_level(request()).expect("loads with the memo");
             assert!(blam_shade::hlsl::program_memo::current().is_none());
-            let plain = load_level_memoized(request(), &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), Vec::new()).expect("loads without it");
+            let plain = {
+                let request = request();
+                let provider = blam_sim::tag_files::BackendTags::kit_folder(request.game, &request.tags_root, &request.definitions_root);
+                load_level_memoized(request, &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), provider).expect("loads without it")
+            };
             println!("{scenario}: with the memo {:?} ({:?}), without {:?}", memoized.elapsed, memoized.memo, plain.elapsed);
             assert_eq!(plain.memo, Default::default(), "control: no memo outside a load's scope");
             assert!(memoized.memo.hits > 0, "{scenario}: the memo answered nothing");
@@ -1160,7 +1166,8 @@ use blam_render::render::render_visibility::VisibleSet;
     /// looking west from the same spot it is not drawn.
     #[test]
     fn halo2_instances_draw_through_the_clusters_that_list_them() {
-        use blam_render::render::render_visibility::{engine_point, visible_level};
+        use blam_render::render::render_visibility::visible_level;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_structure::InstanceOrigin;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::visibility::visibility_collection::CameraClusterState;

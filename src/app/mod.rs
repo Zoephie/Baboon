@@ -272,6 +272,9 @@ impl Baboon {
         // default); under glow (`BABOON_RENDERER=glow`) there is no render
         // state and nothing is installed.
         crate::app::model_preview::next::host::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
+        // The renderer reads tags through the tag store, loads objects and
+        // resolves materials as the preview does (`blam_render::host`).
+        crate::app::model_preview::load::render_host::install_render_host();
         // The renderer's bitmap reads share the tag store's parse.
         blam_render::cache::texture_cache_burst_tags::install_shared_read(|source, reference, extension, group| {
             crate::app::export::load_referenced_tag_shared(source, reference, extension, group).map_err(|error| format!("{error:#}"))

@@ -41,7 +41,7 @@ pub(in crate::app::model_preview::next::games::halo2) mod kit_tests {
     use blam_render::render::render_stages::TargetSet;
     use blam_shade::dxbc::{Library, Role};
     use blam_shade::interface::{Attribute, StorageBinding, UniformBlock, ValueType};
-    use blam_tags::tag_source::TagSource;
+    use blam_tags::tag_file_backends::TagSource;
     use blam_sim::render::render_weather_halo2::{WeatherCorner, WeatherKind};
 
     /// The Halo 2 kit's folder holding its executables (`halo2_tag_test.exe`,

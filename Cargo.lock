@@ -247,6 +247,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "blam-render",
  "blam-shade",
  "blam-sim",
  "blam-tags",
@@ -350,6 +351,23 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures 0.3.0",
+]
+
+[[package]]
+name = "blam-render"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blam-shade",
+ "blam-sim",
+ "blam-tags",
+ "bytemuck",
+ "image",
+ "naga",
+ "serde",
+ "serde_json",
+ "sha2",
+ "wgpu",
 ]
 
 [[package]]

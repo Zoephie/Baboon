@@ -62,10 +62,6 @@ use crate::app::model_preview::next::host::state::with_tab_state;
 use blam_render::main::main_game::LoadedLevel;
 use blam_render::render::render_instance::DrawableTags;
 use blam_render::render::render_instance::Instance;
-use blam_render::render::render_scene::Scene;
-use blam_render::render::render_visibility::VisibleSet;
-use blam_render::render::FrameDesc;
-use blam_render::render::render_debug::OverlayLines;
 use crate::app::ui_kit::CheckboxUi as _;
 
 /// The games whose tool page has Show all marker handles (ODST's template

@@ -46,7 +46,7 @@ mod tests {
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo4);
         let flags = blam_sim::scenario::structure_meta_halo4::spawned_flag_effects(&assembly.effects);
         let time = blam_sim::game::game_time::STILL_TIME;
-        let screen = h4_level_screen(&objects, &flags, &source, &definitions, scenario, time).expect("z05_cliffside places screen effects");
+        let screen = h4_level_screen(&objects, &flags, &crate::app::model_preview::load::TagReader::new(&source), &definitions, scenario, time).expect("z05_cliffside places screen effects");
         println!("z05_cliffside: {} screen effect datums: {:?}", screen.len(), screen.placed().iter().map(|p| (p.path().to_owned(), p.position)).collect::<Vec<_>>());
         let lift = screen.placed().iter().find(|p| p.path().ends_with("gravlift_glow")).expect("the grav lift's glow");
         assert_eq!(lift.effect().definition_count(), 1, "only `blowout` renders");

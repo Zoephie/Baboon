@@ -2,6 +2,32 @@
 
 #[cfg(test)]
 mod tests {
+    use blam_render::render_methods::render_method_submit::MaterialPasses as _;
+    use blam_sim::math::bounds::Aabb;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CompareKey;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    #[allow(unused_imports)]
+    use blam_render::render::render_instance::DrawableTags;
+    #[allow(unused_imports)]
+    use blam_render::render::render_scene::Scene;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::MaterialEntry;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::MaterialId;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::StorageData;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::VertexKind;
+    #[allow(unused_imports)]
+    use blam_sim::bitmaps::bitmap_images::Image;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_blend_halo1::FramebufferBlend;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_view::ViewFrame;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_render::render::render_transparents_halo1::*;
     use blam_sim::bitmaps::bitmap_texels::TextureImage;
 
@@ -241,7 +267,7 @@ mod tests {
     #[test]
     fn a_played_event_keeps_the_object_view_drawing() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use blam_render::harness::shot::Shot;
+        use crate::app::model_preview::harness::shot::Shot;
         use crate::app::model_preview::harness::shot::ShotOptions;
         use crate::app::model_preview::harness::shot::shot_frame;
         use blam_tags::game::GameId;

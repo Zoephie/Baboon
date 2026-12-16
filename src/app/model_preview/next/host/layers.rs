@@ -58,6 +58,7 @@ pub fn draw_layers_body(ui: &mut egui::Ui, layers: &mut LevelLayers, available: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_render::render::render_layer_filter::fixtures::{every_instance, filter, scene};
 
     /// The Layers & render card's body, headless: a click on a layer's
     /// checkbox hides exactly that layer, a layer the level lacks has no

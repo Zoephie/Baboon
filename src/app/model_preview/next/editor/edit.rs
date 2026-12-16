@@ -41,7 +41,7 @@ use std::sync::Arc;
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_edit::{
     EditTag, IdAlloc, MassTransform, NewPlacement, PlacementTransform, TagRole, TransformEdit, copy_fixups, mass_point, mass_rotation,
-    new_placement_element, read_placements_document, role_of, scenario_placement_paths as paths_of, subject_paths, transform_edits,
+    new_placement_element, point_text, read_placements_document, role_of, scenario_placement_paths as paths_of, subject_paths, transform_edits,
 };
 use blam_sim::scenario::scenario_structure_objects_halo2::euler_of_quaternion;
 use blam_sim::scenario::scenario_subjects::{ElementIndex, NameField, SubjectBlock, SubjectBlockId, SubjectOrientation, read_subjects, row, rows_for};

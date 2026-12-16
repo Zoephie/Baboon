@@ -3,11 +3,27 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::ShaderId;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::StageDesc;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::TargetRef;
+    #[allow(unused_imports)]
+    use blam_sim::decorators::decorator_tag_definitions::DecoratorSet;
+    #[allow(unused_imports)]
+    use blam_sim::decorators::decorator_tag_definitions::shader::DecoratorShader;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_view::View;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_render::decorators::decorators::*;
     use blam_sim::decorators::decorator_tag_definitions::DecoratorMesh;
     use blam_sim::decorators::decorator_tag_definitions::DecoratorType;
     use blam_sim::decorators::decorator_placement_reach::Layout;
     use blam_sim::decorators::decorator_bake::{decode_position, decode_scale};
+    use blam_sim::decorators::decorator_placement::Placement;
+    use blam_tags::game::GameId;
 
     /// A set of two types: a triangle and a quad (two triangles).
     fn two_types() -> DecoratorSet {
@@ -133,7 +149,7 @@ mod tests {
     fn the_direct_view_folds_the_gl_depth() {
         use blam_sim::camera::orbiting_camera::OrbitProjection;
         use blam_sim::render::render_view::DepthConvention;
-        let camera = ModelGpuCamera { center: [1.0, -2.0, 0.5], scale: 1.7, yaw: 0.6, pitch: -0.3, clip_scale: [0.4, 0.7], clip_offset: [0.1, -0.05], depth_scale: 0.02, depth_map: [0.9, -0.1], perspective: 0.08 };
+        let camera = OrbitProjection { center: [1.0, -2.0, 0.5], scale: 1.7, yaw: 0.6, pitch: -0.3, clip_scale: [0.4, 0.7], clip_offset: [0.1, -0.05], depth_scale: 0.02, depth_map: [0.9, -0.1], perspective: 0.08 };
         let gl = View::of_orbit(&camera, [64, 64]);
         assert_eq!(gl.depth, DepthConvention::GlFixup);
         let direct = direct_view(&gl);

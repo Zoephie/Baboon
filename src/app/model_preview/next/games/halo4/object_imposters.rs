@@ -6,6 +6,10 @@
 
 mod tests {
     #[allow(unused_imports)]
+    use blam_render::render::render_objects_halo4::imposters::object_imposter_layout;
+    #[allow(unused_imports)]
+    use blam_render::render::render_objects_halo4::imposters::read_imposter_geometry;
+    #[allow(unused_imports)]
     use blam_render::render::render_objects_halo4::imposters::*;
     #[allow(unused_imports)]
     use std::collections::HashMap;

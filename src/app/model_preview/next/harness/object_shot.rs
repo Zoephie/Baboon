@@ -67,7 +67,7 @@ use blam_render::cache::ResourceCaches;
 use blam_render::rasterizer::Gpu;
 use blam_render::rasterizer::SceneTargets;
 use blam_render::render::views::render_object_view_draws::build_object_draws;
-use crate::app::model_preview::next::host::object_view::ObjectDraw;
+use blam_render::render::views::render_object_view::ObjectDraw;
 use blam_render::render::views::render_object_view::draw_with_frame;
 use crate::app::model_preview::next::host::snapshot::{SnapshotDraw, SnapshotDrawn, draw_snapshot};
 use blam_render::render::FrameStats;

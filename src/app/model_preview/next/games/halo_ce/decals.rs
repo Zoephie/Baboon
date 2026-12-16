@@ -2,6 +2,16 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::CeStructureBuilder;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit_halo1::materials::put_register;
+    #[allow(unused_imports)]
+    use blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalMesh;
     use blam_render::effects::decals_halo1::*;
 
     /// The blend table, read from the image: each function's factors and

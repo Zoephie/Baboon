@@ -1,7 +1,35 @@
+#[allow(unused_imports)]
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
+#[allow(unused_imports)]
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
+#[allow(unused_imports)]
+use blam_sim::bitmaps::bitmap_images::Image;
+#[allow(unused_imports)]
+use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
+#[allow(unused_imports)]
+use blam_sim::render::pass_animation_dx9::PassAnimation;
+#[allow(unused_imports)]
+use blam_sim::render::pass_animation_halo1::CeMapAnimation;
+#[allow(unused_imports)]
+use blam_sim::render::pass_animation_halo1::CeMeter;
+#[allow(unused_imports)]
+use blam_sim::render::pass_animation_halo1::CeModelAnimation;
+#[allow(unused_imports)]
+use blam_sim::render::pass_animation_halo1::CePlasma;
+#[allow(unused_imports)]
+use blam_sim::render::pass_animation_halo1::CePlasmaNoise;
+#[allow(unused_imports)]
+use blam_sim::render::pass_animation_halo1::TextureWave;
+#[allow(unused_imports)]
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
+#[allow(unused_imports)]
+use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
 use blam_render::render_methods::render_method_submit_halo1::glass::decal_bias;
 use blam_tags::tag_file_backends::TagSource;
 use blam_render::render_methods::render_method_submit_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
+use blam_tags::bitmap::SamplerKind;
+use blam_sim::render::pass_animation_halo1::read_map_animation;
 use blam_render::harness::glslang::assert_links_under_glslang;
 use blam_render::harness::glslang::glslang_missing;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};

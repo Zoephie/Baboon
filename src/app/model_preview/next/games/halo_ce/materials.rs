@@ -2,6 +2,42 @@
 
 #[cfg(test)]
 mod tests {
+    use blam_render::cache::texture_cache::TextureSource as _;
+    use blam_render::render_methods::render_method_submit::MaterialPasses as _;
+    use blam_shade::interface::TextureKind as InterfaceTextureKind;
+    use blam_render::rasterizer::rasterizer_textures::TextureKind;
+    #[allow(unused_imports)]
+    use blam_render::cache::texture_cache::OwnedTexture;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
+    #[allow(unused_imports)]
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::DrawContext;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::VertexKind;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
+    #[allow(unused_imports)]
+    use blam_sim::bitmaps::bitmap_images::Image;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_blend_dx9::Dx9Blend;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_view::DepthConvention;
+    #[allow(unused_imports)]
+    use blam_sim::render_methods::render_state_dx9::Dx9Compare;
+    #[allow(unused_imports)]
+    use blam_sim::render_methods::render_state_dx9::Dx9Cull;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_render::render_methods::render_method_submit_halo1::materials::*;
     use blam_sim::render_methods::render_state_dx9::Dx9Depth;
 

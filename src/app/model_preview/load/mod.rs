@@ -9,6 +9,7 @@ use model::load_model;
 use std::sync::Arc;
 
 pub(in crate::app::model_preview) mod reader;
+pub(in crate::app) mod render_host;
 pub(in crate::app) use reader::TagReader;
 pub(in crate::app::model_preview) mod derived;
 #[cfg(test)]

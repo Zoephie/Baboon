@@ -152,7 +152,11 @@ mod tests {
         let water = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
         let pass = water.passes.iter().find(|p| p.layer == Dx9Layer::Transparent).unwrap_or_else(|| panic!("no transparent pass: {:?}", water.notes));
         let vertex = "rasterizer\\vertex_shaders_dx9\\water_pool_static";
-        let direct = blam_shade::translate::decorator_vertex_shaders_halo2::decorator_vertex_source(&resolver.reader, vertex, blam_sim::decorators::decorators_halo2::DecoratorSlot::World);
+        let slot = blam_sim::decorators::decorators_halo2::DecoratorSlot::World;
+        let direct = blam_render::host::loader(&source)
+            .load(vertex, "vertex_shader", *b"vrtx")
+            .map_err(|error| format!("{vertex}: {error}"))
+            .and_then(|tag| blam_shade::translate::decorator_vertex_shaders_halo2::decorator_vertex_source(&tag, vertex, slot.classification(), &slot));
         assert!(direct.is_ok(), "the kit's stage translates: {direct:?}");
         let translated = pass.pass.vertex_source.as_deref().unwrap_or_else(|| panic!("the kit's stage is carried ({:?})", pass.pass.stage));
         assert!(translated.contains("c[7]") && !translated.contains("gl_Position.xy / gl_Position.w"), "{translated}");

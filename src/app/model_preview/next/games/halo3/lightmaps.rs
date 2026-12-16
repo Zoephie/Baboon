@@ -23,7 +23,7 @@ mod tests {
     fn riverworld_per_vertex_term_zero_is_never_negative() {
         let path = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3).join("levels/multi/riverworld/riverworld.scenario_lightmap_bsp_data");
         if !path.is_file() {
-            blam_tags::test_kits::skip_missing_kit_file("halo3_mcc", &path);
+            crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &path);
             return;
         }
         let tag = blam_tags::TagFile::read(&path).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
@@ -77,7 +77,7 @@ mod tests {
         let lbsp_path = tags.join("levels/multi/riverworld/riverworld.scenario_lightmap_bsp_data");
         let sbsp_path = tags.join("levels/multi/riverworld/riverworld.scenario_structure_bsp");
         if !lbsp_path.is_file() || !sbsp_path.is_file() {
-            blam_tags::test_kits::skip_missing_kit_file("halo3_mcc", &lbsp_path);
+            crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &lbsp_path);
             return;
         }
         let game = blam_tags::game::GameId::Halo3;

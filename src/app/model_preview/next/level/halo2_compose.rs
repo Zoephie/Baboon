@@ -2037,6 +2037,8 @@ mod object_builder_tests {
     #[allow(unused_imports)]
     use blam_render::render::render_instance::PickId;
 
+    const SCENARIO: &str = "scenarios\\solo\\07a_highcharity\\07a_highcharity";
+
     /// 07a loaded, assembled and composed as the app does; `None` (and a
     /// skip line) without the kit.
     fn highcharity() -> Option<(Level, LevelSource, Halo2LevelAssembly, LevelScene)> {

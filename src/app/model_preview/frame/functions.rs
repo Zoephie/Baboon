@@ -121,7 +121,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::Overshield));
     let gate = gate
         .into_iter()
-        .chain((gen3_shield || overshield).then_some(gen3::shield_quantities::OVERSHIELD));
+        .chain((gen3_shield || overshield).then_some(blam_sim::objects::damage_reach::OVERSHIELD));
     let sourced = sourced.iter().map(String::as_str);
     let mut seen = std::collections::HashSet::new();
     for name in passes
@@ -234,12 +234,12 @@ pub(in crate::app::model_preview) fn object_moves(
                             .extension()
                             .is_some_and(|extension| extension.moves())
                         || (material.shield.is_some()
-                            && gen3::shield_quantities::gen3_shield_showing(
+                            && blam_sim::objects::damage_reach::gen3_shield_showing(
                                 function_values,
                                 // The opened object's own rule, where its game
                                 // gates per object (Halo 3's and ODST's).
                                 (!data.model.h3.object_shields.is_empty()).then(|| {
-                                    gen3::shield_quantities::object_shield_of(
+                                    blam_sim::objects::damage_reach::object_shield_of(
                                         &data.model.h3.object_shields,
                                         0,
                                     )

@@ -2,6 +2,52 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::render::views::render_player_view::TRANSPARENT;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::FrameDesc;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::StageDesc;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::StageKind;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::StageView;
+    #[allow(unused_imports)]
+    use blam_render::render::render_stages::TargetRef;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure::InstanceOrigin;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure::LevelScene;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::DIFFUSE;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::IMMEDIATE;
+    use blam_render::render::render_structure_halo1::LIGHTMAP;
+    use blam_render::render_methods::render_method_submit::VertexKind;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::MIRROR_COLOR;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::MIRROR_GLASS;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::TRANSPARENT_WATER;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::mirror_targets;
+    #[allow(unused_imports)]
+    use blam_render::render::render_visibility::cull;
+    #[allow(unused_imports)]
+    use blam_render::render::views::render_player_view::LevelSource;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::EntryName;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_view::View;
+    #[allow(unused_imports)]
+    use blam_sim::scenario::scenario_zone_state::Level;
+    #[allow(unused_imports)]
+    use blam_sim::structures::structure_bsp_constants::ClusterReference;
+    #[allow(unused_imports)]
+    use std::collections::HashMap;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_render::render::views::render_player_view_halo1::*;
     use blam_sim::math::bounds::cross;
     use blam_sim::math::bounds::dot;

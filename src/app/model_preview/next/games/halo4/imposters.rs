@@ -204,13 +204,13 @@ mod tests {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_render::render::render_objects_halo4::imposters::{ObjectImposterPacking, object_imposter_layout_for};
         use blam_render::rasterizer::{SceneTargets, read_back_rgba8};
-        use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
+        use blam_render::render::render_layer_filter::{LevelLayers, layered_frame, visible_level_layered};
         use blam_render::render::render_debug_structure::DebugColour;
         use blam_render::render::render::LevelMoment;
         use blam_render::render::render::advance_level;
         use blam_render::render::render::draw_until_ready;
         use blam_render::render::render::scene_at;
-        use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
+        use blam_render::main::main_game::{LevelRequest, LoadedLevel, load_level};
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         use blam_tags::math::RealPoint3d;
         // The user's picture size: the grenades are a few pixels across.

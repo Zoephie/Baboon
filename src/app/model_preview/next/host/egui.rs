@@ -25,7 +25,7 @@ use blam_sim::camera::flying_camera::FlyingCamera;
 use blam_render::render::render_scene::Scene;
 use blam_render::render::render_visibility::VisibleSet;
 use blam_render::render::FrameDesc;
-use super::object_view::ObjectFrame;  // MERGE: partially used: ObjectFrame
+use blam_render::render::views::render_object_view::ObjectFrame;
 use blam_render::render::views::render_object_view::draw_object;
 
 /// A view's frame in egui's paint list.

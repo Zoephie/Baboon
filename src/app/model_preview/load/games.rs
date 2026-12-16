@@ -299,7 +299,7 @@ pub(in crate::app::model_preview) use blam_sim::models::render_models::has_verte
 /// asks: Halo 4's materials, Halo CE's shaders and Halo 2's `shad`. None for a
 /// render method, which the shared path resolves.
 pub(in crate::app::model_preview) fn resolve_own_shader(
-    reader: &TagReader,
+    reader: &blam_sim::tag_files::tag_loader::TagLoader,
     shader: &TagFile,
     group: [u8; 4],
     material: &RenderModelMaterial,

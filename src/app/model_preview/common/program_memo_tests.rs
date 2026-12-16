@@ -10,7 +10,7 @@ use blam_shade::hlsl::program_memo::with_level_memo;
 #[test]
 fn a_reflecting_load_keeps_the_reflection_alone() {
     use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
-    use crate::app::model_preview::gen3::shaders::read_h3_definition;
+    use blam_sim::render_methods::render_method_types::read_gen3_definition as read_h3_definition;
     use crate::core::game::GameId;
     let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo3) else {
         eprintln!("skipping: no Halo 3 kit");
@@ -120,7 +120,7 @@ fn untranslated_binds(game: crate::core::game::GameId, bsp: &str, limit: usize) 
         let reader = crate::app::model_preview::load::TagReader::new(&source);
         if let Ok(tag) = reader.load(path, extension, material.shader_group.to_be_bytes())
             && let Ok(method) = blam_tags::render_method::RenderMethod::from_tag(&tag)
-            && let Some(definition) = crate::app::model_preview::gen3::shaders::read_h3_definition(&reader, &method.definition_path)
+            && let Some(definition) = blam_sim::render_methods::render_method_types::read_gen3_definition(&reader, &method.definition_path)
         {
             let options: Vec<usize> = method.options.iter().map(|o| (*o).max(0) as usize).collect();
             let mut sources = blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources::new(&source);

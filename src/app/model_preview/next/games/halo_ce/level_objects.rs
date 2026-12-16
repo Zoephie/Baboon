@@ -2,10 +2,51 @@
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
+    use blam_render::render::render_instance::Instance;
+    #[allow(unused_imports)]
+    use blam_render::render::render_instance::DrawableTags;
+    #[allow(unused_imports)]
+    use blam_render::render::render_instance::PickId;
+    #[allow(unused_imports)]
+    use blam_render::render::render_lightmap_shadows_halo1::CeShadowMapMaterial;
+    #[allow(unused_imports)]
+    use blam_render::render::render_lightmap_shadows_halo1::shadow_map_source;
+    #[allow(unused_imports)]
+    use blam_render::render::render_mesh::MeshId;
+    #[allow(unused_imports)]
+    use blam_render::render::render_mesh::MeshPart;
+    #[allow(unused_imports)]
+    use blam_render::render::render_scene::Scene;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit::MaterialId;
+    #[allow(unused_imports)]
+    use blam_render::render_methods::render_method_submit_halo1::materials::CeLighting;
+    #[allow(unused_imports)]
+    use blam_sim::math::bounds::Aabb;
+    #[allow(unused_imports)]
+    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+    #[allow(unused_imports)]
+    use blam_sim::objects::lights_halo1::dynamic_light::CeDynamicLight;
+    #[allow(unused_imports)]
+    use blam_sim::objects::lights_halo1::dynamic_light::ce_object_point_lights;
+    #[allow(unused_imports)]
+    use blam_sim::objects::object_placement::CreatedObject;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_objects_static_lighting_halo1::CeObjectLighting;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_objects_static_lighting_halo1::Halo1ObjectLight;
+    #[allow(unused_imports)]
+    use blam_sim::scenario::scenario_zone_state::Level;
+    #[allow(unused_imports)]
+    use std::collections::HashMap;
+    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_render::render::render_objects_halo1::*;
     use blam_render::render_methods::render_method_submit_halo1::materials::sky_transform;
     use blam_sim::math::bounds::transform_point;
     use blam_render::render::views::render_player_view::LevelSource;
+    use blam_sim::scenario::scenario::Placement;
 
     /// The sky's placement: a point 1024 units out lands one unit from the
     /// eye, and the eye stays where it is (`p' = eye + (p − eye) / 1024`).
@@ -277,7 +318,7 @@ mod tests {
     /// no `cast shadow by default`).
     #[test]
     fn animated_scenery_is_bounded_picked_and_shadowed_posed() {
-        use crate::app::model_preview::next::level::picking::pick;
+        use blam_render::render::render_picking::pick;
         use blam_render::render::render_picking::skinned_vertex_position;
         use blam_render::render::render_structure::mesh_vertex_position;
         use blam_sim::math::bounds::transform_point;

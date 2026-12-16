@@ -622,7 +622,7 @@ mod tests {
     fn the_panel_says_the_source_under_the_key_the_viewport_reads() {
         use crate::app::model_preview::data::model_preview_data;
         use blam_sim::models::models::LoadedRenderModel;
-        use crate::app::model_preview::panel::layout::say_preview_source;
+        use crate::app::model_preview::panel::say_preview_source;
         use crate::app::model_preview::state::ModelPreviewState;
         use crate::app::model_preview::state::ReloadingPreview;
         let (tags, defs) = (PathBuf::from("/kit/tags"), PathBuf::from("/defs"));

@@ -8,7 +8,7 @@ mod tests {
     use blam_sim::devices::devices::{DeviceAnimation, DeviceFunctions};
     use blam_sim::objects::object_lights_halo4::{h4_attached_lights, h4_effect_cheap_lights, h4_effect_marker_lights, read_h4_lights, turning_light};
     use crate::app::model_preview::load::TagReader;
-    use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
+    use blam_render::render::render_objects::Halo3LevelObjects;
     use blam_render::render::render_lights_reach::tests::kit_objects;
 
     /// With the Halo 4 kit: m80_ar_machine is a gear whose `light_a`

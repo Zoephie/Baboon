@@ -2,6 +2,11 @@
 
 #[cfg(test)]
 mod tests {
+    use blam_shade::interface::TextureKind as InterfaceTextureKind;
+    #[allow(unused_imports)]
+    use blam_render::render::render_structure_halo1::CeStructureBuilder;
+    #[allow(unused_imports)]
+    use blam_sim::render::render_objects_static_lighting_halo1::brightness;
     use blam_render::render::render_lights_halo1::specular::*;
 
     /// The pixel constants the game sets per surface: brightness ×

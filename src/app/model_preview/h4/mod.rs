@@ -9,7 +9,7 @@ mod effects;
 mod flares;
 #[cfg(test)]
 mod ik;
-pub(in crate::app::model_preview) mod light_programs;
+pub(in crate::app::model_preview) use blam_render::render::render_lights_halo4::light_programs;
 #[cfg(test)]
 mod lights;
 pub(in crate::app::model_preview) mod rules;
