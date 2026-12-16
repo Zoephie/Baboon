@@ -15,7 +15,6 @@ mod functions;
 #[cfg(test)]
 mod lights;
 pub(in crate::app::model_preview) mod object;
-pub(in crate::app::model_preview) mod overlays;
 pub(super) mod panel;
 pub(in crate::app::model_preview) mod render_model;
 pub(in crate::app::model_preview) mod rules;

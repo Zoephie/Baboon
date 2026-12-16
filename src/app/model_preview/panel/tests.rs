@@ -428,7 +428,7 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
     )
     .unwrap();
     let mut preview = build_render_preview(&render, None).unwrap();
-    let collision = crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(
+    let collision = blam_sim::physics::collision_models_halo1::halo1_object_collision_overlay(
         &object,
         &crate::app::model_preview::load::TagReader::new(&source),
     )

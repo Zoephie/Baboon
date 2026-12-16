@@ -160,7 +160,7 @@ pub(super) fn own_object_overlays(
     let object = is_object_family_group(model.header.group_tag, reader.source().game());
     (blam_tags::game::Game::of(model) == blam_tags::game::Game::Halo1 && object).then(|| {
         (
-            crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(model, reader),
+            blam_sim::physics::collision_models_halo1::halo1_object_collision_overlay(model, reader),
             Ok(None),
         )
     })
