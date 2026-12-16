@@ -51,7 +51,7 @@ use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
 use super::input::{Focus, HistoryStep, Intent, Platform, Probe};
 use super::readouts::{StripValues, draw_status_strip as draw_readouts};
 use super::viewport::{LevelInput, add_level_callback, level_input, level_response, size_px, view_rect};
-use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use blam_sim::objects::object_placement::ObjectType;
 use crate::app::model_preview::next::editor::{band_candidates, selection_overlay};
@@ -61,9 +61,10 @@ use crate::app::model_preview::next::level::debug_frame::{
     DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,
 };
 use blam_sim::camera::flying_camera::FlyingCamera;
-use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel};
+use crate::app::model_preview::next::level::load::LevelJob;
+use blam_render::main::main_game::{LevelRequest, LoadedLevel};
 use crate::app::model_preview::next::level::picking::{Picked, pick_in};
-use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene};
+use blam_render::render::render_structure::{InstanceOrigin, LevelScene};
 use crate::app::editor::FieldEditContext;
 
 /// How long a newly shown level keeps repainting while its pipelines build.
@@ -320,7 +321,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     if let (Some(loaded), Some(stamp)) = (inner.loaded.clone(), stamp) {
         use crate::app::model_preview::next::editor::sync::SyncResponse;
         let creation = crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key);
-        let mut builder = crate::app::model_preview::next::level::object_patch::object_builder(&loaded);
+        let mut builder = blam_render::render::render_scene_patch::object_builder(&loaded);
         let provider = || {
             let mut provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());

@@ -57,13 +57,13 @@ use super::state::with_tab_state;
 use super::toolbar::{self, ToolMode};
 use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
 use crate::app::model_preview::next::editor::edit::{self, EditAction, ResetZDirection, ResetZParams, ToolRequest};
-use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection, project_to_screen};
 use blam_sim::scenario::scenario_subjects::SubjectBlockId;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::level::debug_frame::{camera_ray, tan_half};
-use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::level::object_patch::PlacementPose;
+use blam_render::main::main_game::LoadedLevel;
+use blam_render::render::render_scene_patch::PlacementPose;
 use crate::app::model_preview::next::level::picking::AnalyticSubject;
 use crate::app::model_preview::next::stages::overlay::OverlayLines;
 
@@ -1405,11 +1405,11 @@ fn start_tool_drag(cx: &mut GizmoCx<'_>, options: &GizmoOptions, mode: ToolMode,
 
 /// The session's edits for `edits`: each part that changed (a position, a
 /// placement's euler rotation, a scale); unchanged subjects are left out.
-pub fn session_edits(edits: &[TransformEdit]) -> Vec<edit::TransformEdit> {
+pub fn session_edits(edits: &[TransformEdit]) -> Vec<blam_sim::scenario::scenario_edit::TransformEdit> {
     edits
         .iter()
         .filter(|e| e.before != e.after)
-        .map(|e| edit::TransformEdit {
+        .map(|e| blam_sim::scenario::scenario_edit::TransformEdit {
             subject: e.subject,
             position: (e.after.position != e.before.position).then(|| point(e.after.position)),
             orientation: e.after.rotation.filter(|_| e.after.rotation != e.before.rotation).map(SubjectOrientation::Euler),
@@ -2234,7 +2234,7 @@ mod tests {
     /// moves.
     mod kits {
         use super::*;
-        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use blam_render::main::main_game::{LevelRequest, load_level};
 
         #[test]
         fn guardian_drops_onto_its_collision() {
