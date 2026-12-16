@@ -56,8 +56,8 @@
 //! a `fx\water_ripples\large_drips` part each pass) makes
 //! ripples at rest.
 //!
-//! [`RippleState`]: crate::app::model_preview::next::games::halo3::water::RippleState
-//! [`RippleSource::close_to`]: crate::app::model_preview::next::games::halo3::ripples::RippleSource::close_to
+//! [`RippleState`]: blam_sim::effects::ripples::RippleState
+//! [`RippleSource::close_to`]: blam_sim::effects::ripples::RippleSource::close_to
 
 use std::sync::Arc;
 
@@ -68,12 +68,11 @@ use blam_tags::TagStruct;
 use super::shaders::{ReachExplicit, ReachShaders};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
-use crate::app::model_preview::next::games::halo3::ripples::Halo3Ripples;
+use blam_sim::effects::ripples::Halo3Ripples;
 use crate::app::model_preview::next::games::halo3::transparents::ExplicitMaterial;
-use crate::app::model_preview::next::games::halo3::water::{
-    RIPPLE_APPLY_ENTRY, RIPPLE_SLOPE_ENTRY, RippleMaterial, RippleRules, WaterFrame, WaterVolume, WaterVolumes, push_screen_drawable, ripple_apply_layout_id,
-    ripple_apply_mesh, ripple_apply_state, ripple_apply_textures, ripple_slope_state, ripple_slope_textures, screen_strip, screen_strip_layout,
-};
+use crate::app::model_preview::next::games::halo3::water::{RIPPLE_APPLY_ENTRY, RIPPLE_SLOPE_ENTRY, RippleMaterial, WaterFrame, push_screen_drawable, ripple_apply_layout_id, ripple_apply_mesh, ripple_apply_state, ripple_apply_textures, ripple_slope_state, ripple_slope_textures, screen_strip, screen_strip_layout};
+use blam_sim::effects::ripples::RippleRules;
+use blam_sim::physics::water_physics::{WaterVolume, WaterVolumes};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::material::SortLayer;
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, Scene};
@@ -161,7 +160,7 @@ pub fn reach_water_volumes_load(p: &BackendTags, level: &Level) -> WaterVolumes 
 /// The ripple parts of `level`'s started attachments (`loader`'s) over
 /// `volumes`, run by Reach's code; none without any.
 pub fn reach_ripples_load(loader: &mut EffectSceneryLoader, level: &Level, p: &BackendTags, volumes: &WaterVolumes, notes: &mut Vec<String>) -> Option<Halo3Ripples> {
-    Halo3Ripples::load_with(loader, level, p, volumes, notes, RippleRules::Reach)
+    crate::app::model_preview::next::games::halo3::ripples::load_ripples(loader, level, p, volumes, notes, RippleRules::Reach)
 }
 
 /// An explicit shader's pass as an [`ExplicitMaterial`] for meshes of
@@ -258,10 +257,8 @@ impl ReachRipplePasses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::games::halo3::water::{
-        InteractionEvent, MAXIMUM_RIPPLE_LIFE_TICKS, MAXIMUM_RIPPLE_PARTICLES, REACH_RIPPLE_PARTICLE_BYTES, RIPPLE_PARTICLE_BYTES, RippleDefinition,
-        RippleParticle, RippleState, ripple_storage_bytes,
-    };
+    use crate::app::model_preview::next::games::halo3::water::ripple_storage_bytes;
+    use blam_sim::effects::ripples::{InteractionEvent, MAXIMUM_RIPPLE_LIFE_TICKS, MAXIMUM_RIPPLE_PARTICLES, REACH_RIPPLE_PARTICLE_BYTES, RIPPLE_PARTICLE_BYTES, RippleDefinition, RippleParticle, RippleState};
 
     fn word(bytes: &[u8], k: usize) -> [u8; 4] {
         bytes[4 * k..4 * k + 4].try_into().unwrap()
@@ -406,7 +403,7 @@ mod tests {
         assert!((under.murkiness - std::f32::consts::LOG2_E).abs() < 1e-5, "{under:?}");
         assert!((under.fog_color[0] - 0.2078).abs() < 1e-3 && (under.fog_color[1] - 0.2706).abs() < 1e-3, "{under:?}");
         assert!(volumes.underwater([116.97, 226.97, 38.7]).is_none(), "the control: above the water");
-        let halo3 = crate::app::model_preview::next::games::halo3::water::WaterVolumes { murkiness_scale: None, ..volumes };
+        let halo3 = blam_sim::physics::water_physics::WaterVolumes { murkiness_scale: None, ..volumes };
         assert!((halo3.underwater([116.97, 226.97, 37.2]).expect("the same pool").murkiness - 1.0).abs() < 1e-6, "the control: no scale");
     }
 
@@ -418,7 +415,7 @@ mod tests {
     /// stays calm.
     #[test]
     fn the_settlement_drainage_pipe_ripples_its_pool() {
-        use crate::app::model_preview::next::games::halo3::water::water_volumes_load;
+        use blam_sim::physics::water_physics::water_volumes_load;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;

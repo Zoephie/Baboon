@@ -268,7 +268,7 @@ pub struct ReachPart {
     /// The effects' water ripples (REACH-RIPPLE, `reach::ripples`), run on
     /// the level's clock (`debug_frame::advance_level`); their surfaces
     /// follow the patchy fog's ([`ripple_targets`]).
-    pub ripples: Option<Arc<crate::app::model_preview::next::games::halo3::ripples::Halo3Ripples>>,
+    pub ripples: Option<Arc<blam_sim::effects::ripples::Halo3Ripples>>,
 }
 
 /// Per cluster, what a view in it takes (`setup_camera_fx_parameters`,
@@ -1445,7 +1445,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         };
         let (height, slope) = ripple_targets();
         if let Some(ripples) = &ripples {
-            ripples.wire(&mut water, &provider, &tag_source, height, slope);
+            crate::app::model_preview::next::games::halo3::ripples::wire_ripples(ripples, &mut water, &provider, &tag_source, height, slope);
             notes.push(format!("ripples: {} parts over the water", ripples.sources.len()));
         }
         let frame = Arc::new(WaterFrame::new(water));

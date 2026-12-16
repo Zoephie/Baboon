@@ -461,7 +461,7 @@ pub struct EffectSceneryLoader<'a> {
     pub(in crate::app::model_preview) every_object: bool,
     /// Halo 3 and ODST: the level's water, which colliders that `collide
     /// with media` meet ([`LevelSurface::with_water`]).
-    water: Option<Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>>,
+    water: Option<Arc<blam_sim::physics::water_physics::WaterVolumes>>,
     /// Halo 2: the level's media planes ([`H2Media`]).
     h2_media: Option<Arc<H2Media>>,
     /// Halo 2: the level's winds ([`H2LevelWind`]).
@@ -537,7 +537,7 @@ impl<'a> EffectSceneryLoader<'a> {
     }
 
     /// The same loader, its colliders meeting `water` (Halo 3, ODST).
-    pub(in crate::app::model_preview) fn with_water(mut self, water: Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>) -> Self {
+    pub(in crate::app::model_preview) fn with_water(mut self, water: Arc<blam_sim::physics::water_physics::WaterVolumes>) -> Self {
         self.water = Some(water);
         self
     }
@@ -1183,7 +1183,7 @@ pub(in crate::app::model_preview) struct LevelSurface {
     /// only for Halo CE ([`Self::halo1`]).
     flags: blam_sim::physics::collision_bsp::CollisionTestFlags,
     /// Halo 3's water, for colliders that `collide with media`.
-    water: Option<Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>>,
+    water: Option<Arc<blam_sim::physics::water_physics::WaterVolumes>>,
     /// Halo 2's media planes, for colliders that `collide with media`.
     h2_media: Option<Arc<H2Media>>,
     /// Halo 2's winds and each cluster's weather palette entry.
@@ -1216,7 +1216,7 @@ impl LevelSurface {
 
     /// The same surface with the level's water (Halo 3, ODST), which
     /// `first_hit_with` tests for media.
-    pub(in crate::app::model_preview) fn with_water(self, water: Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>) -> Self {
+    pub(in crate::app::model_preview) fn with_water(self, water: Arc<blam_sim::physics::water_physics::WaterVolumes>) -> Self {
         Self { water: Some(water), ..self }
     }
 

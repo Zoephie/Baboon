@@ -92,8 +92,9 @@ use crate::app::model_preview::next::games::halo3::transparents::{
     Layer, PATCHY_FOG_WORLD, PatchyFog, PatchyFogGlobals, PatchyFogSetting, PatchyFogWeighted, patchy_fog_constants, patchy_fog_layer,
     patchy_fog_world_transform,
 };
-use crate::app::model_preview::next::games::halo3::water::{WaterSetup, halo3_water_layer_with, water_inputs_load, water_volumes_load};
-use crate::app::model_preview::next::games::halo3::ripples::Halo3Ripples;
+use crate::app::model_preview::next::games::halo3::water::{WaterSetup, halo3_water_layer_with, water_inputs_load};
+use blam_sim::physics::water_physics::water_volumes_load;
+use blam_sim::effects::ripples::Halo3Ripples;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, RegionMask, Scene, VertexKind};
@@ -689,10 +690,10 @@ pub fn compose_halo3_layers(
         .with_objects(HALO3_EFFECT_OBJECTS)
         .with_water(Arc::new(water_setup.volumes.clone()))
         .with_object_collision(placed_objects);
-    let ripples = Halo3Ripples::load(&mut effect_loader, level, &provider, &water_setup.volumes, &mut out.notes);
+    let ripples = crate::app::model_preview::next::games::halo3::ripples::load_ripples(&mut effect_loader, level, &provider, &water_setup.volumes, &mut out.notes, blam_sim::effects::ripples::RippleRules::Halo3);
     if let Some(ripples) = &ripples {
         let first = RigTargets::halo3().base + RigTargets::descs().len() as u32 + 1;
-        ripples.wire(&mut water_setup, &provider, &tag_source, TargetRef::Frame(first), TargetRef::Frame(first + 1));
+        crate::app::model_preview::next::games::halo3::ripples::wire_ripples(&ripples, &mut water_setup, &provider, &tag_source, TargetRef::Frame(first), TargetRef::Frame(first + 1));
     }
     out.frame.ripples = ripples.map(Arc::new);
     add(scene, halo3_water_layer_with(level, &water, &mut materials, &targets, water_setup, Some(&mut explicit)), &mut out.notes);
