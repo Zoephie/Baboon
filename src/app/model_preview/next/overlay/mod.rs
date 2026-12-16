@@ -44,16 +44,22 @@ use eframe::egui;
 
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::editor::catalog;
-use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection};
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::host::input::with_viewport_state;
 use crate::app::model_preview::next::host::sidebar::hierarchy::HierarchyState;
 use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::level::picking::AnalyticSubject;
-use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayLines};
+use blam_render::main::main_game::LoadedLevel;
+use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
+use blam_render::render::render_debug::OverlayInput;
+use blam_render::render::render_debug_commands::DebugMarker;
+// The engine's debug commands and glyphs, for the kind files.
+pub use blam_render::render::render_debug_commands::{
+    LabelRole, MARKER_HALF, WorldLabel, add, compose, cross, facing, glyph_arrow, glyph_circle, glyph_cylinder, glyph_diamond, glyph_polygon, glyph_sphere, normalized,
+    scale,
+};
 use crate::app::ui_kit::CheckboxUi as _;
 
 // ---------------------------------------------------------------------------
@@ -296,52 +302,26 @@ impl OverlayCx<'_> {
 
 }
 
-/// What a label is, for its style.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum LabelRole {
-    /// An element's name.
-    Name,
-    /// An element's index (an unnamed marker).
-    Index,
-    /// Body text under a name (a comment's text): smaller, wrapped.
-    Body,
-}
+/// What kinds append: the engine's [`OverlayOut`](blam_render::render::render_debug_commands::OverlayOut)
+/// with this app's pickable markers.
+pub type OverlayOut = blam_render::render::render_debug_commands::OverlayOut<AnalyticSubject>;
 
-/// Text at a world point.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WorldLabel {
-    pub at: [f32; 3],
-    pub text: String,
-    /// sRGB, as the lines.
-    pub colour: [u8; 4],
-    pub role: LabelRole,
-    pub subject: Option<SubjectRef>,
-}
-
-/// What kinds append.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct OverlayOut {
-    pub lines: OverlayLines,
-    pub labels: Vec<WorldLabel>,
-    /// Pickable shapes: clicks and bands reach them.
-    pub markers: Vec<AnalyticSubject>,
-}
-
-impl OverlayOut {
-    pub fn extend(&mut self, other: OverlayOut) {
-        self.lines.vertices.extend(other.lines.vertices);
-        self.lines.triangles.extend(other.lines.triangles);
-        self.labels.extend(other.labels);
-        self.markers.extend(other.markers);
+/// The debug builders' pickable shapes are the picking's [`AnalyticSubject`].
+impl DebugMarker for AnalyticSubject {
+    fn point(subject: SubjectRef, origin: [f32; 3], radius: f32) -> Self {
+        AnalyticSubject { subject, origin, shape: MarkerShape::Point { radius } }
     }
-
-    pub fn label(&mut self, at: [f32; 3], text: impl Into<String>, colour: [u8; 4], role: LabelRole, subject: Option<SubjectRef>) {
-        self.labels.push(WorldLabel { at, text: text.into(), colour, role, subject });
+    fn sphere(subject: SubjectRef, origin: [f32; 3], radius: f32) -> Self {
+        AnalyticSubject { subject, origin, shape: MarkerShape::Sphere { radius } }
     }
-
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.labels.is_empty() && self.markers.is_empty()
+    fn oriented_box(subject: SubjectRef, origin: [f32; 3], half: [f32; 3], axes: [[f32; 3]; 3]) -> Self {
+        AnalyticSubject { subject, origin, shape: MarkerShape::Box { half, axes } }
+    }
+    fn cylinder(subject: SubjectRef, origin: [f32; 3], radius: f32, lower: f32, upper: f32) -> Self {
+        AnalyticSubject { subject, origin, shape: MarkerShape::Cylinder { radius, lower, upper } }
+    }
+    fn polygon(subject: SubjectRef, origin: [f32; 3], points: Vec<[f32; 3]>, height: f32) -> Self {
+        AnalyticSubject { subject, origin, shape: MarkerShape::Polygon { points, height } }
     }
 }
 
@@ -364,12 +344,7 @@ pub fn build_where(cx: &OverlayCx<'_>, keep: impl Fn(&OverlayKind) -> bool) -> O
 // The frame entry (the panel)
 
 /// One frame's overlay.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FrameOverlay {
-    pub out: OverlayOut,
-    pub see_through: bool,
-    pub labels: bool,
-}
+pub type FrameOverlay = blam_render::render::render_debug_commands::FrameOverlay<AnalyticSubject>;
 
 /// What the static kinds were built for.
 #[derive(Clone, Debug, PartialEq)]
@@ -448,13 +423,6 @@ pub fn frame_overlay(
     Arc::new(FrameOverlay { out, see_through: state.see_through, labels: state.labels })
 }
 
-/// The view's overlay input: the overlays' lines, then `selection`'s on
-/// top (P1-C's `editor::selection_overlay`).
-pub fn compose(frame: &FrameOverlay, selection: &OverlayInput) -> OverlayInput {
-    let mut lines = frame.out.lines.clone();
-    lines.extend(&selection.lines);
-    OverlayInput { lines, see_through: frame.see_through, ..OverlayInput::default() }
-}
 
 // ---------------------------------------------------------------------------
 // Widgets
@@ -578,129 +546,6 @@ pub fn count_line(ui: &mut egui::Ui, what: &str, count: usize) {
     ui.label(egui::RichText::new(format!("{what}: {count}")).color(crate::app::ui_kit::style::subtle_dark()).small());
 }
 
-// ---------------------------------------------------------------------------
-// Shared glyphs: markers look alike across packages.
-
-/// A point marker's half size in world units, and its pick radius.
-pub const MARKER_HALF: f32 = 0.12;
-/// Segments in a circle.
-const CIRCLE_SEGMENTS: usize = 24;
-
-pub(crate) fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-pub(crate) fn scale(a: [f32; 3], s: f32) -> [f32; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-pub(crate) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-pub(crate) fn normalized(a: [f32; 3]) -> Option<[f32; 3]> {
-    let length = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    (length > 1e-6).then(|| scale(a, 1.0 / length))
-}
-
-/// The unit direction of a yaw and pitch (radians; yaw about +z from +x,
-/// pitch up).
-pub fn facing(yaw: f32, pitch: f32) -> [f32; 3] {
-    [yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin()]
-}
-
-/// An octahedron about `at`.
-pub fn glyph_diamond(lines: &mut OverlayLines, at: [f32; 3], half: f32, colour: [u8; 4]) {
-    let tips = [[half, 0.0, 0.0], [0.0, half, 0.0], [-half, 0.0, 0.0], [0.0, -half, 0.0]];
-    let (top, bottom) = (add(at, [0.0, 0.0, half]), add(at, [0.0, 0.0, -half]));
-    for k in 0..4 {
-        let a = add(at, tips[k]);
-        let b = add(at, tips[(k + 1) % 4]);
-        lines.line(a, b, colour);
-        lines.line(a, top, colour);
-        lines.line(a, bottom, colour);
-    }
-}
-
-/// A line from `at` along `dir` (a unit vector), `length` long, with a head.
-pub fn glyph_arrow(lines: &mut OverlayLines, at: [f32; 3], dir: [f32; 3], length: f32, colour: [u8; 4]) {
-    let Some(dir) = normalized(dir) else { return };
-    let tip = add(at, scale(dir, length));
-    lines.line(at, tip, colour);
-    let side = normalized(cross([0.0, 0.0, 1.0], dir)).unwrap_or([0.0, 1.0, 0.0]);
-    let back = scale(dir, -length * 0.3);
-    lines.line(tip, add(tip, add(back, scale(side, length * 0.15))), colour);
-    lines.line(tip, add(tip, add(back, scale(side, -length * 0.15))), colour);
-}
-
-/// A horizontal circle.
-pub fn glyph_circle(lines: &mut OverlayLines, centre: [f32; 3], radius: f32, colour: [u8; 4]) {
-    let at = |k: usize| {
-        let a = k as f32 / CIRCLE_SEGMENTS as f32 * std::f32::consts::TAU;
-        add(centre, [radius * a.cos(), radius * a.sin(), 0.0])
-    };
-    for k in 0..CIRCLE_SEGMENTS {
-        lines.line(at(k), at(k + 1), colour);
-    }
-}
-
-/// An upright cylinder from `centre.z + lower` to `centre.z + upper`, with
-/// four side lines.
-pub fn glyph_cylinder(lines: &mut OverlayLines, centre: [f32; 3], radius: f32, lower: f32, upper: f32, colour: [u8; 4]) {
-    let (bottom, top) = (add(centre, [0.0, 0.0, lower]), add(centre, [0.0, 0.0, upper]));
-    glyph_circle(lines, bottom, radius, colour);
-    glyph_circle(lines, top, radius, colour);
-    for k in 0..4 {
-        let a = k as f32 * std::f32::consts::FRAC_PI_2;
-        let offset = [radius * a.cos(), radius * a.sin(), 0.0];
-        lines.line(add(bottom, offset), add(top, offset), colour);
-    }
-}
-
-/// Three great circles.
-pub fn glyph_sphere(lines: &mut OverlayLines, centre: [f32; 3], radius: f32, colour: [u8; 4]) {
-    let at = |k: usize, plane: usize| {
-        let a = k as f32 / CIRCLE_SEGMENTS as f32 * std::f32::consts::TAU;
-        let (c, s) = (radius * a.cos(), radius * a.sin());
-        let offset = match plane {
-            0 => [c, s, 0.0],
-            1 => [c, 0.0, s],
-            _ => [0.0, c, s],
-        };
-        add(centre, offset)
-    };
-    for plane in 0..3 {
-        for k in 0..CIRCLE_SEGMENTS {
-            lines.line(at(k, plane), at(k + 1, plane), colour);
-        }
-    }
-}
-
-/// A closed outline through `points`, and when `height` is above zero the
-/// same outline `height` higher with an upright line at each point.
-pub fn glyph_polygon(lines: &mut OverlayLines, points: &[[f32; 3]], height: f32, colour: [u8; 4]) {
-    let n = points.len();
-    if n < 2 {
-        return;
-    }
-    let up = [0.0, 0.0, height];
-    for k in 0..n {
-        let (a, b) = (points[k], points[(k + 1) % n]);
-        if n == 2 && k == 1 {
-            break;
-        }
-        lines.line(a, b, colour);
-        if height > 0.0 {
-            lines.line(add(a, up), add(b, up), colour);
-        }
-    }
-    if height > 0.0 {
-        for &p in points {
-            lines.line(p, add(p, up), colour);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,30 +591,5 @@ mod tests {
         assert!(!compose(&frame, &OverlayInput::default()).see_through);
         let on = FrameOverlay { see_through: true, ..frame };
         assert!(compose(&on, &OverlayInput::default()).see_through, "control: the toggle's pass");
-    }
-
-    #[test]
-    fn glyphs_have_their_edges() {
-        let mut lines = OverlayLines::default();
-        glyph_diamond(&mut lines, [0.0; 3], 1.0, [255; 4]);
-        assert_eq!(lines.len(), 12);
-        let mut lines = OverlayLines::default();
-        glyph_polygon(&mut lines, &[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 2.0, [255; 4]);
-        assert_eq!(lines.len(), 9, "three edges, three raised, three uprights");
-        let mut lines = OverlayLines::default();
-        glyph_polygon(&mut lines, &[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 0.0, [255; 4]);
-        assert_eq!(lines.len(), 3, "control: no height, the outline only");
-        let mut lines = OverlayLines::default();
-        glyph_cylinder(&mut lines, [0.0; 3], 1.0, -1.0, 2.0, [255; 4]);
-        let zs: Vec<f32> = lines.vertices.iter().map(|v| v.position[2]).collect();
-        assert!(zs.iter().all(|&z| z == -1.0 || z == 2.0));
-    }
-
-    #[test]
-    fn facing_points_along_yaw_and_pitch() {
-        let f = facing(std::f32::consts::FRAC_PI_2, 0.0);
-        assert!(f[0].abs() < 1e-6 && (f[1] - 1.0).abs() < 1e-6);
-        let up = facing(0.0, std::f32::consts::FRAC_PI_2);
-        assert!((up[2] - 1.0).abs() < 1e-6);
     }
 }

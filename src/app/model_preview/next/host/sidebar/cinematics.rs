@@ -11,7 +11,7 @@ use blam_tags::TagFile;
 use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::overlay::markers::basis;
+use blam_render::render::old_render_debug::basis;
 use crate::app::model_preview::next::overlay::{self, CARD_CINEMATICS, card_subjects, count_line, element_list, element_text};
 use crate::app::ui_kit::button_icons::ButtonIcon;
 use crate::app::ui_kit::style::subtle_dark;
