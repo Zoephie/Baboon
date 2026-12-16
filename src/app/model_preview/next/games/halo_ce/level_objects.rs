@@ -55,24 +55,19 @@ use std::sync::Arc;
 
 use blam_sim::objects::object_placement::CreatedObject;
 use blam_sim::scenario::scenario::Placement;
-use blam_sim::objects::object_attachments_halo1::{Halo1Attachment, Halo1ShadowMatrix, halo1_attachments_read, halo1_device_power};
+use blam_sim::objects::object_attachments_halo1::{Halo1Attachment, Halo1ShadowMatrix};
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1LevelAssembly, halo1_camera_cluster};
-use blam_sim::render::render_objects_static_lighting_halo1::{
-    Halo1DefinitionFlags, Halo1LightingBsp, Halo1ObjectLight, halo1_definition_flags_load, halo1_definition_flags_read, halo1_object_light_at,
-};
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
 
 use blam_sim::objects::lights_halo1::dynamic_light::{CeDynamicLight, CeLightLooks, ce_object_lights, ce_object_point_lights};
 use blam_sim::objects::lights_halo1::level_flare::{CeLightFlare, ce_object_light_flares};
-use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctionState;
+use blam_sim::objects::object_definitions_halo1::{DefinitionFacts, ce_region_permutation, change_colors, definition_facts, function_state};
+use blam_sim::render::render_objects_static_lighting_halo1::{CeObjectLighting, Halo1LightingBsp, Halo1ObjectLight, halo1_definition_flags_read, halo1_object_light_at};
 use super::sky_animation::{CeSkyAnimation, SkyAnimationRead, animation_weights, scenery_draw, scenery_permutation};
 use crate::app::model_preview::next::level::picking::skinned_vertex_position;
 use blam_tags::math::RealPoint3d;
 use super::shadows::{CasterInput, CeShadowMapMaterial, object_may_cast_shadow, shadow_map_source};
-use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions;
-use blam_sim::objects::object_functions::object_functions_halo1::read_ce_modifier_shader;
-use blam_sim::objects::object_functions::object_functions_halo1::read_ce_object_functions;
 use blam_sim::objects::object_markers_halo1::CeMarker;
 use blam_sim::objects::object_markers_halo1::CeObjectMarkers;
 use blam_sim::models::models::RenderModelMaterial;
@@ -549,105 +544,6 @@ impl<'a> CeObjectBuilder<'a> {
     }
 }
 
-/// The number a permutation name ends in (`-<n>`), if any.
-fn permutation_number(name: &str) -> Option<i32> {
-    let (_, digits) = name.rsplit_once('-')?;
-    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) { digits.parse().ok() } else { None }
-}
-
-/// The permutation a region draws for an object of `variant`
-/// (`object_choose_random_region_permutations` MCC `0x8068A0`, 2-ce §1.4):
-/// with a variant above 0, the permutations named `-<variant>`, else those
-/// with no number; without one, every permutation. The game draws among
-/// several on the global random seed; this takes the first.
-pub fn ce_region_permutation<S: AsRef<str>>(permutations: &[S], variant: Option<i32>) -> Option<&str> {
-    let names = || permutations.iter().map(<S as AsRef<str>>::as_ref);
-    match variant.filter(|v| *v > 0) {
-        Some(v) => names().find(|name| permutation_number(name) == Some(v)).or_else(|| names().find(|name| permutation_number(name).is_none())).or_else(|| names().next()),
-        None => names().next(),
-    }
-}
-
-/// An object's change colours: the placement's (`active change colors`
-/// bits set, white where clear), else white.
-fn change_colors(placement: &blam_sim::scenario::scenario::Placement) -> [[f32; 3]; 4] {
-    placement.change_colors.map_or([[1.0; 3]; 4], |colors| colors.map(|c| [c.red, c.green, c.blue]))
-}
-
-/// What a level reads of an object definition, once.
-#[derive(Default)]
-struct DefinitionFacts {
-    model: Option<String>,
-    functions: Option<CeObjectFunctions>,
-    input_names: [Option<String>; 4],
-    modifier: Option<(u32, String)>,
-    attachments: Vec<Halo1Attachment>,
-    /// Its `animation graph` (model_animations path).
-    animation_graph: Option<String>,
-    /// Its `bounding offset` (a point in node 0).
-    bounding_offset: [f32; 3],
-}
-
-/// The `A in`…`D in` names of an object definition, its parent structs'
-/// replaced by the type's (as `read_ce_object_functions` reads its inputs).
-pub(in crate::app::model_preview) fn input_names(tag: &blam_tags::TagFile) -> [Option<String>; 4] {
-    let mut chain = vec![tag.root()];
-    while chain.len() < 6 {
-        let last = chain[chain.len() - 1];
-        if last.field("functions").is_some() {
-            break;
-        }
-        match last.fields_all().find_map(|field| field.as_struct()) {
-            Some(inner) => chain.push(inner),
-            None => break,
-        }
-    }
-    let mut names: [Option<String>; 4] = Default::default();
-    for level in chain.iter().rev() {
-        for (slot, field) in ["A in", "B in", "C in", "D in"].iter().enumerate() {
-            if let Some(option) = level.read_enum_name(field).filter(|option| option != "none") {
-                names[slot] = Some(option);
-            }
-        }
-    }
-    names
-}
-
-fn definition_facts(tag: &blam_tags::TagFile) -> DefinitionFacts {
-    DefinitionFacts {
-        model: crate::app::editor::object_reference(tag, "model").filter(|path| !path.is_empty()),
-        functions: read_ce_object_functions(tag),
-        input_names: input_names(tag),
-        modifier: read_ce_modifier_shader(tag),
-        attachments: blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0).map(|o| halo1_attachments_read(&o)).unwrap_or_default(),
-        animation_graph: crate::app::editor::object_reference(tag, "animation graph").filter(|path| !path.is_empty()),
-        bounding_offset: blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0)
-            .map(|o| o.read_point3d("bounding offset"))
-            .map_or([0.0; 3], |p| [p.x, p.y, p.z]),
-    }
-}
-
-/// An object's functions at rest (`CeObjectFunctionState`): the type's
-/// resting inputs, a device's `power` and `position` as the scenario places
-/// it (`device_add_scenario_information` MCC `0x51C6E0`), its clock 57 ticks
-/// a datum on (`object_compute_function_values`; the level object's index
-/// stands in for its datum).
-fn function_state(facts: &DefinitionFacts, level: &Level, placement: &Placement, object: &CreatedObject, index: usize, integrated_lights_on: bool) -> Option<Arc<CeObjectFunctionState>> {
-    let functions = facts.functions.clone()?;
-    let mut inputs = functions.inputs_for(&HashMap::new(), (0, 0));
-    let power = halo1_device_power(&level.scenario, placement);
-    for (slot, name) in facts.input_names.iter().enumerate() {
-        match name.as_deref() {
-            Some("power") => inputs[slot] = power.unwrap_or(inputs[slot]),
-            Some("position") => inputs[slot] = object.device_position.unwrap_or(inputs[slot]),
-            Some("integrated light power" | "integrated light toggle") if integrated_lights_on => inputs[slot] = 1.0,
-            _ => {}
-        }
-    }
-    let clock_offset = 57.0 * index as f32 / blam_sim::game::game_time::TICKS_PER_SECOND;
-    Some(Arc::new(CeObjectFunctionState { functions, inputs, clock_offset }))
-}
-
 /// Definition facts and light looks read once each: shared by every
 /// object of one build (a patch's fresh caches read the same tags again,
 /// with the same result).
@@ -894,50 +790,6 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
     out
 }
 
-/// A Halo CE level's object-lighting context (`Send`): each placed
-/// definition's flags, read once (a definition an edit brings in is read
-/// on demand). [`Self::sample`] is the engine's own per-object rule, so it
-/// equals the assembly's `object_lights[index]` for the level it built.
-pub(in crate::app::model_preview) struct CeObjectLighting {
-    flags: HashMap<String, Halo1DefinitionFlags>,
-    pub warnings: Vec<String>,
-}
-
-impl CeObjectLighting {
-    /// The flags of every created object's definition in `level`.
-    pub fn new(level: &Level, provider: &BackendTags) -> Self {
-        let mut warnings = Vec::new();
-        let flags = halo1_definition_flags_load(provider, level, &mut warnings);
-        Self { flags, warnings }
-    }
-
-    /// The lighting of the object `object` creates from `placement`
-    /// (`halo1_object_light_at`, as `halo1_object_lighting` runs it over the
-    /// assembly's BSP samplers): its record from the first loaded BSP it
-    /// belongs to. For the level's own (`level.scenario.placements[o.placement]`,
-    /// `level.objects[i]`) it is the assembly's `object_lights[i]`.
-    pub fn sample(&mut self, level: &Level, assembly: &Halo1LevelAssembly, provider: &BackendTags, placement: &Placement, object: &CreatedObject) -> Halo1ObjectLight {
-        if let Some(definition) = placement.definition.as_ref() {
-            let key = definition.path.to_ascii_lowercase();
-            if !self.flags.contains_key(&key) {
-                let read = halo1_definition_flags_read(provider, definition, &mut self.warnings);
-                self.flags.insert(key, read);
-            }
-        }
-        let samplers: Vec<&Halo1LightingBsp> = assembly.bsps.iter().map(|b| &b.lighting).collect();
-        halo1_object_light_at(level, &samplers, &self.flags, placement, object)
-    }
-
-    /// [`Self::sample`] for the level's own object `index`; `None` past the
-    /// level's objects or for an object whose placement is missing.
-    #[cfg(test)]
-    pub fn sample_level_object(&mut self, level: &Level, assembly: &Halo1LevelAssembly, provider: &BackendTags, index: usize) -> Option<Halo1ObjectLight> {
-        let object = level.objects.get(index)?;
-        let placement = level.scenario.placements.get(object.placement as usize)?;
-        Some(self.sample(level, assembly, provider, placement, object))
-    }
-}
-
 /// What a patch of one object hands back beyond its own instance
 /// ([`ce_apply_object_build`]). The level build moves its casters and
 /// light flares out of [`CeLevelObjects`] into the shadow and flare layers
@@ -1118,24 +970,6 @@ mod tests {
     use crate::app::model_preview::next::games::halo_ce::materials::sky_transform;
     use blam_sim::math::bounds::transform_point;
     use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-
-    /// A placement's `desired permutation` picks each region's `-<n>`
-    /// permutation, else one with no number.
-    #[test]
-    fn a_variant_picks_the_permutation_named_by_its_number() {
-        let names = ["base", "base-1", "base-7", "damaged-12"];
-        assert_eq!(ce_region_permutation(&names, Some(7)), Some("base-7"));
-        assert_eq!(ce_region_permutation(&names, Some(12)), Some("damaged-12"));
-        assert_eq!(ce_region_permutation(&names, Some(3)), Some("base"), "no -3: one with no number");
-        assert_eq!(ce_region_permutation(&names, Some(0)), Some("base"), "no variant: the first");
-        assert_eq!(ce_region_permutation(&names, None), Some("base"));
-        // The control: a number in the middle of a name is no number.
-        assert_eq!(permutation_number("arm-2b"), None);
-        assert_eq!(permutation_number("head-07"), Some(7));
-        assert_eq!(ce_region_permutation(&["x-1", "x-2"], Some(5)), Some("x-1"), "nothing fits: the first");
-        let empty: [&str; 0] = [];
-        assert_eq!(ce_region_permutation(&empty, Some(1)), None);
-    }
 
     /// The sky's placement: a point 1024 units out lands one unit from the
     /// eye, and the eye stays where it is (`p' = eye + (p − eye) / 1024`).

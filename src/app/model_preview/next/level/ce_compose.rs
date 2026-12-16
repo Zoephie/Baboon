@@ -2468,7 +2468,7 @@ mod tests {
     /// counts.
     #[test]
     fn ce_objects_take_functions_lights_and_shadows() {
-        use crate::app::model_preview::next::games::halo_ce::level_objects::input_names;
+        use blam_sim::objects::object_definitions_halo1::input_names;
         let (mut levels, mut switched_off) = (0, 0usize);
         for (scenario, name) in LEVELS {
             let Some((level, scene)) = compose(scenario) else { continue };

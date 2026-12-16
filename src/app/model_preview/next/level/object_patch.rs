@@ -188,7 +188,7 @@ struct CeAdapter<'l> {
     tag_source: crate::core::source::TagSource,
     provider: blam_sim::tag_files::BackendTags,
     /// The object-lighting context, made on the first rebuild.
-    lighting: Option<crate::app::model_preview::next::games::halo_ce::level_objects::CeObjectLighting>,
+    lighting: Option<blam_sim::render::render_objects_static_lighting_halo1::CeObjectLighting>,
     /// The last build, for [`ObjectBuilder::commit`]: the object and the
     /// materials its build made.
     pending: Option<(
@@ -212,7 +212,8 @@ impl<'l> CeAdapter<'l> {
 
 impl ObjectBuilder for CeAdapter<'_> {
     fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String> {
-        use crate::app::model_preview::next::games::halo_ce::level_objects::{CeObjectBuilder, CeObjectCaches, CeObjectLighting, ce_build_level_object};
+        use crate::app::model_preview::next::games::halo_ce::level_objects::{CeObjectBuilder, CeObjectCaches, ce_build_level_object};
+        use blam_sim::render::render_objects_static_lighting_halo1::CeObjectLighting;
         let level = &self.loaded.level;
         let ce = self.loaded.scene.ce.as_ref().ok_or("not a Halo CE level")?;
         let assembly = &ce.view.assembly;
