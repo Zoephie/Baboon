@@ -55,6 +55,12 @@ impl TagReader {
         Self::with_game_shaders(source, true)
     }
 
+    /// The engine's loader this reader wraps, its preview state kept as the
+    /// loader's host state (for a renderer that takes a [`TagLoader`]).
+    pub(in crate::app::model_preview) fn into_loader(self) -> TagLoader {
+        self.0
+    }
+
     /// A reader for a preview with Game Shaders as `game_shaders` says
     /// ([`TagLoader::game_shaders`]): through the tag store's instance table,
     /// in the load scope of the thread reading.

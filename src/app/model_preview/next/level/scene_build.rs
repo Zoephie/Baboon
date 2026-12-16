@@ -126,7 +126,7 @@ pub struct LevelScene {
     /// A Reach level's game frame (LV-R).
     pub reach: Option<super::reach_compose::ReachPart>,
     /// A Halo 4 level's game frame (H4-B).
-    pub halo4: Option<super::halo4_compose::Halo4Part>,
+    pub halo4: Option<blam_render::render::views::render_player_view_halo4::Halo4Part>,
     /// A Halo 2 level's game frame (LV-2).
     pub halo2: Option<super::halo2_compose::Halo2Part>,
     /// A Halo CE level's game frame (LV-C).

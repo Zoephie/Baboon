@@ -243,7 +243,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         timings.step("scene build and dressing");
         (None, scene, None)
     } else if blam_sim::game::game_rules::is_halo4_engine(level.scenario.game) {
-        let scene = super::halo4_compose::build_halo4_level_scene(&level, &source);
+        let scene = blam_render::render::views::render_player_view_halo4::build_halo4_level_scene(&level, &source, &super::halo4_compose::BaboonH4Host);
         timings.step("scene build and dressing");
         (None, scene, None)
     } else if level.scenario.game == GameId::Halo2 {
