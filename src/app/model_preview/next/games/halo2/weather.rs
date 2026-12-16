@@ -3,46 +3,13 @@
 
 #[cfg(test)]
 pub(in crate::app::model_preview::next::games::halo2) mod kit_tests {
-    #![allow(unused_imports)]
     use blam_render::render::render_weather_halo2::*;
-    use std::collections::HashMap;
-    use std::fmt::Write as _;
-    use std::sync::{Arc, Mutex, PoisonError};
-    use blam_sim::render::render_weather_halo2::{TagWind, WeatherCamera, WeatherLive, WeatherParticle, WeatherParticleSystem, WindModel, weather_fade};
-    use blam_render::render::render_structure_halo2::bitmap_texture;
-    use blam_render::render::screen_postprocess_halo2::H2ScreenStage;
+    use std::sync::Arc;
+    use blam_sim::render::render_weather_halo2::{WeatherParticle, WeatherParticleSystem};
     use blam_render::render::screen_postprocess_halo2::screen_stage;
-    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
-    use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
     use blam_sim::render::render_view::View;
-    use blam_render::rasterizer::rasterizer_states::BlendKey;
-    use blam_render::rasterizer::rasterizer_states::CompareKey;
-    use blam_render::rasterizer::rasterizer_states::CullKey;
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::Filter;
-    use blam_render::rasterizer::rasterizer_states::PassState;
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::SamplerState;
-    use blam_render::rasterizer::rasterizer_states::ShaderId;
-    use blam_render::render_methods::render_method_submit::MaterialTexture;
-    use blam_render::render_methods::render_method_submit::StorageData;
-    use blam_render::render_methods::render_method_submit::DrawContext;
-    use blam_render::render_methods::render_method_submit::EntryName;
-    use blam_render::render_methods::render_method_submit::MaterialPasses;
-    use blam_render::render_methods::render_method_submit::PassRef;
-    use blam_render::render_methods::render_method_submit::VertexKind;
-    use blam_render::render::render_visibility::VisibleSet;
-    use blam_render::render::render_stages::DrawOrder;
-    use blam_render::render::render_stages::FrameDesc;
-    use blam_render::render::render_stages::PassFilter;
-    use blam_render::render::render_stages::Select;
-    use blam_render::render::render_stages::StageDesc;
-    use blam_render::render::render_stages::StageKind;
-    use blam_render::render::render_stages::StageView;
-    use blam_render::render::render_stages::TargetRef;
-    use blam_render::render::render_stages::TargetSet;
-    use blam_shade::dxbc::{Library, Role};
-    use blam_shade::interface::{Attribute, StorageBinding, UniformBlock, ValueType};
+    use blam_shade::dxbc::Role;
     use blam_tags::tag_file_backends::TagSource;
-    use blam_sim::render::render_weather_halo2::{WeatherCorner, WeatherKind};
 
     /// The Halo 2 kit's folder holding its executables (`halo2_tag_test.exe`,
     /// the DXBC scan's root): skipped without `BLAM_TEST_H2EK`, a failure

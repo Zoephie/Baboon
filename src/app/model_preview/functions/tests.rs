@@ -1,22 +1,7 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::read::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::change_colors::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::shield::*;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::halo3::DeviceRestValues;
-#[allow(unused_imports)]
 use blam_tags::game::GameFamily;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::halo3::halo3_rest_inputs;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::halo3::read_gen3_object_functions;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::halo3::halo3_test_functions;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::controls::*;
 
 use blam_sim::objects::function_exports_halo2::DEVICE_EXPORTS;
 use blam_sim::objects::function_exports_halo2::OBJECT_EXPORTS;

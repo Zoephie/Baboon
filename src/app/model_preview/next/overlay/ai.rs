@@ -303,7 +303,6 @@ fn build_performances(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_tags::math::real_math::plus as add;
     use super::*;
     use blam_sim::scenario::scenario_ai_shapes::read_ai_shapes;

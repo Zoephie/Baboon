@@ -9,7 +9,4 @@
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-use blam_sim::animations::ik_sets_halo4::*;
-
 mod own_tests;

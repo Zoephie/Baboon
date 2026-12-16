@@ -7,25 +7,16 @@
 
 #![cfg(test)]
 
-#[allow(unused_imports)]
 use blam_render::decorators::decorators_halo4::*;
-#[allow(unused_imports)]
 use blam_render::decorators::decorators_reach::decorator_layout;
-#[allow(unused_imports)]
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
-#[allow(unused_imports)]
 use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
-#[allow(unused_imports)]
 use blam_shade::hlsl::emit::Stage;
-#[allow(unused_imports)]
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use blam_render::rasterizer::rasterizer_shader_definitions_halo4::h4_explicit_path;
-#[allow(unused_imports)]
 use blam_sim::decorators::decorator_draw_halo4::decorator_tan_half_fov;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::View;
 use blam_sim::scenario::wind_halo4::{H4WindClock, WindRule};
-#[allow(unused_imports)]
 use crate::app::model_preview::load::TagReader;
 
 /// The world-space xy a decorator vertex moves by in the wind, as

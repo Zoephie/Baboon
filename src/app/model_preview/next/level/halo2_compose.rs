@@ -3,61 +3,48 @@
 #[cfg(test)]
 mod tests {
     use blam_render::render::views::render_player_view_halo2::*;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use std::collections::HashMap;
-    #[allow(unused_imports)]
-    use std::sync::{Arc, Mutex, OnceLock};
-    #[allow(unused_imports)]
-    use blam_sim::objects::object_placement::{CreatedObject, ObjectType};
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
+    use std::sync::Arc;
+    #[cfg(target_os = "macos")]
+    use blam_sim::objects::object_placement::ObjectType;
+    #[cfg(target_os = "macos")]
     use blam_sim::physics::collisions::LeafLocator as _;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_sim::scenario::scenario_constants::BspIndex;
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_fog_halo2::{FogMode, Halo2FogLevel, Halo2RenderFog, gamma as fog_gamma};
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
+    use blam_sim::scenario::scenario_fog_halo2::FogMode;
+    #[cfg(target_os = "macos")]
     use blam_sim::scenario::scenario_level_assembly_halo2::Halo2LevelAssembly;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_sim::scenario::scenario_zone_state::Level;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_structure::InstanceOrigin;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_structure::LevelScene;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_structure::point3d;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_lights_halo2::LIGHT_RECEIVER;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo2::receivers_in_view;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::views::render_player_view_halo2::H2Bloom;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view_halo2::entries;
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_fog_halo2::{PlanarFlags, RASTERIZER_FOG_PLANAR_SEPARATE_ENABLED, cluster_in_planar_fog, planar_split_instances};
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
+    use blam_sim::scenario::scenario_fog_halo2::cluster_in_planar_fog;
+    #[cfg(target_os = "macos")]
     use blam_sim::decorators::decorators_halo2::gather_decorators;
-    #[allow(unused_imports)]
-    use blam_sim::objects::object_placement_halo2::{object_group_tag, placement_transform};
-    #[allow(unused_imports)]
-    use blam_sim::structures::structures_halo2::{H2Probe, h2_probe_sample, h2_probes_of};
-    #[allow(unused_imports)]
+    use blam_sim::objects::object_placement_halo2::placement_transform;
+    use blam_sim::structures::structures_halo2::h2_probes_of;
     use blam_sim::geometry::geometry_definitions_halo2::h2_prt_lighting;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view::LevelSource;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::EntryName;
-    #[allow(unused_imports)]
-    use blam_render::render::render_instance::Instance;
-    #[allow(unused_imports)]
-    use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_stages::FrameDesc;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_stages::StageView;
 
     /// H2-HOLO: a placed object draws the variant the game makes it as,
@@ -2007,31 +1994,17 @@ mod object_builder_tests {
     use blam_sim::scenario::scenario_zone_state::level_load;
     use blam_tags::game::GameId;
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use std::collections::HashMap;
-    #[allow(unused_imports)]
-    use std::sync::{Arc, Mutex, OnceLock};
-    #[allow(unused_imports)]
-    use blam_sim::physics::collisions::LeafLocator as _;
-    #[allow(unused_imports)]
+    use std::sync::Arc;
     use blam_sim::scenario::scenario_level_assembly_halo2::Halo2LevelAssembly;
-    #[allow(unused_imports)]
     use blam_sim::scenario::scenario_zone_state::Level;
-    #[allow(unused_imports)]
     use blam_render::render::render_structure::LevelScene;
-    #[allow(unused_imports)]
     use blam_render::render::render_structure_halo2::H2InstanceData;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view::LevelSource;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::Instance;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialId;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshId;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshPart;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::PickId;
 
     const SCENARIO: &str = "scenarios\\solo\\07a_highcharity\\07a_highcharity";
@@ -2179,9 +2152,6 @@ mod shadow_selection_tests {
     use blam_sim::scenario::scenario_zone_state::level_load;
     use blam_tags::game::GameId;
     use blam_tags::math::RealPoint3d;
-    #[allow(unused_imports)]
-    use blam_sim::physics::collisions::LeafLocator as _;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view::LevelSource;
 
     /// F15 H2-SHADOW-POP (build f15-2129): 06a's dead grunt by the crates
@@ -2264,8 +2234,6 @@ mod preview_memo {
     use blam_render::render::views::render_player_view_halo2::*;
     use blam_render::main::main_game::LevelRequest;
     use blam_render::main::main_game::load_level;
-    #[allow(unused_imports)]
-    use blam_sim::physics::collisions::LeafLocator as _;
 
     fn scene_print(scene: &blam_render::render::render_scene::Scene) -> u64 {
         use std::hash::{Hash, Hasher};

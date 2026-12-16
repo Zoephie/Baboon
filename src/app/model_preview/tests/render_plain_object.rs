@@ -1,21 +1,12 @@
 //! Tests of the renderer's plain object frame (`blam_render::render::render_plain_object`)
 //! that build their frames through the app's loads and kits.
-#![allow(unused_imports)]
-#[allow(unused_imports)]
 use blam_render::rasterizer::rasterizer_render_targets::DEPTH_CLEAR;
-#[allow(unused_imports)]
 use blam_render::rasterizer::rasterizer_states::CullKey;
-#[allow(unused_imports)]
 use blam_render::render::render_debug::grid_line_color;
-#[allow(unused_imports)]
 use blam_render::render::render_scene::Scene;
-#[allow(unused_imports)]
 use blam_render::render::render_stages::StageKind;
-#[allow(unused_imports)]
 use blam_render::render::render_visibility::VisibleSet;
-#[allow(unused_imports)]
 use blam_render::render_methods::render_method_submit::MaterialEntry;
-#[allow(unused_imports)]
 use blam_sim::models::models::BatchOutline;
 
 
@@ -128,11 +119,7 @@ fn merging_moves_ids_past_the_scenes() {
 /// camera turned 0.3 radians.
 #[cfg(all(test, target_os = "macos"))]
 mod plain_object_gate {
-    #[allow(unused_imports)]
     use blam_render::render::render::ModelGpuFrame;
-    #[allow(unused_imports)]
-    use blam_render::render::render::RenderMode;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
     use blam_render::render::render_plain_object::*;
     use crate::app::model_preview::harness::kit::kit_source;

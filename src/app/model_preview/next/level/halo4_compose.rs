@@ -40,274 +40,27 @@ mod tests {
     use blam_render::render::views::render_player_view_halo4::*;
     use super::BaboonH4Host;
     use crate::app::model_preview::load::TagReader;
-    #[allow(unused_imports)]
-    use std::collections::HashMap;
-    #[allow(unused_imports)]
     use std::sync::Arc;
-    #[allow(unused_imports)]
-    use std::time::Instant;
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_lightmap_halo4::{Halo4BspEntryLighting, Halo4Entry, halo4_bsp_lighting, uvs_of};
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4LevelAssembly, halo4_bloom_override_applies, halo4_level_assembly};
-    #[allow(unused_imports)]
-    use blam_sim::structures::structure_lighting_info_halo4::analytic_light_info;
-    #[allow(unused_imports)]
+    use blam_sim::scenario::scenario_lightmap_halo4::{Halo4BspEntryLighting, halo4_bsp_lighting};
+    use blam_sim::scenario::scenario_level_assembly_halo4::halo4_level_assembly;
     use blam_sim::scenario::scenario_zone_state::Level;
-    #[allow(unused_imports)]
-    use blam_sim::tag_files::BackendTags;
-    #[allow(unused_imports)]
-    use blam_tags::render_model::GeometryPartType;
-    #[allow(unused_imports)]
-    use blam_render::render::render_structure::InstanceOrigin;
-    #[allow(unused_imports)]
-    use blam_render::render::render_structure::LevelScene;
-    #[allow(unused_imports)]
-    use blam_sim::tag_files::tag_fields::elements;
-    #[allow(unused_imports)]
-    use blam_sim::bitmaps::bitmap_images::Image;
-    #[allow(unused_imports)]
-    use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-    #[allow(unused_imports)]
-    use blam_tags::render_method::AlphaBlendMode;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::Gen3Material;
-    #[allow(unused_imports)]
-    use blam_sim::render::camera_fx_settings_halo4::read_h4_color_grading;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::resolve_h4_material;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::resolve_h4_water_material;
-    #[allow(unused_imports)]
-    use blam_render::host::resolve_caches;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_view::DepthConvention;
-    #[allow(unused_imports)]
-    use blam_render::render::screen_postprocess_halo2::screen_instance;
-    #[allow(unused_imports)]
-    use blam_render::render::screen_postprocess_halo2::screen_quad;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view::BitmapSource;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view::LevelSource;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::ALBEDO;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::BILINEAR_CLAMP;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4Bitmap;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4BspBindings;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4LevelLighting;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view_halo4::LIGHTMAP_TEXTURE_NAMES;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::STATIC_LIGHTING;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::TRANSPARENT;
-    #[allow(unused_imports)]
-    use blam_sim::render::lighting_interface_halo4::cluster_entry;
-    #[allow(unused_imports)]
-    use blam_render::render::render_structure_halo4::entry_technique;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::h4_level_frame;
-    #[allow(unused_imports)]
-    use blam_render::render::render_structure_halo4::level_vertices;
-    #[allow(unused_imports)]
-    use blam_render::render::render_structure_halo4::structure_technique;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo4::H4LevelGlobals;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::H4Material;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::h4_level_layout;
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::H4SinglePassComposite;
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::composite_quad;
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::composite_stage;
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::decorator_stage;
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::h4_decorators_layer;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4ExposedGlobals;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4Exposure;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4Slot;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view_halo4::frame_targets;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_lens_flares_halo4::{halo4_effect_flag_flares, halo4_flare_sources};
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::forward::H4ForwardGlobals;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::forward::H4ForwardLights;
-    #[allow(unused_imports)]
-    use blam_sim::structures::structure_lighting_info_halo4::H4ForwardSpot;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::forward::forward_gobo_textures;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::forward::h4_forward_layer;
-    #[allow(unused_imports)]
-    use blam_sim::structures::structure_lighting_info_halo4::h4_forward_spots;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo4::SPOTLIGHT;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lightmap_shadows_halo4::H4ObjectShadows;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lightmap_shadows_halo4::h4_object_shadows_layer;
-    #[allow(unused_imports)]
-    use blam_render::render::render_water_halo4::H4Water;
-    #[allow(unused_imports)]
-    use blam_render::render::render_water_halo4::h4_water_layer;
-    #[allow(unused_imports)]
-    use blam_render::render::render_water_halo4::water_scene_copy_target;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::H4VolumeFog;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::H4VolumeFogApply;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::H4VolumeFogFix;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::H4VolumeFogFixPass;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::H4VolumeFogGlobals;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::H4VolumeFogPart;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::VOLUME_FOG_DEPTH;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::VOLUME_FOG_STENCIL;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::depth_pass_state;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::stencil_pass_state;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::volume_fog_shaders;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::volume_fog_halo4::volume_fog_targets;
-    #[allow(unused_imports)]
-    use blam_render::render::screen_postprocess_halo4::H4BloomLayer;
-    #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo4::H4BloomSettings;
-    #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo4::bloom_result;
-    #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo4::bloom_targets;
-    #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo4::is_bloom_stage;
-    #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo4::swap_bloom;
-    #[allow(unused_imports)]
-    use blam_sim::render::camera_fx_settings::CameraFxValues;
-    #[allow(unused_imports)]
-    use blam_sim::render::camera_fx_settings_halo4::{H4CameraFx, H4PostChoice, choose_struct, halo4_post_choice};
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view::Halo3Layer;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lens_flares_reach::ReachFlares;
-    #[allow(unused_imports)]
-    use blam_render::render::render_light_cones_halo4::h4_light_cones_layer;
-    #[allow(unused_imports)]
-    use blam_render::render::views::object_view_halo4::H4Composite;
-    #[allow(unused_imports)]
-    use blam_render::render::views::object_view_halo4::H4CompositeSettings;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::atmosphere_fog_halo4::FOG_PASSES;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::atmosphere_fog_halo4::H4FogPass;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::atmosphere_fog_halo4::fog_entries;
-    #[allow(unused_imports)]
-    use blam_render::sky_atm::atmosphere_fog_halo4::fog_quad;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::FOG_TABLE_TARGET;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::shadows::H4LightShadow;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::shadows::H4LightShadows;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_lights_halo4::gobo_aspect;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::shadows::h4_light_shadows_layer;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::screen::H4Gobo;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::screen::H4ScreenLight;
-    #[allow(unused_imports)]
-    use blam_render::render::render_lights_halo4::screen::LIGHT;
-    #[allow(unused_imports)]
-    use blam_sim::objects::object_lights_halo4::dynamic_lit_light;
-    #[allow(unused_imports)]
-    use blam_sim::objects::object_lights_halo4::shadowed_technique;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects_halo4::imposters::H4ObjectImposters;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects_halo4::imposters::H4ObjectToImpose;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects_halo4::imposters::h4_object_imposters_layer;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects_halo4::H4ObjectLighting;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects_halo4::H4ObjectMeshes;
-    #[allow(unused_imports)]
     use blam_render::render::render_objects_halo4::H4PassLight;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects_halo4::level_object_change_colors;
-    #[allow(unused_imports)]
     use blam_render::render::render_objects_halo4::level_object_lights;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Vertex;
-    #[allow(unused_imports)]
     use blam_render::render::render_objects::halo3_level_objects;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects::halo3_place_object_meshes;
-    #[allow(unused_imports)]
     use blam_sim::objects::object_placement::Halo3ObjectInputs;
-    #[allow(unused_imports)]
-    use blam_sim::objects::object_definitions::{Halo3ObjectModel, halo3_object_definition};
-    #[allow(unused_imports)]
-    use blam_tags::math::matrix_math::compose;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
-    #[allow(unused_imports)]
-    use blam_sim::visibility::visibility_collection::FadeRange;
-    #[allow(unused_imports)]
-    use blam_render::render::render_instance::Instance;
-    #[allow(unused_imports)]
-    use blam_render::render::render_instance::PickId;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects::RegionMask;
-    #[allow(unused_imports)]
-    use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::SamplerState;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::EntryName;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::InstanceLighting;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialEntry;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialId;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshDesc;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshEntry;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshId;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::PartKind;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
-    #[allow(unused_imports)]
-    use blam_shade::interface::TextureKind as InterfaceTextureKind;
 
 
     /// With the H2AMP kit: `ca_relic` loads through the level loader's Halo 4

@@ -1,48 +1,12 @@
 //! Tests of `crate::app::model_preview::h4::lights` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_sim::game::game_time::TICKS_PER_SECOND;
-#[allow(unused_imports)]
 use std::f32::consts::PI;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagFunction, TagStruct};
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
+use blam_tags::TagFunction;
 use blam_sim::math::function_definitions::NamedFunction;
-#[allow(unused_imports)]
-use blam_sim::math::function_definitions::tag_function_at;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::posed_on;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::object_value;
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-#[allow(unused_imports)]
-use crate::app::model_preview::load::TagReader;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::AttachedLightReaders;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::ObjectAttachment;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::Placement;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::read_attached_lights;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::unit_unless_under_micro;
 
-#[allow(unused_imports)]
 use blam_sim::objects::object_lights_halo4::*;
 
 /// `EffectsSubmitCheapAttachment`'s camera fade: no distances, whole;

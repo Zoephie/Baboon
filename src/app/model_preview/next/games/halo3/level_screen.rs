@@ -1,24 +1,8 @@
 //! Moved to `blam_sim::effects::screen_effect`; its kit tests stay here.
 
 mod tests {
-    #[allow(unused_imports)]
-    use std::sync::{Arc, Mutex, PoisonError};
-    #[allow(unused_imports)]
     use blam_sim::render::camera_fx_settings::{CameraFxValues, ScreenFx};
-    #[allow(unused_imports)]
-    use blam_sim::effects::effects::EffectOnsets;
-    #[allow(unused_imports)]
-    use blam_sim::objects::object_functions::FunctionValues;
-    #[allow(unused_imports)]
-    use blam_sim::effects::screen_effect::Gen3ScreenEffectAt;
-    #[allow(unused_imports)]
-    use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-    #[allow(unused_imports)]
-    use blam_sim::effects::screen_effect::gen3_screen_settings;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_view::view_frame_of;
 
     use blam_sim::effects::screen_effect::*;
     use blam_sim::camera::flying_camera::FlyingCamera;

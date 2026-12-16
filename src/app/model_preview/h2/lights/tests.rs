@@ -1,63 +1,15 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag_in_any;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Image;
-#[allow(unused_imports)]
-use blam_sim::math::function_definitions::tag_function_at;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::posed_on;
-#[allow(unused_imports)]
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-#[allow(unused_imports)]
 use blam_sim::render::render_lights_dx9::Dx9Light;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::for_each_attached_part;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::part_markers;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::object_input;
-#[allow(unused_imports)]
-use crate::app::model_preview::materials::decode_image;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
 use blam_tags::math::color_math::RgbInterpolation;
-#[allow(unused_imports)]
 use blam_sim::effects::lens_flares::FlareSprite;
-#[allow(unused_imports)]
 use blam_sim::effects::lens_flares::OcclusionOffset;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::UNSET;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
 use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::lerp;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::lcg_step;
-#[allow(unused_imports)]
 use blam_sim::effects::effect_parts_halo2::H2EffectLight;
-#[allow(unused_imports)]
-use blam_sim::effects::effect_parts_halo2::H2EffectPart;
-#[allow(unused_imports)]
-use blam_tags::bitmap::SamplerKind;
-#[allow(unused_imports)]
 use blam_sim::objects::lights_halo2::place::*;
-#[allow(unused_imports)]
 use blam_sim::objects::lights_halo2::flares::*;
-#[allow(unused_imports)]
 use blam_sim::objects::lights_halo2::light::*;
 
 use blam_sim::effects::effects::EffectTimes;

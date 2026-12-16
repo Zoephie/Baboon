@@ -7,12 +7,6 @@ use blam_sim::models::models::{LoadedObject, LoadedRenderModel, ModelVariant};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::{RenderModelPreviewMarker, RenderModelPreviewNode};
-
 pub(super) static NEXT_MODEL_GEOMETRY_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn model_preview_data(

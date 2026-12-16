@@ -1,22 +1,7 @@
 //! Moved to `blam_sim::sky_atm::atmosphere`; its kit tests stay here.
 
 mod tests {
-    #[allow(unused_imports)]
-    use std::collections::HashMap;
-    #[allow(unused_imports)]
     use blam_sim::objects::object_placement::ObjectType;
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_constants::BspMask;
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_zone_state::Level;
-    #[allow(unused_imports)]
-    use blam_tags_definitions::runtime::TagReference;
-    #[allow(unused_imports)]
-    use blam_sim::tag_files::BackendTags;
-    #[allow(unused_imports)]
-    use blam_tags::TagStruct;
-    #[allow(unused_imports)]
-    use blam_tags::math::RealEulerAngles3d;
 
     use blam_sim::sky_atm::atmosphere::*;
 

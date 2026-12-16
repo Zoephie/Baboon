@@ -1,76 +1,14 @@
 //! Tests of `crate::app::model_preview::gen3::effects::flares` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::ObjectAttachment;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::object_attachments;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagFunction, TagStruct};
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::PartFollow;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::EffectTimes;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::for_each_attached_part;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::part_frame;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::part_markers;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::read_part_placement;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
 use blam_sim::effects::lens_flares::CoronaRotation;
-#[allow(unused_imports)]
-use blam_sim::effects::lens_flares::FlareColorCurve;
-#[allow(unused_imports)]
-use blam_sim::effects::lens_flares::FlareSprite;
-#[allow(unused_imports)]
 use blam_sim::effects::lens_flares::OcclusionOffset;
-#[allow(unused_imports)]
-use blam_sim::effects::lens_flares::bitmap_aspect;
-#[allow(unused_imports)]
-use blam_sim::effects::lens_flares::block_function;
-#[allow(unused_imports)]
-use blam_sim::effects::lens_flares::corona_rotation;
-#[allow(unused_imports)]
-use blam_sim::effects::lens_flares::occlusion_inner_scale;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::periodic_functions::transition_function_evaluate;
-#[allow(unused_imports)]
-use blam_sim::math::function_definitions::tag_function_at;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::read_gen3_bitmap;
-#[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-#[allow(unused_imports)]
-use crate::app::model_preview::load::reader::TagReader;
-#[allow(unused_imports)]
-use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::SMALLEST;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::unit_by_reciprocal;
-#[allow(unused_imports)]
-use blam_tags::bitmap::SamplerKind;
 
-#[allow(unused_imports)]
 use blam_sim::effects::lens_flares_gen3::*;
 
 /// WP16a-30: Halo 3 hangs a `root` (or unnamed) flare once on node 0,

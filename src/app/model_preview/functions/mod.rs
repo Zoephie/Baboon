@@ -7,7 +7,7 @@
 //!
 //! Moved to `blam_sim::objects::object_functions`.
 
-#[allow(unused_imports)]
+#[cfg(test)]
 use blam_sim::objects::object_functions::*;
 mod controls;
 pub(in crate::app::model_preview) use controls::*;

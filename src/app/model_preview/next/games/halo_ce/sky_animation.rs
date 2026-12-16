@@ -4,11 +4,7 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_sim::render::render_sky_halo1::*;
-    #[allow(unused_imports)]
-    use blam_sim::models::render_model_markers::RenderModelPreviewNode;
-    #[allow(unused_imports)]
     use std::sync::Arc;
 
     /// With `BLAM_TEST_HCEEK`: the kit's one animated sky

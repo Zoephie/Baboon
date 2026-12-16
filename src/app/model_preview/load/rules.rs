@@ -4,7 +4,6 @@
 //! adds (its own controls, its view menu) is `panel::games`'.
 
 use blam_sim::game::game_rules_gen3::Gen3Rules;
-#[allow(unused_imports)]
 use blam_sim::game::game_rules::SimRules;
 use blam_sim::game::game_rules::LoadRules;
 

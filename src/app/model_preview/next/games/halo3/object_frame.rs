@@ -3,41 +3,23 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Shaders;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::ShaderId;
-    #[allow(unused_imports)]
     use blam_render::render::render_objects::RegionMask;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::DrawOrder;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::StageKind;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::TargetRef;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::EntryName;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::LIT;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialId;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_vertex_definitions::SKINNED_STRIDE;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_vertex_definitions::skinned_layout;
-    #[allow(unused_imports)]
     use blam_sim::models::models::RenderModelVertex;
-    #[allow(unused_imports)]
     use blam_sim::objects::object_definitions::Halo3ObjectModel;
-    #[allow(unused_imports)]
     use blam_sim::render::render_quads::layered_distance;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::DepthConvention;
-    #[allow(unused_imports)]
     use std::sync::Arc;
     use blam_render::render::views::object_view::*;
     use blam_render::render_methods::render_method_submit::ALBEDO;

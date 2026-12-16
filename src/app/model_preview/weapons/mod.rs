@@ -13,10 +13,6 @@ mod listed;
 pub(crate) use listed::ListedWeapons;
 pub(in crate::app::model_preview) use listed::list_weapons;
 #[cfg(test)]
-#[allow(unused_imports)]
-use blam_sim::{
-    animations::animation_ik::solve::descendants,
-    units::{unit_animation::*, units::*},
-};
+use blam_sim::units::{unit_animation::*, units::*};
 #[cfg(test)]
 mod tests;

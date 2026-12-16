@@ -1,20 +1,7 @@
 //! Tests of `crate::app::model_preview::h4::shadow` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_tags::TagFile;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::object_block;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::unit_or_unchanged;
 
-#[allow(unused_imports)]
 use blam_sim::render::render_lightmap_shadows_halo4::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;

@@ -9,8 +9,6 @@ use blam_sim::objects::object_attachments::Attached;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::app::model_preview::harness::kit::{kit_preview, kit_preview_with};
 use crate::app::model_preview::load::*;
-#[allow(unused_imports)]
-use blam_sim::game::game_rules::SimRules;
 use crate::core::game::GameId;
 
 /// Halo CE's cyborg holding `rifle`, from the kit's tags folder `root`.

@@ -5,7 +5,4 @@
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-use blam_sim::render::render_lightmap_shadows_reach::*;
-
 mod own_tests;

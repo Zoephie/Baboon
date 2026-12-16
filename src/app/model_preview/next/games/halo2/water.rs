@@ -3,29 +3,10 @@
 
 #[cfg(test)]
 mod kit_tests {
-    #![allow(unused_imports)]
     use blam_render::render::render_water_halo2::*;
-    use blam_render::rasterizer::rasterizer_textures::StoredBlocksTexture as _;
-    use std::collections::HashMap;
-    use std::sync::Arc;
-    use blam_sim::render::render_water_halo2::{Halo2Water, ROW, WaterCamera, water_grid, water_transform};
-    use blam_tags::TagStruct;
-    use blam_render::decorators::decorators_halo2::DecoratorVertex;
-    use blam_render::decorators::decorators_halo2::decorator_layout;
-    use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
-    use blam_sim::render::render_layers_dx9::Dx9Layer;
-    use blam_sim::render::pass_animation_dx9::animation_function;
-    use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
+    use blam_sim::render::render_water_halo2::Halo2Water;
     use crate::app::model_preview::load::reader::TagReader;
-    use blam_sim::render::render_view::View;
     use blam_render::rasterizer::rasterizer_states::CullKey;
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::Filter;
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::SamplerState;
-    use blam_render::render::render_stages::TargetRef;
-    use blam_render::render_methods::render_method_submit::MaterialTexture;
-    use blam_tags::math::real_math::Aabb;
-    use blam_render::render::render_mesh::MeshDesc;
-    use blam_render::render::render_mesh::MeshPart;
 
     /// With `BLAM_TEST_H2EK`: a flipbook's images are distinct textures to
     /// the cache (each its own key, each key its own pixels), so stepping

@@ -3,19 +3,13 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::ShaderId;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::StageDesc;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::TargetRef;
-    #[allow(unused_imports)]
     use blam_sim::decorators::decorator_tag_definitions::DecoratorSet;
-    #[allow(unused_imports)]
     use blam_sim::decorators::decorator_tag_definitions::shader::DecoratorShader;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
+    #[cfg(any(target_os = "macos", windows))]
     use std::sync::Arc;
     use blam_render::decorators::decorators::*;
     use blam_sim::decorators::decorator_tag_definitions::DecoratorMesh;

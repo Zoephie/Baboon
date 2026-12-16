@@ -1,88 +1,8 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_sim::math::random_math_halo1::CeRandom;
-#[allow(unused_imports)]
-use blam_tags::math::color_math::RgbInterpolation;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::function_slot_of;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Image;
-#[allow(unused_imports)]
-use blam_sim::physics::point_physics::PointPhysics;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::posed_on;
-#[allow(unused_imports)]
-use blam_sim::objects::lights_halo1::CeEffectLightDef;
-#[allow(unused_imports)]
-use blam_sim::objects::lights_halo1::CeLight;
-#[allow(unused_imports)]
-use blam_sim::objects::lights_halo1::read_effect_light;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::CePctlDef;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::CePctlQuad;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::CeRunningSystem;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::MOST_SYSTEM_PARTICLES;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::UnattachedStart;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::new_unattached;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::read_pctl_def;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::unattached_quads;
-#[allow(unused_imports)]
-use blam_sim::effects::particle_systems_halo1::update_unattached;
-#[allow(unused_imports)]
-use blam_sim::render::render_blend_halo1::FramebufferBlend;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_group_halo1::CeSecondaryDraw;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_group_halo1::CeSecondaryMap;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_group_halo1::CeSpriteFrame;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_group_halo1::CeSpriteSheet;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_group_halo1::read_secondary_map;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_group_halo1::read_sprite_sheet;
-#[allow(unused_imports)]
-use blam_sim::game::game_time_halo1::CeTicks;
-#[allow(unused_imports)]
-use blam_sim::game::game_time_halo1::PRE_ROLL;
-#[allow(unused_imports)]
-use blam_sim::game::game_time_halo1::STEP;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::argb;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::perpendicular;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::unit_or_unchanged;
-#[allow(unused_imports)]
 use blam_sim::effects::effects_halo1::read::*;
-#[allow(unused_imports)]
-use blam_sim::effects::effects_halo1::place::*;
-#[allow(unused_imports)]
 use blam_sim::effects::effects_halo1::events::*;
-#[allow(unused_imports)]
 use blam_sim::effects::effects_halo1::sim::*;
-#[allow(unused_imports)]
-use blam_sim::effects::effects_halo1::draw::sprite_basis as ce_sprite_basis;
-#[allow(unused_imports)]
-use blam_sim::effects::effects_halo1::draw::*;
 
 
 

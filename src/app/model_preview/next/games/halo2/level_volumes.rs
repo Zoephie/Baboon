@@ -3,37 +3,7 @@
 
 #[cfg(test)]
 mod kit_tests {
-    #![allow(unused_imports)]
     use blam_render::effects::light_volumes_halo2::*;
-    use std::sync::{Arc, Mutex, PoisonError};
-    use blam_sim::objects::antennas::Antenna;
-    use blam_sim::bitmaps::bitmap_images::Image;
-    use blam_sim::bitmaps::bitmap_images::ImageTexels;
-    use blam_sim::render::render_quads::AntennaQuad;
-    use blam_sim::objects::object_functions::FunctionValues;
-    use blam_tags::render_method::AlphaBlendMode;
-    use blam_sim::effects::light_volumes_halo2::H2LightVolume;
-    use blam_sim::objects::lights_halo2::AttachmentDraw;
-    use blam_sim::effects::liquid_halo2::H2LiquidAt;
-    use blam_sim::effects::liquid_halo2::LiquidScratch;
-    use blam_sim::render::render_view::View;
-    use blam_render::effects::effects::add_part;
-    use blam_render::effects::effects::placeholder_mesh;
-    use blam_render::effects::particle_emitter_material::CornerFeed;
-    use blam_render::effects::particle_emitter_material::MaterialFeed;
-    use blam_render::effects::particle_emitter_material::ParticleMaterial;
-    use blam_render::effects::effect_scenery_halo1::ce_world_corners;
-    use blam_render::effects::effect_scenery_halo1::local_frame;
-    use blam_render::effects::particle_emitter::pack_corners;
-    use blam_sim::render::render_view::view_frame_of;
-    use blam_tags::math::real_math::Aabb;
-    use blam_tags::math::matrix_math::transform_point;
-    use blam_render::render_methods::render_method_submit::StorageData;
-    use blam_render::render_methods::render_method_submit::MaterialEntry;
-    use blam_render::render_methods::render_method_submit::MaterialId;
-    use blam_render::render::render_scene::Scene;
-    use blam_sim::effects::particles::ParticleCorner;
-    use blam_sim::effects::particles::SpriteShader;
     use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_render::render::views::render_player_view_halo2::build_halo2_level_scene;
 

@@ -1,30 +1,7 @@
 //! Tests of `crate::app::model_preview::ce::functions` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_tags::{TagFieldData, TagFile, TagStruct};
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::game::game_time::TICKS_PER_SECOND;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::ChangeColors;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::ChangePermutation;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_options_halo1::CeOption;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_options_halo1::TransitionFunction;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_options_halo1::ce_options;
-#[allow(unused_imports)]
-use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
-#[allow(unused_imports)]
-use blam_sim::math::function_definitions_halo1::transition_evaluate;
 
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::object_functions_halo1::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::export::load_referenced_tag_from_source;

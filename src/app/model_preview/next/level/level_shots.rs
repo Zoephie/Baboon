@@ -5,46 +5,20 @@
 //! are blam-render's (`render::render`'s `level_tests`).
 //!
 //! The child modules `use super::*`: what the debug frame had in scope.
-#![allow(unused_imports)]
 
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
 
-use blam_sim::camera::flying_camera::{FLYING_CAMERA_FOV_Y, FLYING_CAMERA_NEAR, FlyingCamera};
-use blam_sim::game::game_time::STILL_TIME;
-use blam_tags::math::real_math::BoundingSphere;
-use blam_sim::physics::collisions::LeafLocator;
-use blam_sim::scenario::scenario_constants::BspIndex;
-use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::structures::cluster_partitions::{
-    MAXIMUM_CLUSTERS_PER_OBJECT, ObjectLocationRetry, ObjectPartition, SOFT_SURFACE_MAXIMUM_SINK, engine_point, structure_clusters_in_sphere,
-};
+#[cfg(target_os = "macos")]
+use blam_sim::camera::flying_camera::FlyingCamera;
+#[cfg(target_os = "macos")]
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
+#[cfg(target_os = "macos")]
 use blam_sim::structures::structure_cluster_palettes::ClusterPaletteKind;
-use blam_sim::visibility::visibility_collection::{CameraClusterState, PortalGraph, VisibilityRegion, VisibilityRules, starting_cluster};
-use blam_sim::visibility::visibility_doors_level::LevelDoors;
-use blam_sim::visibility::visibility_portal_activation::PortalActivity;
-use blam_sim::visibility::visibility_portal_traversal::visibility_build_region;
-use blam_sim::visibility::visibility_projections_and_volumes::VisibilityProjection;
-use blam_tags::game::GameId;
-use blam_tags::math::{RealPoint3d, RealVector3d};
+use blam_sim::visibility::visibility_collection::CameraClusterState;
 
-use blam_render::render::render::{LevelClock, LevelMoment, advance_level, as_shown, draw_until_ready, level_animates, scene_at};
-use blam_render::render::render_debug_structure::{DebugColour, debug_frame, key_colour, material_colour};
-use blam_render::render::render_instance::DrawableTags;
-use blam_render::render::render_picking::Picked as PickedKind;
-use blam_render::render::render_plain::{PlainColour, plain_frame};
-use blam_render::render::render_scene::Scene;
-use blam_render::render::render_stages::FrameDesc;
-use blam_render::render::render_structure::LevelScene;
-use blam_render::render::render_visibility::{
-    LevelWalk, VisibleLevel, VisibleSet, camera_ray, cull, instance_sphere, level_object_partition, partition_objects, region_view, tan_half,
-    visible_level, walk_projection,
-};
-use blam_render::render::screen_postprocess::PostChainOf as _;
-use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render::render::{LevelMoment, advance_level, as_shown, draw_until_ready, scene_at};
+use blam_render::render::render_debug_structure::DebugColour;
+#[cfg(target_os = "macos")]
+use blam_render::render::render_visibility::{camera_ray, instance_sphere};
 
 
 
@@ -64,8 +38,6 @@ use blam_render::render_methods::render_method_submit::MaterialEntry;
 /// see-through pass (P1-C).
 #[cfg(all(test, target_os = "macos"))]
 mod level_shot {
-    #[allow(unused_imports)]
-    use blam_render::render::camera_fx_settings::read_exposure;
     use super::*;
     use blam_render::cache::cache_budget::Budget;
     use blam_render::cache::ResourceCaches;
@@ -1055,7 +1027,6 @@ mod level_shot {
                     document: document.as_ref(),
                     index: &index,
                     selection: &selection,
-                    hover: None,
                     hidden_nodes: &hidden,
                     state: &state,
                     view: &view,

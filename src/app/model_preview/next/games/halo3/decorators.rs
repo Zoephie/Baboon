@@ -3,27 +3,15 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::decorators::decorators::decorator_layout;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Decorator;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Shaders;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::CullKey;
-    #[allow(unused_imports)]
-    use blam_render::render::camera_fx_settings::read_exposure;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_vertex_definitions::VertexFormat;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_vertex_definitions::VertexLayout;
-    #[allow(unused_imports)]
     use blam_sim::decorators::decorator_bake::DecoratorGroup;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
     use blam_sim::visibility::visibility_collection::DistanceFade;
-    #[allow(unused_imports)]
     use blam_sim::visibility::visibility_collection::FadeRange;
     use blam_render::decorators::decorators::*;
     use blam_sim::decorators::decorator_bake::{decode_position, decode_scale, encode_instance};

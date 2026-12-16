@@ -10,7 +10,4 @@
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::object_functions_halo1::*;
-
 mod own_tests;

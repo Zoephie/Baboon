@@ -91,8 +91,6 @@ pub fn load_level_job_with_documents(ctx: &egui::Context, request: LevelRequest,
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view::LayerCounts;
     use super::*;
     use std::path::PathBuf;
     use blam_render::main::main_game::{LOAD_CANCELLED, LoadedLevel, load_level, load_level_cancellable, load_level_memoized};

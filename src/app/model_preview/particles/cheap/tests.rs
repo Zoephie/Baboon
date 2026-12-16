@@ -1,12 +1,7 @@
-#[allow(unused_imports)]
 use blam_sim::effects::effects::{EffectOnsets, EffectTimes};
-#[allow(unused_imports)]
-use blam_tags::math::real_math::{clamped_unit, cross, dot, minus};
-#[allow(unused_imports)]
+use blam_tags::math::real_math::dot;
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
 use blam_render::rasterizer::rasterizer_textures::StoredBlocksTexture as _;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;

@@ -17,8 +17,6 @@ use blam_render::render::render::ModelGpuFrame;
 
 mod visibility;
 pub(in crate::app::model_preview) use visibility::*;
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::marker_active;
 mod functions;
 pub(in crate::app::model_preview) use functions::*;
 

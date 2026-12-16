@@ -4,19 +4,12 @@
 /// Stored placement poses (`stored_poses`).
 #[cfg(test)]
 mod stored_pose_tests {
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshId;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use blam_sim::models::models::RenderModelVertex;
-    #[allow(unused_imports)]
     use blam_sim::objects::object_definitions::Halo3ObjectModel;
-    #[allow(unused_imports)]
     use blam_tags_definitions::runtime::TagReference;
-    #[allow(unused_imports)]
     use std::collections::HashMap;
-    #[allow(unused_imports)]
     use std::sync::Arc;
     use blam_render::render::render_objects::*;
     

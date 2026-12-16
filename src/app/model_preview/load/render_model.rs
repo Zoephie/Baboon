@@ -31,8 +31,6 @@ pub(in crate::app::model_preview) fn preview_model_tag(
 pub(in crate::app::model_preview) use blam_sim::models::render_models::{
     PartRule, PartSort,
 };
-#[allow(unused_imports)]
-pub(in crate::app::model_preview) use blam_sim::models::render_models::part_draws;
 pub(in crate::app) use blam_sim::models::render_models::render_model_geometry as build_render_preview;
 
 /// Kit tests of the engine's render model geometry, read through the

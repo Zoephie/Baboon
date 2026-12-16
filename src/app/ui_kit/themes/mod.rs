@@ -55,7 +55,6 @@ macro_rules! tokens {
 
             /// How it follows the tokens it is derived from, per appearance.
             pub(in crate::app) fn rules(self) -> crate::app::ui_kit::themes::rules::Rules {
-                #[allow(unused_imports)]
                 use super::rules::*;
                 use Token::*;
                 match self {

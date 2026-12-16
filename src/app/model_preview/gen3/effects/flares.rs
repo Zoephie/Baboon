@@ -7,7 +7,4 @@
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-use blam_sim::effects::lens_flares_gen3::*;
-
 mod own_tests;

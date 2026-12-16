@@ -3,9 +3,7 @@
 #[cfg(test)]
 mod tests {
     use blam_shade::interface::TextureKind as InterfaceTextureKind;
-    #[allow(unused_imports)]
     use blam_render::render::render_structure_halo1::CeStructureBuilder;
-    #[allow(unused_imports)]
     use blam_tags::math::color_math::rgb_brightness_halo1;
     use blam_render::render::render_lights_halo1::specular::*;
 
@@ -68,4 +66,3 @@ mod tests {
         assert!(refused.contains("t1 holds"), "{refused}");
     }
 }
-

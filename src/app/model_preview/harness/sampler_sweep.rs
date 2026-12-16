@@ -22,8 +22,6 @@
 //! material tag of each kit, prints a `REFUSE` line per pass past 16 slots
 //! and a `NOTE` summary per game, and fails on any refusal. Without it, a
 //! fixed sample per game runs.
-#[allow(unused_imports)]
-use blam_render::render::views::render_player_view::level_sampler_groups;
 
 use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use super::kit::{kit_root, kit_source_at, tags_under};

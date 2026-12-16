@@ -10,14 +10,10 @@
 /// from a camera turned 0.3 radians.
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo1::materials::{DECAL, OPAQUE, TRANSPARENT};
     use blam_render::render::render::ModelGpuFrame;
-    #[allow(unused_imports)]
     use blam_render::render::render_lens_flares_halo1::object::CE_OBJECT_FLARES_STAGE;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
-    #[allow(unused_imports)]
     use blam_sim::models::models::RenderModelVertex;
     use blam_render::render::views::object_view_halo1::*;
     use crate::app::model_preview::harness::kit::kit_source;

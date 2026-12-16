@@ -4,16 +4,8 @@
 mod tests {
     use blam_render::render::render_structure_halo2::*;
     use blam_sim::render::render_primitive_halo2::{H2LevelUse, H2LightmapMode};
-    #[allow(unused_imports)]
-    use std::fmt::Write as _;
-    #[allow(unused_imports)]
     use blam_sim::render::render_layers_dx9::Dx9Layer;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
-    #[allow(unused_imports)]
-    use blam_sim::bitmaps::bitmap_images::Image;
-    #[allow(unused_imports)]
-    use blam_shade::translate::translate_halo2::{PixelShaderOptions, translate};
 
     /// F16 H2-MAT, the kit: 05b's `cliff_walls` (lightmap specular
     /// brightness 0.1) and `rock_a` (0) put their own brightness in the

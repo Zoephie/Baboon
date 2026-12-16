@@ -7,7 +7,4 @@
 //!
 //! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-use blam_sim::objects::antennas::*;
-
 mod own_tests;

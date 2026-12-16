@@ -13,14 +13,10 @@
 /// camera turned 0.3 radians, and the frame with the feature off.
 #[cfg(all(test, target_os = "macos"))]
 pub mod features_gate {
-    #[allow(unused_imports)]
     use blam_render::render::views::object_view::features::*;
     // The imports the moved code read through `super::*`.
-    #[allow(unused_imports)]
     use blam_render::render::views::object_view::CompositeSettings;
-    #[allow(unused_imports)]
     use blam_sim::models::model_features::paths::H3_LIGHTS;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
     use blam_sim::tag_files::test_kits::kit_source;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
@@ -480,28 +476,17 @@ pub mod features_gate {
 /// the camera turned 0.3 radians: a mis-posed object.
 #[cfg(all(test, target_os = "macos"))]
 pub mod object_view_gate {
-    #[allow(unused_imports)]
     use blam_render::render::views::object_view::*;
     // The imports the moved code read through `super::*`.
-    #[allow(unused_imports)]
     use std::collections::HashMap;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Shaders;
-    #[allow(unused_imports)]
     use blam_render::render::render::ModelGpuFrame;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::DepthConvention;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialEntry;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshDesc;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshEntry;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
     use blam_sim::tag_files::test_kits::kit_source;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
@@ -830,28 +815,17 @@ pub mod object_view_odst_gate {
 /// which must fail it, is the frame from a camera turned 0.3 radians.
 #[cfg(all(test, target_os = "macos"))]
 pub mod object_view_reach_gate {
-    #[allow(unused_imports)]
     use blam_render::render::views::object_view_reach::*;
     // The imports the moved code read through `super::*`.
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions_reach::ReachShaders;
-    #[allow(unused_imports)]
     use blam_render::render::render::ModelGpuFrame;
-    #[allow(unused_imports)]
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::DepthConvention;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialEntry;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshDesc;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshEntry;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
     use blam_sim::tag_files::test_kits::kit_source;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
@@ -1045,30 +1019,16 @@ pub mod object_view_reach_gate {
 /// not show the feature).
 #[cfg(all(test, target_os = "macos"))]
 pub mod object_view_reach_features_gate {
-    #[allow(unused_imports)]
     use blam_render::render::views::object_view_reach::features::*;
     // The imports the moved code read through `super::*`.
-    #[allow(unused_imports)]
     use blam_render::render::views::object_view_reach::ReachCompositeSettings;
-    #[allow(unused_imports)]
-    use blam_render::render::screen_postprocess_reach::ObjectScreen;
-    #[allow(unused_imports)]
-    use blam_render::render::render_objects_reach::shield_impact::shows_reach_shield;
-    #[allow(unused_imports)]
-    use blam_sim::models::model_features::paths::{PARTICLES, REACH_CHEAP_LIGHTS, REACH_LIGHTS};
-    #[allow(unused_imports)]
+    use blam_sim::models::model_features::paths::PARTICLES;
     use blam_render::render::render::ModelGpuFrame;
-    #[allow(unused_imports)]
     use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_view::{DepthConvention, Mat4};
-    #[allow(unused_imports)]
+    use blam_sim::render::render_view::DepthConvention;
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
     use blam_sim::models::model_features::paths::{GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS};
     use blam_sim::tag_files::test_kits::kit_source;
@@ -1656,20 +1616,10 @@ pub mod render_player_view_gate {
     use crate::app::model_preview::tests::engine_d::sprite_gate::SpriteCase;
     use crate::app::model_preview::tests::engine_d::sprite_gate::run_sprite_cases_split;
     use crate::app::model_preview::tests::engine_d::sprite_gate::with_particle_stage;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view::*;
     // The imports the moved code read through `super::*`.
-    #[allow(unused_imports)]
-    use std::sync::atomic::AtomicU32;
-    #[allow(unused_imports)]
-    use std::sync::RwLock;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::TargetRef;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
-    #[allow(unused_imports)]
-    use blam_render::render::screen_postprocess::PostChainOf as _;
-    #[allow(unused_imports)]
     use blam_render::render::render::ModelGpuFrame;
     use blam_sim::camera::orbiting_camera::eye_position;
     use blam_sim::render::render_view::camera_view_frame;
@@ -1752,42 +1702,40 @@ pub mod render_player_view_gate {
 // moved from blam-render src/render/views/object_view_halo2.rs (its tests module: kit_frame, kit_objects_build_one_part_per_pass, gate)
 #[cfg(test)]
 pub mod object_view_halo2_tests {
-    #[allow(unused_imports)]
+    #[cfg(any(target_os = "macos", windows))]
     use blam_render::render::views::object_view_halo2::*;
     // The imports the moved code read through `super::*`.
-    #[allow(unused_imports)]
-    use std::sync::{Arc, Mutex, PoisonError};
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
+    use std::sync::Arc;
+    #[cfg(target_os = "macos")]
     use blam_render::render::screen_postprocess_halo2::kit_library;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_sim::camera::orbiting_camera::eye_position;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_sim::render::render_layers_dx9::Dx9Layer;
-    #[allow(unused_imports)]
+    #[cfg(any(target_os = "macos", windows))]
     use blam_render::render::render::ModelGpuFrame;
-    #[allow(unused_imports)]
+    #[cfg(any(target_os = "macos", windows))]
     use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render_methods::render_method_submit::MaterialEntry;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render_methods::render_method_submit::MaterialPasses;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_mesh::MeshDesc;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_mesh::MeshEntry;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_stages::TargetRef;
-    #[allow(unused_imports)]
-    use blam_render::render::render_plain_object::plain_object_scene;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::render_stages::FrameDesc;
-    #[allow(unused_imports)]
+    #[cfg(any(target_os = "macos", windows))]
     use blam_render::render::render_stages::StageKind;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_tags::tag_file_backends::TagSource;
 
     /// A Halo 2 kit object's frame, as the GL preview's gate shoots it.
@@ -3612,20 +3560,14 @@ pub mod object_view_halo2_tests {
 // moved from blam-render src/render/views/render_player_view.rs (tests_object_picture::gpu)
 #[cfg(test)]
 pub mod render_player_view_object_picture_tests {
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_render::render::views::render_player_view::*;
     // The imports the moved code read through `super::*`.
-    #[allow(unused_imports)]
-    use std::sync::{Arc, RwLock};
-    #[allow(unused_imports)]
-    use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
-    use blam_tags::tag_file_backends::TagSource;
-    #[allow(unused_imports)]
-    use blam_render::render::screen_postprocess::PostChainOf as _;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
+    use std::sync::Arc;
+    #[cfg(target_os = "macos")]
     use blam_render::render::render::ModelGpuFrame;
-    #[allow(unused_imports)]
+    #[cfg(target_os = "macos")]
     use blam_sim::render::render_view::camera_view_frame;
 
     #[cfg(target_os = "macos")]

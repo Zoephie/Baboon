@@ -1,31 +1,11 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_tags::math::real_math::perpendicular;
-#[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::function_slot_of;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::unit_by_reciprocal;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::times::*;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::parts::*;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::object::*;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::events::*;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::placement::*;
 
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
@@ -487,7 +467,7 @@ fn an_events_effect_is_named_by_its_field_and_tag() {
 /// Halo 4's leaves it as authored.
 #[test]
 fn each_game_bakes_event_durations_as_its_postprocess_does() {
-    
+
     use crate::core::game::GameId;
     let bakes = |game| crate::app::model_preview::load::rules(Some(game)).sim.particles.bakes_event_durations;
     assert!(bakes(GameId::Halo3));
@@ -502,7 +482,7 @@ fn each_game_bakes_event_durations_as_its_postprocess_does() {
 #[test]
 fn a_kit_effects_durations_follow_its_games_bake() {
     use crate::app::export::geometry::load_referenced_tag_from_source;
-    
+
     use crate::core::game::GameId;
     for (game, path) in [
         (GameId::HaloReach, r"objects\equipment\armor_lockup\fx\looping"),

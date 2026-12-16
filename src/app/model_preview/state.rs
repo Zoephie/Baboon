@@ -707,7 +707,6 @@ pub(in crate::app) enum ModelTagPanelTab {
     ModelPreview,
 }
 
-#[allow(unused_imports)]
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 
 #[cfg(test)]

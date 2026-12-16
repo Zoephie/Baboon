@@ -34,13 +34,9 @@ mod export;
 use export::ExportFeature;
 pub(in crate::app) mod model_preview;
 use model_preview::*;
-#[allow(unused_imports)]
 use blam_sim::animations::animation_pose::DecodedAnimationPose;
-#[allow(unused_imports)]
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
-#[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-#[allow(unused_imports)]
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 mod editor;
 use editor::bitmap_state::*;
@@ -591,4 +587,3 @@ fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<GameId, String> {
     crate::app::kits::detect::fill_blank_editing_kit_inputs(&mut inputs, prefs);
     inputs
 }
-

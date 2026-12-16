@@ -1,49 +1,15 @@
 //! Tests of `crate::app::model_preview::gen3::effects::screen` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::math::matrix_math::Rows;
-#[allow(unused_imports)]
-use blam_tags::math::matrix_math::rows4_scaling;
-#[allow(unused_imports)]
-use blam_tags::math::matrix_math::rows_product;
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagFunction, TagStruct};
-#[allow(unused_imports)]
+use blam_tags::TagFunction;
 use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag_labelled;
-#[allow(unused_imports)]
-use blam_sim::math::function_definitions::tag_function_at;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::PartFollow;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::EffectOnsets;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::EffectTimes;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::for_each_attached_part;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::part_frame;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::read_part_placement;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-#[allow(unused_imports)]
-use crate::app::model_preview::load::reader::TagReader;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
 
 use crate::app::export::load_referenced_tag_from_source;
-#[allow(unused_imports)]
 use blam_sim::effects::screen_effect::*;
 use blam_sim::effects::screen_effect::add_screen_shader_materials;
 use blam_sim::models::models::LoadedRenderModel;

@@ -1,53 +1,11 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::effects::particles::read_sprite_shader;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::posed_on;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::EffectOnsets;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::EffectTimes;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::for_each_attached_part;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::part_frame;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::read_part_placement;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
-use blam_sim::effects::particles::ParticleCorner;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::SpriteShader;
-#[allow(unused_imports)]
-use blam_sim::effects::particles::lightmap_tint;
-#[allow(unused_imports)]
-use blam_sim::effects::particles::particle_exposure;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::clamped_unit;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
 use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::minus;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::high24_over_2_24;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::lcg_step;
-#[allow(unused_imports)]
 use blam_sim::effects::strips::load::*;
-#[allow(unused_imports)]
 use blam_sim::effects::strips::field::*;
 
 use blam_sim::render::render_exposure::stops_alt_exposure;

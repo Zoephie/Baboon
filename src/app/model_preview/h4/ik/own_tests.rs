@@ -1,32 +1,7 @@
 //! Tests of `crate::app::model_preview::h4::ik` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::animation::AnimationGroup;
-#[allow(unused_imports)]
-use blam_tags::math::matrix_math::Matrix4;
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagStruct};
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::RenderModelPreviewNode;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::IkHolder;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::IkMarker;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::PoseSolver;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::two_bone_ik;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::holder_of;
-#[allow(unused_imports)]
-use blam_tags::math::matrix_math::rigid_inverse;
 
 use crate::core::format::TagNameIndexExt as _;
 use blam_sim::animations::ik_sets_halo4::H4IkSet;

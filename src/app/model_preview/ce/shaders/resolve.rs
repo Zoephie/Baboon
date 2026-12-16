@@ -2,15 +2,10 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::ResolveCaches;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
-    #[allow(unused_imports)]
     use blam_sim::render::pass_animation_halo1::CeNumeric;
-    #[allow(unused_imports)]
     use blam_sim::render::render_method_resolve_halo1::ModelShaderScales;
-    #[allow(unused_imports)]
     use std::sync::Arc;
     use blam_sim::render_methods::render_state_dx9::Dx9Compare;
     use blam_sim::render_methods::render_state_dx9::Dx9Depth;
@@ -82,4 +77,3 @@ mod tests {
         );
     }
 }
-

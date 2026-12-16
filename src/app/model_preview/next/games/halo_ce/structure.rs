@@ -2,45 +2,25 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions_halo1::read_source;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::CullKey;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::DrawOrder;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
-    #[allow(unused_imports)]
     use blam_render::render::render_stages::TargetRef;
-    #[allow(unused_imports)]
     use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view_halo1::level_view::CeLevelView;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::SortLayer;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_vertex_definitions::skinned_layout;
-    #[allow(unused_imports)]
     use blam_shade::translate::Target;
-    #[allow(unused_imports)]
     use blam_shade::translate::translate_halo1::translate_fx_for;
-    #[allow(unused_imports)]
     use blam_sim::geometry::geometry_definitions::LevelGeometry;
-    #[allow(unused_imports)]
     use blam_tags::render_model::RenderVertex;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
     use blam_sim::scenario::scenario_level_assembly_halo1::Halo1ShaderFacts;
-    #[allow(unused_imports)]
     use blam_sim::scenario::scenario_lightmap::LightmapBsp;
-    #[allow(unused_imports)]
     use blam_sim::structures::structures::StructureBspModel;
-    #[allow(unused_imports)]
     use std::sync::Arc;
     use blam_render::render::render_structure_halo1::*;
     use blam_render::render_methods::render_method_submit_halo1::materials::TRANSPARENT;
@@ -327,4 +307,3 @@ mod tests {
         assert!(changed * 2 > drawn, "the diffuse pass changed only {changed} of {drawn} drawn pixels: EQUAL depth missed");
     }
 }
-

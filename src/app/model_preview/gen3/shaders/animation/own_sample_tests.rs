@@ -1,10 +1,7 @@
 //! Tests of `crate::app::model_preview::gen3::shaders::animation` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
-use blam_tags::tag_function::FunctionType;
 
 use blam_sim::render::parameter_animation_gen3::*;
 

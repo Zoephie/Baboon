@@ -1,80 +1,15 @@
 //! Tests of `crate::app::model_preview::h2::contrails` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use std::collections::VecDeque;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::{TagFieldData, TagFile, TagStruct};
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_options_halo1::CeOption;
-#[allow(unused_imports)]
 use blam_sim::tag_files::tag_options_halo1::FadeMode;
-#[allow(unused_imports)]
 use blam_sim::effects::contrails_common::ContrailScales;
-#[allow(unused_imports)]
-use blam_sim::effects::contrails_common::ContrailSequence;
-#[allow(unused_imports)]
-use blam_sim::effects::contrails_common::contrail_fade;
-#[allow(unused_imports)]
-use blam_sim::effects::contrails_common::contrail_frames;
-#[allow(unused_imports)]
-use blam_sim::effects::contrails_common::points_due;
-#[allow(unused_imports)]
-use blam_sim::effects::contrails_common::scaled_by;
-#[allow(unused_imports)]
-use blam_sim::effects::contrails_common::spread_point;
-#[allow(unused_imports)]
-use blam_sim::effects::contrails_common::trim_done_tail;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Image;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::posed_on;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
 use blam_tags::render_method::AlphaBlendMode;
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-#[allow(unused_imports)]
-use blam_sim::game::game_clock::SimClock;
-#[allow(unused_imports)]
 use blam_sim::game::game_clock::frame_steps;
-#[allow(unused_imports)]
-use crate::app::model_preview::load::TagReader;
-#[allow(unused_imports)]
-use blam_sim::objects::attachment_markers_halo2::CONTRAIL_MARKERS;
-#[allow(unused_imports)]
-use blam_sim::objects::attachment_markers_halo2::h2_attachments_of;
-#[allow(unused_imports)]
-use blam_sim::objects::attachment_markers_halo2::h2_markers;
-#[allow(unused_imports)]
-use blam_sim::objects::lights_halo2::attachment_value;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::checked_unit;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::unit_or_up;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::unit_unless_under_micro;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::high16_over_65536;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::lcg_step;
 
-#[allow(unused_imports)]
 use blam_sim::effects::contrails_halo2::*;
 use blam_sim::game::game_clock::resume_point;
 

@@ -1,61 +1,12 @@
 //! Tests of `crate::app::model_preview::antennas` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::markers_named;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::TagFile;
-#[allow(unused_imports)]
-use blam_tags::bitmap::BitmapDefinition;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::object_block;
-#[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Image;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Sampler;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::length as vector_length;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::rotate_about_axis_first;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::posed_on;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::read_gen3_bitmap;
-#[allow(unused_imports)]
-use crate::app::model_preview::materials::decode_image;
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-#[allow(unused_imports)]
-use crate::app::model_preview::load::TagReader;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::argb;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::UNSET;
-#[allow(unused_imports)]
-use blam_sim::render::render_quads::AntennaQuad;
-#[allow(unused_imports)]
-use blam_tags::bitmap::SamplerKind;
-#[allow(unused_imports)]
-use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
-#[allow(unused_imports)]
 use blam_sim::objects::antennas::spring::AntennaSpring;
-#[allow(unused_imports)]
-use blam_sim::objects::antennas::spring::posed_marker;
 
 use crate::app::export::load_referenced_tag_from_source;
-#[allow(unused_imports)]
 use blam_sim::objects::antennas::*;
 use blam_tags::math::real_math::length;
 use crate::app::model_preview::harness::kit::kit_source;

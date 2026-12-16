@@ -40,10 +40,6 @@ pub(in crate::app) mod weapons;
 pub(in crate::app) mod next;
 
 // Re-exported up to `crate::app` for the animation worker's messages.
-#[allow(unused_imports)]
-use blam_sim::animations::animation_pose::DecodedAnimationPose;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 // Re-exported for the Model Library (`model_browser`), whose worker rasterizes
 // the same geometry with the same flat palette into grid thumbnails.
 pub(in crate::app) use load::build_render_preview;
@@ -65,8 +61,6 @@ pub(in crate::app) use data::ModelPreviewData;
 pub(in crate::app) use blam_sim::models::models::RenderModelLayer;
 pub(in crate::app) use blam_sim::models::models::LoadedRenderModel;
 pub(in crate::app) use blam_sim::models::models::RenderModelBatch;
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 pub(in crate::app) use blam_sim::models::models::RenderModelVertex;
 pub(in crate::app) use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 pub(in crate::app) use state::DEFAULT_MODEL_SETUP_WIDTH;
@@ -74,7 +68,5 @@ pub(in crate::app) use state::MAX_MODEL_SETUP_WIDTH;
 pub(in crate::app) use state::MIN_MODEL_SETUP_WIDTH;
 pub(in crate::app) use state::ModelPreviewState;
 pub(in crate::app) use state::ModelPreviewBackground;
-#[allow(unused_imports)]
-use blam_sim::models::render_model_markers::ModelRegionSelection;
 pub(in crate::app) use state::ModelShading;
 pub(in crate::app) use state::ModelTagPanelTab;

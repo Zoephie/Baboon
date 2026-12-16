@@ -3,13 +3,13 @@
 //! and sampling the current time into GPU skinning matrices. Geometry,
 //! rendering, and the panel presentation belong elsewhere.
 
-#[allow(unused_imports)]
+#[cfg(test)]
 use blam_sim::animations::animation_pose::*;
 #[cfg(test)]
 mod shot_pose;
 #[cfg(test)]
 pub(in crate::app::model_preview) use shot_pose::*;
-#[allow(unused_imports)]
+#[cfg(test)]
 use blam_sim::animations::animation_playback::*;
 mod skinning;
 pub(in crate::app::model_preview) use skinning::*;

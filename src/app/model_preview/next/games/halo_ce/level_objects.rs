@@ -2,45 +2,25 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::Instance;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::PickId;
-    #[allow(unused_imports)]
     use blam_render::render::render_lightmap_shadows_halo1::CeShadowMapMaterial;
-    #[allow(unused_imports)]
     use blam_render::render::render_lightmap_shadows_halo1::shadow_map_source;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshId;
-    #[allow(unused_imports)]
     use blam_render::render::render_mesh::MeshPart;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialId;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo1::materials::CeLighting;
-    #[allow(unused_imports)]
     use blam_tags::math::real_math::Aabb;
-    #[allow(unused_imports)]
     use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
-    #[allow(unused_imports)]
     use blam_sim::objects::lights_halo1::dynamic_light::CeDynamicLight;
-    #[allow(unused_imports)]
     use blam_sim::objects::lights_halo1::dynamic_light::ce_object_point_lights;
-    #[allow(unused_imports)]
     use blam_sim::objects::object_placement::CreatedObject;
-    #[allow(unused_imports)]
     use blam_sim::render::render_objects_static_lighting_halo1::CeObjectLighting;
-    #[allow(unused_imports)]
     use blam_sim::render::render_objects_static_lighting_halo1::Halo1ObjectLight;
-    #[allow(unused_imports)]
     use blam_sim::scenario::scenario_zone_state::Level;
-    #[allow(unused_imports)]
     use std::collections::HashMap;
-    #[allow(unused_imports)]
     use std::sync::Arc;
     use blam_render::render::render_objects_halo1::*;
     use blam_render::render_methods::render_method_submit_halo1::materials::sky_transform;
@@ -434,4 +414,3 @@ mod tests {
         assert_eq!(after.mesh, before.mesh, "the same builder shares the model's mesh");
     }
 }
-

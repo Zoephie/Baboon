@@ -5,7 +5,7 @@
 //!
 //! Moved to `blam_sim::objects::cloth`.
 
-#[allow(unused_imports)]
+#[cfg(test)]
 use blam_sim::objects::cloth::*;
 #[cfg(test)]
 mod tests;

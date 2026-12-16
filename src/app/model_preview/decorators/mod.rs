@@ -22,8 +22,6 @@ mod halo_ce;
 pub(in crate::app::model_preview) use bake::relayout;
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_set_model::{PERMUTATION, type_name};
 // The packing of a set's placements and the passes are blam-render's.
-#[allow(unused_imports)]
-pub(in crate::app::model_preview) use blam_sim::models::render_models_dx9::DecoratorStream;
 
 // The set, its reading and its layout are the engine's.
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_lod_reach::DetailLevels;
@@ -36,8 +34,6 @@ pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_defini
 #[cfg(test)]
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_tag_definitions_halo2::read_halo_2_set;
 pub(in crate::app::model_preview) use blam_sim::decorators::decorators_halo2::placement::scatter_halo_2;
-#[allow(unused_imports)]
-pub(in crate::app::model_preview) use blam_sim::scenario::wind_definitions::WindDefinition;
 pub(in crate::app::model_preview) use blam_sim::structures::detail_object_tool_handler_halo1::scatter_halo_ce;
 
 #[cfg(test)]

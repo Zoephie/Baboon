@@ -1,36 +1,10 @@
 //! Tests of `crate::app::model_preview::reach::ik` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::animation::{AnimationGroup, ExtendedChannel, decode_extended_block};
-#[allow(unused_imports)]
-use blam_tags::{Skeleton, TagFile};
-#[allow(unused_imports)]
+use blam_tags::TagFile;
 use blam_sim::animations::animation_ik::solve::IkHolder;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::IkMarker;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::PoseSolver;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::transform_point;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::two_bone_ik;
-#[allow(unused_imports)]
-use blam_sim::animations::animation_ik::solve::unscaled;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_tags::math::matrix_math::Matrix4;
-#[allow(unused_imports)]
-use blam_tags::math::{RealPoint3d, RealQuaternion};
-#[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 
-#[allow(unused_imports)]
 use blam_sim::animations::ik_chains_reach::*;
 
 /// The skeleton's index finds the effector when the posed nodes keep the

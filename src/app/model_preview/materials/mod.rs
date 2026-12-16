@@ -15,7 +15,7 @@ use blam_tags::bitmap::SamplerKind;
 mod slots;
 #[cfg(test)]
 pub(in crate::app) use slots::*;
-#[allow(unused_imports)]
+#[cfg(test)]
 use blam_sim::bitmaps::bitmap_texels::*;
 mod textures;
 #[cfg(test)]
@@ -24,8 +24,6 @@ mod caches;
 pub(in crate::app::model_preview) use caches::*;
 mod resolve;
 pub(in crate::app) use resolve::*;
-#[allow(unused_imports)]
-use blam_sim::render::rasterizer_glow::*;
 #[cfg(test)]
 mod binding;
 #[cfg(test)]

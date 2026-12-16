@@ -4,17 +4,8 @@
 /// their own type's element; a level with none is the control.
 #[cfg(test)]
 mod level_tests {
-    #[allow(unused_imports)]
-    use blam_sim::geometry::geometry_sampling::Sh9Light;
-    #[allow(unused_imports)]
     use blam_sim::objects::object_placement::ObjectType;
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_zone_sets::BspSelection;
-    #[allow(unused_imports)]
     use blam_sim::scenario::scenario_zone_state::Level;
-    #[allow(unused_imports)]
-    use blam_sim::tag_files::BackendTags;
-    #[allow(unused_imports)]
     use blam_tags::game::GameId;
 
     use blam_sim::render::chocolate_mountain_definitions::*;

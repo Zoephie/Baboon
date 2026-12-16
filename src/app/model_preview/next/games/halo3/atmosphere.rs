@@ -1,18 +1,7 @@
 //! Moved to `blam_sim::sky_atm::atmosphere`; its kit tests stay here.
 
 mod tests {
-    #[allow(unused_imports)]
-    use blam_sim::render::camera_fx_settings::parameter_flag;
-    #[allow(unused_imports)]
-    use blam_sim::sky_atm::atmosphere::{AtmosphereSetting, SkyAtmParameters};
-    #[allow(unused_imports)]
-    use blam_sim::structures::cluster_partitions::structure_clusters_in_sphere;
-    #[allow(unused_imports)]
-    use blam_sim::structures::structure_bsp_constants::ClusterReference;
-    #[allow(unused_imports)]
-    use blam_sim::visibility::visibility_collection::{Portal, PortalGraph};
-    #[allow(unused_imports)]
-    use blam_tags::math::RealPoint3d;
+    use blam_sim::sky_atm::atmosphere::SkyAtmParameters;
 
     use blam_sim::sky_atm::atmosphere::*;
 

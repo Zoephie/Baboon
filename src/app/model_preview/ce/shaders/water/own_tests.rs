@@ -1,73 +1,13 @@
 //! Tests of `blam_render::render_methods::render_method_submit_halo1::water` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::load::TagReader;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::argb;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag_in_any;
-#[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_images::Image;
-#[allow(unused_imports)]
-use blam_sim::render::pass_animation_dx9::PassAnimation;
-#[allow(unused_imports)]
-use blam_sim::render::render_blend_dx9::Dx9Blend;
-#[allow(unused_imports)]
-use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
-#[allow(unused_imports)]
-use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
-#[allow(unused_imports)]
-use blam_sim::render_methods::render_state_dx9::Dx9Compare;
-#[allow(unused_imports)]
-use blam_sim::render_methods::render_state_dx9::Dx9Cull;
-#[allow(unused_imports)]
-use blam_sim::render_methods::render_state_dx9::Dx9Depth;
-#[allow(unused_imports)]
 use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
-#[allow(unused_imports)]
-use blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture;
-#[allow(unused_imports)]
-use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
-#[allow(unused_imports)]
-use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
-#[allow(unused_imports)]
 use blam_render::rasterizer::dx9::compile_vertex_shaders::Dx9VertexStage;
-#[allow(unused_imports)]
-use blam_sim::render::render_blend_halo1::FramebufferBlend;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::high16_times_inverse_65535;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::lcg_step;
-#[allow(unused_imports)]
-use blam_shade::translate::translate_halo1::{TranslatedFxShader, translate_fx};
-#[allow(unused_imports)]
 use blam_tags::bitmap::SamplerKind;
-#[allow(unused_imports)]
 use blam_render::render_methods::render_method_submit_halo1::base::*;
-#[allow(unused_imports)]
-use blam_sim::math::periodic_functions_halo1::*;
-#[allow(unused_imports)]
-use blam_sim::render::pass_animation_halo1::*;
-#[allow(unused_imports)]
-use blam_render::render_methods::render_method_submit_halo1::model::*;
-#[allow(unused_imports)]
 use blam_render::render_methods::render_method_submit_halo1::transparent::*;
-#[allow(unused_imports)]
-use blam_sim::render::pass_animation_halo1::*;
-#[allow(unused_imports)]
-use blam_sim::render::render_water_halo1::water_ripple_registers;
-#[allow(unused_imports)]
-use blam_render::render_methods::render_method_submit_halo1::camo::*;
-#[allow(unused_imports)]
-use blam_sim::render::pass_animation_halo1::nonzero;
-#[allow(unused_imports)]
-use blam_tags::TagStruct;
 
-use blam_sim::render::render_water_halo1::*;
-#[allow(unused_imports)]
 use blam_sim::render::render_water_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::render_methods::render_state_dx9::Dx9Address;

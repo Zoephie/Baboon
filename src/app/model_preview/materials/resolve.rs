@@ -19,11 +19,9 @@ use std::sync::Arc;
 // the levels it stores and its stored blocks, each read again only when used.
 #[cfg(test)]
 pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::{decode_game_image, decode_image};
-#[allow(unused_imports)]
-pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::lazy_thumbnail;
-#[allow(unused_imports)]
-pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::{array_layer_bytes, bitmap_stored_levels_lazy};
-#[allow(unused_imports)]
+#[cfg(test)]
+pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::array_layer_bytes;
+#[cfg(test)]
 pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_stored::{bitmap_stored_levels, register_flat_levels, register_whole_levels, stored_levels};
 
 /// Resolve every material of one model to its textures.

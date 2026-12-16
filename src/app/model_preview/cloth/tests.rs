@@ -1,41 +1,9 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::object_block;
-#[allow(unused_imports)]
-use blam_sim::models::render_models::{Overflow, VertexBase};
-#[allow(unused_imports)]
-use blam_sim::render::render_view::posed_on;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::marker_name;
-#[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
 use blam_tags::math::real_math::cross;
 use blam_tags::math::real_math::distance;
-#[allow(unused_imports)]
 use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::minus;
-#[allow(unused_imports)]
 use blam_tags::math::real_math::unit_or_unchanged;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::lcg_step;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::rules::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::wind::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::links::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::read::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::geometry::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::sim::*;
 
 use super::*;
 use blam_sim::game::game_time::TICKS_PER_SECOND;

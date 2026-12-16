@@ -2,11 +2,8 @@
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
-    #[allow(unused_imports)]
     use blam_render::structures::structure_detail_objects_halo1::level::DETAIL_OBJECTS;
-    #[allow(unused_imports)]
     use blam_render::structures::structure_detail_objects_halo1::level::DETAIL_TAG;
     use blam_render::structures::structure_detail_objects_halo1::object::*;
     use blam_sim::structures::detail_object_definitions_halo1::HaloCeCollection;
@@ -99,4 +96,3 @@ mod tests {
         assert_eq!(plain[0].name(), "plain", "the control: Game Shaders off");
     }
 }
-

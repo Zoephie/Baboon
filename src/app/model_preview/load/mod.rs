@@ -45,8 +45,6 @@ pub(in crate::app::model_preview) use games::{
 };
 mod rules;
 pub(in crate::app::model_preview) use rules::GameRules;
-#[allow(unused_imports)]
-use blam_sim::game::game_rules::SimRules;
 mod object;
 pub(in crate::app::model_preview) use object::*;
 mod model;

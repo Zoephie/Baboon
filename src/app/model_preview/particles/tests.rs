@@ -1,83 +1,26 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag_labelled;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Image;
-#[allow(unused_imports)]
-use blam_sim::math::function_definitions::tag_function_at;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::EffectOnsets;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::EffectTimes;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::OpenEffect;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::for_each_attached_effect;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::part_runs_by;
-#[allow(unused_imports)]
 use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
-use blam_sim::effects::strips::Gen3StripAt;
-#[allow(unused_imports)]
-use blam_sim::effects::strips::read_carried_strips;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
-#[allow(unused_imports)]
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-#[allow(unused_imports)]
-use blam_sim::render::render_exposure::probe_of_lighting;
-#[allow(unused_imports)]
 use blam_sim::render::render_exposure::stops_alt_exposure;
-#[allow(unused_imports)]
 use blam_sim::render::render_exposure::stops_exposure;
-#[allow(unused_imports)]
 use blam_tags::render_method::AlphaBlendMode;
-#[allow(unused_imports)]
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Sampler;
-#[allow(unused_imports)]
-use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::clamped_unit;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
 use blam_tags::math::real_math::dot;
-#[allow(unused_imports)]
 use blam_tags::math::real_math::minus;
-#[allow(unused_imports)]
-use blam_tags::bitmap::SamplerKind;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::rules::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::property::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::seeds::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::shader::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::look::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::emitter::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::movement::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::system::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::sim::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::vertices::*;
-#[allow(unused_imports)]
 use blam_sim::effects::particles::live::*;
 
 use crate::app::export::load_referenced_tag_from_source;

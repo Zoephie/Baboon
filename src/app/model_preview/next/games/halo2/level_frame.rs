@@ -4,12 +4,9 @@
 mod tests {
     use blam_render::render::views::render_player_view_halo2::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    #[allow(unused_imports)]
     use blam_render::render::screen_postprocess_halo2::ScreenVertex;
-    #[allow(unused_imports)]
     use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
-    use blam_shade::dxbc::{Library, Role};
+    use blam_shade::dxbc::Role;
 
     /// On the GPU, with the kit's own gamma blob: at the preview's settings
     /// the pass gives back the picture it read (within a step: `exp2(log2)`);

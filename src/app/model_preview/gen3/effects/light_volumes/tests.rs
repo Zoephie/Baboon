@@ -1,68 +1,16 @@
-#[allow(unused_imports)]
 use blam_sim::effects::light_volumes::light_volume_properties::VolumePropertyExt;
 use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::effects::light_volumes::light_volume_definitions_reach::{DistanceVolumeLod, lod_amount, max_profile_count, precompiles};
 use blam_sim::effects::light_volumes::*;
-#[allow(unused_imports)]
-use blam_sim::tag_files::extension::Extension;
-#[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
-#[allow(unused_imports)]
-use blam_sim::tag_files::tag_fields::has_flag;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::PartFollow;
-#[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
-#[allow(unused_imports)]
 use blam_sim::effects::effects::EffectTimes;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::for_each_attached_part;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::part_frame;
-#[allow(unused_imports)]
-use blam_sim::effects::effects::read_part_placement;
-#[allow(unused_imports)]
-use blam_sim::objects::object_functions::FunctionValues;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::read_gen3_bitmap;
-#[allow(unused_imports)]
-use blam_sim::render_methods::render_method_types::resolve_embedded_method;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
-#[allow(unused_imports)]
 use blam_sim::render::render_exposure::stops_alt_exposure;
-#[allow(unused_imports)]
-use blam_sim::effects::particles::inline_real;
-#[allow(unused_imports)]
 use blam_sim::effects::strips::EPSILON;
-#[allow(unused_imports)]
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-#[allow(unused_imports)]
 use blam_tags::render_method::AlphaBlendMode;
-#[allow(unused_imports)]
-use blam_sim::render_methods::render_method_types::read_gen3_definition as read_h3_definition;
-#[allow(unused_imports)]
-use blam_sim::objects::object_attachments::attached;
-#[allow(unused_imports)]
-use blam_sim::bitmaps::bitmap_images::Sampler;
-#[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::clamped_unit;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::cross;
-#[allow(unused_imports)]
-use blam_tags::math::real_math::length;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::high16_over_65535;
-#[allow(unused_imports)]
-use blam_sim::math::random_math::lcg_step;
-#[allow(unused_imports)]
 use blam_sim::render::render_quads::AntennaQuad;
-#[allow(unused_imports)]
-use blam_tags::bitmap::SamplerKind;
-#[allow(unused_imports)]
-use blam_sim::render::render_view::PlacementTurn;
 use crate::app::model_preview::harness::kit::kit_source;
 use blam_tags::game::GameId;
 use blam_tags::TagFunction;

@@ -4,29 +4,17 @@
 mod tests {
     use blam_render::render_methods::render_method_submit::MaterialPasses as _;
     use blam_tags::math::real_math::Aabb;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::CompareKey;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::CullKey;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialEntry;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::MaterialId;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::StorageData;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::VertexKind;
-    #[allow(unused_imports)]
     use blam_sim::bitmaps::bitmap_images::Image;
-    #[allow(unused_imports)]
     use blam_sim::render::render_blend_halo1::FramebufferBlend;
-    #[allow(unused_imports)]
     use blam_sim::render::render_view::ViewFrame;
-    #[allow(unused_imports)]
     use std::sync::Arc;
     use blam_render::render::render_transparents_halo1::*;
     use blam_sim::bitmaps::bitmap_texels::TextureImage;
@@ -328,4 +316,3 @@ mod tests {
         assert_eq!(slots.feed.counts(), (0, 0, 0));
     }
 }
-

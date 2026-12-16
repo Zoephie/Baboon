@@ -5,156 +5,16 @@
 #![cfg(test)]
 
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::effects::decals_halo4::*;
-    #[allow(unused_imports)]
-    use std::collections::HashMap;
-    #[allow(unused_imports)]
     use std::sync::Arc;
-    #[allow(unused_imports)]
-    use blam_sim::structures::structure_runtime_decals_halo4::{Halo4DecalInputs, Halo4DecalMesh, Halo4Decals};
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::share_slot_samplers;
-    #[allow(unused_imports)]
+    use blam_sim::structures::structure_runtime_decals_halo4::Halo4Decals;
     use blam_render::decorators::decorators_halo4::translated_pass;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::ALBEDO_TARGET;
-    #[allow(unused_imports)]
     use blam_render::render::views::render_player_view_halo4::H4Exposure;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4Slot;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::NORMAL_TARGET;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::h4_level_frame_value;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::LIT;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::h4_level_layout;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit_halo4::normal_axis;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::write_mat3;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
-    #[allow(unused_imports)]
-    use blam_tags::render_method::AlphaBlendMode;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::Gen3Material;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::render_method_types::Gen3MaterialDialect;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::render_method_types::Gen3Value;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::render_method_types::Gen3Values;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::material_submit_halo4::DrawnObject;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::material_submit_halo4::H4Draw;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::material_submit_halo4::blend_constant;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::material_halo4::h4_blend;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit_halo4::resolve_h4_effect_material;
-    #[allow(unused_imports)]
-    use crate::app::model_preview::load::reader::TagReader;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
-    #[allow(unused_imports)]
-    use blam_render::effects::decals::DECAL_FLOAT_BIAS;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view::constant_texture;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MemberValue;
-    #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::camera_matrices;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::material_texture;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::pass_state;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::sampler_groups;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::write_member;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::BlendKey;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::CullKey;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::StencilKey;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::PassState;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::ShaderId;
-    #[allow(unused_imports)]
-    use blam_tags::math::real_math::Aabb;
-    #[allow(unused_imports)]
-    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::DrawContext;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialTexture;
-    #[allow(unused_imports)]
     use blam_render::render::render_instance::DrawableTags;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::EntryName;
-    #[allow(unused_imports)]
-    use blam_sim::visibility::visibility_collection::FadeRange;
-    #[allow(unused_imports)]
-    use blam_render::render::render_instance::Instance;
-    #[allow(unused_imports)]
-    use blam_render::render::render_instance::InstanceLighting;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialEntry;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialId;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialPasses;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshDesc;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshEntry;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshId;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::MeshPart;
-    #[allow(unused_imports)]
-    use blam_render::render::render_mesh::PartKind;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::PassRef;
-    #[allow(unused_imports)]
-    use blam_render::render::render_instance::PickId;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::VertexKind;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::TargetRef;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::PassFilter;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::Select;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::StageDesc;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::StageKind;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::TargetSet;
-    #[allow(unused_imports)]
-    use blam_shade::interface::WgpuInterface;
-    #[allow(unused_imports)]
-    use blam_tags::tag_file_backends::TagSource;
-    #[allow(unused_imports)]
-    use blam_sim::render::lighting_interface_halo4::DEFAULT_LIT_CLEAR;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::h4_level_frame;
-    #[allow(unused_imports)]
-    use blam_sim::structures::structure_runtime_decals_halo4::Halo4DecalVertex;
 
     /// With the Halo 4 kit: the kit's decal shaders translate, link and
     /// validate in naga on both vertex passes of `_default`; a technique the

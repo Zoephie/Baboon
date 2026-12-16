@@ -5,112 +5,11 @@
 #![cfg(test)]
 
 mod tests {
-    #[allow(unused_imports)]
     use blam_render::structures::structure_instance_imposters_halo4::*;
-    #[allow(unused_imports)]
-    use std::collections::HashMap;
-    #[allow(unused_imports)]
     use std::sync::Arc;
-    #[allow(unused_imports)]
-    use blam_sim::structures::structure_instance_imposters_reach::{InstanceImposter, InstanceImposterKind, LevelInstanceImposters};
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::h4_stencil_mode;
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::share_slot_samplers;
-    #[allow(unused_imports)]
-    use blam_render::decorators::decorators_halo4::translated_pass;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::ALBEDO_TARGET;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view_halo4::H4Slot;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::NORMAL_TARGET;
-    #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
-    #[allow(unused_imports)]
-    use blam_sim::render_methods::render_method_types::Gen3Value;
-    #[allow(unused_imports)]
-    use blam_render::render::lighting_interface_halo4::h4_frame_value;
-    #[allow(unused_imports)]
-    use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_shader_definitions_halo4::h4_explicit_path;
-    #[allow(unused_imports)]
-    use crate::app::model_preview::load::reader::TagReader;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_view::View;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view::BitmapSource;
-    #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view::constant_texture;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MemberValue;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::write_member;
-    #[allow(unused_imports)]
-    use blam_render::structures::structure_instance_imposters_reach::IMPOSTER_SELECT;
-    #[allow(unused_imports)]
-    use blam_render::structures::structure_instance_imposters_reach::IMPOSTER_STENCIL_REFERENCE;
-    #[allow(unused_imports)]
-    use blam_render::structures::structure_instance_imposters_reach::ImposterSelection;
-    #[allow(unused_imports)]
-    use blam_render::structures::structure_instance_imposters_reach::ImpostersPlaced;
-    #[allow(unused_imports)]
     use blam_render::structures::structure_instance_imposters_reach::imposter_layout;
-    #[allow(unused_imports)]
-    use blam_render::structures::structure_instance_imposters_reach::place_imposters;
-    #[allow(unused_imports)]
-    use blam_render::structures::structure_instance_imposters_reach::try_imposter_layout;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::CullKey;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::Filter;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::PassState;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::SamplerState;
-    #[allow(unused_imports)]
-    use blam_render::rasterizer::rasterizer_states::ShaderId;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::DrawContext;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialTexture;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::EntryName;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialEntry;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialId;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::MaterialPasses;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::PassRef;
-    #[allow(unused_imports)]
     use blam_render::render::render_scene::Scene;
-    #[allow(unused_imports)]
-    use blam_render::render_methods::render_method_submit::VertexKind;
-    #[allow(unused_imports)]
-    use blam_render::render::render_visibility::VisibleSet;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::TargetRef;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::PassFilter;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::Select;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::StageDesc;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::StageKind;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::StageView;
-    #[allow(unused_imports)]
-    use blam_render::render::render_stages::TargetSet;
-    #[allow(unused_imports)]
-    use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
-    #[allow(unused_imports)]
-    use blam_tags::tag_file_backends::TagSource;
 
     use crate::app::model_preview::harness::kit::kit_source;
     use blam_tags::game::GameId;

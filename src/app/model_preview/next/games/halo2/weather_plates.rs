@@ -3,41 +3,11 @@
 
 #[cfg(test)]
 mod kit_tests {
-    #![allow(unused_imports)]
     use blam_render::render::render_weather_halo2::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
-    use blam_sim::render::render_weather_halo2::{PlateCamera, PlateFrame, PlateLive, WEATHER_INTENSITY_AT_LOAD, WeatherBackgroundPlate};
-    use blam_render::render::render_structure_halo2::bitmap_texture;
-    use blam_render::render::views::render_player_view_halo2::Z_TARGET;
-    use blam_render::render::views::render_player_view_halo2::fog_blend;
-    use blam_render::render::screen_postprocess_halo2::H2_SCREEN;
-    use blam_render::render::screen_postprocess_halo2::H2ScreenMaterial;
-    use blam_render::render::screen_postprocess_halo2::ScreenCoord;
-    use blam_render::render::screen_postprocess_halo2::ScreenVertex;
+    use std::sync::Arc;
+    use blam_sim::render::render_weather_halo2::{WEATHER_INTENSITY_AT_LOAD, WeatherBackgroundPlate};
     use blam_render::render::screen_postprocess_halo2::screen_stage;
-    use blam_render::render::screen_postprocess_halo2::screen_state;
-    use blam_sim::render::render_view::View;
-    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
-    use blam_render::rasterizer::rasterizer_sampler_state_cache::SamplerState;
-    use blam_render::rasterizer::rasterizer_states::ShaderId;
-    use blam_render::render_methods::render_method_submit::MaterialTexture;
-    use blam_render::render_methods::render_method_submit::DrawContext;
-    use blam_render::render_methods::render_method_submit::EntryName;
-    use blam_render::render_methods::render_method_submit::MaterialPasses;
-    use blam_render::render_methods::render_method_submit::PassRef;
-    use blam_render::render_methods::render_method_submit::VertexKind;
-    use blam_render::render::render_visibility::VisibleSet;
-    use blam_render::render::render_stages::DrawOrder;
-    use blam_render::render::render_stages::FrameDesc;
-    use blam_render::render::render_stages::PassFilter;
-    use blam_render::render::render_stages::Select;
-    use blam_render::render::render_stages::StageDesc;
-    use blam_render::render::render_stages::StageKind;
-    use blam_render::render::render_stages::StageView;
-    use blam_render::render::render_stages::TargetRef;
-    use blam_render::render::render_stages::TargetSet;
-    use blam_shade::dxbc::{Library, Role};
+    use blam_shade::dxbc::Role;
     use blam_tags::tag_file_backends::TagSource;
     use blam_sim::camera::flying_camera::FlyingCamera;
 

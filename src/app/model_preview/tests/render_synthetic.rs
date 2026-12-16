@@ -1,13 +1,8 @@
 //! Tests of the renderer's synthetic gates (`blam_render::harness::synthetic`)
 //! that read a kit through the app's loader.
-#![allow(unused_imports)]
-#[allow(unused_imports)]
 use blam_render::harness::device::gpu_for;
-#[allow(unused_imports)]
 use blam_render::rasterizer::rasterizer_states::PipelineCache;
-#[allow(unused_imports)]
 use blam_render::rasterizer::rasterizer_textures::TextureKind;
-#[allow(unused_imports)]
 use blam_render::rasterizer::rasterizer_textures::TextureUpload;
 
 

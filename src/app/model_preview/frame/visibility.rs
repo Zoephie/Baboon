@@ -116,7 +116,7 @@ fn visible_instances(preview: &LoadedRenderModel, state: &ModelPreviewState) -> 
     chosen.copied().unwrap_or(0) & allowed.fold(0, |mask, permutation| mask | permutation)
 }
 
-#[allow(unused_imports)]
+#[cfg(test)]
 use blam_sim::models::render_model_markers::marker_active;
 
 pub(in crate::app::model_preview) fn model_layer_visible(

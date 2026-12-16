@@ -1,14 +1,8 @@
 //! Moved to `blam_sim::render::lighting_interface`; its kit tests stay here.
 
 mod tests {
-    #[allow(unused_imports)]
-    use blam_sim::geometry::geometry_sampling::Sh9Light;
-    #[allow(unused_imports)]
-    use blam_sim::render::render_objects_static_lighting::ravi_constants;
-    #[allow(unused_imports)]
     use blam_tags::math::floating_point_tools::half_to_f32;
-    #[allow(unused_imports)]
-    use blam_sim::scenario::scenario_lightmap::{LightmapBsp, LightmapKind, LightmapRecordKind, PerVertexBlock, PerVertexEncoding};
+    use blam_sim::scenario::scenario_lightmap::{LightmapRecordKind, PerVertexEncoding};
 
     use blam_sim::render::lighting_interface::*;
 
