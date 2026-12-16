@@ -3,6 +3,7 @@
 
 use crate::app::model_preview::data::ModelPreviewData;
 use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_sim::objects::objects_halo1::{CeObjectState, event_plays, object_states};
 
 /// What a frame holds of Halo CE's.
 #[derive(Clone, Default)]
@@ -25,9 +26,9 @@ impl CeFrame {
         time: f32,
     ) -> Self {
         Self {
-            objects: object_states(data, &panel.function_inputs, &panel.shots, time),
+            objects: object_states(&data.object, data.geometry_id, &panel.function_inputs, &panel.shots, time),
             points: Vec::new(),
-            plays: event_plays(data, &panel.event_counts, panel.event_scales),
+            plays: event_plays(&data.object, data.geometry_id, &panel.event_counts, panel.event_scales),
         }
     }
 
@@ -60,63 +61,6 @@ impl CeFrame {
 /// The frame's point lights, once the rest of it is set.
 pub(in crate::app::model_preview) fn prepare(frame: &mut ModelGpuFrame) {
     frame.ce.points = frame.ce_point_lights();
-}
-
-/// What the parts an object owns draw with.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::app::model_preview) struct CeObjectState {
-    pub(in crate::app::model_preview) outputs: [f32; 4],
-    /// Which outputs are on, as `object_get_function_value` answers.
-    pub(in crate::app::model_preview) active: [bool; 4],
-    pub(in crate::app::model_preview) change_colors: [[f32; 3]; 4],
-}
-
-/// The opened object's functions, then those of what is attached to it.
-pub(in crate::app::model_preview) fn object_functions(
-    data: &ModelPreviewData,
-) -> impl Iterator<Item = &blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions> {
-    data.ce.functions.iter().chain(
-        data.ce
-            .attached
-            .iter()
-            .filter_map(|object| object.functions.as_ref()),
-    )
-}
-
-pub(in crate::app::model_preview) fn object_states(
-    data: &ModelPreviewData,
-    set: &blam_sim::objects::object_functions::object_functions_halo1::CeFunctionInputs,
-    shots: &blam_sim::items::weapons_halo1::CeShots,
-    time: f32,
-) -> Vec<CeObjectState> {
-    let state = |functions: Option<&blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions>, object, colors| {
-        let (outputs, active) = functions.map_or(([0.0; 4], [false; 4]), |functions| {
-            let fired = blam_sim::items::weapons_halo1::fired_input(
-                &data.model.ce.firing,
-                shots,
-                data.geometry_id,
-                object,
-                time,
-            );
-            let inputs =
-                functions.with_fired(functions.inputs_for(set, (data.geometry_id, object)), fired);
-            functions.outputs_active(&inputs, blam_sim::objects::object_functions::object_functions_halo1::object_time(time, object))
-        });
-        CeObjectState {
-            outputs,
-            active,
-            change_colors: blam_sim::objects::object_functions::object_functions_halo1::ce_change_colors(colors),
-        }
-    };
-    let mut states = vec![state(data.ce.functions.as_ref(), 0, &data.change_colors)];
-    for (index, object) in data.ce.attached.iter().enumerate() {
-        states.push(state(
-            object.functions.as_ref(),
-            index as u8 + 1,
-            &object.change_colors,
-        ));
-    }
-    states
 }
 
 impl ModelGpuFrame {
@@ -154,19 +98,5 @@ impl ModelGpuFrame {
                 blam_sim::objects::lights_halo1::point_light_rows(&lights, object, center, reach, state, bones)
             })
             .collect()
-    }
-}
-
-/// The panel's plays of `data`'s event effects, by index among its effects.
-pub(in crate::app::model_preview) fn event_plays(
-    data: &ModelPreviewData,
-    counts: &blam_sim::objects::object_functions::object_functions_halo1::CeEventCounts,
-    scales: [f32; 2],
-) -> blam_sim::effects::effects_halo1::CeEventPlays {
-    let effects = &data.model.ce.effects;
-    let count = |index| counts.get(&(data.geometry_id, index)).copied().unwrap_or(0);
-    blam_sim::effects::effects_halo1::CeEventPlays {
-        counts: (0..effects.len()).map(count).collect(),
-        scales,
     }
 }

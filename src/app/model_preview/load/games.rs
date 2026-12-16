@@ -197,7 +197,7 @@ pub(in crate::app::model_preview) fn own_state_moves(
     data: &ModelPreviewData,
     function_values: Option<&blam_sim::objects::object_functions::FunctionValues>,
 ) -> bool {
-    crate::app::model_preview::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
+    blam_sim::objects::objects_halo1::object_functions(&data.object).any(|functions| functions.move_at_rest())
         || data.model.reach.shield.as_ref().is_some_and(|shield| {
             let damage = function_values
                 .and_then(|values| values.get(crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE))

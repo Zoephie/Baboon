@@ -223,7 +223,7 @@ pub(in crate::app::model_preview) fn step_to_shot(
     options: &crate::app::model_preview::harness::shot::ShotOptions,
     loaded: &mut crate::app::model_preview::harness::shot::ShotFrame,
 ) {
-    use crate::app::model_preview::ce::frame::object_states;
+    use blam_sim::objects::objects_halo1::object_states;
     let targets = SceneTargets::new(gpu, [64, 64]);
     let crate::app::model_preview::harness::shot::ShotFrame { frame, .. } = loaded;
     if options.vision {
@@ -264,7 +264,7 @@ pub(in crate::app::model_preview) fn step_to_shot(
     while at < end {
         at = (at + 1.0 / 60.0).min(end);
         frame.time = at;
-        frame.ce.objects = object_states(data, &state.ce.function_inputs, &state.ce.shots, at);
+        frame.ce.objects = object_states(&data.object, data.geometry_id, &state.ce.function_inputs, &state.ce.shots, at);
         frame.ce.points = frame.ce_point_lights();
         rig.draw_into(gpu, frame, &targets);
     }
