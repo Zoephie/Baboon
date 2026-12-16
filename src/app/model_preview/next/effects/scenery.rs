@@ -3259,7 +3259,7 @@ mod tests {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo3, &definitions);
         let parts = loader.projectile_flares(&level, STILL_TIME);
-        let mut flares = crate::app::model_preview::next::games::halo3::flares::Halo3Flares::default();
+        let mut flares = blam_sim::render::render_lens_flares::Halo3Flares::default();
         let moving = crate::app::model_preview::next::games::halo3::flares::add_projectile_flares(&mut flares, &parts, &provider);
         println!("  {} projectile flare parts, {} moving flares", parts.len(), moving.len());
         assert!(parts.len() >= 2 && !moving.is_empty(), "both towers' projectiles carry their flare");

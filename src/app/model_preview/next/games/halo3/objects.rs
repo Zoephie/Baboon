@@ -585,7 +585,7 @@ mod tests {
     /// at the marker's world place (8, 19, 27).
     #[test]
     fn effect_flare_parts_land_where_the_game_makes_them() {
-        use super::super::flares::EffectFlarePart;
+        use blam_sim::render::render_lens_flares::EffectFlarePart;
         use blam_tags::game::GameId;
         let to_world = [0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0, 20.0, 30.0];
         // Forward along the object's +y, up its +z, at (1, 2, 3).

@@ -878,7 +878,7 @@ impl RigTargets {
         vec![
             TargetDesc { name: "halo3 object shadow", format: SHADOW_MAP_FORMAT, size: Some(map) },
             TargetDesc { name: "halo3 light shadow", format: SHADOW_MAP_FORMAT, size: Some(map) },
-            TargetDesc { name: "halo3 flare occlusion", format: super::flares::RESOLVE_FORMAT, size: Some([super::flares::MAX_FLARES as u32, 1]) },
+            TargetDesc { name: "halo3 flare occlusion", format: super::flares::RESOLVE_FORMAT, size: Some([blam_sim::render::render_lens_flares::MAX_FLARES as u32, 1]) },
         ]
     }
 }
@@ -938,7 +938,7 @@ impl Halo3LightingRig {
         scene: &Scene,
         objects: &Halo3LevelObjects,
         lights: &blam_sim::objects::lights::Halo3Lights,
-        flares: &super::flares::Halo3Flares,
+        flares: &blam_sim::render::render_lens_flares::Halo3Flares,
         source: &crate::core::source::TagSource,
         targets: RigTargets,
     ) -> Self {
@@ -955,7 +955,7 @@ impl Halo3LightingRig {
         objects: &Halo3LevelObjects,
         devices: Option<&super::device_animation::DeviceAnimations>,
         lights: &blam_sim::objects::lights::Halo3Lights,
-        flares: &super::flares::Halo3Flares,
+        flares: &blam_sim::render::render_lens_flares::Halo3Flares,
         source: &crate::core::source::TagSource,
         targets: RigTargets,
     ) -> Self {
@@ -1666,7 +1666,7 @@ mod tests {
         base: u32,
     }
 
-    fn gate(objects: &Halo3LevelObjects, lights: &blam_sim::objects::lights::Halo3Lights, flares: &super::super::flares::Halo3Flares) -> Gate {
+    fn gate(objects: &Halo3LevelObjects, lights: &blam_sim::objects::lights::Halo3Lights, flares: &blam_sim::render::render_lens_flares::Halo3Flares) -> Gate {
         let scene = scenes::ground_and_cube();
         let mut rig = Halo3LightingRig::new(&scene, objects, lights, flares, &missing_source(), gate_targets());
         let mut level = super::super::level_frame::Halo3Scene { scene, ..Default::default() };
@@ -1805,7 +1805,7 @@ mod tests {
     /// fraction reaching the draw in the same frame.
     #[test]
     fn a_flare_draws_where_its_patch_is_seen_and_not_where_it_is_hidden() {
-        use super::super::flares::{FlareOffset, FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares};
+        use blam_sim::render::render_lens_flares::{FlareOffset, FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares};
         let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_flare_draws_where_its_patch_is_seen_and_not_where_it_is_hidden") else { return };
         let tag = Halo3FlareTag {
             path: "f".into(),

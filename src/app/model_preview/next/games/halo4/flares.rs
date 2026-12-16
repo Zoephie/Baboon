@@ -38,7 +38,8 @@ use blam_sim::tag_files::BackendTags;
 #[cfg(test)]
 use super::level_frame::H4Slot;
 use super::light_cones::cone_forward;
-use crate::app::model_preview::next::games::halo3::flares::{FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares, halo3_flare_sources};
+use crate::app::model_preview::next::games::halo3::flares::halo3_flare_sources;
+use blam_sim::render::render_lens_flares::{FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares};
 use blam_sim::objects::lights::Halo3Lights;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::reach::flares::reach_flare_tag;
@@ -124,7 +125,7 @@ pub const FLAG_OWNER_OBJECT: u32 = u32::MAX;
 /// every location is its origin `[inferred]`), scaled `1 − falloff(0)` when
 /// its event lasts.
 pub fn halo4_effect_flag_flares(flares: &mut Halo3Flares, effects: &[Halo4AttachedAtFlag], p: &BackendTags) {
-    use crate::app::model_preview::next::games::halo3::flares::{effect_flare_scale, read_effect_flare_parts};
+    use blam_sim::render::render_lens_flares::{effect_flare_scale, read_effect_flare_parts};
     for (place, flag) in effects.iter().enumerate() {
         if flag.tag.group != "effect" {
             continue;

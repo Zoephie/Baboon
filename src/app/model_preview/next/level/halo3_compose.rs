@@ -79,7 +79,8 @@ use crate::app::model_preview::next::games::halo3::object_frame::Halo3ObjectMesh
 use crate::app::model_preview::next::games::halo3::objects::{PlacedObjects, halo3_level_objects, halo3_place_object_meshes_except};
 use blam_sim::objects::object_placement::Halo3ObjectInputs;
 use blam_sim::objects::object_definitions::Halo3ObjectModel;
-use crate::app::model_preview::next::games::halo3::flares::{Halo3Flares, halo3_flare_sources};
+use crate::app::model_preview::next::games::halo3::flares::halo3_flare_sources;
+use blam_sim::render::render_lens_flares::Halo3Flares;
 use blam_sim::render::render_lights::LightCaps;
 use blam_sim::objects::lights::{Halo3Lights, halo3_level_lights, structure_marker_light_palettes_load};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;

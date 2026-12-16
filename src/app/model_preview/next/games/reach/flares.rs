@@ -46,7 +46,8 @@ use blam_sim::tag_files::BackendTags;
 
 use super::level_frame::{ALBEDO_TARGET, NORMAL_TARGET, ReachSlot};
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::games::halo3::flares::{FLARE, FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares, MAX_FLARES, halo3_flare_sources};
+use crate::app::model_preview::next::games::halo3::flares::{FLARE, halo3_flare_sources};
+use blam_sim::render::render_lens_flares::{FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares, MAX_FLARES};
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3Layer, Halo3Slot};
 use blam_sim::render::render_lights::LightCaps;
 use blam_sim::objects::lights::Halo3Lights;
