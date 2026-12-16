@@ -433,7 +433,7 @@ pub struct EffectSceneryLoader<'a> {
     /// can make, read once (the live decals' batch keys).
     pub(in crate::app::model_preview) decal_inputs: Option<Arc<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalInputs>>,
     /// Halo CE: the decal vertex cache and `decals` array those makers share.
-    pub(in crate::app::model_preview) decal_cache: Option<Arc<crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache>>,
+    pub(in crate::app::model_preview) decal_cache: Option<Arc<blam_sim::structures::structure_runtime_decals_halo1::CeDecalCache>>,
     /// Read objects whatever they start at rest (a test's).
     pub(in crate::app::model_preview) every_object: bool,
     /// Halo 3 and ODST: the level's water, which colliders that `collide
@@ -967,7 +967,7 @@ impl<'a> EffectSceneryLoader<'a> {
         {
             let inputs = Arc::new(self.ce_decal_inputs(landed.iter().map(|&at| &sets[at])));
             let permanent = assembly.map_or(&[][..], |assembly| assembly.decals.meshes.as_slice());
-            let cache = Arc::new(crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache::game(permanent));
+            let cache = Arc::new(blam_sim::structures::structure_runtime_decals_halo1::CeDecalCache::game(permanent));
             for &at in &landed {
                 let set = &mut sets[at];
                 let water = set.water.clone().expect("a landed set has its water");
@@ -1022,7 +1022,7 @@ pub(in crate::app::model_preview) fn ce_decal_maker(
     inputs: Arc<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalInputs>,
     water: blam_sim::effects::effects_halo1::CeWater,
     transform: [f32; 12],
-    cache: Arc<crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache>,
+    cache: Arc<blam_sim::structures::structure_runtime_decals_halo1::CeDecalCache>,
 ) -> blam_sim::effects::effects_halo1::CeDecalMaker {
     use blam_sim::physics::collision_bsp::CollisionTestFlags;
     use blam_sim::structures::structure_runtime_decals_halo1::halo1_decal_new_from_effect;
@@ -1040,7 +1040,7 @@ pub(in crate::app::model_preview) fn ce_decal_maker(
             }
         }
         let reference = blam_sim::tag_files::TagRef { group: "decal".to_owned(), path: request.definition.clone() };
-        let mut cache: &crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache = &cache;
+        let mut cache: &blam_sim::structures::structure_runtime_decals_halo1::CeDecalCache = &cache;
         halo1_decal_new_from_effect(bsp, &inputs, &reference, start, vector, request.radius_modifier, seed, &mut cache).unwrap_or_default()
     }))
 }
