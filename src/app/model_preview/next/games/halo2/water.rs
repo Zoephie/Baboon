@@ -23,7 +23,7 @@ mod kit_tests {
     use blam_render::rasterizer::rasterizer_sampler_state_cache::SamplerState;
     use blam_render::render::render_stages::TargetRef;
     use blam_render::render_methods::render_method_submit::MaterialTexture;
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     use blam_render::render::render_mesh::MeshDesc;
     use blam_render::render::render_mesh::MeshPart;
 

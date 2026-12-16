@@ -14,7 +14,7 @@ mod kits {
     use blam_render::render::render_picking_placements::{NOT_THE_OBJECT, PlacementIndex, halo3_list_placements, object_pick_placements};
     use blam_render::render::render_instance::DrawableTags;
     use blam_render::render::render_picking::Picked as PickKind;
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     use blam_sim::scenario::scenario_subjects::SubjectRef;
     use blam_render::main::main_game::{LevelRequest, LoadedLevel, load_level};
     use blam_render::render::render_picking::pick;

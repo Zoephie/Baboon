@@ -354,7 +354,7 @@ mod tests {
     use super::*;
     use blam_render::objects::lights::{MARKER_LINES, SPHERE_SEGMENTS, light_lines};
     use blam_render::render::render_debug::OverlayLines;
-    use blam_sim::math::real_math::{length, minus as sub};
+    use blam_tags::math::real_math::{length, minus as sub};
     use blam_sim::scenario::scenario_lights::{LightMarker, LightShape};
 
     fn lines_of(light: &LightMarker, parts: &[Part]) -> OverlayLines {

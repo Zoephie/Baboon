@@ -20,11 +20,11 @@ use blam_sim::bitmaps::bitmap_images::Sampler;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::length as vector_length;
+use blam_tags::math::real_math::length as vector_length;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::rotate_about_axis_first;
+use blam_tags::math::real_math::rotate_about_axis_first;
 #[allow(unused_imports)]
 use blam_sim::render::render_view::ViewFrame;
 #[allow(unused_imports)]
@@ -42,7 +42,7 @@ use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::UNSET;
+use blam_tags::math::real_math::UNSET;
 #[allow(unused_imports)]
 use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]
@@ -57,7 +57,7 @@ use blam_sim::objects::antennas::spring::posed_marker;
 use crate::app::export::load_referenced_tag_from_source;
 #[allow(unused_imports)]
 use blam_sim::objects::antennas::*;
-use blam_sim::math::real_math::length;
+use blam_tags::math::real_math::length;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 

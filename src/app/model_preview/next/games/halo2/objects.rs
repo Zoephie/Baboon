@@ -7,7 +7,7 @@
 
 #[cfg(test)]
 mod tests {
-    use blam_sim::math::bounds::normalize;
+    use blam_tags::math::real_math::unit_or_unchanged as normalize;
 
     /// Object flares in kit levels (G-H2d): of levels whose scenery palette
     /// names fire scenery (each attaching a `lens_flare`), each prints its

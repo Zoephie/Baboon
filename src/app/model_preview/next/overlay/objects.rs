@@ -346,7 +346,7 @@ mod tests {
     use super::*;
     use blam_render::render::render_instance::{DrawableTags, Instance, InstanceLighting, PickId};
     use blam_render::render::render_mesh::MeshId;
-    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
     use blam_sim::visibility::visibility_collection::FadeRange;
 
     fn instance(tags: DrawableTags, pick: PickId) -> Instance {

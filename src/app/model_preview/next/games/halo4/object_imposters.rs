@@ -74,13 +74,13 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::ShaderId;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::BoundingSphere;
+    use blam_tags::math::real_math::BoundingSphere;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::SphereTest;
+    use blam_tags::math::real_math::SphereTest;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::sphere_test;
+    use blam_tags::math::real_math::sphere_test;
     #[allow(unused_imports)]
     use blam_sim::visibility::visibility_collection::DistanceFade;
     #[allow(unused_imports)]

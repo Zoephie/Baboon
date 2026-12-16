@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     use blam_render::render_methods::render_method_submit::MaterialPasses as _;
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::CompareKey;
     #[allow(unused_imports)]

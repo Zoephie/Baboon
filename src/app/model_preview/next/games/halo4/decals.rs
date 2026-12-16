@@ -92,9 +92,9 @@ mod tests {
     #[allow(unused_imports)]
     use blam_render::rasterizer::rasterizer_states::ShaderId;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::Aabb;
+    use blam_tags::math::real_math::Aabb;
     #[allow(unused_imports)]
-    use blam_sim::math::bounds::IDENTITY_TRANSFORM;
+    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
     #[allow(unused_imports)]
     use blam_render::render_methods::render_method_submit::DrawContext;
     #[allow(unused_imports)]

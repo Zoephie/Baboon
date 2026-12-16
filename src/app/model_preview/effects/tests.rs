@@ -1,6 +1,6 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use blam_sim::math::real_math::perpendicular;
+use blam_tags::math::real_math::perpendicular;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
@@ -12,11 +12,11 @@ use blam_sim::objects::object_functions::FunctionValues;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::unit_by_reciprocal;
+use blam_tags::math::real_math::unit_by_reciprocal;
 #[allow(unused_imports)]
 use blam_sim::effects::effects::times::*;
 #[allow(unused_imports)]

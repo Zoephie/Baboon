@@ -1,8 +1,8 @@
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
-use blam_sim::math::color_math::rgb_colors_interpolate;
+use blam_tags::math::color_math::rgb_colors_interpolate;
 #[allow(unused_imports)]
-use blam_sim::math::color_math::RgbInterpolation;
+use blam_tags::math::color_math::RgbInterpolation;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::elements;
 #[allow(unused_imports)]
@@ -28,13 +28,13 @@ use blam_sim::math::function_definitions_halo1::transition_evaluate;
 #[allow(unused_imports)]
 use blam_sim::tag_files::tag_fields::argb;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::UNSET;
+use blam_tags::math::real_math::UNSET;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::lerp;
+use blam_tags::math::real_math::lerp;
 #[allow(unused_imports)]
 use blam_sim::objects::lights_halo1::light::*;
 #[allow(unused_imports)]

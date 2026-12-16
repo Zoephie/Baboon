@@ -17,7 +17,7 @@
 use super::history::NavigationHistory;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_sim::render::render_view::View;
-use blam_sim::math::bounds::Aabb;
+use blam_tags::math::real_math::Aabb;
 
 /// What a click or a band does to the selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

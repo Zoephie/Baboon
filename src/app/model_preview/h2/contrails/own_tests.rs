@@ -62,13 +62,13 @@ use blam_sim::objects::object_attachments::attached;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::checked_unit;
+use blam_tags::math::real_math::checked_unit;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::cross;
+use blam_tags::math::real_math::cross;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::unit_or_up;
+use blam_tags::math::real_math::unit_or_up;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::unit_unless_under_micro;
+use blam_tags::math::real_math::unit_unless_under_micro;
 #[allow(unused_imports)]
 use blam_sim::math::random_math::high16_over_65536;
 #[allow(unused_imports)]

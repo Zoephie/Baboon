@@ -49,10 +49,10 @@ mod tests {
     #[allow(unused_imports)]
     use std::sync::Arc;
     use blam_render::render::views::render_player_view_halo1::*;
-    use blam_sim::math::bounds::cross;
-    use blam_sim::math::bounds::dot;
-    use blam_sim::math::bounds::normalize;
-    use blam_sim::math::bounds::sub;
+    use blam_tags::math::real_math::cross;
+    use blam_tags::math::real_math::dot;
+    use blam_tags::math::real_math::unit_or_unchanged as normalize;
+    use blam_tags::math::real_math::minus as sub;
     use blam_render::render::render_instance::DrawableTags;
     use blam_render::render::render_visibility::VisibleSet;
 

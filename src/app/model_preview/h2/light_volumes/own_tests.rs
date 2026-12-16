@@ -46,7 +46,7 @@ use blam_sim::objects::lights_halo2::AttachmentDraw;
 #[allow(unused_imports)]
 use blam_sim::objects::object_markers::MarkerFrame;
 #[allow(unused_imports)]
-use blam_sim::math::real_math::dot;
+use blam_tags::math::real_math::dot;
 #[allow(unused_imports)]
 use blam_sim::render::render_quads::AntennaQuad;
 #[allow(unused_imports)]

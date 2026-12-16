@@ -18,7 +18,7 @@ pub use gestures::{Gestures, ScrollMeaning};
 use super::state::with_tab_state;
 use crate::app::model_preview::next::camera::bookmarks::Bookmarks;
 use crate::app::model_preview::next::editor::selection::ClickModifier;
-use blam_sim::math::bounds::Aabb;
+use blam_tags::math::real_math::Aabb;
 use crate::app::model_preview::next::host::toolbar::ToolMode;
 use bindings::{SPEED_MAX, SPEED_MIN, WHEEL_SPEED_STEP};
 

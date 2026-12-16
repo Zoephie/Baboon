@@ -11,7 +11,7 @@ use blam_sim::render::render_view::View;
 #[cfg(test)]
 use crate::app::model_preview::viewport::camera::PreviewCamera;
 #[cfg(test)]
-use blam_sim::math::bounds::Aabb;
+use blam_tags::math::real_math::Aabb;
 
 /// An orbit about a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,7 +68,7 @@ impl OrbitCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_sim::math::bounds::plane_distance;
+    use blam_tags::math::real_math::plane_distance;
 
     #[test]
     fn the_orbit_frames_its_bounds() {

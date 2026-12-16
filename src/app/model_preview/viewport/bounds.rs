@@ -2,7 +2,7 @@
 //! offset` from its root node, drawn as three outline circles.
 
 use crate::app::model_preview::viewport::camera::PreviewCamera;
-use blam_tags::math::Matrix4;
+use blam_tags::math::matrix_math::Matrix4;
 use eframe::egui;
 use eframe::egui::{Color32, Stroke};
 
@@ -28,7 +28,7 @@ impl BoundingSphere {
         let Some(root) = root else {
             return self;
         };
-        let center = blam_sim::math::real_math::transform_point(&root.m, self.center);
+        let center = blam_tags::math::matrix_math::rows_transform_point(&root.m, self.center);
         Self { center, ..self }
     }
 }
