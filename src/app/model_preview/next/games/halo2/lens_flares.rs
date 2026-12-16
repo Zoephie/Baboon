@@ -158,7 +158,7 @@ mod kit_tests {
         use blam_render::render::render_mesh::PartKind;
         use blam_render::render::render_instance::PickId;
         use blam_render::render::render_scene::Scene;
-        use blam_render::render::render_mesh::VertexLayout;
+        use blam_render::rasterizer::rasterizer_vertex_definitions::VertexLayout;
         use blam_render::render::render_plain::PlainColour;
         use blam_render::render::render_plain::PlainMaterial;
         use blam_render::render::render_plain::plain_frame;

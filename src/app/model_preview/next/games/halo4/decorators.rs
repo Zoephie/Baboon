@@ -163,7 +163,7 @@ mod tests {
         assert!(failures.is_empty());
         assert!(composite.is_ok(), "{:?}", composite.err());
         let position1 = decorator_layout().attributes.iter().find(|a| a.offset == 36).map(|a| a.format);
-        assert_eq!(position1, Some(blam_render::render::render_mesh::VertexFormat::Uint32));
+        assert_eq!(position1, Some(blam_render::rasterizer::rasterizer_vertex_definitions::VertexFormat::Uint32));
     }
 
     /// Halo 4's decorators sway in the level's wind on the scene clock (its

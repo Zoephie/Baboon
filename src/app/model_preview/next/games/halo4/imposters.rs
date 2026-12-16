@@ -272,7 +272,7 @@ mod tests {
         let blue = |p: [u8; 4]| i32::from(p[2]) > i32::from(p[0]) + 20 && p[2] > p[1];
         let red = |p: [u8; 4]| p[0] > 160 && i32::from(p[0]) > 2 * i32::from(p[1]).max(i32::from(p[2]));
         // Rewrites every mesh on `layout` with `edit` over each record.
-        let rewrite = |loaded: &mut LoadedLevel, layout: &blam_render::render::render_mesh::VertexLayout, edit: &dyn Fn(&mut [u8])| {
+        let rewrite = |loaded: &mut LoadedLevel, layout: &blam_render::rasterizer::rasterizer_vertex_definitions::VertexLayout, edit: &dyn Fn(&mut [u8])| {
             let (id, stride) = (layout.id(), layout.stride);
             let mut meshes = 0;
             let level_scene = Arc::get_mut(&mut loaded.scene).expect("the test holds the only reference to the level scene");
