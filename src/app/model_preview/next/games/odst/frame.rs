@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(plain.stages.iter().map(|s| s.name).collect::<Vec<_>>(), halo3.stages.iter().map(|s| s.name).collect::<Vec<_>>());
         let v = view();
         let sets = StippleSets::split(&VisibleSet { instances: vec![(0, 1.0), (1, 0.4)], objects: vec![] });
-        let visr = VisrOverlay::still(super::super::visr::VisionMode::default());
+        let visr = VisrOverlay::still(blam_sim::scenario::scenario_level_assembly_odst::VisionMode::default());
         let (frame, added) = odst_frame(&post, &[], &[], &OdstFrameExtras { view: Some(&v), stipple: Some(&sets), visr: Some(&visr) });
         assert_eq!(added, OdstFrameAdded { stipple_stages: 4, visr: true });
         assert_eq!(frame.stages.len(), halo3.stages.len() + 5);

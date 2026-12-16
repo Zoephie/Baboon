@@ -31,7 +31,7 @@
 //! The world (structure and instanced geometry) is not redrawn: it keeps
 //! the stencil the view clears to, 254, which reads as class 4, the tag's
 //! "EVERYTHING ELSE" (1-odst section 5.1). Here every pixel reads as class
-//! 4: objects are not redrawn into a class (see `blam_sim::scenario::scenario_level_assembly_odst::odst_visr_class` for
+//! 4: objects are not redrawn into a class (see `scenario_level_assembly_odst::odst_visr_class` for
 //! the classes they would take). Also left out: the mask bitmap (taken as 1
 //! over the screen), the ping sound, the HUD fade. Depth is read as the
 //! renderer stores it, reversed (near 1): MCC Halo 3's depth target is
@@ -47,8 +47,7 @@
 
 use std::sync::Arc;
 
-use blam_tags::TagStruct;
-use blam_tags::tag_function::TagFunction;
+use blam_sim::scenario::scenario_level_assembly_odst::{VisionMode, VisrCamera, VisrConstants, visr_constants};
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use blam_sim::render::render_view::View;
@@ -56,199 +55,6 @@ use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::gpu::{BlendKey, PassState};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName};
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
-
-/// The ping block a camera reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VisrCamera {
-    OnFoot,
-    InVehicle,
-    /// A flying camera: the preview's free camera.
-    Flying,
-}
-
-impl VisrCamera {
-    fn prefix(self) -> &'static str {
-        match self {
-            Self::OnFoot => "on_foot",
-            Self::InVehicle => "in_vehicle",
-            Self::Flying => "flying_camera",
-        }
-    }
-}
-
-/// One ping block.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct PingSettings {
-    pub radius: f32,
-    pub speed: f32,
-    pub width: f32,
-    pub falloff: f32,
-    pub delay: f32,
-}
-
-impl PingSettings {
-    /// `C = speed·delay + width + radius`: the distance one cycle covers.
-    pub fn cycle(&self) -> f32 {
-        self.speed * self.delay + self.width + self.radius
-    }
-
-    /// The phase a still view holds: past the first ping (`[1, 2)`), the
-    /// second's wavefront just beyond the radius and its width, so no pulse
-    /// lights the world and the clip is the whole radius [inferred: a still
-    /// view's choice; the engine advances the phase every frame].
-    pub fn settled_phase(&self) -> f32 {
-        let c = self.cycle();
-        if c <= 0.0 {
-            return 1.0;
-        }
-        (1.0 + (self.radius + self.width) / c).min(1.999)
-    }
-}
-
-/// One class's colours, as the tag states them.
-#[derive(Clone, Default)]
-pub struct VisrClass {
-    pub default_color: Option<Arc<TagFunction>>,
-    pub ping_color: Option<Arc<TagFunction>>,
-    pub alpha: f32,
-    pub intensity: f32,
-    pub ping_intensity: f32,
-    pub dimming: f32,
-}
-
-impl std::fmt::Debug for VisrClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VisrClass")
-            .field("alpha", &self.alpha)
-            .field("intensity", &self.intensity)
-            .field("ping_intensity", &self.ping_intensity)
-            .field("dimming", &self.dimming)
-            .finish()
-    }
-}
-
-/// A `vision_mode` tag's settings.
-#[derive(Debug, Clone, Default)]
-pub struct VisionMode {
-    /// On foot, in a vehicle, flying camera.
-    pub pings: [PingSettings; 3],
-    /// Weapons/equipment/vehicles/devices, friendly bipeds, enemy bipeds,
-    /// terminals, everything else.
-    pub classes: [VisrClass; 5],
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub mask_bitmap: Option<String>,
-    #[allow(dead_code)]
-    pub camera_fx_overlay: Option<String>,
-}
-
-/// A real by its clean name, or the same name with the `!` the layout may
-/// keep on it.
-fn real(root: TagStruct<'_>, name: &str) -> f32 {
-    root.read_real(name).or_else(|| root.read_real(&format!("{name}!"))).unwrap_or(0.0)
-}
-
-fn color_function(root: TagStruct<'_>, name: &str) -> Option<Arc<TagFunction>> {
-    let holder = root.field(name)?.as_struct()?;
-    let mapping = holder.field("Mapping")?.as_struct()?;
-    let data = mapping.field("data")?.as_data()?;
-    TagFunction::parse(data).ok().map(Arc::new)
-}
-
-impl VisionMode {
-    /// The settings from a `vision_mode` tag's root.
-    pub fn from_root(root: TagStruct<'_>) -> Self {
-        let ping = |camera: VisrCamera| {
-            let p = camera.prefix();
-            PingSettings {
-                radius: real(root, &format!("{p}_radius")),
-                speed: real(root, &format!("{p} ping speed")),
-                width: real(root, &format!("{p} ping width")),
-                falloff: real(root, &format!("{p} ping falloff")),
-                delay: real(root, &format!("{p} ping delay")),
-            }
-        };
-        let class = |i: usize| VisrClass {
-            default_color: color_function(root, &format!("default color {i}")),
-            ping_color: color_function(root, &format!("ping color {i}")),
-            alpha: real(root, &format!("alpha {i}")),
-            intensity: real(root, &format!("intensity {i}")),
-            ping_intensity: real(root, &format!("ping intensity {i}")),
-            dimming: real(root, &format!("overlapping dimming factor {i}")),
-        };
-        Self {
-            pings: [ping(VisrCamera::OnFoot), ping(VisrCamera::InVehicle), ping(VisrCamera::Flying)],
-            classes: std::array::from_fn(class),
-            mask_bitmap: root.read_tag_ref_path("mask bitmap").filter(|p| !p.is_empty()),
-            camera_fx_overlay: root.read_tag_ref_path("camera fx overlay").filter(|p| !p.is_empty()),
-        }
-    }
-
-    pub fn ping(&self, camera: VisrCamera) -> PingSettings {
-        self.pings[camera as usize]
-    }
-}
-
-/// The `vision_mode` tag a scenario draws with: its `vision mode override`,
-/// else `rasterizer_globals`' `Vision Mode Settings`.
-#[cfg(test)]
-pub fn vision_mode_path(scenario: TagStruct<'_>, rasterizer_globals: Option<TagStruct<'_>>) -> Option<String> {
-    scenario
-        .read_tag_ref_path("vision mode override")
-        .filter(|p| !p.is_empty())
-        .or_else(|| rasterizer_globals?.read_tag_ref_path("Vision Mode Settings").filter(|p| !p.is_empty()))
-}
-
-/// What the composite reads (`vision_mode_set_shader_constants`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VisrConstants {
-    pub falloff: [f32; 4],
-    pub ping: [f32; 4],
-    /// `colors[5][2]`.
-    pub colors: [[[f32; 4]; 2]; 5],
-}
-
-/// The constants for `settings` on `camera` at phase `phase` (cycles) and
-/// vision intensity `intensity`.
-pub fn visr_constants(settings: &VisionMode, camera: VisrCamera, phase: f32, intensity: f32) -> VisrConstants {
-    let ping = settings.ping(camera);
-    let cycle = ping.cycle();
-    let at = cycle * phase;
-    let distance = if cycle > 0.0 { at - (at / cycle).floor() * cycle } else { 0.0 };
-    let width = if ping.width != 0.0 { ping.width } else { f32::MIN_POSITIVE };
-    let t = phase - phase.trunc();
-    let rgb = |function: &Option<Arc<TagFunction>>| {
-        function.as_ref().map_or([0.0; 3], |f| {
-            let c = f.evaluate_color(t, 0.0);
-            [c.red, c.green, c.blue]
-        })
-    };
-    let colors = std::array::from_fn(|i| {
-        let class = &settings.classes[i];
-        let (d, p) = (rgb(&class.default_color), rgb(&class.ping_color));
-        let (a, b) = (intensity * class.intensity, intensity * class.ping_intensity);
-        [[d[0] * a, d[1] * a, d[2] * a, intensity * class.alpha], [p[0] * b, p[1] * b, p[2] * b, class.dimming]]
-    });
-    let radius = if ping.radius > 0.0 { ping.radius } else { f32::MAX };
-    VisrConstants {
-        falloff: [8f32.powf(0.125) / radius, 0.0, 0.0, 0.0],
-        ping: [distance, at.min(ping.radius), -1.0 / width, ping.falloff],
-        colors,
-    }
-}
-
-/// The CPU twin of the composite's distance terms: `(mask, pulse)` at
-/// distance `d`.
-#[cfg(test)]
-pub fn visr_mask_and_pulse(constants: &VisrConstants, d: f32) -> (f32, f32) {
-    let q = d * constants.falloff[0];
-    let mut mask = (-(q.powi(8))).exp2();
-    let after = constants.ping[0] - d;
-    let pulse = (1.0 + constants.ping[2] * after).clamp(0.0, 1.0).powi(4) * f32::from(u8::from(constants.ping[0] >= d));
-    mask *= f32::from(u8::from(constants.ping[1] >= d));
-    (mask, pulse)
-}
 
 /// The world's class (stencil 254 → index 4).
 pub const WORLD_CLASS: usize = 4;
@@ -369,9 +175,6 @@ pub fn visr_blend() -> BlendKey {
     BlendKey::new(Some(wgpu::BlendState { color: component, alpha: component }))
 }
 
-impl VisrConstants {
-}
-
 /// The composite's stage: full screen over the LDR picture, reading scene
 /// depth, blended as the game blends it ([`visr_blend`]).
 pub fn visr_stage(shader: &ShaderStage) -> StageDesc {
@@ -400,6 +203,7 @@ pub fn insert_visr(frame: &mut FrameDesc, view: &View, overlay: &VisrOverlay) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::scenario::scenario_level_assembly_odst::{PingSettings, vision_mode_path, visr_mask_and_pulse};
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
     use crate::app::model_preview::load::TagReader;
     use blam_sim::render::render_view::{look_along, reversed_infinite_projection};

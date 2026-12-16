@@ -555,7 +555,7 @@ fn odst_wrap(materials: &mut [MaterialEntry], built: &[Option<BuiltMethod>], sou
 
 /// VISR and its camera fx overlay from O-E's vision mode.
 fn odst_visr(source: &LevelSource, odst: &OdstLevelAssembly, notes: &mut Vec<String>) -> (Option<VisrOverlay>, Option<CameraFxLayer>) {
-    use crate::app::model_preview::next::games::odst::visr::VisionMode;
+    use blam_sim::scenario::scenario_level_assembly_odst::VisionMode;
     let Some(mode) = &odst.vision_mode else {
         notes.push("odst: no vision mode; VISR cannot show".to_owned());
         return (None, None);
