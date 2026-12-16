@@ -15,7 +15,7 @@ pub mod pvs;
 pub mod selection;
 pub mod sync;
 
-use crate::app::model_preview::next::level::picking::AnalyticSubject;
+use blam_render::render::render_picking::AnalyticSubject;
 use blam_sim::math::bounds::Aabb;
 use blam_render::render::render_scene::Scene;
 use blam_render::render::render_debug::{HOVER_COLOUR, OverlayInput, OverlayLines, PLACEMENT_COLOUR, SELECTION_COLOUR};
@@ -78,7 +78,7 @@ pub fn selection_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::level::picking::MarkerShape;
+    use blam_render::render::render_picking::MarkerShape;
     use blam_sim::scenario::scenario_subjects::SubjectSource;
     use blam_sim::scenario::scenario_subjects::ElementIndex;
     use blam_sim::scenario::scenario_subjects::SubjectBlockId;

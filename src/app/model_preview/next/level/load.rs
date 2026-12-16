@@ -432,7 +432,8 @@ mod tests {
         use blam_render::render::render_debug_structure::DebugColour;
 use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render_structure::starting_camera;
-        use blam_render::render::render_debug_label_occlusion;
+        use crate::app::model_preview::next::overlay::occlusion;
+        use blam_render::render::render_debug_label_occlusion::ProbeRequest;
         const SIZE: [u32; 2] = [640, 360];
         let load = |game: GameId, var: &str, scenario: &str| -> Option<Arc<LoadedLevel>> {
             let tags = crate::core::test_kits::kit_tags(game);
@@ -460,7 +461,7 @@ use blam_render::render::render_visibility::visible_level;
         let ctx = eframe::egui::Context::default();
         // Each view's parts: its level's game frame from its starting
         // camera, with a label (so the label read-back runs, as in the app).
-        type Parts = (Arc<LoadedLevel>, FlyingCamera, blam_render::render::render_visibility::VisibleSet, Option<Arc<occlusion::ProbeRequest>>, blam_render::render::render_stages::FrameDesc);
+        type Parts = (Arc<LoadedLevel>, FlyingCamera, blam_render::render::render_visibility::VisibleSet, Option<Arc<ProbeRequest>>, blam_render::render::render_stages::FrameDesc);
         let parts: Vec<Parts> = levels
             .iter()
             .enumerate()

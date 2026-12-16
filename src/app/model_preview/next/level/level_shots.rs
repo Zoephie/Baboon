@@ -791,7 +791,7 @@ mod level_shot {
         if let Ok(spec) = std::env::var("BABOON_LEVEL_COLOUR") {
             use blam_sim::structures::structure_cluster_palettes::ClusterPaletteTable;
             use blam_sim::structures::structures::cluster_at;
-            use crate::app::model_preview::next::overlay::structure::colouring_for;
+            use blam_render::render::render_debug_structure::colouring_for;
             use blam_sim::scenario::scenario_pvs::pvs_set;
             let colour = match spec.trim() {
                 "cluster" => DebugColour::Cluster,
@@ -944,35 +944,35 @@ mod level_shot {
         let p2e = |key: &str| keys.contains(&key) || (all && (key != "ruler" || std::env::var("BABOON_LEVEL_RULER").is_ok()));
         if P2E_KEYS.into_iter().any(p2e) {
             use blam_render::render::render_picking_placements::PlacementIndex;
-            use crate::app::model_preview::next::editor::selection::Selection;
             use blam_sim::scenario::scenario_subjects::SubjectRef;
             use blam_render::render::render_debug_commands::OverlayOut;
             use crate::app::model_preview::next::overlay::grid;
-            use crate::app::model_preview::next::overlay::objects;
+            use crate::app::model_preview::next::overlay::objects::{KitRoots, read_debug_models};
+            use blam_render::render::old_render_debug::{ModelPart, ObjectScope, distinct_definitions, model_lines};
             use crate::app::model_preview::next::overlay::ruler;
             use blam_render::render::render_debug::OverlayInput;
             use blam_render::render::render_debug::OverlayRenderer;
             let numbers = |var: &str| -> Option<Vec<f32>> { std::env::var(var).ok().map(|s| s.split(',').map(|n| n.trim().parse().unwrap_or_else(|_| panic!("{var}: numbers"))).collect()) };
             let mut out = OverlayOut::default();
-            let parts: Vec<objects::ModelPart> = [("collision_models", objects::ModelPart::Collision), ("physics_models", objects::ModelPart::Physics)]
+            let parts: Vec<ModelPart> = [("collision_models", ModelPart::Collision), ("physics_models", ModelPart::Physics)]
                 .into_iter()
                 .filter(|(key, _)| p2e(key))
                 .map(|(_, part)| part)
                 .collect();
             if !parts.is_empty() {
-                let roots = objects::KitRoots { tags_root: crate::core::test_kits::kit_tags(game), definitions_root: crate::core::bundled::locate_definitions_root(), game };
-                let models = objects::read_debug_models(&roots, &objects::distinct_definitions(&loaded.level.scenario.placements));
+                let roots = KitRoots { tags_root: crate::core::test_kits::kit_tags(game), definitions_root: crate::core::bundled::locate_definitions_root(), game };
+                let models = read_debug_models(&roots, &distinct_definitions(&loaded.level.scenario.placements));
                 println!("debug models: {} definitions read, {} notes", models.len(), models.notes.len());
                 for note in &models.notes {
                     println!("  {note}");
                 }
                 let index = PlacementIndex::build(&loaded.level, &loaded.scene);
-                let selection = Selection::new();
+                let selected = |_: &SubjectRef| false;
                 let hides = |_: &SubjectRef| false;
-                let scope = objects::ObjectScope { game, placements: &loaded.level.scenario.placements, index: &index, selection: &selection, only_selected: false, hides: &hides };
+                let scope = ObjectScope { game, placements: &loaded.level.scenario.placements, index: &index, selected: &selected, only_selected: false, hides: &hides };
                 for part in parts {
                     let before = out.lines.len();
-                    objects::model_lines(&mut out.lines, &scope, &models, part);
+                    model_lines(&mut out.lines, &scope, &models, part);
                     println!("{part:?} models: {} lines over {} created placements", out.lines.len() - before, index.len());
                 }
             }

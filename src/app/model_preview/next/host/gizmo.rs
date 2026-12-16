@@ -64,7 +64,7 @@ use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_render::render::render_visibility::{camera_ray, tan_half};
 use blam_render::main::main_game::LoadedLevel;
 use blam_render::render::render_scene_patch::PlacementPose;
-use crate::app::model_preview::next::level::picking::AnalyticSubject;
+use blam_render::render::render_picking::AnalyticSubject;
 use crate::app::model_preview::next::stages::overlay::OverlayLines;
 
 type V3 = [f32; 3];

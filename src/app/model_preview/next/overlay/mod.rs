@@ -52,9 +52,8 @@ use crate::app::model_preview::next::host::sidebar::hierarchy::HierarchyState;
 use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::host::state::with_tab_state;
 use blam_render::main::main_game::LoadedLevel;
-use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
+use blam_render::render::render_picking::AnalyticSubject;
 use blam_render::render::render_debug::OverlayInput;
-use blam_render::render::render_debug_commands::DebugMarker;
 // The engine's debug commands and glyphs, for the kind files.
 pub use blam_render::render::render_debug_commands::{
     LabelRole, MARKER_HALF, WorldLabel, add, compose, cross, facing, glyph_arrow, glyph_circle, glyph_cylinder, glyph_diamond, glyph_polygon, glyph_sphere, normalized,
@@ -306,24 +305,6 @@ impl OverlayCx<'_> {
 /// with this app's pickable markers.
 pub type OverlayOut = blam_render::render::render_debug_commands::OverlayOut<AnalyticSubject>;
 
-/// The debug builders' pickable shapes are the picking's [`AnalyticSubject`].
-impl DebugMarker for AnalyticSubject {
-    fn point(subject: SubjectRef, origin: [f32; 3], radius: f32) -> Self {
-        AnalyticSubject { subject, origin, shape: MarkerShape::Point { radius } }
-    }
-    fn sphere(subject: SubjectRef, origin: [f32; 3], radius: f32) -> Self {
-        AnalyticSubject { subject, origin, shape: MarkerShape::Sphere { radius } }
-    }
-    fn oriented_box(subject: SubjectRef, origin: [f32; 3], half: [f32; 3], axes: [[f32; 3]; 3]) -> Self {
-        AnalyticSubject { subject, origin, shape: MarkerShape::Box { half, axes } }
-    }
-    fn cylinder(subject: SubjectRef, origin: [f32; 3], radius: f32, lower: f32, upper: f32) -> Self {
-        AnalyticSubject { subject, origin, shape: MarkerShape::Cylinder { radius, lower, upper } }
-    }
-    fn polygon(subject: SubjectRef, origin: [f32; 3], points: Vec<[f32; 3]>, height: f32) -> Self {
-        AnalyticSubject { subject, origin, shape: MarkerShape::Polygon { points, height } }
-    }
-}
 
 /// Every kind that is on and that `cx.game` has, in [`REGISTRY`] order.
 #[cfg(test)]
