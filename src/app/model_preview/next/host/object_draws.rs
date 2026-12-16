@@ -60,7 +60,7 @@ use crate::app::model_preview::next::games::halo3::object_strips::Halo3ObjectStr
 use crate::app::model_preview::next::games::halo3::object_volumes::Halo3ObjectVolumes;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
 use crate::app::model_preview::next::games::halo4::object_decorators::h4_decorator_set_draw;
-use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};
+use blam_render::render::views::object_view_halo4::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};
 use blam_render::rasterizer::rasterizer_shader_definitions_halo4::H4Shaders;
 use crate::app::model_preview::next::games::halo_ce::object_detail_objects::{ce_collection, ce_detail_set_draw};
 use crate::app::model_preview::next::games::halo_ce::object_frame::{CeObjectScene, ce_object_frame, ce_object_scene_after};
@@ -1047,7 +1047,7 @@ mod tests {
     /// written, clearing nothing.
     #[test]
     fn the_grid_goes_under_the_games_composite() {
-        use crate::app::model_preview::next::games::halo4::object_frame::h4_object_frame;
+        use blam_render::render::views::object_view_halo4::h4_object_frame;
         use crate::app::model_preview::next::games::halo_ce::object_frame::ce_object_frame;
         let state = ModelPreviewState { show_grid: true, ..ModelPreviewState::default() };
         let frame = frame_of(&state, 1.0);

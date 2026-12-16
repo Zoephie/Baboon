@@ -2206,7 +2206,7 @@ mod level_time {
     /// whole rock, which pulses as it scrolls: the user's flicker.
     #[test]
     fn sanctuary_wet_rocks_do_not_flicker_on_their_second_uv() {
-        use crate::app::model_preview::next::games::halo4::object_frame::second_uv_control;
+        use blam_render::render::views::object_view_halo4::second_uv_control;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
         let file = tags.join("levels/sway/ca_sanctuary/ca_sanctuary.scenario");
         if !file.exists() {
