@@ -52,15 +52,16 @@ use blam_sim::effects::strips::field::*;
 
 use blam_sim::render::render_exposure::stops_alt_exposure;
 use blam_sim::render::render_exposure::stops_exposure;
-use crate::app::{TagSource, export::load_referenced_tag_from_source};
+use blam_tags::tag_file_backends::TagSource;
+use crate::app::export::load_referenced_tag_from_source;
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use blam_sim::render::render_blend::Gen3Blend;
 use blam_sim::effects::strips::contrail::RunningContrail;
 use blam_sim::effects::strips::geometry::*;
-use crate::app::model_preview::harness::kit::kit_source;
+use blam_sim::tag_files::test_kits::kit_source;
 use blam_sim::effects::particles::ParticleDraw;
 use blam_sim::effects::particles::SimFrame;
-use crate::core::game::GameId;
+use blam_tags::game::GameId;
 use std::sync::Arc;
 
 #[test]
@@ -540,7 +541,7 @@ fn looks_of(
         .into_iter()
         .map(|element| {
             read_strip_look(
-                &crate::app::model_preview::load::TagReader::new(source),
+                &blam_sim::tag_files::tag_loader::TagReader::new(source),
                 element,
                 beam,
             )

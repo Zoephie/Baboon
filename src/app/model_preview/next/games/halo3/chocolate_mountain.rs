@@ -18,7 +18,7 @@ mod level_tests {
     use blam_tags::game::GameId;
 
     use blam_sim::render::chocolate_mountain_definitions::*;
-    use crate::app::model_preview::next::games::halo3::objects::halo3_level_objects;
+    use blam_render::render::render_objects::halo3_level_objects;
     use blam_sim::objects::object_placement::Halo3ObjectInputs;
 
     fn kit_level(game: GameId, scenario: &str) -> Option<(Level, blam_sim::tag_files::BackendTags)> {
@@ -27,7 +27,7 @@ mod level_tests {
         let tags = crate::core::test_kits::kit_tags(game);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
-            crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("a kit"), &file);
+            blam_tags::test_kits::skip_missing(blam_tags::test_kits::kit_var(game).unwrap_or("a kit"), &file);
             return None;
         }
         let definitions = crate::core::bundled::locate_definitions_root();

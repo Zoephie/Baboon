@@ -1,11 +1,7 @@
-//! Halo 3 and ODST: their objects' features (lights, leaves, VISR and the
-//! motion suck) and their place in the gen3 pipeline (`render.rs`): the self
-//! shadow, the object lights, the picture effects, and their bloom and
-//! composite. Reach's flares read through `lights.rs` too. What Halo 3
-//! shares with Reach and Halo 4 is in `gen3`.
+//! Halo 3's and ODST's game rules (until `GameRules` is the engine's) and kit tests that read through Baboon's
+//! preview. The self shadow is blam-render's (`render::render_lightmap_shadows`).
 
 pub(in crate::app::model_preview) mod rules;
-pub(in crate::app::model_preview) mod shadow;
 
 #[cfg(test)]
 mod vision_tests;
