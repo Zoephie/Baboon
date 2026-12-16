@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     #[allow(unused_imports)]
-    use blam_render::render::views::render_player_view::TRANSPARENT;
+    use blam_render::render_methods::render_method_submit_halo1::materials::TRANSPARENT;
     #[allow(unused_imports)]
     use blam_render::render::render_stages::FrameDesc;
     #[allow(unused_imports)]
