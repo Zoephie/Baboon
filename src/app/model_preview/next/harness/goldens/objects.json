@@ -171,7 +171,7 @@
       "options": "ShotOptions { game: HaloCe, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"ce.lights\", \"ce.antennas\", \"ce.effects\", \"ce.contrails\", \"ce.light_volumes\", \"ce.lightning\", \"ce.glows\", \"ce.flags\"], fixed_light: false, variant: None, focus: None, scale: Some(0.45320585), clip: None, hidden: [], time: 3.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "ce_object_flares/haloce_mcc/banshee-9ac08ea9aa1b": {
-      "sha256": "63d51502f08c1655f6ebe173b85a08fce2a3ea338a4541955803200d446313fa",
+      "sha256": "2bcb89e141a7a544de84fb42503e71a4f06bcbdc0dad98412e4c327b88f7abe0",
       "size": [
         1000,
         760
@@ -188,7 +188,7 @@
       "options": "ShotOptions { game: HaloCe, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"ce.antennas\", \"ce.effects\", \"ce.contrails\", \"ce.light_volumes\", \"ce.lightning\", \"ce.glows\", \"ce.flags\", \"ce.particle_systems\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: Some([1.0, 1.0, 1.0, 1.0]), functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "ce_object_flares/haloce_mcc/blue_landing_beacon-cc7a01006eb8": {
-      "sha256": "11fa1f5b9ec39a8fafc2abbacc8d93b6cc9f3c17d788694b8482ef00adbce168",
+      "sha256": "88d47b1218c9418f3ae7045defb34f148888ff9daa53f20f4070d827d016feb8",
       "size": [
         1000,
         760
@@ -205,7 +205,7 @@
       "options": "ShotOptions { game: HaloCe, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"ce.antennas\", \"ce.effects\", \"ce.contrails\", \"ce.light_volumes\", \"ce.lightning\", \"ce.glows\", \"ce.flags\", \"ce.particle_systems\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.7, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "ce_object_flares/haloce_mcc/landing_beacon-784524bd3e92": {
-      "sha256": "b10ed4eca41e69d89d7f1c6f51834d0fe9dc27f777a1b5e8c2afcf5c541ba237",
+      "sha256": "f3fbd5723c9f898ac9e7b47f01607793be3d73abae7c93897f507b13cb962c56",
       "size": [
         1000,
         760
@@ -222,7 +222,7 @@
       "options": "ShotOptions { game: HaloCe, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"ce.antennas\", \"ce.effects\", \"ce.contrails\", \"ce.light_volumes\", \"ce.lightning\", \"ce.glows\", \"ce.flags\", \"ce.particle_systems\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.7, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "ce_object_flares/haloce_mcc/light_lens_flare_green-285313a495f0": {
-      "sha256": "ef2dd4692ae6b06e1c90b6834e55007ecfad917b8cfb936eb5239881a934f445",
+      "sha256": "b822dc9bd1be3b07e121f3a2048a34e3da97304c09112c33cc6d7160a7f6d63a",
       "size": [
         1000,
         760
