@@ -40,6 +40,7 @@ use blam_sim::render::render_objects_static_lighting_halo2::Halo2RenderLighting;
 use blam_sim::scenario::scenario_fog_halo2::Halo2RenderFog;
 use blam_sim::objects::objects_halo2::H2ObjectState;
 use blam_sim::objects::lights_halo2::{H2DrawLight, H2LevelEffectLight};
+use blam_sim::geometry::geometry_definitions_halo2::H2PrtLighting;
 use blam_sim::scenario::scenario_lightmap::PerVertexBlock;
 use blam_tags::bitmap::BitmapType;
 
@@ -517,16 +518,6 @@ pub struct H2InstanceData {
     pub effect_light: Option<Arc<H2LevelEffectLight>>,
     /// A PRT model's lighting (F16 H2-MAT): `None` for anything else.
     pub prt: Option<Arc<H2PrtLighting>>,
-}
-
-/// What a PRT object's `sh prt` passes read (F16 H2-MAT,
-/// `prt_build_cluster_constants` M `0x6CB6E0`, `prt_setup_draw` M
-/// `0x6CC030`): its clusters projected from the level probe at its origin
-/// (rotated into the model's frame), and that probe's `bump direction`.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct H2PrtLighting {
-    pub clusters: Vec<[f32; 4]>,
-    pub light: [f32; 3],
 }
 
 /// Every instance's data, set once the scene is built.

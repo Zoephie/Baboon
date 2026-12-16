@@ -158,7 +158,7 @@ impl SceneryObjects {
 pub fn placement_transform_of(game: GameId, placement: &Placement) -> [f32; 12] {
     if game == GameId::Halo2 {
         let p = placement.position;
-        crate::app::model_preview::next::level::halo2_compose::placement_transform([p.x, p.y, p.z], placement.rotation, placement.scale_or_one())
+        blam_sim::objects::object_placement_halo2::placement_transform([p.x, p.y, p.z], placement.rotation, placement.scale_or_one())
     } else {
         placement_transform(placement)
     }

@@ -154,6 +154,12 @@ use blam_sim::objects::object_rest_pose_halo2::GroundRay;
 use blam_sim::render::render_lens_flares_halo2::{H2ObjectFlare, object_flares};
 use blam_sim::objects::object_rest_pose_halo2::posed_markers;
 use blam_sim::objects::objects_halo2::H2ObjectState;
+use blam_sim::scenario::scenario_fog_halo2::{PlanarFlags, RASTERIZER_FOG_PLANAR_SEPARATE_ENABLED, cluster_in_planar_fog, planar_split_instances};
+use blam_sim::decorators::decorators_halo2::gather_decorators;
+use blam_sim::objects::object_change_colors_halo2::placement_change_colors;
+use blam_sim::objects::object_placement_halo2::{object_group_tag, placement_transform};
+use blam_sim::structures::structures_halo2::{H2Probe, h2_probe_sample, h2_probes_of};
+use blam_sim::geometry::geometry_definitions_halo2::h2_prt_lighting;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use blam_sim::math::bounds::Aabb;
@@ -1014,56 +1020,6 @@ pub fn move_frame_copy_after_water(frame: &mut FrameDesc) {
     frame.stages.insert(water, stage);
 }
 
-/// `objects` (instance, the clusters listing it) for the planar fog `tag`
-/// (`None`: no cluster is in it). Objects take the structure's flags
-/// (`visibility_collection_get_section_flags`, Sapien `0x673E70`, called
-/// for objects by `0x6732C0`), their `0x400` set when any cluster listing
-/// them is in this fog (the object walk `0x6746F0`, from `0x671700`, ORs
-/// `0x400` per cluster by `structure_cluster_in_planar_fog`).
-pub fn planar_split_instances(fog: &Halo2FogLevel, tag: Option<&str>, flags: PlanarFlags, structure: &[(u32, BspIndex, u16)], objects: &[(u32, Vec<(BspIndex, u16)>)]) -> [Vec<u32>; 3] {
-    let in_fog = |bsp: BspIndex, cluster: u16| tag.is_some_and(|tag| cluster_in_planar_fog(fog, bsp, cluster, tag));
-    let structure = structure.iter().map(|&(instance, bsp, cluster)| (instance, in_fog(bsp, cluster)));
-    let objects = objects.iter().map(|(instance, clusters)| (*instance, clusters.iter().any(|&(bsp, cluster)| in_fog(bsp, cluster))));
-    let mut out = [Vec::new(), Vec::new(), Vec::new()];
-    for (instance, inside) in structure.chain(objects) {
-        if let Some(implementation) = flags.implementation(inside) {
-            out[implementation].push(instance);
-        }
-    }
-    out
-}
-
-/// `decorator_visibility_gather` for `view`: the instances of every leaf
-/// the octree's gather keeps (camera ± 40 wu, the frustum's planes turned
-/// inward as `visible_cells` takes them, at most 256 leaves).
-pub fn gather_decorators(octree: &blam_sim::decorators::decorators_halo2::Halo2Decorators, cells: &HashMap<u16, Vec<u32>>, view: &View) -> Vec<u32> {
-    let planes: Vec<[f32; 4]> = view.frustum().iter().map(|p| [-p[0], -p[1], -p[2], -p[3]]).collect();
-    octree.visible_cells(view.position, &planes).into_iter().flat_map(|(cell, _)| cells.get(&cell).into_iter().flatten().copied()).collect()
-}
-
-/// `rasterizer_fog_planar_separate_enabled` (`byte_EB9FFA`): 1 in the
-/// image, a console global nothing else writes.
-pub const RASTERIZER_FOG_PLANAR_SEPARATE_ENABLED: bool = true;
-
-/// The view's planar fog state the section flags read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlanarFlags {
-    pub separate: bool,
-    pub above: bool,
-    pub extends: bool,
-}
-
-impl PlanarFlags {
-    /// A section's implementation (`None`: no `0x80`, not drawn in layer
-    /// 16) by whether its cluster is in this fog (see `planar_split`).
-    pub fn implementation(self, inside: bool) -> Option<usize> {
-        if self.separate {
-            return inside.then_some(2);
-        }
-        Some(if self.above && !inside && !self.extends { 1 } else { 0 })
-    }
-}
-
 /// Each object instance in `objects` and the clusters listing it: the
 /// object partition (`cluster_partition_reconnect` →
 /// `structure_clusters_in_sphere`, H2 MCC `0x529710`), every cluster the
@@ -1084,28 +1040,6 @@ pub fn object_cluster_lists(level: &Level, scene: &crate::app::model_preview::ne
             (instance, clusters)
         })
         .collect()
-}
-
-/// `structure_cluster_in_planar_fog` (M `0x4C30C0`, 3-h2-carryover §2.2):
-/// the cluster's `planar fog designator` is set and names the fog `path`
-/// (bit 7 clear: a planar fog palette index; set: `fog planes[designator &
-/// 0x7F]`'s palette index).
-pub fn cluster_in_planar_fog(fog: &Halo2FogLevel, bsp: BspIndex, cluster: u16, path: &str) -> bool {
-    let Some(b) = fog.bsp(bsp) else { return false };
-    let Some(c) = b.clusters.get(usize::from(cluster)) else { return false };
-    let designator = c.planar_fog_designator as u8;
-    if designator == 0xFF {
-        return false;
-    }
-    let palette = if designator & 0x80 != 0 {
-        match b.fog_planes.get(usize::from(designator & 0x7F)).map(|plane| plane.planar_fog) {
-            Some(index) if index >= 0 => index as usize,
-            _ => return false,
-        }
-    } else {
-        usize::from(designator)
-    };
-    fog.planar_palette.get(palette).and_then(Option::as_ref).is_some_and(|p| p.tag.path.eq_ignore_ascii_case(path))
 }
 
 /// A level's scene with Halo 2's game frame when it is a Halo 2 level
@@ -3822,59 +3756,6 @@ struct BuiltModel {
     cloth: Option<Arc<blam_sim::models::models::LoadedRenderModel>>,
 }
 
-/// A placement's change colour overrides as `object_new` hands them to
-/// `object_choose_change_colors`: the mask of `active change colors` and the
-/// colours. The scenario reader keeps the colours with white where a bit is
-/// clear and drops the mask, so a white slot is read as a clear bit
-/// (`[inferred]`: a placement that sets a bit and stores pure white then
-/// picks; the reader's mask is requested in notes-w9b.md).
-pub fn placement_change_colors(colors: Option<&[blam_tags::math::RealRgbColor; 4]>) -> (u8, [[f32; 3]; 4]) {
-    let Some(colors) = colors else { return (0, [[1.0; 3]; 4]) };
-    let overrides = colors.map(|c| [c.red, c.green, c.blue]);
-    let mask = overrides.iter().enumerate().filter(|(_, c)| **c != [1.0; 3]).fold(0u8, |m, (i, _)| m | (1 << i));
-    (mask, overrides)
-}
-
-/// A Halo 2 object definition group's tag (the definitions' group names
-/// the scenario's palettes reference).
-pub fn object_group_tag(group: &str) -> Option<[u8; 4]> {
-    Some(match group {
-        "biped" => *b"bipd",
-        "vehicle" => *b"vehi",
-        "weapon" => *b"weap",
-        "equipment" => *b"eqip",
-        "scenery" => *b"scen",
-        "crate" => *b"bloc",
-        "creature" => *b"crea",
-        "device_machine" => *b"mach",
-        "device_control" => *b"ctrl",
-        "device_light_fixture" => *b"lifi",
-        "garbage" => *b"garb",
-        _ => return None,
-    })
-}
-
-/// A placement's transform: forward, left and up from its yaw, pitch and
-/// roll (`rotate_euler`: Sapien's `matrix4x3_rotation_from_angles`
-/// `0x5C3F60`, yaw about world Z, then pitch about Y, then roll about X),
-/// each × its scale, then its position.
-pub fn placement_transform(position: [f32; 3], rotation: blam_tags::math::RealEulerAngles3d, scale: f32) -> [f32; 12] {
-    use blam_sim::render::render_objects_static_lighting_halo2::rotate_euler;
-    let [f, l, u] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| rotate_euler(rotation, axis).map(|c| c * scale));
-    [f[0], f[1], f[2], l[0], l[1], l[2], u[0], u[1], u[2], position[0], position[1], position[2]]
-}
-
-/// One of a Halo 2 lightmap's `lighting environments` (F16 H2-MAT): its
-/// `sample_point`, its order-3 SH (red, green, blue) and its `bump
-/// direction`, what `prt_sample_lightprobes` (M `0x6CA4C0`) reads of the
-/// 220-byte element (+0, +12/+48/+84, +164).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(in crate::app::model_preview) struct H2Probe {
-    pub point: [f32; 3],
-    pub sh: [[f32; 9]; 3],
-    pub bump: [f32; 3],
-}
-
 /// `bsp`'s lightmap's `lightmap groups[0]/lighting environments`
 /// (`global_structure_lightmap_get` + 128, element 0, + 84): empty when the
 /// BSP names no lightmap or the tag does not read.
@@ -3884,95 +3765,6 @@ fn h2_lighting_environments(tag_source: &TagSource, level: &Level, bsp: BspIndex
     };
     let Ok(tag) = crate::app::export::load_referenced_tag_from_source(tag_source, &path, "scenario_structure_lightmap", *b"ltmp") else { return Vec::new() };
     h2_probes_of(&tag.root())
-}
-
-/// The probes of a lightmap tag's root ([`h2_lighting_environments`]).
-fn h2_probes_of(root: &blam_tags::TagStruct<'_>) -> Vec<H2Probe> {
-    fn field<'a>(s: &blam_tags::TagStruct<'a>, name: &str) -> Option<blam_tags::TagField<'a>> {
-        s.field(name).or_else(|| s.field(&format!("{name}*")))
-    }
-    let Some(group) = field(root, "lightmap groups").and_then(|f| f.as_block()).and_then(|b| b.element(0)) else { return Vec::new() };
-    let Some(block) = field(&group, "lighting environments").and_then(|f| f.as_block()) else { return Vec::new() };
-    block
-        .iter()
-        .map(|env| {
-            let point = |name: &str| {
-                let p = env.read_point3d(name);
-                if p == blam_tags::math::RealPoint3d::ZERO { env.read_point3d(&format!("{name}*")) } else { p }
-            };
-            let p = point("sample_point");
-            let b = env.read_vec3("bump direction");
-            let mut sh = [[0.0f32; 9]; 3];
-            for (channel, name) in sh.iter_mut().zip(["red coefficients", "green coefficients", "blue coefficients"]) {
-                if let Some(array) = field(&env, name).and_then(|f| f.as_array()) {
-                    for (k, slot) in channel.iter_mut().enumerate() {
-                        *slot = array.element(k).and_then(|e| e.fields().next().and_then(|f| e.read_real(f.name()))).unwrap_or(0.0);
-                    }
-                }
-            }
-            H2Probe { point: [p.x, p.y, p.z], sh, bump: [b.i, b.j, b.k] }
-        })
-        .collect()
-}
-
-/// `prt_sample_lightprobes` (M `0x6CA4C0`) at `at`: one probe as it is;
-/// else the nearest, and the nearest of those on the far side of `at` from
-/// it (`(at − p)·(at − p0) ≤ 0`); `at` projected on the segment between
-/// them, clamped, lerps the coefficients and the bump direction. `None`
-/// with no probes (the game's green stand-in from below is not taken).
-pub(in crate::app::model_preview) fn h2_probe_sample(probes: &[H2Probe], at: [f32; 3]) -> Option<([[f32; 9]; 3], [f32; 3])> {
-    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let distance = |p: &H2Probe| dot(sub(p.point, at), sub(p.point, at));
-    let (first, p0) = probes.iter().enumerate().fold(None, |best: Option<(usize, &H2Probe)>, (i, p)| match best {
-        Some((_, b)) if distance(b) <= distance(p) => best,
-        _ => Some((i, p)),
-    })?;
-    if probes.len() == 1 {
-        return Some((p0.sh, p0.bump));
-    }
-    let away = sub(at, p0.point);
-    let p1 = probes
-        .iter()
-        .enumerate()
-        .filter(|(i, p)| *i != first && dot(sub(at, p.point), away) <= 0.0)
-        .fold(None, |best: Option<&H2Probe>, (_, p)| match best {
-            Some(b) if distance(b) <= distance(p) => best,
-            _ => Some(p),
-        });
-    let Some(p1) = p1 else { return Some((p0.sh, p0.bump)) };
-    let span = sub(p0.point, p1.point);
-    let length = dot(span, span);
-    let t = if length.sqrt() > 1e-4 { dot(span, sub(p0.point, at)) / length } else { 0.0 };
-    if t <= 0.0 {
-        return Some((p0.sh, p0.bump));
-    }
-    if t >= 1.0 {
-        return Some((p1.sh, p1.bump));
-    }
-    let lerp = |a: f32, b: f32| (b - a) * t + a;
-    let sh = std::array::from_fn(|c| std::array::from_fn(|k| lerp(p0.sh[c][k], p1.sh[c][k])));
-    let bump = std::array::from_fn(|k| lerp(p0.bump[k], p1.bump[k]));
-    Some((sh, bump))
-}
-
-/// A PRT object's lighting (F16 H2-MAT, `prt_build_cluster_constants` M
-/// `0x6CB6E0`): the probe sample at its origin, rotated into the model's
-/// frame by its placement's rotation, projected on every cluster; the
-/// probe's bump direction as `c68`. `[divergence: the game samples at each
-/// section's node and rotates by that node; a level object at rest is
-/// sampled at its origin with its placement's rotation]`.
-fn h2_prt_lighting(prt: &blam_sim::geometry::geometry_definitions_halo2::H2Prt, probes: &[H2Probe], transform: &[f32; 12]) -> Option<crate::app::model_preview::next::games::halo2::level::H2PrtLighting> {
-    let (sh, bump) = h2_probe_sample(probes, [transform[9], transform[10], transform[11]])?;
-    let axis = |c: usize| {
-        let v = [transform[3 * c], transform[3 * c + 1], transform[3 * c + 2]];
-        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
-        v.map(|x| x / l)
-    };
-    let [x, y, z] = [axis(0), axis(1), axis(2)];
-    let rotation = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
-    let local = blam_sim::geometry::geometry_definitions_halo2::sh_rotate(&sh, rotation);
-    Some(crate::app::model_preview::next::games::halo2::level::H2PrtLighting { clusters: prt.clusters_from_sh(&local), light: bump })
 }
 
 /// The scene's instances outside `structure` (a gate's control: the frame
@@ -4268,32 +4060,6 @@ mod tests {
         assert!(doors >= 2 && dynamic == 1, "doors {doors}, dynamic {dynamic}");
     }
 
-    /// F16 H2-MAT: `prt_sample_lightprobes`' choice: one probe as it is;
-    /// between the nearest and the nearest across from it, a lerp by the
-    /// projection; past either end, that probe alone; the control, no
-    /// probes, samples nothing.
-    #[test]
-    fn prt_probe_sampling_follows_the_game() {
-        let probe = |x: f32, red: f32, bump: [f32; 3]| {
-            let mut sh = [[0.0; 9]; 3];
-            sh[0][0] = red;
-            H2Probe { point: [x, 0.0, 0.0], sh, bump }
-        };
-        let a = probe(0.0, 1.0, [0.0, 0.0, 1.0]);
-        let b = probe(10.0, 3.0, [1.0, 0.0, 0.0]);
-        assert_eq!(h2_probe_sample(&[], [0.0; 3]), None);
-        assert_eq!(h2_probe_sample(&[b], [-50.0, 0.0, 0.0]).map(|(sh, _)| sh[0][0]), Some(3.0));
-        // 4 from a, 6 from b: a is nearest, b across; t = 0.4.
-        let (sh, bump) = h2_probe_sample(&[a, b], [4.0, 0.0, 0.0]).unwrap();
-        assert!((sh[0][0] - 1.8).abs() < 1e-5 && (bump[0] - 0.4).abs() < 1e-5 && (bump[2] - 0.6).abs() < 1e-5);
-        // Outside the pair on a's side: no probe across, a alone.
-        assert_eq!(h2_probe_sample(&[a, b], [-3.0, 0.0, 0.0]).map(|(sh, _)| sh[0][0]), Some(1.0));
-        // A third probe on the same side as b but farther is not chosen.
-        let c = probe(30.0, 9.0, [0.0; 3]);
-        let (sh, _) = h2_probe_sample(&[c, a, b], [4.0, 0.0, 0.0]).unwrap();
-        assert!((sh[0][0] - 1.8).abs() < 1e-5);
-    }
-
     /// F16 H2-MAT, the kit: 05b's lightmaps hold lighting environments
     /// with coefficients and sample points (read by `h2_probes_of`), and a
     /// PRT model lit there gets one cluster constant set per cluster; the
@@ -4351,107 +4117,11 @@ mod tests {
         assert_eq!((bloomed.bloom.threshold, bloomed.bloom.brightness, bloomed.gamma), (0.5, 0.8, [2.0, 0.0]));
     }
 
-    /// A cluster is in a planar fog when its designator names that fog,
-    /// directly or through a fog plane; the split puts a cluster outside
-    /// the fog, eye above, under implementation 1, and inside under 0 (the
-    /// control: with the eye below, both are 0).
-    #[test]
-    fn planar_fog_follows_the_section_flags() {
-        use blam_sim::scenario::scenario_fog_halo2::{ClusterFog, FogPlane, Halo2FogBsp, PlanarFog};
-        use blam_sim::tag_files::TagRef;
-        let tag = TagRef { group: "planar_fog".into(), path: "fog\\deep".into() };
-        let cluster = |designator: i8| ClusterFog { sky: -1, visible_sky: -1, atmospheric_fog: -1, planar_fog_designator: designator, visible_fog_plane: -1 };
-        let level = Halo2FogLevel {
-            planar_palette: vec![Some(PlanarFog { tag, ..PlanarFog::default() })],
-            bsps: vec![Halo2FogBsp {
-                index: 0,
-                clusters: vec![cluster(0), cluster(-1), cluster(0x80u8 as i8)],
-                fog_planes: vec![FogPlane { planar_fog: 0, plane: Default::default() }],
-                ..Halo2FogBsp::default()
-            }],
-            ..Halo2FogLevel::default()
-        };
-        assert!(cluster_in_planar_fog(&level, 0, 0, "FOG\\DEEP"));
-        assert!(!cluster_in_planar_fog(&level, 0, 1, "fog\\deep"));
-        assert!(cluster_in_planar_fog(&level, 0, 2, "fog\\deep"), "through fog plane 0");
-        assert!(!cluster_in_planar_fog(&level, 0, 0, "fog\\other"));
-        // The flags: outside and above → 1, inside → 0; eye below → 0 for
-        // both (the control); separate mode → 2 inside, nothing outside.
-        let plain = PlanarFlags { separate: false, above: true, extends: false };
-        assert_eq!((plain.implementation(false), plain.implementation(true)), (Some(1), Some(0)));
-        let below = PlanarFlags { above: false, ..plain };
-        assert_eq!((below.implementation(false), below.implementation(true)), (Some(0), Some(0)));
-        let extends = PlanarFlags { extends: true, ..plain };
-        assert_eq!(extends.implementation(false), Some(0));
-        let separate = PlanarFlags { separate: true, ..plain };
-        assert_eq!((separate.implementation(false), separate.implementation(true)), (None, Some(2)));
-    }
-
-    /// Objects draw the planar fog layer as the structure does (06b's crates
-    /// stayed unfogged in planar fog mode): an object listed in a cluster in
-    /// the fog is inside (implementation 0 with the eye above), one listed
-    /// only outside takes implementation 1, one listed in both is inside, and
-    /// separate mode keeps only the inside one. The control: with no object
-    /// lists (the old split) no object instance is drawn by any
-    /// implementation, while the structure's split is unchanged.
-    #[test]
-    fn objects_take_the_planar_fog_layer_by_their_clusters() {
-        use blam_sim::scenario::scenario_fog_halo2::{ClusterFog, Halo2FogBsp, PlanarFog};
-        use blam_sim::tag_files::TagRef;
-        let tag = TagRef { group: "planar_fog".into(), path: "fog\\deep".into() };
-        let cluster = |designator: i8| ClusterFog { sky: -1, visible_sky: -1, atmospheric_fog: -1, planar_fog_designator: designator, visible_fog_plane: -1 };
-        let level = Halo2FogLevel {
-            planar_palette: vec![Some(PlanarFog { tag, ..PlanarFog::default() })],
-            bsps: vec![Halo2FogBsp { index: 0, clusters: vec![cluster(0), cluster(-1)], ..Halo2FogBsp::default() }],
-            ..Halo2FogLevel::default()
-        };
-        let structure = [(1, 0, 0), (2, 0, 1)];
-        let objects = vec![(10, vec![(0, 0)]), (11, vec![(0, 1)]), (12, vec![(0, 1), (0, 0)])];
-        let above = PlanarFlags { separate: false, above: true, extends: false };
-        let split = planar_split_instances(&level, Some("fog\\deep"), above, &structure, &objects);
-        assert_eq!(split, [vec![1, 10, 12], vec![2, 11], vec![]]);
-        let separate = PlanarFlags { separate: true, ..above };
-        assert_eq!(planar_split_instances(&level, Some("fog\\deep"), separate, &structure, &objects), [vec![], vec![], vec![1, 10, 12]]);
-        // No planar fog tag: nothing is inside.
-        assert_eq!(planar_split_instances(&level, None, above, &structure, &objects), [vec![], vec![1, 2, 10, 11, 12], vec![]]);
-        // The control: without the object lists only the structure splits.
-        assert_eq!(planar_split_instances(&level, Some("fog\\deep"), above, &structure, &[]), [vec![1], vec![2], vec![]]);
-    }
-
     /// The gate's control drops exactly the structure copies.
-    /// The gather keeps a leaf the camera looks at from 3 wu (the controls:
-    /// from 100 wu away, or looking away, it keeps none).
-    #[test]
-    fn the_gather_keeps_the_leaves_in_view() {
-        use blam_sim::decorators::decorators_halo2::{DecoratorCell, Halo2Decorators};
-        use blam_sim::camera::flying_camera::FlyingCamera;
-        let mut root = DecoratorCell { children: [-1; 8], ..DecoratorCell::default() };
-        root.children[7] = 1;
-        let octree = Halo2Decorators { grid_origin: [0.0; 3], cell_count_per_dimension: 2, cells: vec![root, DecoratorCell::default()], ..Halo2Decorators::default() };
-        let cells = HashMap::from([(1u16, vec![42u32])]);
-        let at = |x: f32, yaw: f32| FlyingCamera { position: point3d([x, 4.0, 4.0]), yaw, pitch: 0.0, fov_y: 0.0, speed: 1.0 }.view([64, 64]);
-        assert_eq!(gather_decorators(&octree, &cells, &at(1.0, 0.0)), vec![42], "leaf (0..8)³ ahead");
-        assert!(gather_decorators(&octree, &cells, &at(-100.0, 0.0)).is_empty(), "outside the 40 wu box");
-        assert!(gather_decorators(&octree, &cells, &at(-10.0, std::f32::consts::PI)).is_empty(), "behind the camera");
-    }
-
     #[test]
     fn without_drops_the_structure_copies() {
         let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(1, 1.0), (5, 1.0), (9, 0.5)], objects: Vec::new() };
         assert_eq!(without(&visible, &(4..8)).instances, [(1, 1.0), (9, 0.5)]);
-    }
-
-    /// A placement's colours become overrides where they are not white;
-    /// the control: no colours, no mask (every colour is picked).
-    #[test]
-    fn placement_overrides_read_white_as_clear() {
-        use blam_tags::math::RealRgbColor;
-        let c = |red, green, blue| RealRgbColor { red, green, blue };
-        let colors = [c(0.5, 0.1, 0.0), c(1.0, 1.0, 1.0), c(1.0, 1.0, 1.0), c(0.0, 0.0, 1.0)];
-        let (mask, overrides) = placement_change_colors(Some(&colors));
-        assert_eq!(mask, 0b1001);
-        assert_eq!(overrides[0], [0.5, 0.1, 0.0]);
-        assert_eq!(placement_change_colors(None).0, 0);
     }
 
     /// The weather stage (`render_scene` step 19) goes right before the
