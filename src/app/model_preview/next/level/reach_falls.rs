@@ -10,7 +10,7 @@ mod tests {
     use blam_sim::camera::flying_camera::FlyingCamera;
     use crate::app::model_preview::next::level::debug_frame::visible_level;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::scene::cull::instance_sphere;
+    use blam_render::render::render_visibility::instance_sphere;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [1230, 784];
@@ -113,7 +113,7 @@ mod tests {
     /// 1476 × 946 view, the game's field of view), every instance or all but
     /// `hidden`: the LDR picture.
     #[cfg(target_os = "macos")]
-    fn shoot(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, z: f32, hidden: &[u32]) -> Vec<u8> {
+    fn shoot(loaded: &LoadedLevel, gpu: &blam_render::rasterizer::Gpu, caches: &mut blam_render::cache::ResourceCaches, z: f32, hidden: &[u32]) -> Vec<u8> {
         shoot_from(loaded, gpu, caches, camera(loaded, z, 1.62), hidden, true)
     }
 
@@ -156,14 +156,14 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn shoot_from(
         loaded: &LoadedLevel,
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        gpu: &blam_render::rasterizer::Gpu,
+        caches: &mut blam_render::cache::ResourceCaches,
         mut camera: FlyingCamera,
         hidden: &[u32],
         transparent_fog: bool,
     ) -> Vec<u8> {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
         const TIME: f32 = 3.0;
@@ -231,9 +231,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_blended_parts_take_the_atmosphere_fog() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         let Some(loaded) = forge_halo() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_blended_parts_take_the_atmosphere_fog") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_blended_parts_take_the_atmosphere_fog") else { return };
         // Every fog member a blended structure pass declares is one the
         // binding answers (a name it misses would read zero: the table
         // sampled at a wrong place).
@@ -295,10 +296,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_falls_sheet_draws_from_both_clusters() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
         let Some(loaded) = forge_halo() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_falls_sheet_draws_from_both_clusters") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_falls_sheet_draws_from_both_clusters") else { return };
         let falls: Vec<u32> = loaded
             .scene
             .origins
@@ -350,9 +352,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_right_falls_effects_draw_as_the_camera_turns() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         let Some(loaded) = forge_halo() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_right_falls_effects_draw_as_the_camera_turns") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_right_falls_effects_draw_as_the_camera_turns") else { return };
         let reach = loaded.scene.reach.as_ref().expect("a Reach part");
         let scene = &loaded.scene.scene;
         // The right pair's effects: centres in the falls' cliff right of the
@@ -465,10 +468,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_near_pine_card_leaves_the_far_pines_lit() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::render::render_instance::DrawableTags;
         let Some(loaded) = forge_halo() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_near_pine_card_leaves_the_far_pines_lit") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_near_pine_card_leaves_the_far_pines_lit") else { return };
         let scene = &loaded.scene.scene;
         let eye = [-86.34f32, -158.74, 32.47];
         // The near pine: instanced geometry whose sphere holds the camera.
@@ -515,7 +519,7 @@ mod tests {
     #[test]
     fn forge_halo_443_instances_follow_the_game_collection_order() {
         use crate::app::model_preview::next::level::debug_frame::walk_region;
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render_instance::DrawableTags;
         let Some(loaded) = forge_halo() else { return };
         let reach = loaded.scene.reach.as_ref().expect("a Reach part");
         let order = reach.instance_order.as_deref().expect("forge_halo has instance groups");
@@ -556,9 +560,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_455_shadowed_floor_is_darker_than_the_sunlit_sand() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         let Some(loaded) = forge_halo() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_455_shadowed_floor_is_darker_than_the_sunlit_sand") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_455_shadowed_floor_is_darker_than_the_sunlit_sand") else { return };
         let mut at = loaded.start_camera();
         (at.position.x, at.position.y, at.position.z, at.yaw, at.pitch) = (17.69, 18.07, 9.38, 3.627, -0.056);
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
@@ -595,7 +600,8 @@ mod tests {
     /// every texel, the mask the lit pass read before.
     #[test]
     fn forge_halo_direction_map_reads_its_visibility_in_y() {
-        use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureSource};
+        use blam_render::cache::texture_cache::OwnedTexture;
+        use blam_render::cache::texture_cache::TextureSource;
         use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
         use crate::app::model_preview::next::games::reach::level::ReachBitmap;
         use blam_shade::interface::TextureKind as InterfaceTextureKind;
@@ -651,7 +657,7 @@ mod tests {
         let mut state = CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, SHOT, false, &mut state);
         let far = order.single_pass_instances(&camera.view(SHOT), &visible.visible);
-        let instanced = visible.visible.instances.iter().filter(|(i, _)| loaded.scene.scene.instances[*i as usize].tags.intersects(crate::app::model_preview::next::scene::DrawableTags::INSTANCE)).count();
+        let instanced = visible.visible.instances.iter().filter(|(i, _)| loaded.scene.scene.instances[*i as usize].tags.intersects(blam_render::render::render_instance::DrawableTags::INSTANCE)).count();
         println!("443: {} of {instanced} visible instances single-pass; near pine 1360 far {}, far pine 1349 far {}", far.len(), far.contains(&1360), far.contains(&1349));
         assert!(!far.contains(&1360), "control: the near pine stays two-pass");
         assert!(far.contains(&1349), "the far pine draws single-pass");
@@ -681,12 +687,13 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_near_card_artefact_is_the_draw_order() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::reach::instance_order::SINGLE_PASS_OFF;
-        use crate::app::model_preview::next::stages::executor::OWN_CLUSTER_KEYS;
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render::OWN_CLUSTER_KEYS;
+        use blam_render::render::render_instance::DrawableTags;
         let Some(loaded) = forge_halo() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_near_card_artefact_is_the_draw_order") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_near_card_artefact_is_the_draw_order") else { return };
         let scene = &loaded.scene.scene;
         let eye = [-86.34f32, -158.74, 32.47];
         let near: Vec<u32> = (0..scene.instances.len() as u32)
@@ -749,14 +756,14 @@ mod tests {
         use crate::app::model_preview::next::games::reach::stipple::unfade;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
-        use crate::app::model_preview::next::scene::DrawableTags;
-        use crate::app::model_preview::next::stages::desc::TargetFormats;
-        use crate::app::model_preview::next::stages::executor::plan_frame;
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_render::render::render_stages::TargetFormats;
+        use blam_render::render::render::plan_frame;
         let Some(loaded) = forge_halo() else { return };
         let scene = &loaded.scene.scene;
         let instanced = |i: u32| scene.instances[i as usize].tags.intersects(DrawableTags::INSTANCE);
         // (instance, part) drawn by stages whose entry (unfaded) is in `entries`.
-        let drawn = |camera: &FlyingCamera, off: bool, entries: &[crate::app::model_preview::next::scene::EntryName]| -> HashSet<(u32, u32)> {
+        let drawn = |camera: &FlyingCamera, off: bool, entries: &[blam_render::render_methods::render_method_submit::EntryName]| -> HashSet<(u32, u32)> {
             SINGLE_PASS_OFF.with(|flag| flag.set(off));
             let mut state = CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, camera, SHOT, false, &mut state);
@@ -810,9 +817,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_still_camera_draws_the_same_frame() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         let Some(loaded) = forge_halo() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_still_camera_draws_the_same_frame") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_still_camera_draws_the_same_frame") else { return };
         let mut at = loaded.start_camera();
         (at.position.x, at.position.y, at.position.z, at.yaw, at.pitch) = (-86.94, -160.49, 37.05, 1.62, -0.25);
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
@@ -836,7 +844,7 @@ mod tests {
     #[test]
     fn forge_halo_instances_draw_with_their_collecting_cluster() {
         use crate::app::model_preview::next::level::debug_frame::walk_region;
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render_instance::DrawableTags;
         let Some(loaded) = forge_halo() else { return };
         let scene = &loaded.scene.scene;
         let order = loaded.scene.reach.as_ref().and_then(|r| r.instance_order.as_deref()).expect("forge_halo has instance groups");
@@ -889,8 +897,8 @@ mod tests {
     #[test]
     fn forge_halo_methods_cull_as_the_game_does() {
         use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO, SINGLE_PASS_FAR, STATIC_LIGHTING};
-        use crate::app::model_preview::next::gpu::CullKey;
-        use crate::app::model_preview::next::scene::VertexKind;
+        use blam_render::rasterizer::CullKey;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         let Some(loaded) = forge_halo() else { return };
         let scene = &loaded.scene.scene;
         let mesh = &scene.meshes[scene.instances[1349].mesh.0 as usize];
@@ -919,8 +927,8 @@ mod tests {
     fn forge_halo_479_ground_lights_before_the_card_over_it() {
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
-        use crate::app::model_preview::next::stages::desc::TargetFormats;
-        use crate::app::model_preview::next::stages::executor::plan_frame;
+        use blam_render::render::render_stages::TargetFormats;
+        use blam_render::render::render::plan_frame;
         let Some(loaded) = forge_halo() else { return };
         let mut camera = loaded.start_camera();
         (camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch) = (-87.54, -161.34, 36.53, 0.70, -0.30);
@@ -965,10 +973,11 @@ mod tests {
     /// (`ReachPart::settle_exposure`) unless `settle` is off: the settled
     /// stops and the LDR picture, rows top first.
     #[cfg(target_os = "macos")]
-    fn settled_shot(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, camera: FlyingCamera, settle: bool) -> (f32, Vec<u8>) {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    fn settled_shot(loaded: &LoadedLevel, gpu: &blam_render::rasterizer::Gpu, camera: FlyingCamera, settle: bool) -> (f32, Vec<u8>) {
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
         const WINDOW: [u32; 2] = [1124, 534];
@@ -1024,7 +1033,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn forge_halo_458_cave_settles_its_auto_exposure() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_458_cave_settles_its_auto_exposure") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("forge_halo_458_cave_settles_its_auto_exposure") else { return };
         let Some(loaded) = forge_halo() else { return };
         let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| {
             let mut camera = loaded.start_camera();

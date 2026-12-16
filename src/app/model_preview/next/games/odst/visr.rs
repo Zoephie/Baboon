@@ -49,12 +49,22 @@ use std::sync::Arc;
 
 use blam_sim::scenario::scenario_level_assembly_odst::{VisionMode, VisrCamera, VisrConstants, visr_constants};
 
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::gpu::{BlendKey, PassState};
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName};
-use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
+use blam_render::rasterizer::BlendKey;
+use blam_render::rasterizer::PassState;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 
 /// The world's class (stencil 254 → index 4).
 pub const WORLD_CLASS: usize = 4;

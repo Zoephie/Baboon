@@ -54,10 +54,13 @@ use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::transform_vector;
-use crate::app::model_preview::next::scene::instance::Picked as PickKind;
-use crate::app::model_preview::next::scene::{DrawableTags, Instance, Scene, VisibleSet};
-use crate::app::model_preview::next::stages::FrameDesc;
-use crate::app::model_preview::next::stages::overlay::OverlayLines;
+use blam_render::render::render_picking::Picked as PickKind;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::render_debug::OverlayLines;
 use crate::app::ui_kit::CheckboxUi as _;
 
 /// The games whose tool page has Show all marker handles (ODST's template
@@ -666,8 +669,12 @@ pub fn layer_toggles(ui: &mut egui::Ui, layers: &mut LevelLayers) {
 mod tests {
     use super::*;
     use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-    use crate::app::model_preview::next::scene::{FadeRange, InstanceLighting, MeshId, PickId};
-    use crate::app::model_preview::next::stages::{StageDesc, StageView};
+    use blam_sim::visibility::visibility_collection::FadeRange;
+    use blam_render::render::render_instance::InstanceLighting;
+    use blam_render::render::render_mesh::MeshId;
+    use blam_render::render::render_instance::PickId;
+    use blam_render::render::StageDesc;
+    use blam_render::render::StageView;
     use blam_sim::objects::object_placement::ObjectType;
     use blam_sim::objects::object_placement::CreatedObject;
     use blam_sim::scenario::scenario::PlacementSource;

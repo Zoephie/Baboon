@@ -31,7 +31,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use blam_sim::effects::screen_effect::Halo3LevelScreen;
 

@@ -12,7 +12,7 @@ use crate::app::{
     editor::is_object_family_group,
 };
 use blam_tags::TagFile;
-use crate::app::model_preview::materials::ResolvedMaterial;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 use blam_sim::models::models::RenderModelMaterial;

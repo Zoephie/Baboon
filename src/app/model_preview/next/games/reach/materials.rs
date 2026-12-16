@@ -55,17 +55,32 @@ use blam_sim::render::parameter_animation_gen3::Gen3Animated;
 use blam_sim::render::render_blend::Gen3Blend;
 use crate::app::model_preview::gen3::shaders::Gen3Material;
 use blam_sim::render_methods::render_method_types::Gen3Value;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{
     ALBEDO, BoundTexture, Halo3LevelObjectState, MemberValue, camera_matrices, clamp_prt_ravi, direct_depth_decode, level_global, material_texture, node_rows, pass_state, patch_stage, prt_stream, sampler_groups, write_member,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
-use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DepthBiasKey, PassState, ShaderId};
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
+use blam_render::rasterizer::BlendKey;
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::DepthBiasKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
 use blam_sim::render::render_objects_static_lighting_reach::{ReachObjectLighting, reach_default_object_lighting};
 use blam_shade::hlsl::emit::Stage;
 use blam_sim::bitmaps::bitmap_images::Image;
@@ -132,8 +147,8 @@ pub fn reach_prt_entry(entry_points: &[String], blend: Gen3Blend) -> Option<&'st
 /// beside it (Halo 3's [`prt_stream`]: nine floats a vertex, the first
 /// four at `BLENDWEIGHT1`): what every pass drawing a mesh that carries the
 /// stream names (the executor skips a pass whose layout is not its mesh's).
-pub fn reach_prt_layout_id() -> crate::app::model_preview::next::gpu::VertexLayoutId {
-    crate::app::model_preview::next::scene::mesh::layout_id_with(&reach_skinned_layout(), [&prt_stream(None)])
+pub fn reach_prt_layout_id() -> blam_render::rasterizer::VertexLayoutId {
+    blam_render::render::render_mesh::layout_id_with(&reach_skinned_layout(), [&prt_stream(None)])
 }
 
 /// The camo pass's state (`camo_state`): the blended parts' state (depth
@@ -227,7 +242,7 @@ pub(super) fn is_simple_lights(name: &str) -> bool {
 pub struct SimpleLightBindings {
     pub inline: Option<Arc<super::lights::ReachInlineLights>>,
     pub rerender: Option<Arc<super::lights::ReachRerenderLights>>,
-    pub map: Option<crate::app::model_preview::next::stages::desc::TargetRef>,
+    pub map: Option<blam_render::render::render_stages::TargetRef>,
 }
 
 /// What a draw's simple-light globals are, by name, for `entry` (the stage's
@@ -435,9 +450,9 @@ pub struct ReachCubemapTable {
 impl ReachCubemapTable {
     /// The cube `instance` binds.
     pub fn texture(&self, cluster: Option<(u8, u16)>, own: Option<u16>) -> MaterialTexture {
-        let sampler = crate::app::model_preview::next::gpu::SamplerState {
+        let sampler = blam_render::rasterizer::SamplerState {
             address: [wgpu::AddressMode::ClampToEdge; 3],
-            filter: crate::app::model_preview::next::gpu::Filter::Trilinear,
+            filter: blam_render::rasterizer::Filter::Trilinear,
             anisotropy: 1,
             border: None,
             lod: [None; 2],
@@ -487,7 +502,7 @@ pub fn bind_depth_buffer(interface: &WgpuInterface, textures: &mut [MaterialText
     bindings.sort_by_key(|binding| binding.binding);
     for (binding, texture) in bindings.iter().zip(textures.iter_mut()) {
         if engine_name(&binding.name) == "depth_buffer" && binding.kind == InterfaceTextureKind::D2 {
-            *texture = MaterialTexture::frame(crate::app::model_preview::next::stages::desc::TargetRef::Depth, crate::app::model_preview::next::gpu::SamplerState::point_clamp());
+            *texture = MaterialTexture::frame(blam_render::render::render_stages::TargetRef::Depth, blam_render::rasterizer::SamplerState::point_clamp());
         }
     }
 }
@@ -529,7 +544,7 @@ pub(in crate::app::model_preview) fn reach_transparent_fog(name: &str, fog: Opti
 /// `textures` with the vertex stage's fog table (`k_vs_sampler_atm_fog_table`,
 /// bilinear, clamped: `tfetch2D … MagFilter=linear`) on the frame's fog table.
 pub fn bind_fog_table(interface: &WgpuInterface, textures: &mut [MaterialTexture]) {
-    use crate::app::model_preview::next::gpu::SamplerState;
+    use blam_render::rasterizer::SamplerState;
     let mut bindings: Vec<_> = interface.textures.iter().collect();
     bindings.sort_by_key(|binding| binding.binding);
     for (binding, texture) in bindings.iter().zip(textures.iter_mut()) {
@@ -606,7 +621,7 @@ fn bound_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, fr
 /// Tests: whether a bound key is [`bound_texture`]'s stand-in (B-5's
 /// `material_texture` solid), what a binding nothing resolves takes.
 #[cfg(test)]
-pub(crate) fn is_stand_in(key: &crate::app::model_preview::next::cache::textures::TextureKey) -> bool {
+pub(crate) fn is_stand_in(key: &blam_render::cache::texture_cache::TextureKey) -> bool {
     key.tag.starts_with("<halo3 solid")
 }
 
@@ -877,11 +892,11 @@ pub struct ReachMaterial {
     /// A level's cubemaps; `None` binds the material's own (the default
     /// cube, as the object view does).
     cubemaps: Mutex<Option<Arc<ReachCubemapTable>>>,
-    shadow_mask: Mutex<Option<crate::app::model_preview::next::stages::desc::TargetRef>>,
+    shadow_mask: Mutex<Option<blam_render::render::render_stages::TargetRef>>,
     /// The level's inline and re-render lights ([`Self::set_simple_lights`]).
     simple_lights: Mutex<SimpleLightBindings>,
     /// What the object hides, for its camo pass's `scene_ldr_texture`.
-    scene_behind: Mutex<Option<crate::app::model_preview::next::stages::desc::TargetRef>>,
+    scene_behind: Mutex<Option<blam_render::render::render_stages::TargetRef>>,
     /// The view's atmosphere fog ([`Self::set_fog`]): the transparents'
     /// own vertex fog reads it.
     fog: Mutex<Option<super::screen_fog::FogValues>>,
@@ -935,13 +950,13 @@ pub fn decal_entries(entry_points: &[String], after_lighting: bool) -> Option<Ve
 
 impl ReachMaterial {
     /// The level frame's shadow mask the lit passes read (`shadow_mask.fx`); `None` reads none.
-    pub fn set_shadow_mask(&self, mask: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
+    pub fn set_shadow_mask(&self, mask: Option<blam_render::render::render_stages::TargetRef>) {
         *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner) = mask;
     }
 
     /// The level's inline lights (the static passes' `simple_lights`), its
     /// re-render lights (the [`DYNAMIC_LIGHT`] draws) and their shadow map.
-    pub fn set_simple_lights(&self, inline: Option<Arc<super::lights::ReachInlineLights>>, rerender: Option<Arc<super::lights::ReachRerenderLights>>, map: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
+    pub fn set_simple_lights(&self, inline: Option<Arc<super::lights::ReachInlineLights>>, rerender: Option<Arc<super::lights::ReachRerenderLights>>, map: Option<blam_render::render::render_stages::TargetRef>) {
         *self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner) = SimpleLightBindings { inline, rerender, map };
     }
 
@@ -983,7 +998,7 @@ impl ReachMaterial {
 
     /// The target holding what the object hides, which its camo pass reads
     /// at `scene_ldr_texture` (the GL preview's `behind`, sampled nearest).
-    pub fn set_scene_behind(&self, target: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
+    pub fn set_scene_behind(&self, target: Option<blam_render::render::render_stages::TargetRef>) {
         *self.scene_behind.lock().unwrap_or_else(PoisonError::into_inner) = target;
     }
 
@@ -1256,7 +1271,7 @@ impl ReachMaterial {
             if !is_array {
                 continue;
             }
-            let state = sampler.map_or_else(crate::app::model_preview::next::gpu::SamplerState::wrap, crate::app::model_preview::next::games::halo3::materials::baked_sampler);
+            let state = sampler.map_or_else(blam_render::rasterizer::SamplerState::wrap, crate::app::model_preview::next::games::halo3::materials::baked_sampler);
             if cfg!(test) && std::env::var_os("BABOON_P2_TRACE_PARAMS").is_some() {
                 eprintln!("P2 TRACE array parameter {uniform}: {path} #{index}");
             }
@@ -1508,9 +1523,9 @@ impl ReachMaterial {
         // pass), then the bounce constants.
         let drawn = light.filter(|l| l.mountain.is_some()).map(|l| {
             let distance = match instance.and_then(|i| i.fade.distance) {
-                Some(crate::app::model_preview::next::scene::instance::DistanceFade::ObjectLod { center, radius, .. }) => {
+                Some(blam_sim::visibility::visibility_collection::DistanceFade::ObjectLod { center, radius, .. }) => {
                     let d = [0, 1, 2].map(|k| center[k] - view.position[k]);
-                    ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - radius).max(0.0) * crate::app::model_preview::next::scene::instance::collection_lod_scale(view)
+                    ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - radius).max(0.0) * blam_sim::visibility::visibility_collection::collection_lod_scale(view)
                 }
                 _ => 0.0,
             };
@@ -1554,7 +1569,7 @@ impl ReachMaterial {
         let shadow_mask = *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner);
         let simple_lights = self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let every;
-        let names = if crate::app::model_preview::next::stages::executor::frame_caches_off("globals") {
+        let names = if blam_render::render::render::frame_caches_off("globals") {
             every = self.uniform_names();
             &every[..]
         } else {
@@ -1633,7 +1648,7 @@ impl ReachMaterial {
                 let mask = (engine_name(&binding.name) == "shadow_mask_texture")
                     .then(|| *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner))
                     .flatten()
-                    .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()));
+                    .map(|target| MaterialTexture::frame(target, blam_render::rasterizer::SamplerState::point_clamp()));
                 // The camo's view of what the object hides (`draw_pass`:
                 // `SCENE_LDR_TEXTURE` reads `behind`), clamped and bilinear as
                 // the game binds that extern (`submit_extern_texture`).
@@ -1641,14 +1656,14 @@ impl ReachMaterial {
                     (engine_name(&binding.name) == "scene_ldr_texture")
                         .then(|| *self.scene_behind.lock().unwrap_or_else(PoisonError::into_inner))
                         .flatten()
-                        .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::bilinear_clamp()))
+                        .map(|target| MaterialTexture::frame(target, blam_render::rasterizer::SamplerState::bilinear_clamp()))
                 });
                 // A re-render light's draw: its map (point, clamped) and a
                 // white gel.
                 let light = if !dynamic_light {
                     None
                 } else if engine_name(&binding.name).ends_with("shadow_depth_map_1") {
-                    rerender_map.map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()))
+                    rerender_map.map(|target| MaterialTexture::frame(target, blam_render::rasterizer::SamplerState::point_clamp()))
                 } else if binding.name.ends_with("dynamic_light_gel_texture") {
                     Some(crate::app::model_preview::next::games::halo3::level_frame::constant_texture(binding.kind, [255; 4]))
                 } else {
@@ -1699,7 +1714,7 @@ impl ReachMaterial {
     /// Tests: `entry`'s texture bindings by name with the key each binds
     /// (no cubemap, the default values).
     #[cfg(test)]
-    pub(crate) fn bound_texture_keys(&self, entry: EntryName) -> Vec<(String, crate::app::model_preview::next::cache::textures::TextureKey)> {
+    pub(crate) fn bound_texture_keys(&self, entry: EntryName) -> Vec<(String, blam_render::cache::texture_cache::TextureKey)> {
         let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
         let mut names: Vec<_> = pass.interface.textures.iter().map(|b| (b.binding, b.name.clone())).collect();
         names.sort_by_key(|(binding, _)| *binding);
@@ -1717,7 +1732,7 @@ impl ReachMaterial {
     /// Tests: the key a binding `name` of `kind` takes outside any pass's
     /// interface (as [`Self::pass_textures`] resolves it, default values).
     #[cfg(test)]
-    pub(crate) fn key_for_binding(&self, name: &str, kind: InterfaceTextureKind) -> crate::app::model_preview::next::cache::textures::TextureKey {
+    pub(crate) fn key_for_binding(&self, name: &str, kind: InterfaceTextureKind) -> blam_render::cache::texture_cache::TextureKey {
         let binding = blam_shade::interface::TextureBinding { name: name.to_owned(), kind, binding: 0, sampler_slot: 0 };
         let interface = WgpuInterface { textures: vec![binding], ..Default::default() };
         self.pass_textures(&interface, &ReachObjectValues::default(), None, false).remove(0).key
@@ -1732,7 +1747,7 @@ impl ReachMaterial {
 
     /// Tests: every pass's entry with its bound texture keys.
     #[cfg(test)]
-    pub(crate) fn all_bound_texture_keys(&self) -> Vec<(EntryName, Vec<(String, crate::app::model_preview::next::cache::textures::TextureKey)>)> {
+    pub(crate) fn all_bound_texture_keys(&self) -> Vec<(EntryName, Vec<(String, blam_render::cache::texture_cache::TextureKey)>)> {
         self.passes.iter().map(|pass| (pass.entry, self.bound_texture_keys(pass.entry))).collect()
     }
 }
@@ -2040,7 +2055,7 @@ mod tests {
         let inline = Arc::new(ReachInlineLights::new(vec![simple_light([0.0, 0.0, 3.0]), simple_light([0.0, 1.0, 3.0])], 8));
         inline.set_view(&view);
         let rerender = Arc::new(ReachRerenderLights::new(vec![simple_light([5.0, 0.0, 3.0])], 8, false));
-        let _ = rerender.stages(&view, crate::app::model_preview::next::stages::desc::TargetRef::Frame(30));
+        let _ = rerender.stages(&view, blam_render::render::render_stages::TargetRef::Frame(30));
         let bindings = SimpleLightBindings { inline: Some(inline), rerender: Some(rerender), map: None };
         assert_eq!(simple_light_global("simple_light_count", STATIC_LIGHTING, &bindings), Some(Gen3Value::Integer(2)));
         let Some(Gen3Value::FloatArray(rows)) = simple_light_global("simple_lights", STATIC_LIGHTING, &bindings) else { panic!("rows") };
@@ -2100,7 +2115,7 @@ mod tests {
     /// name and another engine map keep theirs.
     #[test]
     fn only_the_engine_depth_buffer_binds_the_depth() {
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_stages::TargetRef;
         use blam_shade::interface::TextureBinding;
         let frame = super::super::level_frame::reach_level_frame(ShaderId(3), Vec::new());
         assert!(frame.stages.iter().any(|s| s.name == REACH_DEPTH_READ_STAGE && s.depth_read_only));

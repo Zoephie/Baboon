@@ -79,21 +79,40 @@ use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, StencilKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
 use crate::app::model_preview::next::effects::sorted::ViewSorted;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialPasses, PassRef, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::Instance;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_shade::interface::WgpuInterface;
 
 /// `volume_fog`'s place in `rasterizer_globals.explicit shaders`.
@@ -765,7 +784,7 @@ mod tests {
         let targets = volume_fog_targets();
         assert_eq!(targets.iter().map(|t| t.size_at([1280, 720])).collect::<Vec<_>>(), vec![[1280, 720], [320, 180], [320, 180]]);
         for shader in volume_fog_shaders() {
-            let crate::app::model_preview::next::cache::shaders::StageSource::Wgsl(text) = &shader.source else { panic!("a WGSL pass") };
+            let blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Wgsl(text) = &shader.source else { panic!("a WGSL pass") };
             naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}: {e}", shader.label));
         }
     }
@@ -789,7 +808,7 @@ mod tests {
             let textures: Vec<&str> = pass.interface.textures.iter().map(|t| t.name.as_str()).collect();
             eprintln!("NOTE volume fog {name}: members {members:?}, textures {textures:?}");
             for stage in &pass.stages {
-                let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
+                let blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Glsl { source, fragment } = &stage.source else { continue };
                 let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 naga_check(source, kind).unwrap_or_else(|e| panic!("{name}: {e}"));
             }

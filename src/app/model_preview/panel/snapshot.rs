@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn the_snapshot_limit_is_the_installed_devices() {
         use crate::app::model_preview::next::host::{snapshot::snapshot_size_limit, state::install_on};
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_snapshot_limit_is_the_installed_devices") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_snapshot_limit_is_the_installed_devices") else { return };
         let bare = eframe::egui::Context::default();
         assert_eq!(super::snapshot_limit(&bare), None, "no host: unknown");
         let ctx = eframe::egui::Context::default();

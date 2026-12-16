@@ -76,24 +76,51 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Halo4LightType};
 
 use super::lights::{H4ScreenLight, LIGHT};
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, Mat4};
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
-use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, DepthBiasKey};
-use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::Plane;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
-use crate::app::model_preview::next::scene::cull::instance_sphere;
-use crate::app::model_preview::next::scene::mesh::{VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, Scene, VertexKind,
-    VisibleSet,
-};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::render::render_visibility::instance_sphere;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::dot;
 
@@ -789,9 +816,9 @@ mod tests {
     /// each light on its own quad after its map, in the map's target.
     #[test]
     fn the_layer_mirrors_what_the_lights_reach() {
-        use crate::app::model_preview::next::scene::PickId;
+        use blam_render::render::render_instance::PickId;
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::scene::mesh::VertexAttribute;
+        use blam_render::render::render_mesh::VertexAttribute;
         let layout = VertexLayout { stride: 16, attributes: vec![VertexAttribute { location: 0, format: VertexFormat::Float32x4, offset: 0 }] };
         let mut scene = Scene::default();
         let part = MeshPart { index_start: 0, index_count: 3, material: MaterialId(0), kind: PartKind::Opaque, sort: None };

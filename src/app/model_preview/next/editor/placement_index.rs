@@ -32,11 +32,11 @@ use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 #[cfg(test)]
 use crate::app::model_preview::next::level::picking::Picked;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
-use crate::app::model_preview::next::scene::instance::Picked as PickKind;
+use blam_render::render::render_picking::Picked as PickKind;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::PickId;
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
 
 /// The half size of the box a placement with nothing drawn is shown and
 /// band-selected by (a sound scenery, an object without a model).

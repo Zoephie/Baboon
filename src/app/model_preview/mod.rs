@@ -28,7 +28,6 @@ pub(in crate::app) mod load;
 pub(in crate::app) mod materials;
 pub(in crate::app) mod material_editor;
 mod panel;
-mod passes;
 pub(crate) mod particles;
 pub(crate) mod pose;
 mod reach;
@@ -53,7 +52,7 @@ pub(in crate::app) use load::build_render_preview;
 pub(in crate::app) use load::MergedOverlays;
 // Started by the source loader when a Campaign Evolved install mounts.
 pub(in crate::app) use campaign_evolved::prewarm_ce_mesh_sync_index;
-pub(in crate::app) use common::palette::material_color;
+pub(in crate::app) use blam_render::render::render_debug::material_color;
 pub(in crate::app) use panel::{
     ModelPreviewSectionPart, PreviewedTag, SectionKind, draw_model_preview_panel,
     draw_model_preview_section_with_header_wrap, draw_standalone_mesh_preview, preview_panel_title,
@@ -70,7 +69,7 @@ pub(in crate::app) use blam_sim::models::models::RenderModelBatch;
 #[allow(unused_imports)]
 use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 pub(in crate::app) use blam_sim::models::models::RenderModelVertex;
-pub(in crate::app) use materials::ResolvedMaterial;
+pub(in crate::app) use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 pub(in crate::app) use state::DEFAULT_MODEL_SETUP_WIDTH;
 pub(in crate::app) use state::MAX_MODEL_SETUP_WIDTH;
 pub(in crate::app) use state::MIN_MODEL_SETUP_WIDTH;

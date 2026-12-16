@@ -64,23 +64,45 @@ use blam_sim::render_methods::render_method_types::Gen3Values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant};
 use crate::app::model_preview::h4::materials::{h4_blend, resolve_h4_effect_material};
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use crate::app::model_preview::next::games::halo3::decals::DECAL_FLOAT_BIAS;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, pass_state, sampler_groups, write_member};
 use crate::app::model_preview::next::games::halo3::transparents::pick_kind;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::{PassState, ShaderId};
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId,
-    Scene, VertexKind,
-};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetSet;
 use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
@@ -560,7 +582,7 @@ mod tests {
                 let (stages, _, _, interface) = translated_pass(&mut shaders, shader, shader, "_default", (pass, "_default"), &[], &|_: &str| 0, "halo4 decal test").unwrap_or_else(|e| panic!("{shader} {pass}: {e}"));
                 eprintln!("NOTE {shader} {pass}: {} block bytes, {} textures", interface.block.as_ref().map_or(0, |b| b.size), interface.textures.len());
                 for stage in &stages {
-                    let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
+                    let blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Glsl { source, fragment } = &stage.source else { continue };
                     let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                     if let Err(e) = naga_check(source, kind) {
                         panic!("{shader} {pass}: {e}");

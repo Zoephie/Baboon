@@ -38,18 +38,33 @@ use std::sync::Arc;
 use super::materials::{Halo3ObjectValues, NORMAL_TARGET, node_rows, skinned_layout};
 use super::shadows::DRAW_HEADER_WGSL;
 use crate::app::model_preview::dx9::shadow_light::shadow_matrix;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::h3::shadow::{H3_SHADOW_APPLY_BIAS, H3_SHADOW_DEPTH_BIAS, H3_SHADOW_MAP_SIZE, H3_SHADOW_SLOPE_BIAS, h3_shadow_light};
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, VertexLayoutId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::VertexLayoutId;
 #[cfg(test)]
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, PassRef};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_shade::interface::texture_binding;
 
 /// The caster pass into the map.
@@ -393,7 +408,7 @@ impl SelfShadowPasses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+    use blam_render::render::render::HEADER_BYTES;
 
     fn module(depth: DepthConvention) -> naga::Module {
         let source = self_shadow_source(depth);
@@ -470,7 +485,7 @@ mod tests {
         assert_eq!(self_shadow_generate_state(true).cull, CullKey::NONE);
         let apply = self_shadow_apply_state(false);
         assert!(!apply.depth_write);
-        assert_eq!(apply.depth_compare.function(), crate::app::model_preview::next::gpu::DEPTH_COMPARE);
+        assert_eq!(apply.depth_compare.function(), blam_render::rasterizer::DEPTH_COMPARE);
         assert_eq!(apply.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8);
         let passes = SelfShadowPasses::new(DepthConvention::GlFixup, false);
         let generate = passes.pass(SELF_SHADOW_GENERATE).unwrap();

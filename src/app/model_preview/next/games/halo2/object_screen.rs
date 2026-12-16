@@ -36,15 +36,29 @@ use super::level_frame::{BLOOM_DOWNSAMPLED, BLOOM_DOWNSAMPLED2, BLOOM_PRIMARY, B
 use super::materials::H2_TARGET_FORMAT;
 use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenVertex, screen_layout, screen_stage, screen_state};
 use super::shaders::{H2Stages, link_translated};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, ShaderId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
-use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
+use blam_render::render::render::HEADER_BYTES;
 use blam_shade::dxbc::{Library, Role};
 use crate::core::source::TagSource;
 
@@ -248,7 +262,7 @@ mod tests {
     /// The control: the other entry has no pass.
     #[test]
     fn alpha_fills_write_alpha_only() {
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         for (entry, alpha) in [(ALPHA_CLEAR, 0.0), (ALPHA_FILL, 1.0)] {
             let fill = H2AlphaFill::new(entry, alpha).unwrap_or_else(|why| panic!("{why}"));
             for (stage, kind) in [(&fill.stages.vertex, blam_shade::hlsl::emit::Stage::Vertex), (&fill.stages.fragment, blam_shade::hlsl::emit::Stage::Pixel)] {

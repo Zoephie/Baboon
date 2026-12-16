@@ -53,14 +53,26 @@ use crate::app::model_preview::gen3::shaders::Gen3Material;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_sim::render_methods::render_method_types::Gen3Values;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant_in_view, object_parameters};
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{BoundTexture, Halo3LevelObjectState, MemberValue, camera_matrices, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member};
-use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, Instance, InstanceLighting, MaterialPasses, PassRef, VertexKind};
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
 
@@ -111,17 +123,18 @@ pub const ALBEDO_DECAL: EntryName = EntryName("halo4_albedo_decal");
 /// shaders write only target 0. When a shader writes target 1 (`o_target1`,
 /// `DECAL_OUTPUT_NORMAL`), its RGB is written too. Cull follows the model
 /// (mode 2 is the object passes' own).
-pub fn albedo_decal_state(blend: Gen3Blend, two_sided: bool, writes_normal: bool) -> crate::app::model_preview::next::gpu::PassState {
-    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+pub fn albedo_decal_state(blend: Gen3Blend, two_sided: bool, writes_normal: bool) -> blam_render::rasterizer::PassState {
+    use blam_render::rasterizer::rasterizer_states::BlendKey;
+    use blam_render::rasterizer::rasterizer_states::CullKey;
     let key = if blend == Gen3Blend::Opaque { BlendKey::NONE } else { pass_state(LIT, blend, two_sided).blend[0] };
     let rgb = wgpu::ColorWrites::COLOR.bits() as u8;
-    crate::app::model_preview::next::gpu::PassState {
+    blam_render::rasterizer::PassState {
         blend: [key; 4],
         depth_write: false,
         stencil: albedo_decal_stencil(),
         cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
         write_mask: [rgb, if writes_normal { rgb } else { 0 }, 0, 0],
-        ..crate::app::model_preview::next::gpu::PassState::default()
+        ..blam_render::rasterizer::PassState::default()
     }
 }
 
@@ -132,14 +145,14 @@ pub fn albedo_decal_state(blend: Gen3Blend, two_sided: bool, writes_normal: bool
 pub const ALBEDO_DECAL_STENCIL_REFERENCE: u32 = 0x80;
 
 /// Stencil mode 29 ([`ALBEDO_DECAL_STENCIL_REFERENCE`]).
-pub fn albedo_decal_stencil() -> crate::app::model_preview::next::gpu::pipeline::StencilKey {
+pub fn albedo_decal_stencil() -> blam_render::rasterizer::rasterizer_states::StencilKey {
     let face = wgpu::StencilFaceState {
         compare: wgpu::CompareFunction::NotEqual,
         fail_op: wgpu::StencilOperation::Keep,
         depth_fail_op: wgpu::StencilOperation::Keep,
         pass_op: wgpu::StencilOperation::Keep,
     };
-    crate::app::model_preview::next::gpu::pipeline::StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: ALBEDO_DECAL_STENCIL_REFERENCE, write_mask: 0 })
+    blam_render::rasterizer::rasterizer_states::StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: ALBEDO_DECAL_STENCIL_REFERENCE, write_mask: 0 })
 }
 
 /// The technique every hologram pass draws (`resolve`'s `lit` for a
@@ -155,14 +168,15 @@ const HOLOGRAM_TECHNIQUE: &str = "single_pass_single_probe";
 /// blend (`blend`, `gen3_set_blend`: alpha masked where it only adds),
 /// depth tested and not written. Back faces are culled unless `two_sided`
 /// (`gen3_set_cull`) in every pass.
-pub fn hologram_state(entry: EntryName, blend: Option<Gen3Blend>, two_sided: bool) -> crate::app::model_preview::next::gpu::PassState {
-    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+pub fn hologram_state(entry: EntryName, blend: Option<Gen3Blend>, two_sided: bool) -> blam_render::rasterizer::PassState {
+    use blam_render::rasterizer::rasterizer_states::BlendKey;
+    use blam_render::rasterizer::rasterizer_states::CullKey;
     if entry == HOLOGRAM_BLEND {
         let color = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let alpha = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
-        return crate::app::model_preview::next::gpu::PassState {
+        return blam_render::rasterizer::PassState {
             cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
-            ..crate::app::model_preview::next::gpu::PassState::blended(BlendKey::new(Some(wgpu::BlendState { color, alpha })))
+            ..blam_render::rasterizer::PassState::blended(BlendKey::new(Some(wgpu::BlendState { color, alpha })))
         };
     }
     if entry == HOLOGRAM_POST_BLOOM {
@@ -213,26 +227,28 @@ pub const CAMO_DEPTH_BIAS: i32 = 335;
 /// colour and alpha alike (`glBlendFunc`), depth tested and not written,
 /// culled as the model is; over a lit base, pulled toward the eye by
 /// [`CAMO_DEPTH_BIAS`].
-pub fn camo_state(two_sided: bool, has_base: bool) -> crate::app::model_preview::next::gpu::PassState {
-    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
+pub fn camo_state(two_sided: bool, has_base: bool) -> blam_render::rasterizer::PassState {
+    use blam_render::rasterizer::rasterizer_states::BlendKey;
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
     let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-    crate::app::model_preview::next::gpu::PassState {
+    blam_render::rasterizer::PassState {
         cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
         bias: if has_base { DepthBiasKey::new(CAMO_DEPTH_BIAS, 0.0) } else { DepthBiasKey::NONE },
-        ..crate::app::model_preview::next::gpu::PassState::blended(BlendKey::new(Some(wgpu::BlendState { color: over, alpha: over })))
+        ..blam_render::rasterizer::PassState::blended(BlendKey::new(Some(wgpu::BlendState { color: over, alpha: over })))
     }
 }
 
 /// The camo's depth-only draw (`draw_camo` with no lit base): depth tested
 /// and written, no blend, every colour channel masked, culled as the model
 /// is.
-pub fn camo_depth_state(two_sided: bool) -> crate::app::model_preview::next::gpu::PassState {
-    use crate::app::model_preview::next::gpu::pipeline::CullKey;
-    crate::app::model_preview::next::gpu::PassState {
+pub fn camo_depth_state(two_sided: bool) -> blam_render::rasterizer::PassState {
+    use blam_render::rasterizer::rasterizer_states::CullKey;
+    blam_render::rasterizer::PassState {
         depth_write: true,
         cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
         write_mask: [0; 4],
-        ..crate::app::model_preview::next::gpu::PassState::default()
+        ..blam_render::rasterizer::PassState::default()
     }
 }
 
@@ -247,15 +263,16 @@ const TRUE_SCENE_COLOR_UNDONE: &str = "vec3 l_true_scene_color = 2.0 * sin(asin(
 /// tested, not written (z mode 5), colour added (`SetBlendReturnColor` for a
 /// light of positive colour), RGB written, back faces culled unless
 /// `two_sided`.
-pub fn spotlight_state(two_sided: bool) -> crate::app::model_preview::next::gpu::PassState {
-    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+pub fn spotlight_state(two_sided: bool) -> blam_render::rasterizer::PassState {
+    use blam_render::rasterizer::rasterizer_states::BlendKey;
+    use blam_render::rasterizer::rasterizer_states::CullKey;
     let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-    crate::app::model_preview::next::gpu::PassState {
+    blam_render::rasterizer::PassState {
         blend: [BlendKey::new(Some(wgpu::BlendState { color: add, alpha: add })); 4],
         depth_write: false,
         cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
         write_mask: [wgpu::ColorWrites::COLOR.bits() as u8; 4],
-        ..crate::app::model_preview::next::gpu::PassState::opaque()
+        ..blam_render::rasterizer::PassState::opaque()
     }
 }
 
@@ -811,7 +828,7 @@ impl H4Material {
     /// `entry`'s passes with `state` in place of [`Self::with_entries`]'
     /// (the volume fog's passes 14 and 15 draw in fixed engine states).
     #[must_use]
-    pub fn with_entry_state(mut self, entry: EntryName, state: &crate::app::model_preview::next::gpu::PassState) -> Self {
+    pub fn with_entry_state(mut self, entry: EntryName, state: &blam_render::rasterizer::PassState) -> Self {
         for pass in self.passes.iter_mut().filter(|pass| pass.entry == entry) {
             pass.pass.state.clone_from(state);
         }
@@ -915,7 +932,7 @@ impl H4Material {
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let mut globals: HashMap<String, Gen3Value> = match &level {
-            Some(level) if crate::app::model_preview::next::stages::executor::frame_caches_off("globals") => {
+            Some(level) if blam_render::render::render::frame_caches_off("globals") => {
                 self.uniform_names().into_iter().filter_map(|name| level.global(name, view, instance).map(|value| (name.to_owned(), value))).collect()
             }
             Some(level) => names.iter().filter_map(|&name| level.global(name, view, instance).map(|value| (name.to_owned(), value))).collect(),
@@ -926,7 +943,7 @@ impl H4Material {
         // which the engine sets per view and no level global answers.
         if level.is_some()
             && !globals.contains_key(H4_DEPTH_CONSTANTS)
-            && (names.contains(&H4_DEPTH_CONSTANTS) || crate::app::model_preview::next::stages::executor::frame_caches_off("globals") && self.uniform_names().contains(&H4_DEPTH_CONSTANTS))
+            && (names.contains(&H4_DEPTH_CONSTANTS) || blam_render::render::render::frame_caches_off("globals") && self.uniform_names().contains(&H4_DEPTH_CONSTANTS))
             && let Some(constants) = h4_depth_constants(view)
         {
             globals.insert(H4_DEPTH_CONSTANTS.to_owned(), Gen3Value::Floats(constants));
@@ -1089,7 +1106,7 @@ impl H4Material {
 
     /// [`bound_texture`] of this material, kept once made.
     fn bound_texture(&self, name: &str, kind: InterfaceTextureKind, frame: Option<usize>) -> BoundTexture {
-        if crate::app::model_preview::next::stages::executor::frame_caches_off("bound") {
+        if blam_render::render::render::frame_caches_off("bound") {
             return bound_texture(&self.gen3, name, kind, frame);
         }
         let generation = crate::app::model_preview::gen3::materials::stored_blocks_generation();
@@ -1232,7 +1249,7 @@ pub fn bind_depth_sampler(interface: &WgpuInterface, textures: &mut [MaterialTex
     bindings.sort_by_key(|binding| binding.binding);
     for (binding, texture) in bindings.iter().zip(textures.iter_mut()) {
         if binding.name.starts_with("psDepthSampler") && binding.kind == InterfaceTextureKind::D2 {
-            *texture = MaterialTexture::frame(crate::app::model_preview::next::stages::desc::TargetRef::Depth, SamplerState::point_clamp());
+            *texture = MaterialTexture::frame(blam_render::render::render_stages::TargetRef::Depth, SamplerState::point_clamp());
         }
     }
 }
@@ -1288,7 +1305,7 @@ impl MaterialPasses for H4Material {
         let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
         let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let level_draw = level.is_some() && self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
-        if level_draw && !crate::app::model_preview::next::stages::executor::frame_caches_off("globals") {
+        if level_draw && !blam_render::render::render::frame_caches_off("globals") {
             // FRAME-PERF: the level's globals asked for each member as it is
             // written, not gathered into a map first; the values carry the
             // fog flag alone (`submit_values` reads it).
@@ -1378,8 +1395,8 @@ mod tests {
         use crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture;
         let image = Arc::new(Image::volume_of(1, 1, 1, vec![0; 4]));
         let bind = || stored_blocks_texture(&image, ImageTexels::Linear, true).map(|(key, _)| key);
-        let memo: GenerationMemo<&str, Option<crate::app::model_preview::next::cache::textures::TextureKey>> = GenerationMemo::default();
-        let unvalidated: GenerationMemo<&str, Option<crate::app::model_preview::next::cache::textures::TextureKey>> = GenerationMemo::default();
+        let memo: GenerationMemo<&str, Option<blam_render::cache::texture_cache::TextureKey>> = GenerationMemo::default();
+        let unvalidated: GenerationMemo<&str, Option<blam_render::cache::texture_cache::TextureKey>> = GenerationMemo::default();
         let first = stored_blocks_generation();
         assert_eq!(memo.get_or_make("map", first, bind), None, "frame 1: no blocks, the decode");
         assert_eq!(unvalidated.get_or_make("map", first, bind), None);
@@ -1493,7 +1510,7 @@ mod tests {
     /// member's state) hands texture 1 the state of texture 2, another slot's.
     #[test]
     fn a_slot_binds_its_real_members_state() {
-        use crate::app::model_preview::next::gpu::Filter;
+        use blam_render::rasterizer::Filter;
         let trilinear = SamplerState { filter: Filter::Trilinear, ..SamplerState::wrap() };
         let anisotropic = SamplerState { filter: Filter::Anisotropic, anisotropy: 2, ..SamplerState::wrap() };
         let point = SamplerState::point_clamp();
@@ -1518,7 +1535,9 @@ mod tests {
     /// alpha and carries no stencil.
     #[test]
     fn an_object_decal_draws_under_render_albedos_state() {
-        use crate::app::model_preview::next::gpu::pipeline::{CullKey, DepthBiasKey, StencilKey};
+        use blam_render::rasterizer::rasterizer_states::CullKey;
+        use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+        use blam_render::rasterizer::rasterizer_states::StencilKey;
         let rgb = wgpu::ColorWrites::COLOR.bits() as u8;
         let state = albedo_decal_state(Gen3Blend::AlphaBlend, false, false);
         assert!(!state.depth_write);
@@ -1556,7 +1575,7 @@ mod tests {
     /// All cull back faces unless two-sided.
     #[test]
     fn the_hologram_states_follow_generate_holograms() {
-        use crate::app::model_preview::next::gpu::pipeline::CullKey;
+        use blam_render::rasterizer::rasterizer_states::CullKey;
         let opaque = hologram_state(HOLOGRAM_OPAQUE, Some(Gen3Blend::Additive), false);
         assert!(opaque.depth_write && opaque.blend[0].state().is_none());
         assert_eq!(opaque.cull, CullKey::BACK);
@@ -1588,7 +1607,7 @@ mod tests {
         assert_eq!(blend.alpha.src_factor, wgpu::BlendFactor::SrcAlpha);
         assert_ne!(Some(blend), Some(wgpu::BlendState::ALPHA_BLENDING));
         assert!(!over.depth_write);
-        assert_eq!(over.bias, crate::app::model_preview::next::gpu::pipeline::DepthBiasKey::NONE);
+        assert_eq!(over.bias, blam_render::rasterizer::rasterizer_states::DepthBiasKey::NONE);
         let based = camo_state(false, true);
         assert_eq!(based.bias.state().constant, CAMO_DEPTH_BIAS);
         const { assert!(CAMO_DEPTH_BIAS > 0, "toward the eye in reversed depth") };
@@ -1638,7 +1657,7 @@ mod tests {
     /// holds it read-only; control: another map keeps its own.
     #[test]
     fn only_the_depth_sampler_binds_the_depth() {
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_stages::TargetRef;
         use blam_shade::interface::TextureBinding;
         let frame = super::super::level_frame::h4_level_frame(7, super::super::level_frame::DEFAULT_LIT_CLEAR, Vec::new());
         assert!(frame.stages.iter().any(|s| s.name == H4_DEPTH_READ_STAGE && s.depth_read_only));

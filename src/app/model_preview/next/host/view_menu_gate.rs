@@ -19,8 +19,8 @@
 use crate::app::model_preview::frame::build_frame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
-use crate::app::model_preview::next::gpu::Gpu;
-use crate::app::model_preview::next::harness::device;
+use blam_render::rasterizer::Gpu;
+use blam_render::harness::device;
 use crate::app::model_preview::next::harness::object_shot::shoot_object;
 use crate::app::model_preview::common::grid::preview_background;
 use crate::app::model_preview::state::{ModelPreviewBackground, ModelPreviewState, ModelShading};

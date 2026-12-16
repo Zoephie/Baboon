@@ -30,17 +30,31 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::render::render_exposure::stops_exposure;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use blam_sim::render::render_view::view_frame_of;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
 use crate::app::model_preview::particles::cheap::CheapRenderTexture;
 use blam_sim::effects::cheap_attachments_reach::{CheapHost, ObjectCheap, object_hosts};
 use blam_shade::interface::{SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, WgpuInterface, sampler_binding, texture_binding};
@@ -56,9 +70,9 @@ pub const CHEAP_ENTRY: EntryName = EntryName("reach level cheap particles");
 /// right after `c_player_view::render_transparents` and before
 /// `render_rain` and `apply_distortions`. Their stage: the particles' state
 /// (into the light, depth tested and read only), selecting only them.
-pub fn cheap_stage() -> crate::app::model_preview::next::stages::StageDesc {
-    use crate::app::model_preview::next::stages::desc::TargetRef;
-    crate::app::model_preview::next::stages::StageDesc {
+pub fn cheap_stage() -> blam_render::render::StageDesc {
+    use blam_render::render::render_stages::TargetRef;
+    blam_render::render::StageDesc {
         name: "reach cheap particles",
         entry: CHEAP_ENTRY,
         ..crate::app::model_preview::next::effects::layer::particle_stage(TargetRef::Hdr, TargetRef::Depth)

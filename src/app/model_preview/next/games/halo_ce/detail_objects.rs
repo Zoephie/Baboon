@@ -32,20 +32,46 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1DetailCollection, H
 use super::materials::{clamp_bilinear, image_texture, put, solid, view_axes};
 use super::structure::{CeLinkedPass, CeStructureBuilder, put_view};
 use blam_sim::tag_files::tag_fields::elements;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, ShaderId};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,
-    MeshPart, PartKind, PassRef, PickId, Scene, VertexKind,
-};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, StageView, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::StageDesc;
-use crate::app::model_preview::next::scene::VisibleSet;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::StageDesc;
+use blam_render::render::render_visibility::VisibleSet;
 use blam_shade::hlsl::wgpu_layout::attribute_location;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use blam_tags::bitmap::SamplerKind;
@@ -423,7 +449,7 @@ mod tests {
     /// main` form) and validate in naga.
     #[test]
     fn the_detail_stages_validate_in_naga() {
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         use blam_shade::hlsl::emit::Stage;
         use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloCe) else {

@@ -356,7 +356,7 @@ pub fn draw(marker: Marker, elements: &[SubjectElement], hides: &dyn Fn(&Subject
 }
 
 /// A flag: a pole up from `p` and a pennant toward `dir`. Its top.
-fn flag(lines: &mut crate::app::model_preview::next::stages::overlay::OverlayLines, p: [f32; 3], dir: [f32; 3], colour: [u8; 4]) -> [f32; 3] {
+fn flag(lines: &mut blam_render::render::render_debug::OverlayLines, p: [f32; 3], dir: [f32; 3], colour: [u8; 4]) -> [f32; 3] {
     let pole = MARKER_HALF * 5.0;
     let top = add(p, [0.0, 0.0, pole]);
     let along = normalized([dir[0], dir[1], 0.0]).unwrap_or([1.0, 0.0, 0.0]);
@@ -376,7 +376,7 @@ const FRUSTUM_LENGTH: f32 = 0.6;
 const FRUSTUM_ASPECT: f32 = 16.0 / 9.0;
 
 /// A frustum from `apex` along the axes' forward, its up edge marked.
-fn frustum(lines: &mut crate::app::model_preview::next::stages::overlay::OverlayLines, apex: [f32; 3], [forward, left, up]: [[f32; 3]; 3], colour: [u8; 4]) {
+fn frustum(lines: &mut blam_render::render::render_debug::OverlayLines, apex: [f32; 3], [forward, left, up]: [[f32; 3]; 3], colour: [u8; 4]) {
     let w = FRUSTUM_LENGTH * (FRUSTUM_FOV * 0.5).tan();
     let h = w / FRUSTUM_ASPECT;
     let centre = add(apex, scale(forward, FRUSTUM_LENGTH));
@@ -508,9 +508,10 @@ mod tests {
     fn each_kind_draws_on_a_level_that_has_it_and_not_on_one_that_lacks_it() {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::editor::selection::project_to_screen;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-        use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+        use blam_render::render::render_debug::OverlayInput;
+        use blam_render::render::render_debug::OverlayRenderer;
         use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
 
         const LEVELS: &[(GameId, &str)] = &[
@@ -544,7 +545,7 @@ mod tests {
             eprintln!("skip: fewer than two gate levels in the kits");
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("markers") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("markers") else { return };
         const SIZE: [u32; 2] = [320, 240];
         let targets = SceneTargets::new(gpu, SIZE);
         let renderer = OverlayRenderer::new(gpu, targets.depth.format);

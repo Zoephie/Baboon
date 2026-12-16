@@ -65,18 +65,38 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::render::render_lens_flares_halo2::{FlareCamera, SkyLensFlare, sky_lens_flares};
 
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::reach::screen_fog::{screen_quad_layout, screen_quad_mesh};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PartKind, PassRef, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::ClearValues;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetDesc;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 
 use super::materials::H2_TARGET_FORMAT;
 use super::screen::{H2_SCREEN, LINEAR_CLAMP};
@@ -587,7 +607,7 @@ pub struct H2SunGlowParts {
 
 /// The material and meshes for `sources` (their instances already
 /// numbered), drawn as material `material`, the glow bitmap `glow`.
-pub fn sun_glow_parts(sources: Vec<H2SunSource>, z_far: f32, glow: MaterialTexture, material: crate::app::model_preview::next::scene::MaterialId) -> H2SunGlowParts {
+pub fn sun_glow_parts(sources: Vec<H2SunSource>, z_far: f32, glow: MaterialTexture, material: blam_render::render_methods::render_method_submit::MaterialId) -> H2SunGlowParts {
     let modules: Vec<Arc<str>> = SUN_GLOW_MODULES.iter().map(|body| Arc::from(sun_glow_source(body))).collect();
     let mask = (stage("h2 sun glow mask", &modules[0], "vs_mask"), stage("h2 sun glow mask", &modules[0], "fs_mask"));
     let copy = (stage("h2 sun glow copy", &modules[1], "vs_full"), stage("h2 sun glow copy", &modules[1], "fs_copy"));

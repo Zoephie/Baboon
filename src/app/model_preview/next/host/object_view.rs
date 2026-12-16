@@ -46,13 +46,18 @@ use eframe::epaint::PaintCallbackInfo;
 use super::egui::ViewportResources;
 use super::object_draws::{ObjectSceneKey, build_object_draws, rebuilds_every_frame, scene_key};
 use super::viewport::size_px;
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::cache::ResourceCaches;
-use crate::app::model_preview::next::cache::shaders::ShaderCache;
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::cache::ResourceCaches;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, TargetRef, run_frame};
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::SceneTargets;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::FrameStats;
+use blam_render::render::TargetRef;
+use blam_render::render::run_frame;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 
@@ -868,7 +873,8 @@ mod tests {
     /// Every segment keeps the frame's targets.
     #[test]
     fn frames_are_cut_where_their_passes_go() {
-        use crate::app::model_preview::next::stages::{StageDesc, TargetDesc};
+        use blam_render::render::StageDesc;
+        use blam_render::render::TargetDesc;
         let stage = |name| StageDesc { name, ..Default::default() };
         let desc = FrameDesc { targets: vec![TargetDesc::default()], stages: vec![stage("a"), stage("b"), stage("c")], shaders: Vec::new() };
         let names = |segments: Vec<(FrameDesc, Option<usize>)>| {
@@ -901,7 +907,10 @@ mod tests {
         fn register(&self, _cache: &mut ShaderCache) {}
         fn bake(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) {}
         fn frame_desc(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
-            use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, TargetSet};
+            use blam_render::render::ClearValues;
+            use blam_render::render::StageDesc;
+            use blam_render::render::StageKind;
+            use blam_render::render::TargetSet;
             let clear = |depth: f32| StageDesc {
                 name: "clear depth",
                 kind: StageKind::Clear,
@@ -937,10 +946,10 @@ mod tests {
         use crate::app::model_preview::data::model_preview_data;
         use blam_sim::models::models::LoadedRenderModel;
         use crate::app::model_preview::frame::build_frame;
-        use crate::app::model_preview::next::cache::Budget;
+        use blam_render::cache::Budget;
         use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, RESULT_FORMAT};
         use crate::app::model_preview::state::ModelPreviewState;
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_pass_runs_between_the_stages_it_names") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("a_pass_runs_between_the_stages_it_names") else { return };
         let size = [64u32, 64];
         let targets = SceneTargets::new(gpu, size);
         let mut caches = ResourceCaches::new(gpu, Budget::default());
@@ -960,7 +969,7 @@ mod tests {
             gpu.queue.submit([encoder.finish()]);
             assert!(stats.errors.is_empty(), "{:?}", stats.errors);
             let out = caches.meshes.frame.target_nth(gpu, RESULT_FORMAT, [MAX_FLARES, 1], 0);
-            let bytes = crate::app::model_preview::next::gpu::readback::read_back(gpu, &out.texture, wgpu::TextureAspect::All, 0, 0);
+            let bytes = blam_render::rasterizer::rasterizer_readback::read_back(gpu, &out.texture, wgpu::TextureAspect::All, 0, 0);
             let texel: [f32; 4] = std::array::from_fn(|k| f32::from_le_bytes([bytes[k * 4], bytes[k * 4 + 1], bytes[k * 4 + 2], bytes[k * 4 + 3]]));
             println!("frame pass at stage {place}: {texel:?}");
             assert_eq!((texel[0], texel[2]), (want, 256.0), "the pass at stage {place}");

@@ -29,16 +29,29 @@ use super::shadows::{
     DRAW_HEADER_WGSL, Halo3LightingRig, RECORDS_WGSL, RigFrame, RigTargets, WORLD_AT_WGSL, block, invert4, mat4_floats, volume_mesh,
     wgsl_stage,
 };
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef,
-    PickId, VertexKind,
-};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render_methods::render_method_submit::VertexKind;
 use super::level_frame::{Halo3Layer, Halo3Slot};
-use crate::app::model_preview::next::stages::TargetRef;
+use blam_render::render::TargetRef;
 
 /// Expensive lights' volumes, drawn only by light-apply stages.
 pub const LIGHT_VOLUME: DrawableTags = DrawableTags::LIGHT_VOLUME;
@@ -187,7 +200,7 @@ impl MaterialPasses for LightApplyMaterial {
 }
 
 /// A unit cube (−1..1), outward faces.
-pub fn cube_mesh(material: MaterialId) -> crate::app::model_preview::next::scene::MeshDesc {
+pub fn cube_mesh(material: MaterialId) -> blam_render::render::render_mesh::MeshDesc {
     let positions: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 != 0 { 1.0 } else { -1.0 }, if i & 2 != 0 { 1.0 } else { -1.0 }, if i & 4 != 0 { 1.0 } else { -1.0 }]).collect();
     let faces: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
     let triangles: Vec<[u32; 3]> = faces.iter().flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]]).collect();
@@ -233,7 +246,7 @@ pub(super) fn add_light_volumes(rig: &mut Halo3LightingRig, layer: &mut Halo3Lay
 
 /// This frame's expensive-light stages: per light the view draws, its
 /// shadow map (if it casts) then its volume.
-pub(super) fn light_stages(rig: &Halo3LightingRig, instance_base: u32, frame: &RigFrame<'_>) -> Vec<(Halo3Slot, crate::app::model_preview::next::stages::StageDesc)> {
+pub(super) fn light_stages(rig: &Halo3LightingRig, instance_base: u32, frame: &RigFrame<'_>) -> Vec<(Halo3Slot, blam_render::render::StageDesc)> {
     let mut out = Vec::new();
     let lights = frame.lights.for_view(frame.view, frame.caps);
     for e in &lights.expensive {

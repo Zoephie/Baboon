@@ -79,7 +79,7 @@ use super::object_tracers::H4ObjectTrails;
 use super::shaders::H4Shaders;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::models::models::RenderModelVertex;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
 use blam_sim::render_methods::render_method_types::Gen3Value;
@@ -87,24 +87,54 @@ use crate::app::model_preview::h4::grading::h4_grading_scale_offset;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
 use crate::app::model_preview::h4::matrices::h4_hologram_node;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use crate::app::model_preview::next::effects::cloth::ClothPatch;
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
 use crate::app::model_preview::next::games::halo3::object_frame::{composite_state, halo3_object_frame};
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::host::object_view::FramePass;
-use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::TextureKind;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,
-    MeshPart, PartKind, PassRef, PickId, Scene, SortPoint, VertexKind, VisibleSet,
-};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetSet;
 use blam_shade::interface::{
     Attribute, SamplerBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface, sampler_binding,
     texture_binding,
@@ -303,7 +333,7 @@ impl TextureSource for GradingSource {
         // never generates a chain): level after level, each a whole volume.
         let mut mips = 1;
         if let Some(image) = self.image.as_deref()
-            && let Some(levels) = crate::app::model_preview::materials::upload_levels(image, None)
+            && let Some(levels) = blam_render::rasterizer::rasterizer_textures::upload_levels(image, None)
         {
             for level in levels.iter() {
                 let Image::Volume { rgba, .. } = level else { break };
@@ -1392,13 +1422,16 @@ mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::gates::compare;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::device;
+    use blam_render::harness::gates::compare;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const DRAWN_MATCH: f64 = 0.98;
@@ -1653,7 +1686,10 @@ mod gate {
         features: H4ObjectFeatures,
         without: &[&str],
     ) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
-        use crate::app::model_preview::next::stages::plain_object::{PLAIN_GRID, clear_stage, grid_stage, plain_object_scene};
+        use blam_render::render::render_plain_object::PLAIN_GRID;
+        use blam_render::render::render_plain_object::clear_stage;
+        use blam_render::render::render_plain_object::grid_stage;
+        use blam_render::render::render_plain_object::plain_object_scene;
         let mut shaders = H4Shaders::new(source);
         let settings = composite_settings(frame);
         let built = h4_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, &settings, features)?;

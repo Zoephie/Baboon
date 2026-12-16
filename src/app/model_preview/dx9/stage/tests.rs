@@ -1,5 +1,6 @@
 use super::*;
-use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
+use blam_render::harness::glslang::assert_links_under_glslang;
+use blam_render::harness::glslang::glslang_missing;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
 use blam_shade::translate::translate_halo2::{PixelShaderOptions, translate};
@@ -115,7 +116,7 @@ fn lightmap_stages_link_with_the_kit_shaders() {
 /// for the stages no shot draws.
 #[test]
 fn every_stage_source_has_a_main_and_goes_through_the_shader_dump() {
-    use crate::app::model_preview::common::glsl::record_source;
+    use blam_render::rasterizer::rasterizer_shader_include::record_source;
     for stage in STAGES {
         let source = stage.source("#version 330\n");
         assert!(source.contains("void main"), "{stage:?} has no main");

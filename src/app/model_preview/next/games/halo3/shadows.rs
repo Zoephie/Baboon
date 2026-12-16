@@ -22,7 +22,8 @@ use blam_sim::render::render_view::Mat4;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
-use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster};
+use blam_render::render::render_visibility::ClusterVolume;
+use blam_render::render::render_visibility::RegionCluster;
 
 /// Generate pass bias (`set_shadow_generate_mode`, z-buffer mode 3).
 pub const GENERATE_SLOPE_BIAS: f32 = 1.414;
@@ -112,20 +113,53 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::level_frame::{Halo3Layer, Halo3Slot};
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, SamplerState, ShaderId, VertexLayoutId};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::cull::instance_sphere;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry,
-    MeshId, MeshPart, PartKind, PassRef, PickId, Scene, VertexKind, VertexLayout, VisibleSet,
-};
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
+use blam_render::render::render_visibility::instance_sphere;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 #[cfg(test)]
-use crate::app::model_preview::next::stages::FrameDesc;
+use blam_render::render::FrameDesc;
 
 /// Mirrors of the scene's casters, drawn only by shadow-generate stages.
 pub const SHADOW_CASTER: DrawableTags = DrawableTags::SHADOW_CASTER;
@@ -452,7 +486,7 @@ impl CasterMaterials {
     /// meshes may split such a model by node maps (Reach, Halo 4), whose
     /// slots the caster does not map.
     pub fn posed(&self, pick: PickId) -> bool {
-        let crate::app::model_preview::next::scene::instance::Picked::Object(object) = pick.decode() else { return false };
+        let blam_render::render::render_picking::Picked::Object(object) = pick.decode() else { return false };
         let animation = self.devices.as_ref().and_then(|d| d.get(object as usize)).and_then(Option::as_ref);
         animation.is_some_and(|a| a.node_count() <= POSED_MAX_NODES)
     }
@@ -572,7 +606,7 @@ impl MaterialPasses for OwnShadowGenerate {
         self.inner.draw_uniforms(entry, draw)
     }
 
-    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<crate::app::model_preview::next::scene::StorageData> {
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<blam_render::render_methods::render_method_submit::StorageData> {
         self.inner.draw_storage(entry, draw)
     }
 }
@@ -980,7 +1014,7 @@ impl Halo3LightingRig {
                 continue;
             }
             let Some(mesh) = scene.meshes.get(instance.mesh.0 as usize) else { continue };
-            let vertex = crate::app::model_preview::next::stages::executor::vertex_kind(instance.tags);
+            let vertex = blam_render::render::render::vertex_kind(instance.tags);
             // Tests' before/after shots: `BABOON_SHADOWGEN_OFF=1` casts every
             // part through the shared depth-only caster, as before.
             #[cfg(test)]
@@ -1073,7 +1107,7 @@ impl Halo3LightingRig {
                     layer.moving.insert(local, Arc::clone(motion));
                 }
                 if instance.tags.intersects(DrawableTags::OBJECT)
-                    && let crate::app::model_preview::next::scene::instance::Picked::Object(object) = instance.pick.decode()
+                    && let blam_render::render::render_picking::Picked::Object(object) = instance.pick.decode()
                 {
                     object_mirrors.entry(object).or_default().push(local);
                 }
@@ -1407,7 +1441,7 @@ mod tests {
     #[test]
     fn a_moving_casters_mirror_moves_with_it() {
         struct Rising;
-        impl crate::app::model_preview::next::scene::InstanceMotion for Rising {
+        impl blam_render::render::render_scene::InstanceMotion for Rising {
             fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
                 Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0 + time])
             }
@@ -1479,11 +1513,21 @@ mod tests {
         use std::sync::Arc;
 
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::scene::{
-            DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId,
-            Scene, VertexLayout,
-        };
-        use crate::app::model_preview::next::stages::plain::PlainMaterial;
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_sim::visibility::visibility_collection::FadeRange;
+        use blam_render::render::render_instance::Instance;
+        use blam_render::render::render_instance::InstanceLighting;
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render::render_mesh::MeshDesc;
+        use blam_render::render::render_mesh::MeshEntry;
+        use blam_render::render::render_mesh::MeshId;
+        use blam_render::render::render_mesh::MeshPart;
+        use blam_render::render::render_mesh::PartKind;
+        use blam_render::render::render_instance::PickId;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::render_mesh::VertexLayout;
+        use blam_render::render::render_plain::PlainMaterial;
 
         fn mesh(quads: &[([f32; 3], [[f32; 3]; 4])]) -> MeshDesc {
             let mut vertices = Vec::new();
@@ -1615,7 +1659,8 @@ mod tests {
     /// The plain frame (prepass, white colour) with `stages` after the
     /// colour stage and the rig's targets.
     fn gate_frame(rig: &Halo3LightingRig, stages: Vec<StageDesc>) -> FrameDesc {
-        use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
+        use blam_render::render::render_plain::PlainColour;
+        use blam_render::render::render_plain::plain_frame;
         let mut frame = plain_frame(PlainColour::Material, false);
         rig.append_targets(&mut frame).expect("the plain frame has no targets of its own");
         let tail = frame.stages.split_off(2);
@@ -1626,7 +1671,7 @@ mod tests {
 
     /// Red of HDR pixel at world `p`, which must be on screen (a pixel past
     /// the right edge would read the next row's first ones).
-    fn red_at(shot: &crate::app::model_preview::next::harness::shot::Shot, view: &View, p: [f32; 3]) -> f32 {
+    fn red_at(shot: &blam_render::harness::shot::Shot, view: &View, p: [f32; 3]) -> f32 {
         let (pixel, _) = super::super::flares::project(view, p).expect("in front");
         let on_screen = (0.0..view.size[0] as f32).contains(&pixel[0]) && (0.0..view.size[1] as f32).contains(&pixel[1]);
         assert!(on_screen, "{p:?} lands at {pixel:?}, off the {:?} screen", view.size);
@@ -1640,15 +1685,16 @@ mod tests {
     /// first frame (which drew nothing but its clears) is read back, and
     /// that empty frame is returned. Every gate here then read the clear
     /// colour (0.02) or, against a drawn frame, the whole scene as "added".
-    fn shoot(scene: &Scene, frame: &FrameDesc, view: &View) -> crate::app::model_preview::next::harness::shot::Shot {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
-        let targets = crate::app::model_preview::next::gpu::SceneTargets::new(gpu, view.size);
+    fn shoot(scene: &Scene, frame: &FrameDesc, view: &View) -> blam_render::harness::shot::Shot {
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
+        let targets = blam_render::rasterizer::SceneTargets::new(gpu, view.size);
         let mut caches = ResourceCaches::new(gpu, Budget::UNLIMITED);
-        let visible = crate::app::model_preview::next::scene::cull(scene, view, None);
+        let visible = blam_render::render::render_visibility::cull(scene, view, None);
         for _ in 0..16 {
-            let shot = crate::app::model_preview::next::harness::shot::shoot_into(gpu, &targets, |encoder| {
-                crate::app::model_preview::next::stages::run_frame(gpu, frame, scene, &visible, &mut caches, view, encoder, &targets)
+            let shot = blam_render::harness::shot::shoot_into(gpu, &targets, |encoder| {
+                blam_render::render::run_frame(gpu, frame, scene, &visible, &mut caches, view, encoder, &targets)
             });
             if shot.stats.draws_waiting == 0 {
                 assert_eq!(shot.stats.pipelines_failed, 0, "{:?}", shot.stats.errors);
@@ -1682,7 +1728,7 @@ mod tests {
     /// radii 6.1: still cast) against one past it (no stage at all).
     #[test]
     fn a_casters_shadow_darkens_the_ground_under_it_and_only_there() {
-        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_casters_shadow_darkens_the_ground_under_it_and_only_there") else { return };
+        let Some(_gpu) = blam_render::harness::device::gpu_for("a_casters_shadow_darkens_the_ground_under_it_and_only_there") else { return };
         let objects = cube_object(100.0);
         let g = gate(&objects, &Default::default(), &Default::default());
         assert_eq!((g.rig.stats.mirrored_instances, g.rig.stats.shadow_boxes), (2, 1));
@@ -1733,7 +1779,7 @@ mod tests {
     fn an_expensive_light_lights_the_ground_and_its_shadow_map_keeps_the_cube_s_shadow() {
         use blam_sim::render::render_lights::LightCaps;
         use blam_sim::objects::lights::{Halo3Light, Halo3LightTag, Halo3Lights, LightGeometry, LightSource};
-        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("an_expensive_light_lights_the_ground_and_its_shadow_map_keeps_the_cube_s_shadow") else { return };
+        let Some(_gpu) = blam_render::harness::device::gpu_for("an_expensive_light_lights_the_ground_and_its_shadow_map_keeps_the_cube_s_shadow") else { return };
         let lights_with = |casting: bool| {
             let tag = Halo3LightTag {
                 path: "t".into(),
@@ -1806,7 +1852,7 @@ mod tests {
     #[test]
     fn a_flare_draws_where_its_patch_is_seen_and_not_where_it_is_hidden() {
         use blam_sim::render::render_lens_flares::{FlareOffset, FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares};
-        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_flare_draws_where_its_patch_is_seen_and_not_where_it_is_hidden") else { return };
+        let Some(_gpu) = blam_render::harness::device::gpu_for("a_flare_draws_where_its_patch_is_seen_and_not_where_it_is_hidden") else { return };
         let tag = Halo3FlareTag {
             path: "f".into(),
             tests_occlusion: true,
@@ -1939,7 +1985,7 @@ mod tests {
             let mesh = &scene.meshes[instance.mesh.0 as usize].desc;
             for part in &mesh.parts {
                 let material = &scene.materials[part.material.0 as usize];
-                let pass = material.passes.pass(SHADOW_GENERATE, crate::app::model_preview::next::stages::executor::vertex_kind(instance.tags)).expect("every mirror part answers the generate entry");
+                let pass = material.passes.pass(SHADOW_GENERATE, blam_render::render::render::vertex_kind(instance.tags)).expect("every mirror part answers the generate entry");
                 assert_eq!(pass.layout, mesh.layout_id(), "the mirror's layout is its pass's");
                 cast.push((instance.pick, pass.fragment.is_some()));
             }
@@ -2032,7 +2078,7 @@ mod tests {
     /// with `solid` (alpha test off, the shared depth-only caster) shadows
     /// the whole grid.
     fn an_alpha_tested_quads_shadow_is_clipped(game: crate::core::game::GameId, name: &str, leaf: &str, solid: &str) {
-        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for(name) else { return };
+        let Some(_gpu) = blam_render::harness::device::gpu_for(name) else { return };
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
             eprintln!("no {game:?} kit, skipped");
             return;

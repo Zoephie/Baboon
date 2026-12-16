@@ -1,4 +1,4 @@
-//! A [`Scene`](crate::app::model_preview::next::scene::Scene) built from a
+//! A [`Scene`](blam_render::render::render_scene::Scene) built from a
 //! loaded level. Owned by B-4 (stage 2).
 //!
 //! Every active BSP's meshes become scene meshes, in BSP then mesh order.
@@ -41,26 +41,26 @@ use blam_tags::render_model::GeometryPartType;
 #[cfg(test)]
 use blam_sim::math::bounds::transform_point;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::FadeRange;
-use crate::app::model_preview::next::scene::Instance;
-use crate::app::model_preview::next::scene::InstanceLighting;
-use crate::app::model_preview::next::scene::MaterialEntry;
-use crate::app::model_preview::next::scene::MaterialId;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshEntry;
-use crate::app::model_preview::next::scene::MeshId;
-use crate::app::model_preview::next::scene::MeshPart;
-use crate::app::model_preview::next::scene::PartKind;
-use crate::app::model_preview::next::scene::PickId;
-use crate::app::model_preview::next::scene::Scene;
-use crate::app::model_preview::next::scene::SortPlane;
-use crate::app::model_preview::next::scene::SortPoint;
-use crate::app::model_preview::next::scene::VertexLayout;
-use crate::app::model_preview::next::scene::VisibleSet;
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPlane;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_visibility::VisibleSet;
 
 use super::debug_frame::{DebugColour, debug_frame, material_colour};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use crate::app::model_preview::next::games::halo3::level_frame::{
     Halo3BuildStats, Halo3LevelState, Halo3MaterialBuilder, Halo3Slot, LevelSource, MaterialAsk, base_layout,
     halo3_frame, halo3_level_state, per_vertex_layout, vertex_records,
@@ -71,9 +71,10 @@ use blam_sim::scenario::scenario_level_assembly_odst::OdstLevelAssembly;
 use blam_sim::render::camera_fx_settings::CameraFxLayer;
 use crate::app::model_preview::next::games::halo3::level_frame::BuiltMethod;
 use crate::app::model_preview::next::games::odst::visr::VisrOverlay;
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 use blam_sim::camera::flying_camera::FlyingCamera;
-use crate::app::model_preview::next::stages::plain::PlainMaterial;
+use blam_render::render::render_plain::PlainMaterial;
 use crate::app::model_preview::next::games::halo3::camera_fx::PostChainOf as _;
 
 /// Bytes per vertex: position (3), normal (3), lightmap texcoord (2).
@@ -618,7 +619,7 @@ fn halo3_part_kinds(meshes: &mut [MeshEntry], built: &[Option<BuiltMethod>]) -> 
 /// has them; instances lit alike share one mesh's GPU buffers.
 fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assembly: &Halo3LevelAssembly, odst: Option<&OdstLevelAssembly>) {
     use blam_sim::scenario::scenario_lightmap::{LightmapRecordKind, cluster_part_lighting, instance_lighting};
-    use crate::app::model_preview::next::scene::VertexKind;
+    use blam_render::render_methods::render_method_submit::VertexKind;
 
     use blam_sim::cubemaps::cubemap::{Halo3Cubemaps, instance_cubemap, structure_part_cubemap};
     let mut timings = Timings::start();

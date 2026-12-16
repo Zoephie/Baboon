@@ -11,12 +11,19 @@ use blam_sim::tag_files::tag_fields::elements;
 use blam_sim::tag_files::tag_fields::ref_path;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::gpu::pipeline::BlendKey;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
-use crate::app::model_preview::next::stages::plain::{MATERIAL, PlainMaterial};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_plain::MATERIAL;
+use blam_render::render::render_plain::PlainMaterial;
 
 use super::materials::image_texture;
 

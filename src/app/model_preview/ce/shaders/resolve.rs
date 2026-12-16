@@ -6,9 +6,9 @@ use super::{
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::dx9::passes::Dx9TextureSource;
-use crate::app::model_preview::materials::{
-    ResolvedMaterial, ResolveCaches, decode_game_image,
-};
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::materials::ResolveCaches;
+use crate::app::model_preview::materials::decode_game_image;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_tags::TagFile;
 use crate::app::model_preview::load::TagReader;

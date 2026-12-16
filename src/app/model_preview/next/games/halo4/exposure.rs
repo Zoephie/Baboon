@@ -55,11 +55,16 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::camera_fx_settings::{EXPOSURE_QUEUE, Exposure, exposure_target};
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetSet;
 
 /// Halo 4's and H2AMP's `shaders\default_bitmaps\bitmaps\auto_exposure_
 /// weight` (rasterizer globals default bitmap 7 in both kits), 18 × 10,

@@ -2,7 +2,7 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagNameIndex, TagSource};
-use crate::app::model_preview::materials::ResolvedMaterial;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 #[cfg(test)]
 use blam_sim::bitmaps::bitmap_texels::TextureImage;

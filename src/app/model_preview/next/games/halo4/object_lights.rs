@@ -41,22 +41,38 @@ use blam_sim::models::model_features::paths;
 use blam_sim::math::real_math::Rows;
 use blam_sim::math::real_math::rows4_inverse;
 use blam_sim::math::real_math::rows_product;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::lighting::{h4_frame_value, h4_frame_values};
 use blam_sim::objects::object_lights_halo4::H4LightBlend;
 use blam_sim::objects::object_lights_halo4::H4LitLight;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialId, MaterialPasses, MeshDesc, PassRef, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetSet};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::Instance;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetSet;
 use blam_shade::interface::WgpuInterface;
 use crate::core::source::TagSource;
 
@@ -325,7 +341,7 @@ impl H4ObjectLights {
     }
 
     /// The quad's instance (mesh `mesh`), tagged [`OBJECT_LIGHTS`].
-    pub fn instance(mesh: crate::app::model_preview::next::scene::MeshId) -> Instance {
+    pub fn instance(mesh: blam_render::render::render_mesh::MeshId) -> Instance {
         Instance { tags: OBJECT_LIGHTS, ..screen_instance(mesh) }
     }
 

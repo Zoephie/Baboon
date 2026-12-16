@@ -79,11 +79,21 @@ use blam_sim::render::render_view::View;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
-use crate::app::model_preview::next::scene::instance::Picked;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawableTags, Instance, PickId, Scene, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
+use blam_render::render::render_picking::Picked;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetSet;
 
 /// The duplicates' own bit: only the forward stage selects it.
 pub const FORWARD_SELECT: DrawableTags = DrawableTags::H4_FORWARD_LIGHT;
@@ -309,7 +319,7 @@ fn candidate(scene: &Scene, instance: &Instance) -> bool {
     }
     let Some(mesh) = scene.meshes.get(instance.mesh.0 as usize) else { return false };
     mesh.desc.parts.iter().any(|part| {
-        part.kind == crate::app::model_preview::next::scene::PartKind::Opaque
+        part.kind == blam_render::render::render_mesh::PartKind::Opaque
             && scene.materials.get(part.material.0 as usize).is_some_and(|m| m.passes.pass(SPOTLIGHT, VertexKind::World).is_some())
     })
 }
@@ -383,13 +393,13 @@ impl H4ForwardGlobals {
 /// The sampler `setup_gobo_sampler` (X `0x83AE3158`) gives a gobo:
 /// `Tile Behavior` Clamp → clamp, Repeat → wrap, Mirror → mirror; filter
 /// trilinear.
-pub fn gobo_sampler(tile: Halo4GoboTile) -> crate::app::model_preview::next::gpu::SamplerState {
+pub fn gobo_sampler(tile: Halo4GoboTile) -> blam_render::rasterizer::SamplerState {
     let address = match tile {
         Halo4GoboTile::Clamp => wgpu::AddressMode::ClampToEdge,
         Halo4GoboTile::Repeat => wgpu::AddressMode::Repeat,
         Halo4GoboTile::Mirror => wgpu::AddressMode::MirrorRepeat,
     };
-    crate::app::model_preview::next::gpu::SamplerState { address: [address; 3], filter: crate::app::model_preview::next::gpu::Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
+    blam_render::rasterizer::SamplerState { address: [address; 3], filter: blam_render::rasterizer::Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// The spots with each gobo whose bitmap does not load (`exists` false)
@@ -577,9 +587,9 @@ mod tests {
         let spots: Arc<[H4ForwardSpot]> = Arc::from(vec![spot.clone(), spot]);
         let globals = H4ForwardGlobals::wrap(Arc::new(Level), &spots);
         let original = Instance {
-            mesh: crate::app::model_preview::next::scene::MeshId(0),
+            mesh: blam_render::render::render_mesh::MeshId(0),
             transform: blam_sim::math::bounds::IDENTITY_TRANSFORM,
-            lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
+            lighting: blam_render::render::render_instance::InstanceLighting::None,
             cubemap: None,
             fade: Default::default(),
             cluster: None,

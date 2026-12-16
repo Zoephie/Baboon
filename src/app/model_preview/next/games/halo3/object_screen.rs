@@ -38,12 +38,18 @@ use super::object_frame::CompositeSettings;
 use super::object_screen_shaders::{Halo3ScreenShaders, is_screen_shader_stage};
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use blam_sim::effects::screen_effect::Gen3ScreenShader;
 use blam_sim::effects::screen_effect::gen3_screen_settings;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, StageKind, TargetDesc, TargetRef, TargetSet};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 
 /// The copy of the finished picture the frame's end reads.
 pub const SCREEN_COPY: &str = "screen copy";

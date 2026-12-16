@@ -127,7 +127,7 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::render_lights_dx9::Dx9Light;
 use blam_sim::render::render_lights_dx9::SHADOWED_LIGHT;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use blam_sim::objects::lights_halo2::has_specular;
 use blam_sim::objects::lights_halo2::overbrighten;
@@ -136,18 +136,43 @@ use crate::app::model_preview::materials::TextureSlot;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
 use crate::app::model_preview::next::effects::systems::ParticleSet;
-use crate::app::model_preview::next::gpu::DEPTH_CLEAR;
-use crate::app::model_preview::next::gpu::pipeline::StencilKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::mesh::{StreamDesc, layout_id_with};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind,
-    PickId, Scene, SortPoint, VisibleSet,
-};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::plain_object::{PLAIN_MODEL, PlainObjectScene, SHADED, plain_object_scene};
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use blam_render::render::render_mesh::StreamDesc;
+use blam_render::render::render_mesh::layout_id_with;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_plain_object::PLAIN_MODEL;
+use blam_render::render::render_plain_object::PlainObjectScene;
+use blam_render::render::render_plain_object::SHADED;
+use blam_render::render::render_plain_object::plain_object_scene;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use crate::core::source::TagSource;
 
 /// The gate's objects: what the GL preview's Halo 2 snapshot shoots, and the
@@ -1059,7 +1084,7 @@ fn h2_object_particles(frame: &ModelGpuFrame, taken: &[bool]) -> Option<Particle
     let values = systems.iter().filter_map(|system| frame.function_values_of_object(system.object).map(|values| (system.object, values.clone()))).collect();
     let mut set = ParticleSet::new("halo 2 object".to_owned(), systems, IDENTITY_TRANSFORM);
     set.values = values;
-    set.ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
+    set.ground = blam_sim::effects::particles::particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
     set.bones.clone_from(&frame.bones);
     set.load = frame.geometry_id;
@@ -1605,7 +1630,7 @@ pub(super) mod tests {
     #[test]
     fn kit_objects_build_one_part_per_pass() {
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::app::model_preview::next::scene::VertexKind;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         use crate::core::game::GameId;
         let Some(source) = kit_source(GameId::Halo2) else {
             eprintln!("kit_objects_build_one_part_per_pass: kit skipped (no Halo 2 kit)");
@@ -1683,17 +1708,22 @@ pub(super) mod tests {
             use crate::app::model_preview::harness::kit::kit_source;
             use crate::app::model_preview::harness::shot::shot_frame;
             use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-            use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+            use blam_render::cache::Budget;
+            use blam_render::cache::ResourceCaches;
             use blam_sim::render::render_view::View;
-            use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
-            use crate::app::model_preview::next::harness::device;
-            use crate::app::model_preview::next::harness::gates::compare;
-            use crate::app::model_preview::next::harness::shot::shoot_into;
+            use blam_render::rasterizer::Gpu;
+            use blam_render::rasterizer::SceneTargets;
+            use blam_render::rasterizer::read_back_rgba8;
+            use blam_render::harness::device;
+            use blam_render::harness::gates::compare;
+            use blam_render::harness::shot::shoot_into;
             use crate::app::model_preview::next::games::halo2::level_frame::{H2Bloom, RESOLVED_TARGET, bloom_size, blur_kernels, entries};
             use crate::app::model_preview::next::games::halo2::object_screen::BLOOM_PASSES;
             use blam_shade::dxbc::Role;
-            use crate::app::model_preview::next::stages::plain_object::{grid_stage, plain_object_scene};
-            use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+            use blam_render::render::render_plain_object::grid_stage;
+            use blam_render::render::render_plain_object::plain_object_scene;
+            use blam_render::render::FrameStats;
+            use blam_render::render::run_frame;
 
             const DRAWN_MATCH: f64 = 0.98;
             const TOLERANCE: f32 = 1.5 / 255.0;

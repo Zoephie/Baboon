@@ -8,10 +8,14 @@ use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::pass_animation_dx9::animation_function;
-use crate::app::model_preview::materials::{
-    DetailComposition, DetailFunction, ResolvedMaterial, ResolveCaches, SLOT_PARAMETERS,
-    SlotBitmap, cached_bitmap, decode_image,
-};
+use crate::app::model_preview::materials::DetailComposition;
+use crate::app::model_preview::materials::DetailFunction;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::materials::ResolveCaches;
+use crate::app::model_preview::materials::SLOT_PARAMETERS;
+use crate::app::model_preview::materials::SlotBitmap;
+use crate::app::model_preview::materials::cached_bitmap;
+use crate::app::model_preview::materials::decode_image;
 use blam_tags::{TagFile, TagStruct};
 use crate::app::{model_preview::load::TagReader, tag_path};
 use crate::app::model_preview::h2::shader::{
@@ -562,7 +566,7 @@ pub(in crate::app::model_preview) fn h2_stored_mips(
 ) -> Option<Arc<[Image]>> {
     let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     Some(
-        crate::app::model_preview::materials::stored_levels(image)
+        blam_sim::bitmaps::bitmap_stored::stored_levels(image)
             .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(reader, path, &tag, 0, image)),
     )
 }
@@ -570,7 +574,7 @@ pub(in crate::app::model_preview) fn h2_stored_mips(
 #[cfg(test)]
 mod stored_mip_tests {
     use super::*;
-    use crate::app::model_preview::materials::generated_mips;
+    use blam_render::rasterizer::rasterizer_textures::generated_mips;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
 

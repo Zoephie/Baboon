@@ -72,7 +72,7 @@ pub(super) fn load_model_preview(
     // The passes its lights and flares draw through: the renderer's, kept
     // beside the load's preview.
     if let Some(reader) = reader {
-        data.passes = Arc::new(crate::app::model_preview::passes::compile_object_passes(reader, &data.model));
+        data.passes = Arc::new(blam_render::render_methods::render_method_submit::compile_object_passes(reader, &data.model));
     }
     games::read_model_features(reader, &mut data);
     // What readers with no notes of their own left out (`TagLoader::note`).

@@ -57,19 +57,48 @@ use blam_sim::structures::structure_lighting_info_reach::{BungieLightType, Gener
 
 use super::level_frame::ReachSlot;
 use super::shadows::{DRAW_HEADER_WGSL, RECORDS_WGSL, WORLD_AT_WGSL, block, mat4_floats, wgsl_stage};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::MAT4_IDENTITY;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
-use crate::app::model_preview::next::gpu::{BlendKey, CullKey, PassState, SamplerState, ShaderId, VertexLayoutId};
+use blam_render::rasterizer::BlendKey;
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef,
-    PickId, Scene, VertexKind, VertexLayout, VisibleSet,
-};
-use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 use blam_sim::math::real_math::cross;
 
 /// The light quads' tag (drawn only by the lights stage).
@@ -490,7 +519,7 @@ impl MaterialPasses for ReachLightMaterial {
         let _ = entry;
         let inverse = invert4(&draw.view.view_projection()).unwrap_or(MAT4_IDENTITY);
         let mut values = self.values(&inverse, draw.view.position);
-        let rect = if crate::app::model_preview::next::stages::executor::frame_caches_off("lights") {
+        let rect = if blam_render::render::render::frame_caches_off("lights") {
             FULL_SCREEN_RECT
         } else {
             light_rect(draw.view, self.light.position, self.light.attenuation[0])
@@ -902,8 +931,8 @@ impl ReachRerenderLights {
     }
 
     /// The map target's description (appended to the frame by the caller).
-    pub fn map_desc() -> crate::app::model_preview::next::stages::TargetDesc {
-        crate::app::model_preview::next::stages::TargetDesc { name: "reach rerender light shadow", format: wgpu::TextureFormat::Depth32Float, size: Some([RERENDER_SHADOW_SIDE; 2]) }
+    pub fn map_desc() -> blam_render::render::TargetDesc {
+        blam_render::render::TargetDesc { name: "reach rerender light shadow", format: wgpu::TextureFormat::Depth32Float, size: Some([RERENDER_SHADOW_SIDE; 2]) }
     }
 
     /// `view`'s stage-10 stages: per light in range (nearest first, at the
@@ -935,8 +964,8 @@ pub const RERENDER_SHADOW_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(Dra
 /// (entry 10, pass 3 in both renderers above: the alpha-tested pixel stage
 /// where the method has one, `ReachMaterial::add_shadow_generate`).
 pub fn rerender_shadow_stage(map: TargetRef, view: View) -> StageDesc {
-    use crate::app::model_preview::next::gpu::CompareKey;
-    use crate::app::model_preview::next::stages::ClearValues;
+    use blam_render::rasterizer::CompareKey;
+    use blam_render::render::ClearValues;
     let side = view.size;
     StageDesc {
         name: "reach rerender light shadow",

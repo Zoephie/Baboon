@@ -40,9 +40,15 @@ use crate::app::model_preview::next::games::halo4::light_cones::LIGHT_CONE_PICK_
 use crate::app::model_preview::next::level::debug_frame::{DebugColour, VisibleLevel, visible_level};
 use crate::app::model_preview::next::level::halo2_compose::H2FrameToggles;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
-use crate::app::model_preview::next::scene::instance::Picked;
-use crate::app::model_preview::next::scene::{DrawableTags, PickId, Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{FrameDesc, PassFilter, StageDesc, StageKind};
+use blam_render::render::render_picking::Picked;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
 use crate::app::ui_kit::button_icons::{ButtonIcon, icon_text_button};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::style::subtle_dark;
@@ -734,8 +740,13 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::level::debug_frame::LevelWalk;
     use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-    use crate::app::model_preview::next::scene::{FadeRange, Instance, InstanceLighting, MeshId};
-    use crate::app::model_preview::next::stages::{ClearValues, Select, StageView};
+    use blam_sim::visibility::visibility_collection::FadeRange;
+    use blam_render::render::render_instance::Instance;
+    use blam_render::render::render_instance::InstanceLighting;
+    use blam_render::render::render_mesh::MeshId;
+    use blam_render::render::ClearValues;
+    use blam_render::render::Select;
+    use blam_render::render::StageView;
 
     fn instance(tags: DrawableTags, pick: PickId) -> Instance {
         Instance {
@@ -1054,12 +1065,14 @@ mod tests {
 #[cfg(test)]
 mod kit {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::debug_frame::{LevelMoment, advance_level, scene_at};
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [480, 270];
@@ -1124,7 +1137,7 @@ mod kit {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_sky_and_objects_toggle_off") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("riverworld_sky_and_objects_toggle_off") else { return };
         let request = LevelRequest {
             tags_root: tags,
             kit_root: None,

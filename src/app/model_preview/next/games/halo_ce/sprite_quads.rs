@@ -56,20 +56,47 @@ use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::render::render_view::ViewFrame;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::pass_state;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,
-    PartKind, PassRef, PickId, Scene, SortPoint, VertexKind,
-};
-use crate::app::model_preview::next::stages::StageDesc;
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, TargetRef, TargetSet};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::StageDesc;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
 
 /// The placeholder parts a scene holds for the quads.
 pub const QUAD_SLOTS: usize = 32;

@@ -1,10 +1,11 @@
 //! What a gen3 pass reads of the frame by name: the engine's globals for an
 //! object here, and the view, projection and camera matrices.
 
-use crate::app::model_preview::{
-    common::camera::{ModelGpuCamera, eye_position, rotate_view_vector, unrotate_view_vector},
-    frame::ModelGpuFrame,
-};
+use crate::app::model_preview::common::camera::ModelGpuCamera;
+use crate::app::model_preview::common::camera::eye_position;
+use crate::app::model_preview::common::camera::rotate_view_vector;
+use crate::app::model_preview::common::camera::unrotate_view_vector;
+use blam_render::render::render::ModelGpuFrame;
 use super::probe::DOMINANT_DIRECTION;
 use super::probe::DOMINANT_INTENSITY;
 use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE;

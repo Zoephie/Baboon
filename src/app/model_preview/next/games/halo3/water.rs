@@ -99,19 +99,51 @@ use blam_sim::physics::water_physics::{DEFAULT_UNDERWATER_FOG_COLOR, DEFAULT_UND
 use blam_sim::effects::ripples::{RIPPLE_PARTICLE_BYTES, RippleRules, RippleState};
 use blam_tags::TagStruct;
 
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{StreamStep, VertexFormat, layout_id_with};
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc,
-    MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, StorageData, StreamDesc, VertexKind, VertexLayout,
-};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetRef};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::StreamStep;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::layout_id_with;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render::render_mesh::StreamDesc;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageDesc;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetDesc;
+use blam_render::render::render_stages::TargetRef;
 use blam_shade::interface::{UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
 
@@ -1136,7 +1168,8 @@ pub fn ripple_slope_state() -> PassState {
 /// `ripple_slope`), ahead of the scene copy: the particles into `height`
 /// (cleared to 0 first, no depth), then its slope into `slope`.
 pub fn ripple_stages(height: TargetRef, slope: TargetRef) -> Vec<LayerStage> {
-    use crate::app::model_preview::next::stages::desc::{ClearValues, TargetSet};
+    use blam_render::render::render_stages::ClearValues;
+    use blam_render::render::render_stages::TargetSet;
     let stage = |name, target, entry, clear| LayerStage {
         slot: FrameSlot::Water,
         stage: StageDesc {
@@ -1742,9 +1775,9 @@ mod tests {
     struct NamedTexture;
 
     impl MaterialPasses for NamedTexture {
-        fn pass(&self, entry: EntryName, vertex: crate::app::model_preview::next::scene::VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+        fn pass(&self, entry: EntryName, vertex: blam_render::render_methods::render_method_submit::VertexKind) -> Option<blam_render::render_methods::render_method_submit::PassRef> {
             use blam_shade::interface::{TextureBinding, TextureKind, WgpuInterface};
-            let pass = crate::app::model_preview::next::stages::plain::PlainMaterial::new([1.0; 4]).pass(entry, vertex)?;
+            let pass = blam_render::render::render_plain::PlainMaterial::new([1.0; 4]).pass(entry, vertex)?;
             let interface = WgpuInterface {
                 block: None,
                 textures: vec![TextureBinding { name: "scene_ldr_texture".into(), kind: TextureKind::D2, binding: 0, sampler_slot: 0 }],
@@ -1753,15 +1786,15 @@ mod tests {
                 attributes: Vec::new(),
                 varyings: Vec::new(),
             };
-            Some(crate::app::model_preview::next::scene::PassRef { interface: Some(Arc::new(interface)), ..pass })
+            Some(blam_render::render_methods::render_method_submit::PassRef { interface: Some(Arc::new(interface)), ..pass })
         }
 
         fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-            crate::app::model_preview::next::stages::plain::PlainMaterial::new([1.0; 4]).textures(entry)
+            blam_render::render::render_plain::PlainMaterial::new([1.0; 4]).textures(entry)
         }
 
         fn uniforms(&self, entry: EntryName) -> Vec<u8> {
-            crate::app::model_preview::next::stages::plain::PlainMaterial::new([1.0; 4]).uniforms(entry)
+            blam_render::render::render_plain::PlainMaterial::new([1.0; 4]).uniforms(entry)
         }
     }
 
@@ -1773,8 +1806,11 @@ mod tests {
     #[test]
     fn water_samples_the_scene_copy_through_its_frame_texture() {
         use super::super::transparents::gpu_test::{boxed, clear_stage, draw, encode_stage, gpu, placed, setup, white_at};
-        use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc, TargetRef};
-        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use blam_render::render::render_stages::FrameDesc;
+        use blam_render::render::render_stages::TargetDesc;
+        use blam_render::render::render_stages::TargetRef;
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_plain::PlainMaterial;
         let Some(gpu) = gpu() else { return };
         let (out, mut caches) = setup(&gpu);
         let targets = LayerTargets { albedo: vec![TargetRef::Frame(1)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(0) };
@@ -1938,7 +1974,7 @@ mod tests {
     #[test]
     fn the_camera_under_water_flips_the_cull_and_the_switch() {
         use super::super::transparents::gpu_test::ahead;
-        use crate::app::model_preview::next::stages::plain;
+        use blam_render::render::render_plain as plain;
         let inner: Arc<dyn MaterialPasses> =
             Arc::new(LayerMaterial::new(Arc::new(NamedTexture), VertexLayout::plain().id(), WATER_ENTRY, water_state(), plain::MATERIAL));
         let cull_and_switch = |center: [f32; 3], with_state: bool| {
@@ -2084,8 +2120,10 @@ mod tests {
     fn the_camera_under_water_fogs_the_picture() {
         use super::super::transparents::gpu_test::{ahead, boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
-        use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc};
-        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use blam_render::render::render_stages::FrameDesc;
+        use blam_render::render::render_stages::TargetDesc;
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_plain::PlainMaterial;
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else { return };
         let Some(gpu) = gpu() else { return };
@@ -2166,8 +2204,10 @@ mod tests {
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
         use crate::app::model_preview::next::games::reach::shaders::{ReachExplicit, ReachShaders};
         use crate::app::model_preview::next::games::reach::water::{reach_underwater_fog, reach_water_stages_with};
-        use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc};
-        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use blam_render::render::render_stages::FrameDesc;
+        use blam_render::render::render_stages::TargetDesc;
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_plain::PlainMaterial;
         use crate::core::game::GameId;
         use blam_shade::hlsl::emit::Stage;
         let Some(root) = kit_root(GameId::HaloReach) else { return };
@@ -2245,7 +2285,7 @@ mod tests {
     /// block without the switch, and no block, read as flat.
     #[test]
     fn tessellation_follows_the_pass_and_the_game() {
-        use crate::app::model_preview::next::stages::plain;
+        use blam_render::render::render_plain as plain;
         let layer = |inner: Arc<dyn MaterialPasses>| LayerMaterial::new(inner, water_layout().id(), WATER_ENTRY, water_state(), plain::MATERIAL);
         assert!(can_displace(&layer(Arc::new(WithBlock(vec![member("k_is_water_tessellated", ValueType::Int, 0)])))));
         assert!(!can_displace(&layer(Arc::new(WithBlock(vec![member("k_is_lightmap_exist", ValueType::Int, 0)])))));
@@ -2322,11 +2362,14 @@ mod tests {
         use super::super::transparents::gpu_test::{SIZE, clear_stage, encode_stage, gpu, setup};
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::gpu::{read_back_rgba8, with_error_scope};
+        use blam_render::rasterizer::read_back_rgba8;
+        use blam_render::rasterizer::with_error_scope;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::scene::cull::cull;
-        use crate::app::model_preview::next::stages::desc::{ClearValues, FrameDesc, TargetDesc};
-        use crate::app::model_preview::next::stages::executor::run_frame;
+        use blam_render::render::render_visibility::cull;
+        use blam_render::render::render_stages::ClearValues;
+        use blam_render::render::render_stages::FrameDesc;
+        use blam_render::render::render_stages::TargetDesc;
+        use blam_render::render::render::run_frame;
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else { return };
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -2506,8 +2549,10 @@ mod tests {
     fn the_kit_ripple_slope_reads_the_height_surface() {
         use super::super::transparents::gpu_test::{draw, gpu, setup};
         use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
-        use crate::app::model_preview::next::gpu::read_back_rgba8;
-        use crate::app::model_preview::next::stages::desc::{ClearValues, FrameDesc, TargetSet};
+        use blam_render::rasterizer::read_back_rgba8;
+        use blam_render::render::render_stages::ClearValues;
+        use blam_render::render::render_stages::FrameDesc;
+        use blam_render::render::render_stages::TargetSet;
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else { return };
         let Some(gpu) = gpu() else { return };
@@ -2519,7 +2564,7 @@ mod tests {
         let (stages, notes) = ripple_passes(&mut scene, &mut shaders, &frame, TargetRef::Frame(0), None);
         println!("ripple passes: {} drawables; notes {notes:?}", scene.instances.len());
         assert!(!notes.iter().any(|n| n.starts_with("ripple slope")), "the slope translates: {notes:?}");
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         let glsl = |stage: &ShaderStage| match &stage.source {
             StageSource::Glsl { source, fragment } => Some((Arc::clone(source), *fragment)),
             _ => None,
@@ -2554,7 +2599,7 @@ mod tests {
             // height surface the clear made (half floats, red and green).
             let written = picture.as_chunks::<4>().0.iter().filter(|p| p.iter().any(|&b| b != 0)).count();
             let height = caches.meshes.frame.target_nth(&gpu, wgpu::TextureFormat::Rg16Float, [RIPPLE_BUFFER_SIZE; 2], 0);
-            let height = crate::app::model_preview::next::gpu::readback::read_back(&gpu, &height.texture, wgpu::TextureAspect::All, 0, 0);
+            let height = blam_render::rasterizer::rasterizer_readback::read_back(&gpu, &height.texture, wgpu::TextureAspect::All, 0, 0);
             let half = |k: usize| blam_tags::math::half_to_f32(u16::from_le_bytes([height[k], height[k + 1]]));
             let centre = ((400 * RIPPLE_BUFFER_SIZE + 400) * 4) as usize;
             println!("  h {h}: {written} of {} slope pixels written; height at the centre {:?}", picture.len() / 4, [half(centre), half(centre + 2)]);
@@ -2577,14 +2622,18 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod level_tests {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, scene_at, visible_level};
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::scene::{MaterialId, PartKind};
-    use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+    use blam_render::render_methods::render_method_submit::MaterialId;
+    use blam_render::render::render_mesh::PartKind;
+    use blam_render::render::FrameDesc;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
@@ -2688,7 +2737,7 @@ pub(crate) mod level_tests {
         }
         println!("s3d_edge: {parts} edge_water parts, materials {stream:?}");
         assert!(parts > 0, "an instance draws edge_water");
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("s3d_edge_stream_draws_as_a_transparent") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("s3d_edge_stream_draws_as_a_transparent") else { return };
         let with = scene_at(scene, 0.0);
         let mut without = scene_at(scene, 0.0);
         for mesh in &mut without.meshes {
@@ -2720,7 +2769,7 @@ pub(crate) mod level_tests {
     #[test]
     fn zanzibar_shore_has_no_seam() {
         let Some(loaded) = load("levels\\multi\\zanzibar\\zanzibar", "levels/multi/zanzibar/zanzibar.scenario") else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("zanzibar_shore_has_no_seam") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("zanzibar_shore_has_no_seam") else { return };
         let scene = scene_at(&loaded.scene.scene, 0.0);
         let frame = loaded.scene.frame(DebugColour::Game);
         let mut dry = frame.clone();
@@ -2756,7 +2805,7 @@ pub(crate) mod level_tests {
     #[ignore = "diagnostic"]
     fn zanzibar_shore_variants() {
         let Some(loaded) = load("levels\\multi\\zanzibar\\zanzibar", "levels/multi/zanzibar/zanzibar.scenario") else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("zanzibar_shore_variants") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("zanzibar_shore_variants") else { return };
         let scene = scene_at(&loaded.scene.scene, 0.0);
         let frame = loaded.scene.frame(DebugColour::Game);
         let mut dry = frame.clone();
@@ -2772,8 +2821,8 @@ pub(crate) mod level_tests {
             for (name, id) in [("vs", Some(pass.vertex)), ("ps", pass.fragment)] {
                 let Some(stage) = id.and_then(|id| passes.stage(id)) else { continue };
                 let text = match &stage.source {
-                    crate::app::model_preview::next::cache::shaders::StageSource::Wgsl(s) => s.to_string(),
-                    crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, .. } => source.to_string(),
+                    blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Wgsl(s) => s.to_string(),
+                    blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Glsl { source, .. } => source.to_string(),
                 };
                 std::fs::write(std::path::Path::new(&dir).join(format!("water-{name}.txt")), text).expect("writes");
             }

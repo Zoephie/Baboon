@@ -52,19 +52,31 @@ use blam_sim::models::model_features::paths::GEN3_LIGHT_VOLUMES;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::effects::effects::EffectOnsets;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
 use crate::app::model_preview::next::effects::material::map_texture;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo_ce::sprite_quads::{QUADS_PER_SLOT, QuadLook, QuadSprite, quad_records, quad_state, quad_wgsl};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
 
 /// Where every volume's records reach: anywhere the object's markers take
 /// them (no bounds to cull by).
@@ -333,20 +345,25 @@ pub(in crate::app::model_preview) mod sprite_gate {
     use super::super::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame, halo3_frame_lights};
     use super::super::object_frame::{CompositeSettings, Halo3ObjectScene, halo3_object_scene_with};
     use blam_sim::models::model_features::paths::H3_LIGHTS;
-    use crate::app::model_preview::frame::ModelGpuFrame;
+    use blam_render::render::render::ModelGpuFrame;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
     use blam_sim::render::render_view::DepthConvention;
     use crate::app::model_preview::next::games::halo3::materials::Halo3MaterialExtras;
     use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-    use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::device;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::render_scene::Scene;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::FrameDesc;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
     use crate::core::source::TagSource;
 
@@ -955,7 +972,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
     /// frame places it, unless it has one.
     pub(in crate::app::model_preview) fn with_particle_stage(desc: &mut FrameDesc) {
         use crate::app::model_preview::next::effects::particle_stage;
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_stages::TargetRef;
         if desc.stages.iter().any(|stage| stage.name == "particles") {
             return;
         }

@@ -24,7 +24,7 @@ use eframe::egui;
 use eframe::egui_wgpu;
 
 use super::egui::ViewportResources;
-use crate::app::model_preview::next::gpu::Gpu;
+use blam_render::rasterizer::Gpu;
 
 /// The renderer as installed: egui's device, and the format egui's own pass
 /// draws into, which the viewport's last pipeline is built for.
@@ -91,7 +91,7 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
     // The app decodes textures off the UI thread (LOAD-PERF H); the
     // harnesses' `install_on` keeps decoding where a frame asks, so their
     // single frames draw whole.
-    resources.decode_textures_on_workers(crate::app::model_preview::next::cache::textures::app_decoders());
+    resources.decode_textures_on_workers(blam_render::cache::texture_cache::app_decoders());
     render_state.renderer.write().callback_resources.insert(resources);
     if let Some(host) = host(ctx) {
         let _ = host.renderer.set(Arc::downgrade(&render_state.renderer));

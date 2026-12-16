@@ -65,14 +65,33 @@ use blam_sim::render::render_lens_flares_halo2::{
 use super::level::bitmap_texture;
 use super::screen::{H2ScreenStage, LINEAR_CLAMP, screen_stage};
 use super::weather::CORNER_FLOATS;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, TAPS, camera_facing_patch, flare_taps_wgsl};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::{MaterialTexture, StorageData};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 use blam_shade::dxbc::{Library, Role};
 use blam_shade::interface::{
     Attribute, SamplerBinding, StorageBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, sampler_binding, texture_binding,
@@ -711,15 +730,28 @@ mod tests {
     fn a_wall_hides_a_flare_and_the_open_view_shows_it() {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::scene::{
-            DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, VertexLayout,
-        };
-        use crate::app::model_preview::next::stages::plain::{PlainColour, PlainMaterial, plain_frame};
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_sim::visibility::visibility_collection::FadeRange;
+        use blam_render::render::render_instance::Instance;
+        use blam_render::render::render_instance::InstanceLighting;
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render::render_mesh::MeshDesc;
+        use blam_render::render::render_mesh::MeshEntry;
+        use blam_render::render::render_mesh::MeshId;
+        use blam_render::render::render_mesh::MeshPart;
+        use blam_render::render::render_mesh::PartKind;
+        use blam_render::render::render_instance::PickId;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::render_mesh::VertexLayout;
+        use blam_render::render::render_plain::PlainColour;
+        use blam_render::render::render_plain::PlainMaterial;
+        use blam_render::render::render_plain::plain_frame;
         let Some(root) = crate::core::test_kits::h2ek_tags().parent().map(std::path::Path::to_path_buf).filter(|root| root.join("halo2_tag_test.exe").is_file()) else {
             eprintln!("a_wall_hides_a_flare_and_the_open_view_shows_it: kit skipped (no Halo 2 kit executables)");
             return;
         };
-        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_wall_hides_a_flare_and_the_open_view_shows_it") else { return };
+        let Some(_gpu) = blam_render::harness::device::gpu_for("a_wall_hides_a_flare_and_the_open_view_shows_it") else { return };
         let library = blam_shade::dxbc::scan::cached(&root);
         let source = TagSource::LooseFolder { root: crate::core::test_kits::h2ek_tags(), game: Some(blam_tags::game::GameId::Halo2), definitions_root: crate::core::bundled::locate_definitions_root() };
         let mut d = definition(0, 0);
@@ -777,16 +809,17 @@ mod tests {
         // is pending after its read-back, which the workers finish during:
         // the first frame (drawn with every pipeline waiting) came back.
         // Redraw until a frame draws with none waiting.
-        fn settled_shot(scene: &Scene, frame: &FrameDesc, view: &View) -> crate::app::model_preview::next::harness::shot::Shot {
-            use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-            let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
-            let targets = crate::app::model_preview::next::gpu::SceneTargets::new(gpu, view.size);
+        fn settled_shot(scene: &Scene, frame: &FrameDesc, view: &View) -> blam_render::harness::shot::Shot {
+            use blam_render::cache::Budget;
+            use blam_render::cache::ResourceCaches;
+            let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
+            let targets = blam_render::rasterizer::SceneTargets::new(gpu, view.size);
             let mut caches = ResourceCaches::new(gpu, Budget::UNLIMITED);
-            let visible = crate::app::model_preview::next::scene::cull(scene, view, None);
+            let visible = blam_render::render::render_visibility::cull(scene, view, None);
             let mut last = None;
             for _ in 0..16 {
-                let shot = crate::app::model_preview::next::harness::shot::shoot_into(gpu, &targets, |encoder| {
-                    crate::app::model_preview::next::stages::run_frame(gpu, frame, scene, &visible, &mut caches, view, encoder, &targets)
+                let shot = blam_render::harness::shot::shoot_into(gpu, &targets, |encoder| {
+                    blam_render::render::run_frame(gpu, frame, scene, &visible, &mut caches, view, encoder, &targets)
                 });
                 if shot.stats.draws_waiting == 0 {
                     return shot;

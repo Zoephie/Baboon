@@ -76,13 +76,15 @@ use super::shaders::H4Shaders;
 use blam_sim::models::model_features::paths;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_view::camera_view_frame;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use blam_sim::render_methods::render_method_types::{Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::h4::materials::H4EffectMaterial;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{
     ParticlePass, billboard_indices, model_indices, object_effect_value, particle_state, pass_textures, sampler_groups, translate_effect_pass, write_floats,
@@ -90,12 +92,26 @@ use crate::app::model_preview::next::effects::halo4_material::{
 use crate::app::model_preview::next::effects::layer::add_part;
 use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
-use crate::app::model_preview::next::gpu::{PassState, ShaderId};
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
-use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
-use crate::app::model_preview::next::stages::TargetRef;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::TargetRef;
 use blam_shade::interface::{UniformBlock, UniformMember, ValueType};
 
 /// A strip's instance: an object's, so the transparents stage (which selects

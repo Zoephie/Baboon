@@ -1,7 +1,7 @@
 //! The self-shadow passes, and the plain pass the games' own shadow passes
 //! are made from.
 
-use crate::app::model_preview::common::glsl::fill;
+use blam_render::rasterizer::rasterizer_shader_include::fill;
 use super::Dx9VertexStage;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::render_lights_dx9::SHADOW_BIAS;

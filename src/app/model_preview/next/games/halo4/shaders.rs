@@ -28,8 +28,10 @@ use std::sync::Arc;
 
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Stage;
-use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::PassRef;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
+use blam_render::render_methods::render_method_submit::PassRef;
 use blam_shade::hlsl::emit::{Backend, LinkedPass, Stage, TranslateOptions, Translated, link, translate};
 use blam_shade::hlsl::parse::Program;
 use blam_shade::interface::WgpuInterface;

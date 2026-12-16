@@ -35,7 +35,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::next::host::object_view::{FramePass, FramePassCx};
-use crate::app::model_preview::next::stages::{FrameDesc, TargetRef};
+use blam_render::render::FrameDesc;
+use blam_render::render::TargetRef;
 
 /// One bloom chain of a game's frame: its stages, by name, and the key its
 /// held texture is kept under (a frame may have two: Halo 4's view bloom and
@@ -289,7 +290,7 @@ impl HeldBloom {
         self.textures.lock().unwrap_or_else(PoisonError::into_inner).get(key).map(|held| held.frame)
     }
 
-    fn pipeline(&self, gpu: &crate::app::model_preview::next::gpu::Gpu, format: wgpu::TextureFormat) -> Arc<HoldPipeline> {
+    fn pipeline(&self, gpu: &blam_render::rasterizer::Gpu, format: wgpu::TextureFormat) -> Arc<HoldPipeline> {
         let mut pipelines = self.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(pipelines.entry(format).or_insert_with(|| Arc::new(HoldPipeline::new(gpu, format))))
     }
@@ -332,7 +333,7 @@ fn fs_held_bloom(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 "#;
 
 impl HoldPipeline {
-    fn new(gpu: &crate::app::model_preview::next::gpu::Gpu, format: wgpu::TextureFormat) -> Self {
+    fn new(gpu: &blam_render::rasterizer::Gpu, format: wgpu::TextureFormat) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("held bloom"), source: wgpu::ShaderSource::Wgsl(HOLD_WGSL.into()) });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -376,7 +377,8 @@ impl HoldPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::{StageDesc, TargetSet};
+    use blam_render::render::StageDesc;
+    use blam_render::render::TargetSet;
 
     fn chain_stage(name: &str) -> bool {
         name.starts_with("bloom ")
@@ -425,7 +427,7 @@ mod tests {
     /// reader assumes the chain's size (the control).
     #[test]
     fn a_tile_takes_a_per_pixel_result_at_the_frames_size() {
-        use crate::app::model_preview::next::stages::TargetDesc;
+        use blam_render::render::TargetDesc;
         let with_targets = || {
             let mut frame = desc();
             frame.targets = (0..5).map(|_| TargetDesc { name: "t", format: wgpu::TextureFormat::Rgba16Float, size: Some([0, 4]) }).collect();
@@ -434,7 +436,7 @@ mod tests {
         let per_pixel = BloomSite { per_pixel: true, ..SITE };
         let held = HeldBloom::new();
         let texture = |held: &HeldBloom| {
-            let Some(gpu) = crate::app::model_preview::next::harness::device::gpu() else { return false };
+            let Some(gpu) = blam_render::harness::device::gpu() else { return false };
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
                 size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
@@ -467,7 +469,7 @@ mod tests {
     /// whole window (the control) the blue half shows.
     #[test]
     fn the_hold_pass_reads_its_window_of_the_held_bloom() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_hold_pass_reads_its_window_of_the_held_bloom") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_hold_pass_reads_its_window_of_the_held_bloom") else { return };
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let texture = |label| {
             gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -536,7 +538,7 @@ mod tests {
                 render.draw(0..3, 0..1);
             }
             gpu.queue.submit([encoder.finish()]);
-            crate::app::model_preview::next::gpu::readback::read_back(gpu, &target, wgpu::TextureAspect::All, 0, 0)
+            blam_render::rasterizer::rasterizer_readback::read_back(gpu, &target, wgpu::TextureAspect::All, 0, 0)
         };
         let left = draw([0.0, 0.0, 0.5, 1.0]);
         // The window's right edge meets the blue half, which the bilinear

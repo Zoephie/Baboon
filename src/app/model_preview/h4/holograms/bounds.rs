@@ -1,7 +1,7 @@
 //! Where a hologram lands on the picture: its sphere, the camera it is seen
 //! from, and its screen bounds, coverage and bloom scale.
 
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use super::Gen3Material;
 
 /// `g_hologramBoundsScale` and `g_hologramBoundsExpand`'s defaults.

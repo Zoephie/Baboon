@@ -155,7 +155,7 @@ pub struct LevelViewInner {
     pub live: crate::app::model_preview::next::editor::sync::LiveSync,
     /// The level walked with every cluster, by level and layers: drawn
     /// first while the view waits to be shown (POP-IN, `present`).
-    warm: Option<((u64, LevelLayers), Arc<crate::app::model_preview::next::scene::VisibleSet>)>,
+    warm: Option<((u64, LevelLayers), Arc<blam_render::render::render_visibility::VisibleSet>)>,
     /// The view's gate as its last frame left it, by level (`present`).
     gate: (u64, Arc<Mutex<super::present::GateReport>>),
     /// What went wrong drawing the level, as the paint callback last wrote
@@ -623,7 +623,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let Some(index) = inner.placement_index.as_ref().map(|(_, index)| Arc::clone(index)) else { return };
     // What the view draws: the live patch and the drag's overrides (P3-C), else the level's own.
     let drawn_scene = inner.live.frame_scene(loaded);
-    let scene: &crate::app::model_preview::next::scene::Scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
+    let scene: &blam_render::render::render_scene::Scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
     let live_subjects = inner.live.subjects(loaded);
     let editor = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.clone());
     // The overlays (P2), built before the input so their markers are click and band candidates.

@@ -9,7 +9,7 @@
 //! - [`systems`]: a placed set of systems ([`systems::ParticleSet`]): the GL
 //!   preview's `ParticleField` stepped to one moment, and its quads in the
 //!   world.
-//! - [`layer`]: sets into a [`Scene`](super::scene::Scene): per system a
+//! - [`layer`]: sets into a [`Scene`](blam_render::render::render_scene::Scene): per system a
 //!   placeholder mesh whose material feeds the draw its corners for the
 //!   draw's view (the level's scene is immutable), and the stage that draws
 //!   them ([`layer::particle_stage`]).

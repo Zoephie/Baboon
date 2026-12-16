@@ -25,11 +25,20 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, Scene, SortPlane, StorageData, VertexKind};
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPlane;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::VertexKind;
 
 /// An entry mapping: `sorted` (the sorted list's entry) answered with the
 /// inner material's `own`; `own` itself answered by nothing.
@@ -289,7 +298,8 @@ impl MaterialPasses for ViewSorted {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::plain::{MATERIAL, PlainMaterial};
+    use blam_render::render::render_plain::MATERIAL;
+    use blam_render::render::render_plain::PlainMaterial;
 
     struct Answers(EntryName);
 
@@ -326,14 +336,24 @@ mod tests {
     #[test]
     fn patchy_fog_queued_with_its_plane_takes_part_in_the_split() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::scene::PartKind;
+        use blam_render::render::render_mesh::PartKind;
         use blam_sim::math::bounds::scale_translation;
-        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
-        use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, TargetFormats, TargetSet};
-        use crate::app::model_preview::next::stages::executor::plan_frame;
-        use crate::app::model_preview::next::stages::executor::tests::{cube, place};
-        use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, TargetRef, plain};
-        use crate::app::model_preview::next::scene::VisibleSet;
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render::render_stages::DrawOrder;
+        use blam_render::render::render_stages::PassFilter;
+        use blam_render::render::render_stages::Select;
+        use blam_render::render::render_stages::StageKind;
+        use blam_render::render::render_stages::TargetFormats;
+        use blam_render::render::render_stages::TargetSet;
+        use blam_render::render::render::plan_frame;
+        use blam_render::render::render::tests::cube;
+        use blam_render::render::render::tests::place;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::StageDesc;
+        use blam_render::render::TargetRef;
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_visibility::VisibleSet;
         struct Biased(f32);
         impl MaterialPasses for Biased {
             fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {

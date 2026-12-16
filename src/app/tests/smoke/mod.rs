@@ -169,7 +169,7 @@ fn the_content_explorer_keeps_its_height_with_long_lists() {
 }
 
 fn run_case(case: &Case) -> Result<(), String> {
-    if case.needs_gpu && crate::app::model_preview::next::harness::device::gpu_for(case.name).is_none() {
+    if case.needs_gpu && blam_render::harness::device::gpu_for(case.name).is_none() {
         return Ok(());
     }
     let (painted, status) = painted_after(&[case.base, case.open]);

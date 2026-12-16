@@ -14,13 +14,13 @@ pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_stored::{
 /// The texture [`StoredBlocks`] make, read again from the tags.
 pub(in crate::app::model_preview) trait StoredBlocksTexture {
     /// The texture, read again from the tags.
-    fn load(&self) -> Result<crate::app::model_preview::next::cache::textures::OwnedTexture, String>;
+    fn load(&self) -> Result<blam_render::cache::texture_cache::OwnedTexture, String>;
 }
 
 impl StoredBlocksTexture for StoredBlocks {
-    fn load(&self) -> Result<crate::app::model_preview::next::cache::textures::OwnedTexture, String> {
-        use crate::app::model_preview::next::cache::textures::OwnedTexture;
-        use crate::app::model_preview::next::gpu::TextureKind;
+    fn load(&self) -> Result<blam_render::cache::texture_cache::OwnedTexture, String> {
+        use blam_render::cache::texture_cache::OwnedTexture;
+        use blam_render::rasterizer::TextureKind;
         let tag = self.reread.load(&self.path, "bitmap", *b"bitm").map_err(|e| format!("{}: {e:#}", self.path))?;
         let bitmap = blam_tags::bitmap::Bitmap::new(&tag).map_err(|e| format!("{}: {e}", self.path))?;
         let image = bitmap.image(self.index).ok_or_else(|| format!("{}: no image {}", self.path, self.index))?;

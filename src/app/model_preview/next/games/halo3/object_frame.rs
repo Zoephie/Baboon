@@ -45,23 +45,49 @@ use blam_sim::render::render_quads::layered_distance;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::render::render_view::posed_on;
 use blam_sim::models::models::{BatchSortPosition, RenderModelMaterial, RenderModelVertex};
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, plain_frame_values, view_projection};
 use crate::app::model_preview::gen3::shield_quantities::{gen3_bound_sphere, gen3_shield_quantities, gen3_shield_showing, object_shield_of};
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::ShaderId;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart,
-    PartKind, PickId, RegionMask, Scene, SortPoint, VisibleSet,
-};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_objects::RegionMask;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render::render_visibility::VisibleSet;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use crate::core::source::TagSource;
 use blam_tags::render_method::RenderMethod;
 
@@ -1301,8 +1327,8 @@ mod tests {
     fn a_vertex_coloured_sky_mesh_draws_static_per_vertex_color() {
         use super::super::materials::{VERTEX_COLOR_ENTRY_SOURCE, vertex_color_layout_id};
         use crate::app::model_preview::harness::kit::kit_source;
-        use crate::app::model_preview::next::scene::mesh::StreamKind;
-        use crate::app::model_preview::next::scene::material::VertexKind;
+        use blam_render::render::render_mesh::StreamKind;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         let Some(source) = kit_source(crate::core::game::GameId::Halo3) else {
             eprintln!("a_vertex_coloured_sky_mesh_draws_static_per_vertex_color: kit skipped");
             return;
@@ -1428,13 +1454,16 @@ mod gate {
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
     use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::gates::compare;
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::device;
+    use blam_render::harness::gates::compare;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     /// The share of drawn pixels that must match.

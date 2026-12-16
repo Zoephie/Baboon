@@ -41,17 +41,32 @@ use blam_sim::render_methods::render_method_types::Gen3Value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use crate::app::model_preview::next::effects::sorted::ViewSorted;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_shade::interface::WgpuInterface;
 
 /// `patchy_fog`'s place in `rasterizer_globals.explicit shaders`.
@@ -552,16 +567,33 @@ mod tests {
     #[test]
     fn the_apply_fades_into_the_depth_of_its_own_pixel() {
         use super::super::fog::fog_quad;
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::Gpu;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::read_back_rgba8;
         use blam_sim::math::bounds::Aabb;
         use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-        use crate::app::model_preview::next::scene::{
-            FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, VertexLayout,
-        };
-        use crate::app::model_preview::next::stages::desc::ClearValues;
-        use crate::app::model_preview::next::stages::plain::{self, PlainColour, PlainMaterial, plain_frame};
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_sim::visibility::visibility_collection::FadeRange;
+        use blam_render::render::render_instance::Instance;
+        use blam_render::render::render_instance::InstanceLighting;
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render::render_mesh::MeshDesc;
+        use blam_render::render::render_mesh::MeshEntry;
+        use blam_render::render::render_mesh::MeshId;
+        use blam_render::render::render_mesh::MeshPart;
+        use blam_render::render::render_mesh::PartKind;
+        use blam_render::render::render_instance::PickId;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::render_mesh::VertexLayout;
+        use blam_render::render::render_stages::ClearValues;
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_plain::PlainColour;
+        use blam_render::render::render_plain::PlainMaterial;
+        use blam_render::render::render_plain::plain_frame;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
 
         let Some(source) = kit_source(GameId::Halo4) else {
             eprintln!("the_apply_fades_into_the_depth_of_its_own_pixel: kit skipped (no Halo 4 kit)");
@@ -710,11 +742,26 @@ mod tests {
     /// the top row reads the upper row (the uniform 50 picture).
     #[test]
     fn the_prepass_noise_is_upright() {
-        use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, TextureKind, read_back_rgba8};
-        use crate::app::model_preview::next::scene::{FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshEntry, MeshId, PickId, Scene};
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_render::cache::texture_cache::OwnedTexture;
+        use blam_render::cache::texture_cache::TextureKey;
+        use blam_render::cache::texture_cache::TextureSource;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::Gpu;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::TextureKind;
+        use blam_render::rasterizer::read_back_rgba8;
+        use blam_sim::visibility::visibility_collection::FadeRange;
+        use blam_render::render::render_instance::Instance;
+        use blam_render::render::render_instance::InstanceLighting;
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render::render_mesh::MeshEntry;
+        use blam_render::render::render_mesh::MeshId;
+        use blam_render::render::render_instance::PickId;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
         use super::super::fog::fog_quad;
         use blam_tags::bitmap::SubresourceOrder;
 
@@ -827,7 +874,7 @@ mod tests {
             eprintln!("NOTE patchy {technique}: {} block bytes, members {members:?}, textures {:?}", pass.block().len(), pass.interface.textures.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
             assert!(members.contains(&wanted), "{technique} has no {wanted}");
             for stage in &pass.stages {
-                let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
+                let blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Glsl { source, fragment } = &stage.source else { continue };
                 let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 if let Err(e) = naga_check(source, kind) {
                     panic!("{technique}: {e}");

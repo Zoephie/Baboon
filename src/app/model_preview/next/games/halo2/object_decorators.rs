@@ -22,14 +22,22 @@ use std::sync::{Arc, OnceLock};
 use super::decorators::{DecoratorDrawables, H2DecoratorRows, set_preview_drawables};
 use super::object_frame::{H2FrameFeatures, H2FrameOptions, h2_object_frame_with};
 use crate::app::model_preview::decorators::DecoratorSet;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use crate::app::model_preview::next::games::halo3::object_decorators::{draw_from_direct_view, shown_types};
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, InstanceLighting, MeshEntry, MeshId, PickId, Scene, VisibleSet};
-use crate::app::model_preview::next::stages::FrameDesc;
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::FrameDesc;
 use crate::core::source::TagSource;
 
 /// The frame's options: the structure's lightmap layer, no PRT, no shadow.
@@ -42,7 +50,7 @@ pub(in crate::app::model_preview) fn halo2_set(frame: &ModelGpuFrame) -> Option<
 
 /// What the per-set build made, as a scene: each mesh once, each instance
 /// tagged as the object, the models' rows by scene instance.
-pub(in crate::app::model_preview) fn drawables_scene(built: DecoratorDrawables, materials: Vec<crate::app::model_preview::next::scene::MaterialEntry>, rows: &H2DecoratorRows) -> Scene {
+pub(in crate::app::model_preview) fn drawables_scene(built: DecoratorDrawables, materials: Vec<blam_render::render_methods::render_method_submit::MaterialEntry>, rows: &H2DecoratorRows) -> Scene {
     let mut scene = Scene { materials, ..Scene::default() };
     let mut bounds: Option<Aabb> = None;
     for desc in built.meshes {
@@ -138,7 +146,7 @@ impl ObjectDraw for H2DecoratorSetDraw {
 mod tests {
     use super::*;
     use crate::app::model_preview::next::games::halo2::decorators::DecoratorInstanceDesc;
-    use crate::app::model_preview::next::scene::MeshDesc;
+    use blam_render::render::render_mesh::MeshDesc;
 
     /// The per-set build's meshes and instances become the scene: instances
     /// tagged as the object (the object frame's layer stages select

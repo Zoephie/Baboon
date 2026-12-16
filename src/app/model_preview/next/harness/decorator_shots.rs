@@ -6,9 +6,10 @@
 //! nothing but the background. Each test also checks the frame went to the
 //! set's own draw, not the plain look.
 
-use crate::app::model_preview::frame::{ModelGpuFrame, build_frame};
+use blam_render::render::render::ModelGpuFrame;
+use crate::app::model_preview::frame::build_frame;
 use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-use crate::app::model_preview::next::harness::device::gpu_for;
+use blam_render::harness::device::gpu_for;
 use crate::app::model_preview::next::harness::object_shot::{ObjectRig, shoot_object};
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::core::game::GameId;
@@ -131,7 +132,7 @@ fn differing_counts_changed_pixels() {
 mod behaviour {
     use super::*;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::gpu::Gpu;
+    use blam_render::rasterizer::Gpu;
     use crate::app::model_preview::next::harness::object_shot::save_png;
     use crate::core::source::TagSource;
 

@@ -338,7 +338,7 @@ struct Params { count: vec4<u32>, patches: array<vec4<f32>, 16> }
     #[test]
     fn a_wall_hides_the_area_and_the_open_screen_does_not() {
         use std::borrow::Cow;
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_wall_hides_the_area_and_the_open_screen_does_not") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("a_wall_hides_the_area_and_the_open_screen_does_not") else { return };
         let device = &gpu.device;
         let size = 256u32;
         let format = wgpu::TextureFormat::Depth32Float;
@@ -482,7 +482,7 @@ struct Params { count: vec4<u32>, patches: array<vec4<f32>, 16> }
             pass.draw(0..3, 0..1);
         }
         gpu.queue.submit([encoder.finish()]);
-        let read = crate::app::model_preview::next::gpu::readback::read_back(gpu, &out, wgpu::TextureAspect::All, 0, 0);
+        let read = blam_render::rasterizer::rasterizer_readback::read_back(gpu, &out, wgpu::TextureAspect::All, 0, 0);
         let texel = |i: usize| -> [f32; 4] { std::array::from_fn(|k| f32::from_le_bytes(read[(i * 4 + k) * 4..(i * 4 + k) * 4 + 4].try_into().unwrap())) };
         let visible: Vec<f32> = (0..patches.len()).map(|i| texel(i)[0]).collect();
         println!("flare occlusion gate: visible {visible:?}, edge on-screen share {}", texel(4)[1]);

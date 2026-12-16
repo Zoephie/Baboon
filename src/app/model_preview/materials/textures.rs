@@ -3,4 +3,4 @@
 //! them are the renderer's ([`ResolvedMaterial`]).
 
 pub(crate) use blam_sim::render_methods::material_resolve::textures::{DetailComposition, DetailFunction};
-pub(crate) use crate::app::model_preview::passes::ResolvedMaterial;
+pub(crate) use blam_render::render_methods::render_method_submit::ResolvedMaterial;

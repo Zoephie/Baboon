@@ -43,18 +43,35 @@ use crate::app::model_preview::h4::lighting::h4_frame_value;
 use blam_shade::shader_compiler::material_shader_halo4::ExplicitStage;
 use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::games::reach::imposters::{
     IMPOSTER_SELECT, IMPOSTER_STENCIL_REFERENCE, ImposterSelection, ImpostersPlaced, imposter_layout, place_imposters, try_imposter_layout,
 };
-use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::{EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetSet;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
@@ -349,7 +366,7 @@ mod tests {
             assert!(path.contains("render_instance_imposter"), "explicit {INSTANCE_IMPOSTER_EXPLICIT} is {path}");
             assert_eq!(pass.layout, imposter_layout().id());
             for stage in &stages {
-                let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
+                let blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Glsl { source, fragment } = &stage.source else { continue };
                 let kind = if *fragment { blam_shade::hlsl::emit::Stage::Pixel } else { blam_shade::hlsl::emit::Stage::Vertex };
                 if let Err(e) = naga_check(source, kind) {
                     panic!("{technique}: {e}");
@@ -371,10 +388,12 @@ mod tests {
     /// upload fed H2AMP's `.abgr`, and the red dots come back.
     #[test]
     fn ca_sanctuary_imposters_draw_their_own_colours() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use crate::app::model_preview::next::games::halo4::object_imposters::{ObjectImposterPacking, object_imposter_layout_for};
-        use crate::app::model_preview::next::gpu::{SceneTargets, read_back_rgba8};
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
         use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
@@ -389,7 +408,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("ca_sanctuary_imposters_draw_their_own_colours") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("ca_sanctuary_imposters_draw_their_own_colours") else { return };
         let request = LevelRequest {
             tags_root: tags,
             kit_root: None,
@@ -439,7 +458,7 @@ mod tests {
         let blue = |p: [u8; 4]| i32::from(p[2]) > i32::from(p[0]) + 20 && p[2] > p[1];
         let red = |p: [u8; 4]| p[0] > 160 && i32::from(p[0]) > 2 * i32::from(p[1]).max(i32::from(p[2]));
         // Rewrites every mesh on `layout` with `edit` over each record.
-        let rewrite = |loaded: &mut LoadedLevel, layout: &crate::app::model_preview::next::scene::mesh::VertexLayout, edit: &dyn Fn(&mut [u8])| {
+        let rewrite = |loaded: &mut LoadedLevel, layout: &blam_render::render::render_mesh::VertexLayout, edit: &dyn Fn(&mut [u8])| {
             let (id, stride) = (layout.id(), layout.stride);
             let mut meshes = 0;
             let level_scene = Arc::get_mut(&mut loaded.scene).expect("the test holds the only reference to the level scene");

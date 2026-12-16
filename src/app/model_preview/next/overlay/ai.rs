@@ -66,7 +66,7 @@ use blam_sim::scenario::scenario_subjects::SubjectSource;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::picking::{AnalyticSubject, MarkerShape};
-use crate::app::model_preview::next::stages::overlay::OverlayLines;
+use blam_render::render::render_debug::OverlayLines;
 use blam_sim::math::real_math::minus as sub;
 use blam_sim::math::real_math::plus as add;
 use blam_sim::math::real_math::scaled as scale;

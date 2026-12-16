@@ -44,7 +44,7 @@ use blam_tags::tag_function::transition_function_evaluate;
 
 use super::level_volumes::LevelFlights;
 use blam_sim::objects::lights::Halo3Lights;
-use crate::app::model_preview::next::scene::InstanceMotion;
+use blam_render::render::render_scene::InstanceMotion;
 use std::sync::Arc;
 use super::objects::Halo3LevelObjects;
 use blam_sim::render::render_lens_flares::{FlareOffset, FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares, MAX_FLARES};
@@ -53,7 +53,9 @@ use blam_sim::math::bounds::{dot, normalize};
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 #[cfg(test)]
-use crate::app::model_preview::next::gpu::{Gpu, GpuTexture, with_error_scope};
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::GpuTexture;
+use blam_render::rasterizer::with_error_scope;
 #[cfg(test)]
 use blam_sim::math::bounds::BoundingSphere;
 
@@ -449,30 +451,36 @@ impl FlareResolve {
 
 use super::level_frame::{Halo3Layer, Halo3Slot, constant_texture};
 use super::shadows::{DRAW_HEADER_WGSL, Halo3LightingRig, RECORDS_WGSL, RigTargets, block, wgsl_stage};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::EntryName;
-use crate::app::model_preview::next::scene::FadeRange;
-use crate::app::model_preview::next::scene::Instance;
-use crate::app::model_preview::next::scene::InstanceLighting;
-use crate::app::model_preview::next::scene::MaterialEntry;
-use crate::app::model_preview::next::scene::MaterialId;
-use crate::app::model_preview::next::scene::MaterialPasses;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshEntry;
-use crate::app::model_preview::next::scene::MeshId;
-use crate::app::model_preview::next::scene::MeshPart;
-use crate::app::model_preview::next::scene::PartKind;
-use crate::app::model_preview::next::scene::PassRef;
-use crate::app::model_preview::next::scene::PickId;
-use crate::app::model_preview::next::scene::VertexKind;
-use crate::app::model_preview::next::scene::VertexLayout;
-use crate::app::model_preview::next::stages::{ClearValues, StageDesc, TargetRef};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::ClearValues;
+use blam_render::render::StageDesc;
+use blam_render::render::TargetRef;
 
 /// Flare quads, drawn only by the flare stages.
 pub const FLARE: DrawableTags = DrawableTags::FLARE;
@@ -835,8 +843,8 @@ mod tests {
     use blam_sim::objects::object_definitions::elements;
     use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::gpu::readback::read_back;
-    use crate::app::model_preview::next::harness::device::gpu_for;
+    use blam_render::rasterizer::rasterizer_readback::read_back;
+    use blam_render::harness::device::gpu_for;
     use blam_tags::math::RealPoint3d;
 
     fn tag() -> Halo3FlareTag {

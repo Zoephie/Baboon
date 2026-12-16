@@ -16,10 +16,22 @@ use super::objects::ReachObjectMeshes;
 use blam_sim::effects::cheap_attachments_reach::{EffectShieldPart, always_shield, effect_shield_parts};
 use blam_sim::objects::lights::OBJECT_FUNCTION_TIME;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::effects::effect_scenery::object_group_tag;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, region_mask};
-use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene};
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
 use crate::core::source::TagSource;
 
 /// The level shields' instances: the central [`DrawableTags::SHIELD`],
@@ -48,7 +60,7 @@ pub(in crate::app::model_preview) fn place_level_shields(
     objects: &Halo3LevelObjects,
     builder: &mut ReachObjectMeshes<'_>,
     source: &TagSource,
-    entry: crate::app::model_preview::next::scene::EntryName,
+    entry: blam_render::render_methods::render_method_submit::EntryName,
 ) -> ReachLevelShields {
     let reader = TagReader::new(source);
     let stops = Arc::new(AtomicU32::new(0.0f32.to_bits()));

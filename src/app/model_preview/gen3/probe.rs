@@ -2,7 +2,8 @@
 //! sample, turned to follow the camera, its dominant light and the lighting
 //! constants the passes read.
 
-use crate::app::model_preview::{common::camera::camera_light, frame::ModelGpuFrame};
+use crate::app::model_preview::common::camera::camera_light;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::geometry::geometry_definitions::second_order_rotation;
 
 /// `c_geometry_sampler::m_default_lightprobe_sample`, the first nine terms of

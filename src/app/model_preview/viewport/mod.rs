@@ -144,7 +144,7 @@ fn paint_on_wgpu(
     view: egui::Id,
     owner: Option<u64>,
     data: &ModelPreviewData,
-    frame: &Arc<super::frame::ModelGpuFrame>,
+    frame: &Arc<blam_render::render::render::ModelGpuFrame>,
     requested: Option<&Arc<super::snapshot::SnapshotRequest>>,
 ) -> Option<String> {
     use super::next::host::object_view;
@@ -155,7 +155,7 @@ fn paint_on_wgpu(
     // A snapshot asked for: SW-2's `host::snapshot` draws it in the paint
     // callback, before the view's frame, with the view's own draws.
     let snapshot = requested.cloned().map(|request| {
-        use super::next::gpu::Gpu;
+        use blam_render::rasterizer::Gpu;
         use super::next::host::snapshot::{SnapshotDraw, SnapshotDrawn, font_atlas, paint_snapshot};
         let font = font_atlas(ui.ctx());
         Arc::new(move |cx: &mut object_view::SnapshotCx<'_>| {
@@ -828,7 +828,7 @@ fn apply_pose_drag(
 fn keep_snapshot_source(
     ui: &Ui,
     state: &mut ModelPreviewState,
-    frame: Arc<super::frame::ModelGpuFrame>,
+    frame: Arc<blam_render::render::render::ModelGpuFrame>,
     rect: egui::Rect,
     layer: egui::LayerId,
     helpers_from: usize,

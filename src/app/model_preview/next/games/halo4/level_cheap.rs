@@ -124,7 +124,7 @@ mod tests {
         let objects = Halo3LevelObjects::default();
         let flag = |path: &str| Halo4AttachedAtFlag { bsp: 0, position: [1.0, 2.0, 3.0], facing: [0.0; 3], tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } };
         let attach = |hosts: Vec<CheapHost>| {
-            let mut scene = crate::app::model_preview::next::scene::Scene::default();
+            let mut scene = blam_render::render::render_scene::Scene::default();
             let exposure = CheapExposure::Halo4(Arc::new(crate::app::model_preview::next::games::halo4::level_frame::H4Exposure::preview()));
             ReachLevelCheap::attach_hosts(&objects, hosts, &source, &mut scene, 0.0, blam_sim::game::game_time::STILL_TIME, exposure)
         };

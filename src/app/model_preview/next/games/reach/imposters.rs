@@ -80,39 +80,52 @@ use super::level_frame::{NORMAL_TARGET, ReachSlot, reach_stencil_mode};
 use super::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render_methods::render_method_types::Gen3Value;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
-use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId};
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
 use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::EntryName;
-use crate::app::model_preview::next::scene::FadeRange;
-use crate::app::model_preview::next::scene::Instance;
-use crate::app::model_preview::next::scene::InstanceLighting;
-use crate::app::model_preview::next::scene::MaterialEntry;
-use crate::app::model_preview::next::scene::MaterialId;
-use crate::app::model_preview::next::scene::MaterialPasses;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshEntry;
-use crate::app::model_preview::next::scene::MeshId;
-use crate::app::model_preview::next::scene::MeshPart;
-use crate::app::model_preview::next::scene::PartKind;
-use crate::app::model_preview::next::scene::PassRef;
-use crate::app::model_preview::next::scene::PickId;
-use crate::app::model_preview::next::scene::Scene;
-use crate::app::model_preview::next::scene::VertexKind;
-use crate::app::model_preview::next::scene::VisibleSet;
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetSet;
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
@@ -290,7 +303,7 @@ impl ImposterSelection {
     /// imposters through the visible clusters' queries).
     pub fn drawn_in(&self, view: &View, clusters: Option<&[(u8, u16)]>) -> Vec<(u32, f32, u8)> {
         let frustum = view.frustum();
-        let scale = self.lod.map_or(1.0, |lod| crate::app::model_preview::next::scene::instance::instance_lod_scale(view, lod));
+        let scale = self.lod.map_or(1.0, |lod| blam_sim::visibility::visibility_collection::instance_lod_scale(view, lod));
         let group_scale = if self.group_unscaled_by_view { self.lod.unwrap_or(1.0) } else { scale };
         self.entries
             .iter()
@@ -325,7 +338,7 @@ impl ImposterSelection {
         for entry in &mut self.entries {
             let index = at.get(&(entry.bsp, entry.imposter.instance)).copied();
             let found = index.and_then(|i| {
-                let sphere = crate::app::model_preview::next::scene::cull::instance_sphere(scene, i)?;
+                let sphere = blam_render::render::render_visibility::instance_sphere(scene, i)?;
                 Some((scene.instances.get(i as usize)?.fade, sphere))
             });
             linked += usize::from(found.is_some());
@@ -918,12 +931,14 @@ mod tests {
     /// frame with its imposter stages taken out (one layer, drawn once).
     #[test]
     fn sword_slayer_imposters_stand_in_for_far_instances() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::Gpu;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::render::run_frame;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -976,8 +991,8 @@ mod tests {
         println!("sword_slayer: {removed} imposter stages in the frame");
         assert_eq!(removed, imposter_stage_names.len(), "the frame holds the imposter stages once");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
-        let mut draw = |scene: &Scene, frame: &crate::app::model_preview::next::stages::FrameDesc| -> Vec<u8> {
-            let visible = crate::app::model_preview::next::scene::cull::cull(scene, &view, None);
+        let mut draw = |scene: &Scene, frame: &blam_render::render::FrameDesc| -> Vec<u8> {
+            let visible = blam_render::render::render_visibility::cull(scene, &view, None);
             let targets = SceneTargets::new(&gpu, SIZE);
             let mut last = Vec::new();
             for _ in 0..40 {

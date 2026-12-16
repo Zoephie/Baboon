@@ -1,6 +1,6 @@
 //! What a frame holds of Halo 2's.
 
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::geometry::geometry_definitions_halo2::h2_prt_object_lights;
 
 /// What a frame holds of Halo 2's.

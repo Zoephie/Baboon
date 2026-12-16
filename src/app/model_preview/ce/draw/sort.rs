@@ -1,6 +1,6 @@
 //! Whether Halo CE's effects sort in among the model's transparent parts.
 
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 
 /// Whether Halo CE's effects sort in among the model's transparent parts, as
 /// the game draws them, rather than after: a CE model's batches know where

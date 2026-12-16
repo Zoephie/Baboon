@@ -15,7 +15,10 @@ use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, mesh_vertex_pos
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshDesc, Scene};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_scene::Scene;
 use blam_sim::math::bounds::max_axis_scale;
 use blam_sim::math::bounds::transform_point;
 use blam_sim::math::real_math::cross;
@@ -156,7 +159,7 @@ pub fn skinned_vertex_position(desc: &MeshDesc, i: usize, bones: &[[f32; 4]]) ->
     let position = mesh_vertex_position(desc, i);
     let read = |semantic: &str| -> Option<[f32; 4]> {
         let location = blam_shade::hlsl::wgpu_layout::attribute_location(semantic)?;
-        let attribute = desc.layout.attributes.iter().find(|a| a.location == location && a.format == crate::app::model_preview::next::scene::mesh::VertexFormat::Float32x4)?;
+        let attribute = desc.layout.attributes.iter().find(|a| a.location == location && a.format == blam_render::render::render_mesh::VertexFormat::Float32x4)?;
         let at = i * desc.layout.stride as usize + attribute.offset as usize;
         let bytes = desc.vertices.get(at..at + 16)?;
         Some(std::array::from_fn(|k| f32::from_le_bytes([bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]])))
@@ -464,18 +467,18 @@ mod tests {
     use super::*;
     use blam_sim::math::bounds::translation;
     use blam_sim::math::bounds::Aabb;
-    use crate::app::model_preview::next::scene::DrawableTags;
-    use crate::app::model_preview::next::scene::FadeRange;
-    use crate::app::model_preview::next::scene::Instance;
-    use crate::app::model_preview::next::scene::InstanceLighting;
-    use crate::app::model_preview::next::scene::MeshDesc;
-    use crate::app::model_preview::next::scene::MeshEntry;
-    use crate::app::model_preview::next::scene::MeshId;
-    use crate::app::model_preview::next::scene::MeshPart;
-    use crate::app::model_preview::next::scene::PartKind;
-    use crate::app::model_preview::next::scene::PickId;
-    use crate::app::model_preview::next::scene::Scene;
-    use crate::app::model_preview::next::scene::VertexLayout;
+    use blam_render::render::render_instance::DrawableTags;
+    use blam_sim::visibility::visibility_collection::FadeRange;
+    use blam_render::render::render_instance::Instance;
+    use blam_render::render::render_instance::InstanceLighting;
+    use blam_render::render::render_mesh::MeshDesc;
+    use blam_render::render::render_mesh::MeshEntry;
+    use blam_render::render::render_mesh::MeshId;
+    use blam_render::render::render_mesh::MeshPart;
+    use blam_render::render::render_mesh::PartKind;
+    use blam_render::render::render_instance::PickId;
+    use blam_render::render::render_scene::Scene;
+    use blam_render::render::render_mesh::VertexLayout;
     use crate::app::model_preview::next::level::scene_build::{test_triangle, vertex_bytes};
 
     #[test]

@@ -1,7 +1,7 @@
 //! Halo 2's gel mask pass: a frustum light's gel alpha laid into the target
 //! before the light's pass.
 
-use crate::app::model_preview::common::glsl::fill;
+use blam_render::rasterizer::rasterizer_shader_include::fill;
 use crate::app::model_preview::dx9::passes::Dx9Compare;
 use crate::app::model_preview::dx9::passes::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;

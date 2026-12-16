@@ -444,7 +444,7 @@ mod tests {
     }
 
     /// The LDR target of `view` in `resources`, read back unpadded.
-    fn read_ldr(gpu: &crate::app::model_preview::next::gpu::Gpu, resources: &crate::app::model_preview::next::host::egui::ViewportResources, view: u64) -> Vec<u8> {
+    fn read_ldr(gpu: &blam_render::rasterizer::Gpu, resources: &crate::app::model_preview::next::host::egui::ViewportResources, view: u64) -> Vec<u8> {
         let targets = resources.targets(view).expect("the view's targets");
         let [width, height] = targets.size;
         let row = width * 4;
@@ -481,7 +481,7 @@ mod tests {
     /// `loaded` drawn from `camera` through the route A callback's own
     /// prepare (the host's targets and B-2's `run_frame`), as LDR.
     fn draw(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        gpu: &blam_render::rasterizer::Gpu,
         resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
         loaded: &Arc<LoadedLevel>,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
@@ -494,7 +494,7 @@ mod tests {
 
     /// [`draw`] in `colour` (`Game`: the level's game frame).
     fn draw_as(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        gpu: &blam_render::rasterizer::Gpu,
         resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
         loaded: &Arc<LoadedLevel>,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
@@ -512,11 +512,11 @@ mod tests {
     /// `loaded` drawn from `camera` in `colour` with `visible` as the culled
     /// set (the caller's, so a control can leave things out), as LDR.
     fn draw_visible(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        gpu: &blam_render::rasterizer::Gpu,
         resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
         loaded: &Arc<LoadedLevel>,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
-        visible: &crate::app::model_preview::next::scene::VisibleSet,
+        visible: &blam_render::render::render_visibility::VisibleSet,
         frame_nr: u64,
         colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
     ) -> Vec<u8> {
@@ -593,7 +593,7 @@ mod tests {
             crate::core::test_kits::skip_missing(var, &file);
             return;
         }
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
@@ -692,7 +692,7 @@ mod tests {
     #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn two_games_in_one_frame_draw_as_each_alone() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::gpu::with_error_scope;
+        use blam_render::rasterizer::with_error_scope;
         use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback, ViewportResources};
         use crate::app::model_preview::next::host::viewport::OrbitCamera;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
@@ -717,7 +717,7 @@ mod tests {
             };
             Some(load_level(request).unwrap_or_else(|error| panic!("{scenario}: {error}")))
         };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("two games in one frame") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("two games in one frame") else { return };
         let Some(a30) = load(GameId::HaloCe, "BLAM_TEST_HCEEK", "levels\\a30\\a30") else { return };
         let Some(jungle) = load(GameId::Halo3, "BLAM_TEST_H3EK", "levels\\solo\\010_jungle\\010_jungle") else { return };
         let levels = [a30, jungle];
@@ -725,7 +725,7 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         // Each view's parts: its level's game frame from its starting
         // camera, with a label (so the label read-back runs, as in the app).
-        type Parts = (Arc<LoadedLevel>, FlyingCamera, crate::app::model_preview::next::scene::VisibleSet, Option<Arc<occlusion::ProbeRequest>>, crate::app::model_preview::next::stages::FrameDesc);
+        type Parts = (Arc<LoadedLevel>, FlyingCamera, blam_render::render::render_visibility::VisibleSet, Option<Arc<occlusion::ProbeRequest>>, blam_render::render::FrameDesc);
         let parts: Vec<Parts> = levels
             .iter()
             .enumerate()
@@ -759,7 +759,7 @@ mod tests {
         // ever arriving, and how many read-backs have landed differs frame
         // to frame), so one view drawn alone twice is two pictures: the
         // game's adaptation, not a leak between views.
-        let held: Vec<Arc<crate::app::model_preview::next::scene::Scene>> =
+        let held: Vec<Arc<blam_render::render::render_scene::Scene>> =
             parts.iter().map(|(loaded, ..)| Arc::new(crate::app::model_preview::next::level::debug_frame::scene_at(&loaded.scene.scene, 0.0))).collect();
         let call = |i: usize, frame_nr: u64, metered: bool| {
             let (loaded, camera, visible, label_probe, frame) = &parts[i];
@@ -889,7 +889,7 @@ mod tests {
     /// neither.
     #[test]
     fn the_program_memo_changes_no_shader() {
-        use crate::app::model_preview::next::cache::shaders::ShaderStage;
+        use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
         // The memo is what is measured: translations kept on disk would
         // answer first (TAG-LOAD step 3), so the disk cache is off here.
@@ -948,7 +948,7 @@ mod tests {
     /// way, is the list again.
     #[test]
     fn the_level_keeps_each_shader_once() {
-        use crate::app::model_preview::next::cache::shaders::ShaderStage;
+        use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
         let Some(loaded) = guardian() else { return };
         let shaders = &loaded.scene.halo3.as_ref().expect("a Halo 3 level has its game frame").shaders;
         assert!(shaders.len() > 10, "{} shaders", shaders.len());
@@ -975,8 +975,9 @@ mod tests {
     #[test]
     fn guardian_builds_its_halo3_frame() {
         use crate::app::model_preview::next::games::halo3::level_frame::{ALBEDO, STATIC_LIGHTING, TRANSPARENT};
-        use crate::app::model_preview::next::scene::{PartKind, VertexKind};
-        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        use blam_render::render::render_mesh::PartKind;
+        use blam_render::render_methods::render_method_submit::VertexKind;
+        use blam_render::render::render::vertex_kind;
         let Some(loaded) = guardian() else { return };
         let scene = &loaded.scene;
         let halo3 = scene.halo3.as_ref().expect("a Halo 3 level has its game frame");
@@ -1040,7 +1041,7 @@ mod tests {
         let frame = scene.frame(crate::app::model_preview::next::level::debug_frame::DebugColour::Game);
         let (mut layer_parts, mut layer_answered, mut layer_mismatched) = (0usize, 0usize, 0usize);
         for (instance, origin) in scene.scene.instances.iter().zip(&scene.origins) {
-            if !matches!(origin, InstanceOrigin::Layer { .. }) || instance.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::RIG) {
+            if !matches!(origin, InstanceOrigin::Layer { .. }) || instance.tags.intersects(blam_render::render::render_instance::DrawableTags::RIG) {
                 continue;
             }
             let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
@@ -1066,7 +1067,7 @@ mod tests {
         // The debug colourings still answer, on the same vertices.
         let first = &scene.scene.instances[0];
         let material = &scene.scene.materials[scene.scene.meshes[first.mesh.0 as usize].desc.parts[0].material.0 as usize].passes;
-        let plain = material.pass(crate::app::model_preview::next::stages::plain::CLUSTER, VertexKind::World).expect("the cluster colouring");
+        let plain = material.pass(blam_render::render::render_plain::CLUSTER, VertexKind::World).expect("the cluster colouring");
         assert_eq!(plain.layout, scene.scene.meshes[first.mesh.0 as usize].desc.layout.id());
         // A pick names the BSP's material as the plain scene numbered it.
         let picked = scene.pick_material(scene.scene.meshes[first.mesh.0 as usize].desc.parts[0].material);
@@ -1082,7 +1083,7 @@ mod tests {
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
         use crate::app::model_preview::next::level::scene_build::starting_camera;
         let Some(loaded) = guardian() else { return };
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
@@ -1124,12 +1125,12 @@ mod tests {
     /// pass, on its mesh's layout).
     fn drawn_counts(
         loaded: &LoadedLevel,
-        frame: &crate::app::model_preview::next::stages::FrameDesc,
-        visible: &crate::app::model_preview::next::scene::VisibleSet,
+        frame: &blam_render::render::FrameDesc,
+        visible: &blam_render::render::render_visibility::VisibleSet,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
     ) -> super::super::halo3_compose::LayerCounts {
-        use crate::app::model_preview::next::stages::desc::TargetFormats;
-        use crate::app::model_preview::next::stages::executor::plan_frame;
+        use blam_render::render::render_stages::TargetFormats;
+        use blam_render::render::render::plan_frame;
         let plan = plan_frame(frame, &loaded.scene.scene, visible, &camera.view(GATE_SIZE), &TargetFormats::scene(frame));
         let mut drawn: Vec<u32> = plan
             .stages
@@ -1163,14 +1164,15 @@ mod tests {
     /// the objects left out of the culled set changes the picture.
     fn composition_gate(scenario: &str, zone_set: Option<&str>) {
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::scene::{DrawableTags, VisibleSet};
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_render::render::render_visibility::VisibleSet;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
@@ -1352,7 +1354,7 @@ mod tests {
         assert!(odst.wrapped > 0, "the opaque structure takes ODST's fade");
         assert!(odst.visr.is_some(), "sc100's vision mode reads");
         assert!(!odst.visr_shown(), "VISR is off until asked");
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
@@ -1384,7 +1386,7 @@ mod tests {
             .scene
             .instances
             .iter()
-            .position(|i| i.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::OBJECT))
+            .position(|i| i.tags.intersects(blam_render::render::render_instance::DrawableTags::OBJECT))
             .map_or(camera, |index| camera_at_instance(&loaded, index));
         let (plain, _) = draw_as(&gpu, &mut resources, &loaded, near, true, 2, DebugColour::Game);
         // Per-view stages (shadow casters, lights) follow the camera: the
@@ -1418,7 +1420,7 @@ mod tag_store_tests {
     use super::*;
     use crate::core::source::store;
 
-    fn scene_print(scene: &crate::app::model_preview::next::scene::Scene) -> u64 {
+    fn scene_print(scene: &blam_render::render::render_scene::Scene) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         for mesh in &scene.meshes {
@@ -1565,7 +1567,7 @@ mod tag_store_tests {
                 assert_eq!(print, first_print, "{scenario}: the same scene (store {on})");
                 if shaders != first_shaders {
                     let differing: Vec<usize> = (0..shaders.len().min(first_shaders.len())).filter(|&i| shaders[i] != first_shaders[i]).collect();
-                    let show = |stage: &crate::app::model_preview::next::cache::shaders::ShaderStage| format!("{stage:?}").chars().take(400).collect::<String>();
+                    let show = |stage: &blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage| format!("{stage:?}").chars().take(400).collect::<String>();
                     println!("{scenario}: {} vs {} shaders, {} differ at {:?}", first_shaders.len(), shaders.len(), differing.len(), &differing[..differing.len().min(10)]);
                     if let Some(&at) = differing.first() {
                         println!("first: {}\nthis: {}", show(&first_shaders[at]), show(&shaders[at]));

@@ -78,12 +78,13 @@ use blam_sim::math::bounds::frame;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use blam_sim::math::bounds::cross;
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_scene::Scene;
 #[cfg(test)]
-use crate::app::model_preview::next::scene::VisibleSet;
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
 #[cfg(test)]
-use crate::app::model_preview::next::stages::{StageDesc, StageView};
+use blam_render::render::StageDesc;
+use blam_render::render::StageView;
 use blam_sim::effects::particles::ParticleSystem;
 use blam_sim::effects::particles::ParticleThrottle;
 use blam_sim::effects::particles::read_particles;
@@ -962,15 +963,17 @@ mod tests {
     /// user's sideways streak).
     #[test]
     fn valhalla_launch_pad_streaks_lie_along_the_launch_line() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
         const SIZE: [u32; 2] = [640, 408];
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
         let file = tags.join("levels/multi/z11_valhalla/z11_valhalla.scenario");
@@ -1106,15 +1109,17 @@ mod tests {
     /// lines (the user's scattered streaks and the glow on the rocks).
     #[test]
     fn valhalla_east_pads_come_back_to_their_launch_lines_after_a_look_away() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
         const SIZE: [u32; 2] = [640, 408];
         const FRAME: f32 = 1.0 / 30.0;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
@@ -1525,14 +1530,16 @@ mod tests {
     /// empty visible set must equal the frame without it.
     #[test]
     fn warhouse_particles_change_the_level_picture() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use blam_render::render::FrameDesc;
+        use blam_render::render::run_frame;
         const SIZE: [u32; 2] = [640, 360];
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
         let file = tags.join("levels/multi/ca_warhouse/ca_warhouse.scenario");
@@ -1558,7 +1565,7 @@ mod tests {
         // The particle instances, from the frame's visible set (the sorted
         // transparents draw them: `TRANSPARENTS_SELECT`).
         use crate::app::model_preview::next::games::halo4::level_frame::{LEVEL_TAGS, TRANSPARENTS_SELECT};
-        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_render::render::render_instance::DrawableTags;
         let start = crate::app::model_preview::next::level::scene_build::starting_camera(&loaded.scene.scene);
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let seen = visible_level(&loaded.level, &loaded.scene, &start, SIZE, true, &mut walk);

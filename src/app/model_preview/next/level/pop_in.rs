@@ -13,18 +13,23 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+    use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use crate::app::model_preview::next::games::halo3::exposure::{ExposureReadback, exposure_texture};
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
     use crate::app::model_preview::next::host::present::{PresentGate, WARM_SIZE, gated_level_frame};
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelClock, LevelMoment, advance_level, draw_until_ready, scene_at};
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::scene::VisibleSet;
-    use crate::app::model_preview::next::stages::executor::OLD_TEXTURE_WAIT;
-    use crate::app::model_preview::next::stages::{FrameDesc, StageKind, run_frame};
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::render::OLD_TEXTURE_WAIT;
+    use blam_render::render::FrameDesc;
+    use blam_render::render::StageKind;
+    use blam_render::render::run_frame;
     use blam_sim::visibility::visibility_collection::CameraClusterState;
     use crate::core::game::GameId;
 
@@ -69,7 +74,7 @@ mod tests {
     /// (`BABOON_POPIN_DECODERS` overrides the count).
     fn app_caches(gpu: &Gpu) -> ResourceCaches {
         let mut caches = ResourceCaches::new(gpu, Budget::default());
-        let decoders = std::env::var("BABOON_POPIN_DECODERS").ok().and_then(|n| n.parse().ok()).unwrap_or_else(crate::app::model_preview::next::cache::textures::app_decoders);
+        let decoders = std::env::var("BABOON_POPIN_DECODERS").ok().and_then(|n| n.parse().ok()).unwrap_or_else(blam_render::cache::texture_cache::app_decoders);
         caches.textures.decode_on_workers(decoders, None);
         caches
     }
@@ -110,7 +115,7 @@ mod tests {
         OLD_TEXTURE_WAIT.set(old);
         let limit = std::env::var("BABOON_POPIN_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60.0f64);
         let size = [1280, 720];
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("level_pop_in") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("level_pop_in") else { return };
         let opened = Instant::now();
         let loaded = load(game, scenario, selection);
         let loaded_at = opened.elapsed().as_secs_f64();
@@ -210,7 +215,7 @@ mod tests {
             crate::core::test_kits::skip_missing(var, &tags.join(file));
             return;
         }
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_first_shown_frame_is_the_built_frame") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_first_shown_frame_is_the_built_frame") else { return };
         const SIZE: [u32; 2] = [640, 360];
         let loaded = load(game, scenario, None);
         let (visible, warm) = walks(&loaded, SIZE);

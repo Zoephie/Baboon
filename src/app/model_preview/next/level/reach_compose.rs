@@ -88,7 +88,7 @@ use blam_tags::render_model::GeometryPartType;
 
 use super::debug_frame::material_colour;
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, starting_camera};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::DepthConvention;
 use blam_sim::render::camera_fx_settings::CameraFxValues;
 use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
@@ -113,7 +113,8 @@ use crate::app::model_preview::next::games::reach::shadows::{ReachShadowSettings
 use blam_sim::structures::structure_lighting_info_reach::MaxLightKind;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo3::level_frame::Halo3Layer;
-use crate::app::model_preview::next::stages::{TargetDesc, TargetRef};
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
 use crate::app::model_preview::next::games::reach::materials::{ReachCubemapTable, ReachMaterial};
 use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, albedo_decals_stage};
 use crate::app::model_preview::next::games::reach::objects::ReachObjectMeshes;
@@ -123,22 +124,23 @@ use crate::app::model_preview::next::games::reach::screen_fog::{ReachScreenFog, 
 use crate::app::model_preview::next::games::reach::shaders::{ReachExplicit, ReachShaders};
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::scene::FadeRange;
-use crate::app::model_preview::next::scene::Instance;
-use crate::app::model_preview::next::scene::InstanceLighting;
-use crate::app::model_preview::next::scene::MaterialEntry;
-use crate::app::model_preview::next::scene::MaterialId;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshEntry;
-use crate::app::model_preview::next::scene::MeshId;
-use crate::app::model_preview::next::scene::MeshPart;
-use crate::app::model_preview::next::scene::PartKind;
-use crate::app::model_preview::next::scene::PickId;
-use crate::app::model_preview::next::scene::RegionMask;
-use crate::app::model_preview::next::scene::Scene;
-use crate::app::model_preview::next::scene::SortPoint;
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use blam_render::render::render_instance::DrawableTags;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_objects::RegionMask;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 use blam_sim::render::render_exposure::stops_exposure;
 use blam_sim::render::render_objects_static_lighting_reach::{ReachObjectLighting, reach_default_object_lighting};
 
@@ -202,7 +204,7 @@ pub struct ReachPart {
     pub frame_cluster: Mutex<Option<ClusterReference>>,
     /// The next frame's culled set ([`Self::set_frame_visible`]): its
     /// faded instances draw stippled (`reach::stipple`).
-    pub frame_visible: Mutex<Option<crate::app::model_preview::next::scene::VisibleSet>>,
+    pub frame_visible: Mutex<Option<blam_render::render::render_visibility::VisibleSet>>,
     /// The clusters the next frame's walk reached ([`Self::set_frame_clusters`]):
     /// the imposters draw only theirs; `None` every cluster.
     pub frame_clusters: Mutex<Option<Vec<(u8, u16)>>>,
@@ -327,7 +329,7 @@ impl ReachPart {
     /// attached sky index is its own, `sky_object_try_and_add_to_collection`
     /// (0x83037398) keeps the main view collection's first met, and
     /// `expand_sky_object_into_real_object` (0x83036a18) draws that one.
-    pub fn keep_visible_sky(&self, level: &Level, visible: &mut crate::app::model_preview::next::scene::VisibleSet, clusters: &[ClusterReference]) {
+    pub fn keep_visible_sky(&self, level: &Level, visible: &mut blam_render::render::render_visibility::VisibleSet, clusters: &[ClusterReference]) {
         use crate::app::model_preview::next::games::halo3::sky;
         sky::keep_visible_sky(visible, &self.skies, blam_sim::scenario::scenario_sky::visible_sky(level, clusters));
     }
@@ -335,7 +337,7 @@ impl ReachPart {
     /// Add to the culled set what the sorted transparents draw from it
     /// beyond the walk's instances: patchy fog's apply
     /// ([`crate::app::model_preview::next::games::reach::patchy::ReachPatchyFog::add_visible`]).
-    pub fn add_frame_drawables(&self, visible: &mut crate::app::model_preview::next::scene::VisibleSet) {
+    pub fn add_frame_drawables(&self, visible: &mut blam_render::render::render_visibility::VisibleSet) {
         if let Some(patchy) = &self.patchy {
             patchy.add_visible(visible);
         }
@@ -354,8 +356,8 @@ impl ReachPart {
     /// (`particles::sim::emitter_drawn`), not here and not by the walk's
     /// portal volumes. `start` is the camera cluster:
     /// `None` keeps none; a level without a stored PVS keeps the walk's.
-    pub fn keep_visible_effects(&self, level: &Level, scene: &Scene, visible: &mut crate::app::model_preview::next::scene::VisibleSet, start: Option<ClusterReference>, view: &View) {
-        use crate::app::model_preview::next::scene::cull::instance_sphere;
+    pub fn keep_visible_effects(&self, level: &Level, scene: &Scene, visible: &mut blam_render::render::render_visibility::VisibleSet, start: Option<ClusterReference>, view: &View) {
+        use blam_render::render::render_visibility::instance_sphere;
         if self.effect_instances.is_empty() {
             return;
         }
@@ -392,7 +394,7 @@ impl ReachPart {
 
     /// The culled set the next frame draws (the level view calls it after
     /// its cull): the stipple splits its faded instances.
-    pub fn set_frame_visible(&self, visible: &crate::app::model_preview::next::scene::VisibleSet) {
+    pub fn set_frame_visible(&self, visible: &blam_render::render::render_visibility::VisibleSet) {
         if let Ok(mut held) = self.frame_visible.lock() {
             *held = Some(visible.clone());
         }
@@ -598,7 +600,7 @@ impl ReachPart {
         if let Some(constants) = constants
             && let Some(stage) = frame.stages.iter_mut().find(|stage| stage.kind.full_screen_shader() == Some(composite.id()))
         {
-            stage.kind = crate::app::model_preview::next::stages::StageKind::FullScreenWith { fragment: composite.id(), constants: Arc::from(constants) };
+            stage.kind = blam_render::render::StageKind::FullScreenWith { fragment: composite.id(), constants: Arc::from(constants) };
         }
         // The stipple pattern, and the faded instances' stages
         // (`rasterizer_stipple_*`): the imposters and decorators test it too.
@@ -722,7 +724,7 @@ fn structure_parts(mesh: &blam_sim::geometry::geometry_definitions::LevelMesh, m
             sort: part.sort.map(|s| SortPoint {
                 position: [s.position.x, s.position.y, s.position.z],
                 farther: 0.0,
-                plane: Some(crate::app::model_preview::next::scene::SortPlane { plane: [s.plane.i, s.plane.j, s.plane.k, s.plane.d], radius: s.radius }),
+                plane: Some(blam_render::render::render_mesh::SortPlane { plane: [s.plane.i, s.plane.j, s.plane.k, s.plane.d], radius: s.radius }),
             }),
         })
         .collect()
@@ -1241,7 +1243,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let wind = {
             use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
             use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
-            let sampler = crate::app::model_preview::next::gpu::SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..crate::app::model_preview::next::gpu::SamplerState::wrap() };
+            let sampler = blam_render::rasterizer::SamplerState { filter: blam_render::rasterizer::Filter::Bilinear, ..blam_render::rasterizer::SamplerState::wrap() };
             let mut texture = |path: &str| Some(BitmapSource { source: tag_source.clone(), path: path.to_owned(), image: 0, kind: blam_shade::interface::TextureKind::D2 }.texture(sampler));
             Arc::new(H4DecoratorWind::read_gen3(&provider, &level.scenario.path, WindRule::Reach, &mut texture))
         };
@@ -1405,7 +1407,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         use blam_sim::effects::rain_reach::{rain_occluders_load, reach_weather_load};
         use crate::app::model_preview::next::effects::layer::particle_stage;
         use crate::app::model_preview::next::effects::rain_reach::ReachRainLayer;
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_stages::TargetRef;
         let mut warnings = Vec::new();
         let weather = reach_weather_load(&provider, level, &mut warnings);
         let occluders: Arc<[blam_sim::effects::rain_reach::RainOccluder]> = Arc::from(rain_occluders_load(&provider, level, &mut warnings));
@@ -1436,7 +1438,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, object_cluster, place_in_cluster};
         use blam_sim::game::game_time::STILL_TIME;
         use crate::app::model_preview::next::effects::systems::default_probe_lighting;
-        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_render::render::render_stages::TargetRef;
         // REACH-FX-AUDIT: one collision heap for the view, its sets run
         // together (`particles::collision_heap`).
         let heap = Arc::new(blam_sim::effects::particles::collision_heap::CollisionHeap::default());
@@ -1802,7 +1804,7 @@ fn add_skies(level: &Level, provider: &mut blam_sim::tag_files::BackendTags, sce
 /// (frame 0, 1), the accumulation, the depth, the scene copy (frame 3).
 pub fn reach_layer_targets() -> LayerTargets {
     use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO_TARGET, NORMAL_TARGET, SCENE_COPY_TARGET};
-    use crate::app::model_preview::next::stages::desc::TargetRef;
+    use blam_render::render::render_stages::TargetRef;
     LayerTargets { albedo: vec![ALBEDO_TARGET, NORMAL_TARGET], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: SCENE_COPY_TARGET }
 }
 
@@ -1862,12 +1864,15 @@ mod tests {
     use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
     use blam_sim::scenario::scenario_zone_state::level_load;
     use blam_tags::game::GameId;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::render::render_view::View;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::scene::VisibleSet;
-    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_render::render::FrameStats;
+    use blam_render::render::run_frame;
     use crate::app::model_preview::next::games::reach::level_frame::reach_level_frame;
     use crate::app::model_preview::next::games::reach::object_frame::reach_composite_stage;
 
@@ -2081,7 +2086,8 @@ mod tests {
     /// for a draw from `view` (`entry: tag#image`).
     fn bound_keys(scene: &LevelScene, i: u32, view: &View) -> Vec<Vec<String>> {
         use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO, SINGLE_PASS, STATIC_LIGHTING, TRANSPARENT};
-        use crate::app::model_preview::next::scene::{DrawContext, VertexKind};
+        use blam_render::render_methods::render_method_submit::DrawContext;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         let instance = &scene.scene.instances[i as usize];
         let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
         desc.parts
@@ -2440,7 +2446,7 @@ mod tests {
     ///   attaching none keeps no sky.
     #[test]
     fn a_view_keeps_the_sky_its_first_walked_cluster_attaches() {
-        use crate::app::model_preview::next::scene::VisibleSet;
+        use blam_render::render::render_visibility::VisibleSet;
         let Some((level, scene, _gpu)) = load_reach("levels\\multi\\45_aftship\\45_aftship") else { return };
         let part = scene.reach.as_ref().expect("a Reach part");
         println!("45_aftship skies: {:?}", part.skies);
@@ -2542,7 +2548,7 @@ mod tests {
         old.lod = None;
         for entry in &mut old.entries {
             if let Some((fade, _)) = entry.instance.as_mut()
-                && let Some(crate::app::model_preview::next::scene::instance::DistanceFade::Transition { lod, .. }) = fade.distance.as_mut()
+                && let Some(blam_sim::visibility::visibility_collection::DistanceFade::Transition { lod, .. }) = fade.distance.as_mut()
             {
                 *lod = None;
             }
@@ -2616,8 +2622,10 @@ mod tests {
 
     /// `frame` with a clear of `target` to `color` right after the stage
     /// named `after` (a probe: what the readers of `target` make of it).
-    fn with_clear_after(frame: &FrameDesc, after: &str, target: crate::app::model_preview::next::stages::TargetRef, color: [f64; 4]) -> FrameDesc {
-        use crate::app::model_preview::next::stages::{ClearValues, StageKind, TargetSet};
+    fn with_clear_after(frame: &FrameDesc, after: &str, target: blam_render::render::TargetRef, color: [f64; 4]) -> FrameDesc {
+        use blam_render::render::ClearValues;
+        use blam_render::render::StageKind;
+        use blam_render::render::TargetSet;
         let mut out = frame.clone();
         let at = out.stages.iter().position(|s| s.name == after).map_or(out.stages.len(), |i| i + 1);
         out.stages.insert(
@@ -2641,7 +2649,7 @@ mod tests {
     /// The shadow mask (frame target 2) after `frame` drew: texels under 1
     /// in R or A, and the darkest R.
     fn mask_texels(gpu: &Gpu, caches: &mut ResourceCaches, frame: &FrameDesc) -> (usize, u8) {
-        use crate::app::model_preview::next::gpu::readback::read_back;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
         let ordinals = frame.target_ordinals(SIZE);
         let t = &frame.targets[2];
         let mask = caches.meshes.frame.target_nth(gpu, t.format, t.size_at(SIZE), ordinals[2]);
@@ -2656,7 +2664,7 @@ mod tests {
     /// the shadow itself never reads 0 in R; the SSAO's min leaves R over 0
     /// at its sharpest).
     fn mask_zero_texels(gpu: &Gpu, caches: &mut ResourceCaches, frame: &FrameDesc) -> usize {
-        use crate::app::model_preview::next::gpu::readback::read_back;
+        use blam_render::rasterizer::rasterizer_readback::read_back;
         let ordinals = frame.target_ordinals(SIZE);
         let t = &frame.targets[2];
         let mask = caches.meshes.frame.target_nth(gpu, t.format, t.size_at(SIZE), ordinals[2]);
@@ -2669,7 +2677,7 @@ mod tests {
         let mut out = frame.clone();
         for stage in out.stages.iter_mut().filter(|s| names.contains(&s.name)) {
             if let Some(own) = stage.view.clone() {
-                stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view: own.view, visible: Some(VisibleSet::default()), viewport: own.viewport }));
+                stage.view = Some(Arc::new(blam_render::render::StageView { view: own.view, visible: Some(VisibleSet::default()), viewport: own.viewport }));
             }
         }
         out
@@ -2765,14 +2773,14 @@ mod tests {
             // the last caster's viewport, the caster's centre in the map's
             // depth, and the mask's darkest red and alpha.
             {
-                use crate::app::model_preview::next::gpu::readback::read_back;
+                use blam_render::rasterizer::rasterizer_readback::read_back;
                 let ordinals = frame.target_ordinals(SIZE);
                 let mut texture_of = |index: usize| {
                     let t = &frame.targets[index];
                     caches.meshes.frame.target_nth(&gpu, t.format, t.size_at(SIZE), ordinals[index])
                 };
                 let map_index = match shadow_map_target() {
-                    crate::app::model_preview::next::stages::TargetRef::Frame(i) => i as usize,
+                    blam_render::render::TargetRef::Frame(i) => i as usize,
                     _ => unreachable!("the map is a frame target"),
                 };
                 let map = texture_of(map_index);
@@ -2920,7 +2928,7 @@ mod tests {
                 for stage in dark.stages.iter_mut().filter(|s| s.name == "reach screen lights") {
                     if let Some(own) = stage.view.clone() {
                         let instances = own.visible.as_ref().map_or(Vec::new(), |v| v.instances.iter().map(|&(i, _)| (i, 0.0)).collect());
-                        stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view: own.view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: own.viewport }));
+                        stage.view = Some(Arc::new(blam_render::render::StageView { view: own.view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: own.viewport }));
                     }
                 }
                 let (faded, _) = draw(&gpu, &mut caches, &dark, &scene.scene, &visible, &view);
@@ -2981,8 +2989,8 @@ mod tests {
             let (present, listed) = stage_report(&frame, &names);
             let mut open = frame.clone();
             for stage in open.stages.iter_mut().filter(|s| s.name == "halo3 flare resolve") {
-                stage.kind = crate::app::model_preview::next::stages::StageKind::Clear;
-                stage.clear = Some(crate::app::model_preview::next::stages::ClearValues { color: Some([1.0; 4]), depth: None, stencil: None });
+                stage.kind = blam_render::render::StageKind::Clear;
+                stage.clear = Some(blam_render::render::ClearValues { color: Some([1.0; 4]), depth: None, stencil: None });
             }
             let (unoccluded, _) = draw(&gpu, &mut caches, &open, &scene.scene, &visible, &view);
             println!("    occlusion probe (every flare seen whole): {} px", differing(&unoccluded, &without));
@@ -2997,9 +3005,9 @@ mod tests {
                     at,
                     StageDesc {
                         name: "probe depth clear",
-                        kind: crate::app::model_preview::next::stages::StageKind::Clear,
-                        targets: crate::app::model_preview::next::stages::TargetSet { color: Vec::new(), depth: Some(crate::app::model_preview::next::stages::TargetRef::Depth), inputs: Vec::new() },
-                        clear: Some(crate::app::model_preview::next::stages::ClearValues { color: None, depth: Some(crate::app::model_preview::next::gpu::DEPTH_CLEAR), stencil: None }),
+                        kind: blam_render::render::StageKind::Clear,
+                        targets: blam_render::render::TargetSet { color: Vec::new(), depth: Some(blam_render::render::TargetRef::Depth), inputs: Vec::new() },
+                        clear: Some(blam_render::render::ClearValues { color: None, depth: Some(blam_render::rasterizer::DEPTH_CLEAR), stencil: None }),
                         ..StageDesc::default()
                     },
                 );
@@ -3433,7 +3441,7 @@ mod tests {
     #[test]
     fn forge_halo_water_draws_its_own_passes_over_the_scene_copy() {
         use crate::app::model_preview::next::games::reach::water::REACH_WATER_ENTRY;
-        use crate::app::model_preview::next::scene::VertexKind;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         let Some((level, scene, gpu)) = load_reach("levels\\multi\\forge_halo\\forge_halo") else { return };
         let part = scene.reach.as_ref().expect("a Reach part");
         for note in part.notes.iter().filter(|n| n.starts_with("water") || n.starts_with("reach water") || n.starts_with("layers")) {
@@ -3468,7 +3476,9 @@ mod tests {
         // frame's copy (the same view's lit scene) and agree by construction.
         let without_copy = {
             use crate::app::model_preview::next::games::reach::level_frame::SCENE_COPY_TARGET;
-            use crate::app::model_preview::next::stages::desc::{ClearValues, StageKind, TargetSet};
+            use blam_render::render::render_stages::ClearValues;
+            use blam_render::render::render_stages::StageKind;
+            use blam_render::render::render_stages::TargetSet;
             let mut stages = frame.stages.clone();
             let at = stages.iter().position(|s| s.name == "reach water scene copy").expect("one scene copy stage");
             stages[at] = StageDesc {

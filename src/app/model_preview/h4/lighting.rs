@@ -4,7 +4,8 @@
 //! MCC `sub_1408C3E60`), exposure, and the final composite.
 
 use blam_sim::render_methods::render_method_types::Gen3Value;
-use crate::app::model_preview::{frame::ModelGpuFrame, load::TagReader};
+use blam_render::render::render::ModelGpuFrame;
+use crate::app::model_preview::load::TagReader;
 
 /// `s_dual_vmf_basis::SetDefaultLighting` (X360 0x82A3CF50, MCC
 /// `sub_1408E6B70`, the same immediates): two linear-SH lobes, the direct one

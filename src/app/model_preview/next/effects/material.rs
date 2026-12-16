@@ -35,15 +35,27 @@ use blam_sim::bitmaps::bitmap_images::ImageTexels;
 use blam_sim::bitmaps::bitmap_images::Sampler;
 use blam_sim::render::render_quads::GlobalSortLayer;
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::cache::texture_cache::OwnedTexture;
+use blam_render::cache::texture_cache::TextureKey;
+use blam_render::cache::texture_cache::TextureSource;
 use crate::app::model_preview::next::games::halo3::materials::{next_level, pass_state};
-use crate::app::model_preview::next::gpu::pipeline::CullKey;
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::TextureKind;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
 use blam_sim::effects::particles::ParticleAlbedo;
 use blam_sim::effects::particles::SpriteShader;
 
@@ -307,7 +319,7 @@ impl TextureSource for FlatImageSource {
         // `materials::stored_levels`) up to one cut short, as
         // `upload_image_linear` takes them; a chain only for an image no
         // bitmap stores.
-        let levels = crate::app::model_preview::materials::upload_levels(&self.image, self.mips.as_deref());
+        let levels = blam_render::rasterizer::rasterizer_textures::upload_levels(&self.image, self.mips.as_deref());
         let stored = levels.as_deref().map(|mips| {
             mips.iter().filter_map(|mip| if let Image::Flat(mip) = mip { Some(&mip.rgba[..mip.width * mip.height * 4]) } else { None }).collect()
         });

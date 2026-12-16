@@ -18,25 +18,30 @@ use super::layer::{EffectsLayer, particle_stage};
 use super::systems::ParticleSet;
 use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
 use blam_sim::render::render_view::camera_view_frame;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use blam_sim::objects::object_functions::FunctionValues;
 use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
 use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
-use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+use blam_render::cache::Budget;
+use blam_render::cache::ResourceCaches;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::object_frame::{CompositeSettings, composite_stage, halo3_object_frame, halo3_object_scene};
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-use crate::app::model_preview::next::harness::device;
-use crate::app::model_preview::next::harness::shot::shoot_into;
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::SceneTargets;
+use blam_render::harness::device;
+use blam_render::harness::shot::shoot_into;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
-use crate::app::model_preview::common::grid::particle_ground;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::FrameDesc;
+use blam_render::render::FrameStats;
+use blam_render::render::run_frame;
+use blam_sim::effects::particles::particle_ground;
 use crate::core::game::GameId;
 
 /// The share of drawn pixels that must match.
@@ -148,7 +153,7 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
                 meshes: built.scene.meshes.clone(),
                 instances: built.scene.instances.clone(),
                 objects: Vec::new(),
-                materials: built.materials.iter().map(|(_, material)| crate::app::model_preview::next::scene::MaterialEntry { passes: material.clone() }).collect(),
+                materials: built.materials.iter().map(|(_, material)| blam_render::render_methods::render_method_submit::MaterialEntry { passes: material.clone() }).collect(),
                 constants: Default::default(),
                 bounds: built.scene.bounds,
                 moving: Default::default(),

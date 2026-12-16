@@ -4,9 +4,9 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::model_features::paths;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::{own_shield_gates, own_state_moves};
-use crate::app::model_preview::{
-    materials::ResolvedMaterial, data::{ModelPreviewData}, gen3,
-};
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::gen3;
 
 /// Where the names the panel's sliders offer come from, after the Halo 2
 /// passes' own and before the shield's gate, in the order the panel lists them.

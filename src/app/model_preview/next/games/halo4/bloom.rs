@@ -41,10 +41,16 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 
 /// The seven surfaces' divisors of the frame, in [`bloom_targets`] order:
 /// temp, small, small2, tiny, tiny2, mini, mini2.
@@ -524,7 +530,7 @@ pub fn swap_bloom(stages: &mut [StageDesc], chain: &H4BloomChain) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::FrameDesc;
+    use blam_render::render::FrameDesc;
 
     const SETTINGS: H4BloomSettings = H4BloomSettings { highlight: 0.05, inherent: 0.0, self_illum: 5.0, intensity: 3.0, colors: [[1.0; 3]; 3], resolution_scaled: true };
 

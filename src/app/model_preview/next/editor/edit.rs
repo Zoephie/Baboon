@@ -2850,7 +2850,7 @@ mod tests {
                     let patched = live.index(&loaded);
                     let gone = drew
                         && live.patch(&loaded).is_some_and(|patch| {
-                            patched.instances_of(&subject).iter().all(|&i| patch.scene.instances.get(i as usize).is_none_or(|x| x.tags == crate::app::model_preview::next::scene::DrawableTags(0)))
+                            patched.instances_of(&subject).iter().all(|&i| patch.scene.instances.get(i as usize).is_none_or(|x| x.tags == blam_render::render::render_instance::DrawableTags(0)))
                         });
                     let (loaded_tests, _) = bsp_tests(level, placement, before.position, placement.rotation, placement.scale);
                     let rotation = after.rotation.unwrap_or(placement.rotation);

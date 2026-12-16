@@ -78,8 +78,8 @@ pub type DeviceAnimations = Arc<[Option<Arc<DeviceAnimation>>]>;
 /// The pose rows a draw of the object `pick` names takes at scene time
 /// `time`: its turning device's ([`DeviceAnimation::rows_at`]), else none
 /// (the default pose, or the pose built into its vertices).
-pub fn device_pose_for(animations: Option<&[Option<Arc<DeviceAnimation>>]>, pick: Option<crate::app::model_preview::next::scene::PickId>, time: f32) -> Vec<[f32; 4]> {
-    use crate::app::model_preview::next::scene::instance::Picked;
+pub fn device_pose_for(animations: Option<&[Option<Arc<DeviceAnimation>>]>, pick: Option<blam_render::render::render_instance::PickId>, time: f32) -> Vec<[f32; 4]> {
+    use blam_render::render::render_picking::Picked;
     let Some(Picked::Object(index)) = pick.map(|p| p.decode()) else { return Vec::new() };
     match animations.and_then(|a| a.get(index as usize)).and_then(Option::as_ref) {
         Some(animation) => animation.rows_at(time).to_vec(),
@@ -114,7 +114,7 @@ impl BakedGearMotion {
     }
 }
 
-impl crate::app::model_preview::next::scene::InstanceMotion for BakedGearMotion {
+impl blam_render::render::render_scene::InstanceMotion for BakedGearMotion {
     fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
         use blam_sim::math::bounds::compose;
         let turned = node0_columns(&self.animation.rows_at(time));
@@ -393,7 +393,7 @@ mod tests {
     /// velocity 0, never moves.
     #[test]
     fn a_baked_gear_moves_its_instance() {
-        use crate::app::model_preview::next::scene::InstanceMotion;
+        use blam_render::render::render_scene::InstanceMotion;
         use blam_tags::math::RealQuaternion;
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         let nodes = vec![RenderModelPreviewNode { name: "wheel".to_owned(), parent: -1, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity }];
@@ -514,7 +514,7 @@ mod tests {
     #[test]
     fn level_draws_read_their_objects_functions() {
         use super::super::materials::Halo3LevelObjectState;
-        use crate::app::model_preview::next::scene::PickId;
+        use blam_render::render::render_instance::PickId;
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         let nodes = vec![RenderModelPreviewNode { name: "wheel".to_owned(), parent: -1, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity }];
         let device = Arc::new(DeviceFunctions::new(None, Default::default(), 1.0, 1));
@@ -599,7 +599,7 @@ mod tests {
         // fell back to the idle 1 (`object_input`).
         let states = super::super::materials::Halo3LevelObjectState::of_animated(&objects, &animations);
         for &i in &panels {
-            let pick = crate::app::model_preview::next::scene::PickId::object(i as u32);
+            let pick = blam_render::render::render_instance::PickId::object(i as u32);
             let values = super::super::materials::Halo3LevelObjectState::functions_for(Some(&states), Some(pick), 0.0).expect("a device's values");
             let placed = objects.objects[i].device.expect("a device").power;
             assert_eq!(values["power"], placed, "panel {i} reads its placed power");

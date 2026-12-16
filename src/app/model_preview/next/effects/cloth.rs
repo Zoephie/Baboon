@@ -21,10 +21,12 @@ use blam_sim::objects::cloth::ClothField;
 use blam_sim::objects::cloth::MovedClothVertex;
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelVertex;
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::cache::meshes::MeshCache;
-use crate::app::model_preview::next::gpu::Gpu;
-use crate::app::model_preview::next::scene::{MeshDesc, MeshId, Scene};
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::cache::geometry_cache::MeshCache;
+use blam_render::rasterizer::Gpu;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_scene::Scene;
 
 /// A game's vertex records for `vertices`, the second slice each one's
 /// index in the preview's vertices (what a per-vertex stream, Halo 4's
@@ -374,13 +376,15 @@ mod tests {
 
     use std::sync::Arc;
 
-    use crate::app::model_preview::frame::ModelGpuFrame;
+    use blam_render::render::render::ModelGpuFrame;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-    use crate::app::model_preview::next::harness::device;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+    use blam_render::harness::device;
     use crate::app::model_preview::next::host::object_draws::build_object_draws;
     use crate::app::model_preview::next::host::object_view::{ObjectDraw, draw_with_frame};
     use crate::core::game::GameId;
@@ -511,16 +515,18 @@ mod level_tests {
 
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at, visible_level};
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level, load_level_with};
     use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
     use blam_sim::math::bounds::Aabb;
     use blam_sim::math::bounds::transform_point;
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [480, 270];
@@ -555,7 +561,7 @@ mod level_tests {
 
     #[test]
     fn placed_flags_flap_on_the_level_clock_and_hold_when_it_stands() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("placed_flags_flap_on_the_level_clock_and_hold_when_it_stands") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("placed_flags_flap_on_the_level_clock_and_hold_when_it_stands") else { return };
         let mut failures = Vec::new();
         for (game, kit, scenario) in [(GameId::Halo3, "BLAM_TEST_H3EK", "levels\\ui\\mainmenu\\mainmenu"), (GameId::HaloReach, "BLAM_TEST_HREK", "levels\\ui\\mainmenu\\mainmenu")] {
             let tags = crate::core::test_kits::kit_tags(game);

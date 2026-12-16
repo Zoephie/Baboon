@@ -55,11 +55,22 @@ use super::structure::{
     structure_layout, texture_or, wrap,
 };
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CompareKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
 use blam_shade::interface::TextureKind as InterfaceTextureKind;
 use blam_tags::bitmap::SamplerKind;
 
@@ -339,7 +350,7 @@ mod tests {
     /// declarations of `t1` and is refused.
     #[test]
     fn the_specular_light_stages_validate_in_naga() {
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         use blam_shade::hlsl::emit::Stage;
         use blam_shade::hlsl::naga_check::naga_check;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloCe) else {

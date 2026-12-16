@@ -2,7 +2,7 @@
 
 use blam_sim::tag_files::tag_fields::has_flag;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
-use crate::app::model_preview::materials::ResolvedMaterial;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use crate::app::model_preview::materials::TextureSlot;

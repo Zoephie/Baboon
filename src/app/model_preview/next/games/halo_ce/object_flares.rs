@@ -25,8 +25,8 @@ use super::sprite_quads::{OcclusionFactor, QuadFlare, QuadPatch, QuadSprite, fla
 use blam_sim::objects::lights_halo1::CeLight;
 use blam_sim::effects::lens_flares::FlareSprite;
 use blam_sim::render::render_view::camera_view_frame;
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::scene::EntryName;
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::render_methods::render_method_submit::EntryName;
 
 /// The object flares' stage entry.
 pub const CE_OBJECT_FLARES: EntryName = EntryName("ce object flares");

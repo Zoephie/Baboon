@@ -9,14 +9,16 @@
 mod tests {
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
     use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, scene_at};
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [1280, 720];
@@ -177,7 +179,7 @@ mod tests {
     #[test]
     fn b30_surf_has_no_streaks() {
         let Some(loaded) = b30() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("b30_surf_has_no_streaks") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("b30_surf_has_no_streaks") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let dry_layers = LevelLayers::parse_off("transparents").expect("a layer");
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloCe), None, SIZE);
@@ -233,7 +235,7 @@ mod tests {
     #[test]
     fn b30_water_ripples_without_splotches() {
         let Some(loaded) = b30() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("b30_water_ripples_without_splotches") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("b30_water_ripples_without_splotches") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let dry_layers = LevelLayers::parse_off("transparents").expect("a layer");
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloCe), None, SIZE);

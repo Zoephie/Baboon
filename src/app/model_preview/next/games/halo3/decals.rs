@@ -66,17 +66,37 @@ use blam_sim::structures::structure_runtime_decals::{
 use blam_tags::math::{RealPoint3d, RealVector3d};
 
 use blam_sim::render::render_blend::Gen3Blend;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
-use crate::app::model_preview::next::gpu::PassState;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::rasterizer_states::StencilKey;
+use blam_render::rasterizer::PassState;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::IDENTITY_TRANSFORM;
-use crate::app::model_preview::next::scene::instance::{DistanceFade, Picked};
-use crate::app::model_preview::next::scene::mesh::VertexFormat;
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId,
-    MeshPart, PartKind, PickId, Scene, VertexLayout,
-};
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef};
+use blam_sim::visibility::visibility_collection::DistanceFade;
+use blam_render::render::render_picking::Picked;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageDesc;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetRef;
 
 use super::materials::{LIT, pass_state};
 use super::shaders::Halo3Vertex;
@@ -202,7 +222,7 @@ fn decal_base(blend: [BlendKey; 4], write_mask: [u8; 4]) -> PassState {
         ..PassState::default()
     };
     match depth_compare {
-        Some(compare) => PassState { depth_compare: crate::app::model_preview::next::gpu::pipeline::CompareKey::new(compare), ..state },
+        Some(compare) => PassState { depth_compare: blam_render::rasterizer::rasterizer_states::CompareKey::new(compare), ..state },
         None => state,
     }
 }
@@ -505,8 +525,10 @@ mod tests {
     use super::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::math::bounds::BoundingSphere;
-    use crate::app::model_preview::next::scene::material::MaterialTexture;
-    use crate::app::model_preview::next::scene::{MaterialPasses, PassRef, VertexKind};
+    use blam_render::render_methods::render_method_submit::MaterialTexture;
+    use blam_render::render_methods::render_method_submit::MaterialPasses;
+    use blam_render::render_methods::render_method_submit::PassRef;
+    use blam_render::render_methods::render_method_submit::VertexKind;
     use blam_sim::structures::structure_runtime_decals::{DecalDefinition, DecalSystemFlags, DecalVertex};
     use blam_sim::tag_files::TagRef;
     use blam_tags::math::RealPoint3d;
@@ -587,9 +609,9 @@ mod tests {
     impl MaterialPasses for Inner {
         fn pass(&self, entry: EntryName, _vertex: VertexKind) -> Option<PassRef> {
             (entry == EntryName("inner")).then(|| PassRef {
-                vertex: crate::app::model_preview::next::gpu::ShaderId(1),
+                vertex: blam_render::rasterizer::ShaderId(1),
                 fragment: None,
-                layout: crate::app::model_preview::next::gpu::VertexLayoutId(0),
+                layout: blam_render::rasterizer::VertexLayoutId(0),
                 interface: None,
                 state: PassState::opaque(),
             })
@@ -609,7 +631,7 @@ mod tests {
             self.asked.push((format!("{system}#{decal}"), vertex));
             (*system != "missing").then(|| (Arc::new(Inner) as Arc<dyn MaterialPasses>, EntryName("inner")))
         }
-        fn bitmap(&mut self, _path: &str, _sampler: crate::app::model_preview::next::gpu::SamplerState) -> Option<MaterialTexture> {
+        fn bitmap(&mut self, _path: &str, _sampler: blam_render::rasterizer::SamplerState) -> Option<MaterialTexture> {
             None
         }
         fn frame_texture(&mut self, _name: &str) -> Option<MaterialTexture> {
@@ -690,7 +712,7 @@ mod tests {
             let inner = super::super::transparents::gpu_test::TwoTargets { color: self.color, answers: EntryName("inner") };
             Some((Arc::new(inner) as Arc<dyn MaterialPasses>, EntryName("inner")))
         }
-        fn bitmap(&mut self, _path: &str, _sampler: crate::app::model_preview::next::gpu::SamplerState) -> Option<MaterialTexture> {
+        fn bitmap(&mut self, _path: &str, _sampler: blam_render::rasterizer::SamplerState) -> Option<MaterialTexture> {
             None
         }
         fn frame_texture(&mut self, _name: &str) -> Option<MaterialTexture> {
@@ -714,8 +736,9 @@ mod tests {
         (mesh, systems)
     }
 
-    fn gate_frame(stages: Vec<StageDesc>) -> crate::app::model_preview::next::stages::desc::FrameDesc {
-        use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc};
+    fn gate_frame(stages: Vec<StageDesc>) -> blam_render::render::render_stages::FrameDesc {
+        use blam_render::render::render_stages::FrameDesc;
+        use blam_render::render::render_stages::TargetDesc;
         let target = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None };
         FrameDesc { targets: vec![target("b8 gate 0"), target("b8 gate 1")], stages, ..FrameDesc::default() }
     }
@@ -730,7 +753,8 @@ mod tests {
     fn decorators_mask_decals_through_the_stage_stencil_reference() {
         use super::super::decorators::{DECORATOR_ENTRY, decorator_stage, decorator_state};
         use super::super::transparents::gpu_test::{boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
-        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_plain::PlainMaterial;
         let Some(gpu) = gpu() else { return };
         let (out, mut caches) = setup(&gpu);
         if !out.depth.format.has_stencil_aspect() {
@@ -753,7 +777,7 @@ mod tests {
         let added = halo3_decals(&mut scene, &[mesh], &systems, &mut GateMaterials { color: [1.0, 0.0, 0.0, 1.0] }, &targets);
         assert_eq!(added.instances, 1);
         let albedo_decals = added.stages.iter().find(|s| s.slot == FrameSlot::AlbedoDecals).expect("the albedo decals").stage.clone();
-        let run = |caches: &mut crate::app::model_preview::next::cache::ResourceCaches, reference: u32| {
+        let run = |caches: &mut blam_render::cache::ResourceCaches, reference: u32| {
             let mut decorators = decorator_stage(&targets).stage;
             assert_eq!(decorators.stencil_reference, 32, "the layer's stage");
             decorators.stencil_reference = reference;
@@ -783,7 +807,8 @@ mod tests {
         use super::super::decorators::{DECORATOR_ENTRY, decorator_stage, decorator_state};
         use super::super::level_frame::structure_albedo_state;
         use super::super::transparents::gpu_test::{boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
-        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_plain::PlainMaterial;
         let Some(gpu) = gpu() else { return };
         let (out, mut caches) = setup(&gpu);
         if !out.depth.format.has_stencil_aspect() {
@@ -797,12 +822,12 @@ mod tests {
         // structure's tag, after the decorators as in `render_albedo`.
         let floor_stage = StageDesc {
             name: "floor",
-            select: crate::app::model_preview::next::stages::Select { tags: DrawableTags::INSTANCE, pass: crate::app::model_preview::next::stages::PassFilter::All },
+            select: blam_render::render::Select { tags: DrawableTags::INSTANCE, pass: blam_render::render::PassFilter::All },
             stencil_reference: 0,
             ..decorator_stage.clone()
         };
         let (mesh, systems) = facing(2.9, 3.0, false);
-        let run = |caches: &mut crate::app::model_preview::next::cache::ResourceCaches, floor_state: PassState| {
+        let run = |caches: &mut blam_render::cache::ResourceCaches, floor_state: PassState| {
             let decorator = LayerMaterial::new(
                 Arc::new(PlainMaterial::new([0.0, 0.0, 1.0, 1.0])),
                 VertexLayout::plain().id(),
@@ -834,7 +859,7 @@ mod tests {
             (dominant(&picture, 1), dominant(&picture, 2), dominant(&picture, 0))
         };
         let (green, blue, red) = run(&mut caches, structure_albedo_state());
-        let (green_control, blue_control, red_control) = run(&mut caches, PassState { cull: crate::app::model_preview::next::gpu::pipeline::CullKey::BACK, ..PassState::opaque() });
+        let (green_control, blue_control, red_control) = run(&mut caches, PassState { cull: blam_render::rasterizer::rasterizer_states::CullKey::BACK, ..PassState::opaque() });
         println!("structure state: green {green}, blue {blue}, red {red}; control: green {green_control}, blue {blue_control}, red {red_control}");
         assert_eq!(blue + blue_control, 0, "the floor hides the decorator");
         assert!(green_control > 200, "the control leaves the decorator's hole in the decal ({green_control})");
@@ -850,7 +875,7 @@ mod tests {
     }
 
     impl MaterialPasses for WithReference {
-        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<blam_render::render_methods::render_method_submit::PassRef> {
             self.inner.pass(entry, vertex)
         }
         fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
@@ -862,16 +887,16 @@ mod tests {
         fn merges_instances(&self, entry: EntryName) -> bool {
             self.inner.merges_instances(entry)
         }
-        fn draw_block(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::material::DrawContext<'_>) -> Option<Vec<u8>> {
+        fn draw_block(&self, entry: EntryName, draw: &blam_render::render_methods::render_method_submit::DrawContext<'_>) -> Option<Vec<u8>> {
             self.inner.draw_block(entry, draw)
         }
-        fn stage(&self, id: crate::app::model_preview::next::gpu::ShaderId) -> Option<crate::app::model_preview::next::cache::shaders::ShaderStage> {
+        fn stage(&self, id: blam_render::rasterizer::ShaderId) -> Option<blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage> {
             self.inner.stage(id)
         }
-        fn draw_textures(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::material::DrawContext<'_>) -> Vec<MaterialTexture> {
+        fn draw_textures(&self, entry: EntryName, draw: &blam_render::render_methods::render_method_submit::DrawContext<'_>) -> Vec<MaterialTexture> {
             self.inner.draw_textures(entry, draw)
         }
-        fn draw_uniforms(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::material::DrawContext<'_>) -> Vec<u8> {
+        fn draw_uniforms(&self, entry: EntryName, draw: &blam_render::render_methods::render_method_submit::DrawContext<'_>) -> Vec<u8> {
             self.inner.draw_uniforms(entry, draw)
         }
         fn stencil_reference(&self, _entry: EntryName) -> Option<u32> {
@@ -893,7 +918,8 @@ mod tests {
         use super::super::materials::{OBJECT_ALBEDO_STENCIL_VALUE, object_albedo_stencil};
         use super::super::transparents::gpu_test::{boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
         use crate::app::model_preview::next::level::halo3_compose::ObjectEntries;
-        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use blam_render::render::render_plain as plain;
+        use blam_render::render::render_plain::PlainMaterial;
         let Some(gpu) = gpu() else { return };
         let (out, mut caches) = setup(&gpu);
         if !out.depth.format.has_stencil_aspect() {
@@ -906,12 +932,12 @@ mod tests {
         // material's own reference sets the bit.
         let object_stage = StageDesc {
             name: "objects",
-            select: crate::app::model_preview::next::stages::Select { tags: DrawableTags::OBJECT, pass: crate::app::model_preview::next::stages::PassFilter::All },
+            select: blam_render::render::Select { tags: DrawableTags::OBJECT, pass: blam_render::render::PassFilter::All },
             stencil_reference: 0,
             ..decorator_stage(&targets).stage
         };
         let (mesh, systems) = facing(2.9, 3.0, false);
-        let run = |caches: &mut crate::app::model_preview::next::cache::ResourceCaches, reference: u32| {
+        let run = |caches: &mut blam_render::cache::ResourceCaches, reference: u32| {
             let object = LayerMaterial::new(
                 Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])),
                 VertexLayout::plain().id(),

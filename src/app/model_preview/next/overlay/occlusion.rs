@@ -33,7 +33,8 @@ use super::FrameOverlay;
 use super::labels::{MAX_LABELS, place_labels};
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::SceneTargets;
 
 /// How far (world units) an anchor is moved toward the eye before its depth
 /// is compared: a point on a surface (a start location on the floor) is not
@@ -425,7 +426,7 @@ mod tests {
     use super::super::{LabelRole, OverlayOut, WorldLabel};
     use super::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
-    use crate::app::model_preview::next::harness::device;
+    use blam_render::harness::device;
     use blam_tags::math::RealPoint3d;
 
     const SIZE: [u32; 2] = [320, 240];
@@ -542,7 +543,7 @@ mod tests {
         let answered = |id: egui::Id, key: u64| occlusion(&ctx, id).inner.lock().unwrap().answered == Some(key);
         for frame_nr in 0..6 {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("occlusion two views") });
-            let submitted = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+            let submitted = blam_render::rasterizer::with_error_scope(gpu, || {
                 probe_a.collect(gpu);
                 probe_a.probe(gpu, &mut encoder, &walled, &view, &request_a);
                 probe_b.collect(gpu);
@@ -563,7 +564,7 @@ mod tests {
         let mut shared = LabelProbe::new(gpu);
         for frame_nr in 0..3 {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("occlusion shared probe") });
-            let submitted = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+            let submitted = blam_render::rasterizer::with_error_scope(gpu, || {
                 shared.collect(gpu);
                 shared.probe(gpu, &mut encoder, &walled, &view, &request_a);
                 shared.collect(gpu);
@@ -577,7 +578,7 @@ mod tests {
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("occlusion control"), size: ROW, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("occlusion control") });
         shared.record(gpu, &mut encoder, &walled, &view, &request_a.anchors, &buffer);
-        let failed = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+        let failed = blam_render::rasterizer::with_error_scope(gpu, || {
             buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             gpu.queue.submit([encoder.finish()]);
         });

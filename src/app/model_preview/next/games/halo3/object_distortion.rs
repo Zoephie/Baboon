@@ -30,10 +30,13 @@
 //!   `shield_impact`). Both on at once is the only case that differs.
 
 #[cfg(test)]
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::next::effects::distortion::{DistortionResolution, DistortionTargets, apply_shader, apply_stages, distortion_stage, distortion_target};
-use crate::app::model_preview::next::gpu::targets::HDR_FORMAT;
-use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, TargetDesc, TargetRef};
+use blam_render::rasterizer::rasterizer_render_targets::HDR_FORMAT;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
 
 /// The copy the apply reads (`scene_copy`): the accumulation's format.
 const COPY_NAME: &str = "distortion scene copy";
@@ -91,7 +94,7 @@ mod tests {
     use crate::app::model_preview::next::effects::distortion::{DISTORTION_ENTRY, DISTORTION_FORMAT};
     use crate::app::model_preview::next::games::halo3::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame};
     use crate::app::model_preview::next::games::halo3::object_frame::CompositeSettings;
-    use crate::app::model_preview::next::stages::StageKind;
+    use blam_render::render::StageKind;
 
     const SIZE: [u32; 2] = [800, 600];
 

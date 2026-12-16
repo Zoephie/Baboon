@@ -96,13 +96,14 @@ use blam_sim::render::pass_animation_dx9::animation_function;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::pipeline::CullKey;
-use crate::app::model_preview::next::gpu::{Filter, SamplerState};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::scene::material::MaterialTexture;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::SamplerState;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshPart;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshPart;
 
 /// Vertices a grid row holds.
 pub const ROW: usize = 29;
@@ -312,8 +313,8 @@ pub const WATER_REFLECTION_TARGET: TargetRef = TargetRef::Frame(WATER_REFLECTION
 pub const WATER_REFLECTION_SIZE: [u32; 2] = [512, 256];
 
 /// The reflection target (module doc, [`WATER_REFLECTION_SIZE`]).
-pub fn reflection_target() -> crate::app::model_preview::next::stages::desc::TargetDesc {
-    crate::app::model_preview::next::stages::desc::TargetDesc { name: "water reflection", format: super::materials::H2_TARGET_FORMAT, size: Some(WATER_REFLECTION_SIZE) }
+pub fn reflection_target() -> blam_render::render::render_stages::TargetDesc {
+    blam_render::render::render_stages::TargetDesc { name: "water reflection", format: super::materials::H2_TARGET_FORMAT, size: Some(WATER_REFLECTION_SIZE) }
 }
 
 /// The reflection target as the water samples it: bilinear, clamped. The
@@ -355,10 +356,10 @@ pub fn mirrored_view(view: &View, height: f32) -> View {
 }
 
 /// Render layer 6's entry: the `water edge blend` passes over the structure.
-pub const WATER_EDGE_BLEND: crate::app::model_preview::next::scene::EntryName = crate::app::model_preview::next::scene::EntryName("h2 water edge blend");
+pub const WATER_EDGE_BLEND: blam_render::render_methods::render_method_submit::EntryName = blam_render::render_methods::render_method_submit::EntryName("h2 water edge blend");
 
 /// The alpha clear's entry, drawn on the screen quad right before the water.
-pub const ALPHA_CLEAR: crate::app::model_preview::next::scene::EntryName = crate::app::model_preview::next::scene::EntryName("h2 water alpha clear");
+pub const ALPHA_CLEAR: blam_render::render_methods::render_method_submit::EntryName = blam_render::render_methods::render_method_submit::EntryName("h2 water alpha clear");
 
 /// The full-screen quad's vertex (`screen::screen_layout`: the corner in
 /// {0,1}² at location 0, `POSITION0`), through the translated link.
@@ -380,16 +381,17 @@ impl H2WaterAlphaClear {
     }
 
     /// Alpha only, unblended, depth always, no cull.
-    pub fn state() -> crate::app::model_preview::next::gpu::pipeline::PassState {
-        use crate::app::model_preview::next::gpu::pipeline::{CompareKey, PassState};
+    pub fn state() -> blam_render::rasterizer::rasterizer_states::PassState {
+        use blam_render::rasterizer::rasterizer_states::CompareKey;
+        use blam_render::rasterizer::rasterizer_states::PassState;
         PassState { depth_write: false, depth_compare: CompareKey::new(wgpu::CompareFunction::Always), cull: CullKey::NONE, write_mask: [wgpu::ColorWrites::ALPHA.bits() as u8, 0, 0, 0], ..PassState::default() }
     }
 }
 
-impl crate::app::model_preview::next::scene::MaterialPasses for H2WaterAlphaClear {
-    fn pass(&self, entry: crate::app::model_preview::next::scene::EntryName, vertex: crate::app::model_preview::next::scene::VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+impl blam_render::render_methods::render_method_submit::MaterialPasses for H2WaterAlphaClear {
+    fn pass(&self, entry: blam_render::render_methods::render_method_submit::EntryName, vertex: blam_render::render_methods::render_method_submit::VertexKind) -> Option<blam_render::render_methods::render_method_submit::PassRef> {
         let _ = vertex;
-        (entry == ALPHA_CLEAR).then(|| crate::app::model_preview::next::scene::PassRef {
+        (entry == ALPHA_CLEAR).then(|| blam_render::render_methods::render_method_submit::PassRef {
             vertex: self.stages.vertex.id(),
             fragment: Some(self.stages.fragment.id()),
             layout: super::screen::screen_layout().id(),
@@ -398,21 +400,21 @@ impl crate::app::model_preview::next::scene::MaterialPasses for H2WaterAlphaClea
         })
     }
 
-    fn textures(&self, entry: crate::app::model_preview::next::scene::EntryName) -> Vec<MaterialTexture> {
+    fn textures(&self, entry: blam_render::render_methods::render_method_submit::EntryName) -> Vec<MaterialTexture> {
         let _ = entry;
         Vec::new()
     }
 
     /// The block past the header, zero: no bias, no pin, the bank unread.
-    fn uniforms(&self, entry: crate::app::model_preview::next::scene::EntryName) -> Vec<u8> {
+    fn uniforms(&self, entry: blam_render::render_methods::render_method_submit::EntryName) -> Vec<u8> {
         if entry != ALPHA_CLEAR {
             return Vec::new();
         }
         let size = self.stages.interface.block.as_ref().map_or(0, |block| block.size as usize);
-        vec![0u8; size.saturating_sub(crate::app::model_preview::next::stages::executor::HEADER_BYTES)]
+        vec![0u8; size.saturating_sub(blam_render::render::render::HEADER_BYTES)]
     }
 
-    fn stage(&self, id: crate::app::model_preview::next::gpu::ShaderId) -> Option<crate::app::model_preview::next::cache::shaders::ShaderStage> {
+    fn stage(&self, id: blam_render::rasterizer::ShaderId) -> Option<blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage> {
         [&self.stages.vertex, &self.stages.fragment].into_iter().find(|stage| stage.id() == id).cloned()
     }
 }
@@ -628,7 +630,7 @@ pub fn signed_texture(image: &Arc<blam_sim::bitmaps::bitmap_images::Image>) -> O
         return None;
     }
     let address = Arc::as_ptr(image) as usize;
-    let key = crate::app::model_preview::next::cache::textures::TextureKey::new(&format!("<halo2 signed image {address:x}>"), 0);
+    let key = blam_render::cache::texture_cache::TextureKey::new(&format!("<halo2 signed image {address:x}>"), 0);
     let sampler = SamplerState::wrap();
     // H4-WARTHOG: the top is read when the texture is made, from the
     // bitmap's own top level at full size where its decode came from one
@@ -654,7 +656,7 @@ impl SignedSource {
     fn top(&self) -> Result<(Vec<[i8; 2]>, usize, usize), String> {
         use blam_sim::bitmaps::bitmap_images::Image;
         use blam_sim::bitmaps::bitmap_images::ImageTexels;
-        use crate::app::model_preview::next::cache::textures::OwnedTexture;
+        use blam_render::cache::texture_cache::OwnedTexture;
         if let Some(blocks) = &self.blocks
             && let OwnedTexture::Raw { bytes, width, height, .. } = blocks.viewed_as(ImageTexels::Signed).load()?
         {
@@ -705,14 +707,14 @@ pub fn signed_chain(top: &[[i8; 2]], width: usize, height: usize) -> (Vec<u8>, u
     (bytes, levels)
 }
 
-impl crate::app::model_preview::next::cache::textures::TextureSource for SignedSource {
-    fn load(&self) -> Result<crate::app::model_preview::next::cache::textures::OwnedTexture, String> {
-        use crate::app::model_preview::next::cache::textures::OwnedTexture;
+impl blam_render::cache::texture_cache::TextureSource for SignedSource {
+    fn load(&self) -> Result<blam_render::cache::texture_cache::OwnedTexture, String> {
+        use blam_render::cache::texture_cache::OwnedTexture;
         let (top, width, height) = self.top()?;
         let (bytes, mips) = signed_chain(&top, width, height);
         Ok(OwnedTexture::Raw {
             format: wgpu::TextureFormat::Rgba8Snorm,
-            kind: crate::app::model_preview::next::gpu::TextureKind::D2,
+            kind: blam_render::rasterizer::TextureKind::D2,
             width: width as u32,
             height: height as u32,
             mips,
@@ -1074,7 +1076,7 @@ mod tests {
     /// unblended (the control: the water's own state blends).
     #[test]
     fn the_alpha_clear_writes_alpha_only() {
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         let clear = H2WaterAlphaClear::new().unwrap_or_else(|why| panic!("{why}"));
         for (stage, kind) in [(&clear.stages.vertex, blam_shade::hlsl::emit::Stage::Vertex), (&clear.stages.fragment, blam_shade::hlsl::emit::Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL") };
@@ -1082,7 +1084,7 @@ mod tests {
         }
         let state = H2WaterAlphaClear::state();
         assert_eq!(state.write_mask[0], wgpu::ColorWrites::ALPHA.bits() as u8);
-        assert_eq!(state.blend[0], crate::app::model_preview::next::gpu::pipeline::BlendKey::NONE);
+        assert_eq!(state.blend[0], blam_render::rasterizer::rasterizer_states::BlendKey::NONE);
     }
 
     /// The pass's cull mode by name (the control: an unknown name keeps the
@@ -1184,7 +1186,7 @@ mod tests {
         for view in [[1230, 784], [2460, 1568], [64, 64]] {
             assert_eq!(target.size_at(view), [512, 256]);
         }
-        let scene = crate::app::model_preview::next::stages::desc::TargetDesc { size: None, ..reflection_target() };
+        let scene = blam_render::render::render_stages::TargetDesc { size: None, ..reflection_target() };
         assert_eq!(scene.size_at([1230, 784]), [1230, 784]);
         assert_eq!(reflection_texture().sampler.address[0], wgpu::AddressMode::ClampToEdge);
     }
@@ -1335,7 +1337,7 @@ mod tests {
         assert_eq!(cull, Some(CullKey::NONE), "water_static's cull state is none");
         assert!(!reflection.is_empty(), "the reflection extern is bound at a stage");
         let stages = super::super::shaders::link_translated(pass.vertex_source.as_deref().expect("translated"), pass.fragment.glsl()).unwrap_or_else(|why| panic!("{why}"));
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         use blam_shade::hlsl::emit::Stage;
         for (stage, kind) in [(&stages.vertex, Stage::Vertex), (&stages.fragment, Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("not GLSL") };

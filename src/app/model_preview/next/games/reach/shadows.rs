@@ -88,7 +88,8 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
 
 use super::level_frame::ReachSlot;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
@@ -97,17 +98,50 @@ use blam_sim::render::render_objects_static_lighting_reach::reach_casts_lightmap
 use crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations;
 use crate::app::model_preview::next::games::halo3::shadows::{CasterMaterials, box_transform, casts_own_shadow, follow_moving, invert4, prism_mesh};
 use blam_sim::render::render_lightmap_shadows::{ShadowBox, shadow_box, shadow_radii, shadow_view};
-use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, DEPTH_CLEAR, DepthBiasKey, PassState, SamplerState, ShaderId, StencilKey, VertexLayoutId};
+use blam_render::rasterizer::BlendKey;
+use blam_render::rasterizer::CompareKey;
+use blam_render::rasterizer::CullKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::DepthBiasKey;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::StencilKey;
+use blam_render::rasterizer::VertexLayoutId;
 use blam_sim::math::bounds::BoundingSphere;
 use blam_sim::math::bounds::SphereTest;
 use blam_sim::math::bounds::sphere_test;
-use crate::app::model_preview::next::scene::instance::Picked;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef,
-    PickId, Scene, VertexKind, VisibleSet,
-};
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
+use blam_render::render::render_picking::Picked;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_sim::visibility::visibility_collection::FadeRange;
+use blam_render::render::render_instance::Instance;
+use blam_render::render::render_instance::InstanceLighting;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshEntry;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetRef;
+use blam_render::render::TargetSet;
 #[cfg(test)]
 use blam_sim::math::real_math::dot;
 use blam_sim::math::real_math::length;
@@ -2279,10 +2313,10 @@ mod tests {
         use super::super::shaders::ReachShaders;
         use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         use blam_sim::render::render_view::DepthConvention;
         use blam_sim::math::bounds::Aabb;
-        use crate::app::model_preview::next::stages::TargetRef;
+        use blam_render::render::TargetRef;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloReach) else {
             eprintln!("no Reach kit, skipped");
             return;
@@ -2341,7 +2375,7 @@ mod tests {
                 let instance = &scene.instances[i as usize];
                 let mesh = &scene.meshes[instance.mesh.0 as usize].desc;
                 for part in &mesh.parts {
-                    let vertex = crate::app::model_preview::next::stages::executor::vertex_kind(instance.tags);
+                    let vertex = blam_render::render::render::vertex_kind(instance.tags);
                     let pass = scene.materials[part.material.0 as usize].passes.pass(GENERATE, vertex).expect("every mirror part answers the generate entry");
                     assert_eq!(pass.layout, mesh.layout_id(), "the mirror's layout is its pass's");
                     out.push((instance.mesh == MeshId(object), pass.fragment.is_some()));
@@ -2373,7 +2407,7 @@ mod tests {
         use super::super::shaders::ReachShaders;
         use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         use blam_sim::render::render_view::DepthConvention;
         use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
         let stage = rerender_shadow_stage(TargetRef::Frame(0), View::default());

@@ -62,13 +62,13 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn shoot(
         loaded: &LoadedLevel,
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        gpu: &blam_render::rasterizer::Gpu,
+        caches: &mut blam_render::cache::ResourceCaches,
         camera: &FlyingCamera,
         particles: bool,
     ) -> Vec<u8> {
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{Layer, LevelLayers, layered_frame, visible_level_layered};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
         let layers = if particles { LevelLayers::ALL_ON } else { LevelLayers::ALL_ON.without(Layer::Particles) };
@@ -87,8 +87,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn particle_pixels(
         loaded: &LoadedLevel,
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        gpu: &blam_render::rasterizer::Gpu,
+        caches: &mut blam_render::cache::ResourceCaches,
         camera: &FlyingCamera,
     ) -> usize {
         let with = shoot(loaded, gpu, caches, camera, true);
@@ -110,9 +110,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn riverworld_man_cannon_shafts_draw_as_the_camera_pitches_up() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         let Some(loaded) = riverworld() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_man_cannon_shafts_draw_as_the_camera_pitches_up") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("riverworld_man_cannon_shafts_draw_as_the_camera_pitches_up") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let low = particle_pixels(&loaded, gpu, &mut caches, &camera(&loaded, YAW, -0.22));
         let high = particle_pixels(&loaded, gpu, &mut caches, &camera(&loaded, YAW, -0.13));

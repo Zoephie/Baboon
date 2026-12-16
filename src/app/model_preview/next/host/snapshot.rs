@@ -28,12 +28,14 @@
 use eframe::egui;
 use eframe::egui_wgpu;
 
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::gpu::readback::read_back;
-use crate::app::model_preview::next::gpu::targets::LDR_FORMAT;
-use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, with_error_scope};
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::rasterizer::rasterizer_readback::read_back;
+use blam_render::rasterizer::rasterizer_render_targets::LDR_FORMAT;
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::SceneTargets;
+use blam_render::rasterizer::with_error_scope;
 use crate::app::model_preview::next::effects::held_bloom::HeldBloom;
-use crate::app::model_preview::next::stages::FrameStats;
+use blam_render::render::FrameStats;
 use std::sync::Arc;
 use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotRequest, TiledFinish, snapshot_refusal};
 
@@ -589,7 +591,7 @@ mod tests {
     /// expectation fails.
     #[test]
     fn the_gpu_matte_is_matte_pixel() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_gpu_matte_is_matte_pixel") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_gpu_matte_is_matte_pixel") else { return };
         let size = [16u32, 16];
         let mut black = Vec::new();
         let mut white = Vec::new();
@@ -674,7 +676,7 @@ mod tests {
     /// white.
     #[test]
     fn snapshots_matte_what_the_frame_draws() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("snapshots_matte_what_the_frame_draws") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("snapshots_matte_what_the_frame_draws") else { return };
         for limit in [4096, 96] {
             let request = request([150, 100], Vec::new());
             let calls = std::cell::Cell::new(0);
@@ -697,7 +699,7 @@ mod tests {
     /// whole and in tiles (where they come back for the worker to lay over).
     #[test]
     fn snapshot_helpers_land_where_they_are_on_screen() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("snapshot_helpers_land_where_they_are_on_screen") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("snapshot_helpers_land_where_they_are_on_screen") else { return };
         let mut mesh = egui::Mesh::default();
         mesh.add_colored_rect(egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(150.0, 50.0)), egui::Color32::RED);
         let helpers = vec![egui::ClippedPrimitive { clip_rect: egui::Rect::EVERYTHING, primitive: egui::epaint::Primitive::Mesh(mesh) }];
@@ -719,7 +721,7 @@ mod tests {
     /// draws nothing.
     #[test]
     fn a_snapshot_is_painted_once() {
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_snapshot_is_painted_once") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("a_snapshot_is_painted_once") else { return };
         let request = request([8, 8], Vec::new());
         let calls = std::cell::Cell::new(0);
         let mut red = clearing(Some([1.0, 0.0, 0.0]), &calls);

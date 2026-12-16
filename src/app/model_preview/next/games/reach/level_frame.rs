@@ -35,11 +35,23 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, ShaderId, StencilKey};
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName};
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::StencilKey;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::DrawOrder;
+use blam_render::render::FrameDesc;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 
 /// Stage 2: opaque parts' `shadow_generate`, depth only.
 pub const Z_PREPASS: EntryName = EntryName("reach_z_prepass");
@@ -803,7 +815,7 @@ pub fn is_bloom_stage(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::desc::TargetFormats;
+    use blam_render::render::render_stages::TargetFormats;
 
     fn names(frame: &FrameDesc) -> Vec<&'static str> {
         frame.stages.iter().map(|stage| stage.name).collect()
@@ -818,11 +830,11 @@ mod tests {
     /// higher. The control: the bitmap's lower rows outweigh its upper.
     #[test]
     fn reach_exposure_surface_weights_the_lower_screen() {
-        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
         let lower: u32 = REACH_EXPOSURE_WEIGHTS[90..].iter().map(|&w| u32::from(w)).sum();
         let upper: u32 = REACH_EXPOSURE_WEIGHTS[..90].iter().map(|&w| u32::from(w)).sum();
         assert!(lower > upper, "control: the bitmap's lower rows weigh more ({lower} against {upper})");
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("reach_exposure_surface_weights_the_lower_screen") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("reach_exposure_surface_weights_the_lower_screen") else { return };
         let stage = exposure_shader(0.4);
         let StageSource::Wgsl(fs) = &stage.source else { panic!("wgsl") };
         let meter = |alpha: &dyn Fn(u32) -> f32| crate::app::model_preview::next::games::halo3::camera_fx::meter_mini(gpu, fs, None, BLOOM_MINI_SIZE, alpha);
@@ -1081,13 +1093,16 @@ mod tests {
     /// that black; and the square itself is drawn either way.
     #[test]
     fn a_bright_square_blooms_past_itself() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use blam_sim::render::render_view::View;
         use blam_sim::render::render_view::{DepthConvention, look_along, reversed_infinite_projection};
-        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::rasterizer::Gpu;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::run_frame;
         use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, reach_bloomed_composite_stage};
         let Ok(gpu) = Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
@@ -1185,11 +1200,20 @@ mod tests {
     /// card lights the pixel either way.
     #[test]
     fn a_card_over_the_ground_leaves_the_ground_where_its_alpha_clips() {
-        use crate::app::model_preview::next::gpu::PassState;
+        use blam_render::rasterizer::PassState;
         use blam_sim::math::bounds::scale_translation;
-        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MaterialPasses, PartKind, PassRef, Scene, VertexKind, VertexLayout, VisibleSet};
-        use crate::app::model_preview::next::stages::executor::plan_frame;
-        use crate::app::model_preview::next::stages::executor::tests::{cube, place};
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render_methods::render_method_submit::MaterialId;
+        use blam_render::render_methods::render_method_submit::MaterialPasses;
+        use blam_render::render::render_mesh::PartKind;
+        use blam_render::render_methods::render_method_submit::PassRef;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render_methods::render_method_submit::VertexKind;
+        use blam_render::render::render_mesh::VertexLayout;
+        use blam_render::render::render_visibility::VisibleSet;
+        use blam_render::render::render::plan_frame;
+        use blam_render::render::render::tests::cube;
+        use blam_render::render::render::tests::place;
 
         struct Lit(u64);
         impl MaterialPasses for Lit {

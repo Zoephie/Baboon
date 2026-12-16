@@ -41,13 +41,19 @@ use blam_sim::scenario::scenario_fog_halo2::PatchyFog;
 use super::level::bitmap_texture;
 use super::level_frame::{Z_TARGET, fog_blend};
 use super::screen::{H2ScreenStage, LINEAR_CLAMP, ScreenCoord, ScreenVertex, screen_layout, screen_stage, screen_state};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::pipeline::BlendKey;
-use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
-use crate::app::model_preview::next::stages::desc::TargetRef;
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::Filter;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_stages::TargetRef;
 use blam_shade::dxbc::{Library, Role};
 use crate::core::source::TagSource;
 
@@ -472,7 +478,7 @@ mod tests {
         for (role, _) in PATCHY_PASSES {
             match screen_stage(&library, role) {
                 Ok(stage) => {
-                    let crate::app::model_preview::next::cache::shaders::StageSource::Wgsl(text) = &stage.fragment.source else { unreachable!() };
+                    let blam_render::rasterizer::rasterizer_shader_definitions::StageSource::Wgsl(text) = &stage.fragment.source else { unreachable!() };
                     let module = naga::front::wgsl::parse_str(text).map_err(|error| error.emit_to_string(text));
                     let checked = module.and_then(|module| {
                         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).map(|_| ()).map_err(|error| format!("{error:?}"))

@@ -1,6 +1,6 @@
 //! The matrices Halo 4's passes read by name, and its hologram light rig's.
 
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::camera_to_world;
 
 /// The matrix a Halo 4 hologram's light rig turns by: the skinning matrix of

@@ -10,7 +10,7 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
 use crate::app::model_preview::dx9::passes::shadow_pass;
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::probe::{dominant_light, frame_probe, gen3_shadow_alpha};
 
 /// `c_rasterizer::render_globals.k_shadow_resolution`.

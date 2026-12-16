@@ -384,7 +384,7 @@ impl ParticleSet {
     /// Effects card) or a slider sets reaches the field only through these,
     /// so every bake takes them (a set's values taken once when it was
     /// built hold the object at rest).
-    pub(in crate::app::model_preview) fn take_values(&mut self, frame: &crate::app::model_preview::frame::ModelGpuFrame) {
+    pub(in crate::app::model_preview) fn take_values(&mut self, frame: &blam_render::render::render::ModelGpuFrame) {
         let mut values = HashMap::new();
         for system in &self.systems {
             if !values.contains_key(&system.object)

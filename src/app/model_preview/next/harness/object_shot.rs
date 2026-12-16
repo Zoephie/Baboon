@@ -61,17 +61,20 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::cache::Budget;
+use blam_render::cache::ResourceCaches;
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::SceneTargets;
 use crate::app::model_preview::next::host::object_draws::build_object_draws;
 use crate::app::model_preview::next::host::object_view::{ObjectDraw, draw_with_frame};
 use crate::app::model_preview::next::host::snapshot::{SnapshotDraw, SnapshotDrawn, draw_snapshot};
-use crate::app::model_preview::next::stages::FrameStats;
+use blam_render::render::FrameStats;
 use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotRequest};
 use crate::core::source::TagSource;
 
-use super::shot::{Shot, shoot_into};
+use blam_render::harness::shot::Shot;
+use blam_render::harness::shot::shoot_into;
 
 /// Times a frame is drawn again while its pipelines are still being built.
 const PIPELINE_ROUNDS: usize = 8;
@@ -350,7 +353,7 @@ mod tests {
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(shot_game()) else {
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("h2_shot") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("h2_shot") else {
             return;
         };
         eprintln!("adapter {}", gpu.adapter_key());
@@ -414,7 +417,7 @@ mod tests {
             eprintln!("the_shot_tool_plays_an_event_to_the_shot: kit skipped (no Halo CE kit)");
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("the_shot_tool_plays_an_event_to_the_shot") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_shot_tool_plays_an_event_to_the_shot") else {
             return;
         };
         let shot = Shot { model: "characters\\cyborg\\cyborg".to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some("biped".to_owned()) };
@@ -452,7 +455,7 @@ mod tests {
             eprintln!("skip: BABOON_SHADOWGEN_SHOTS / BABOON_SHADOWGEN_MODELS not set");
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("shadowgen_object_view_shots") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("shadowgen_object_view_shots") else { return };
         for spec in models.split(',') {
             let (game, rest) = spec.split_once(':').expect("<game>:<model>@<yaw>");
             let (model, yaw) = rest.split_once('@').unwrap_or((rest, "0.6"));
@@ -503,7 +506,7 @@ mod tests {
             (GameId::HaloReach, "objects\\characters\\spartans\\spartans", None, "shield"),
             (GameId::Halo2, "objects\\characters\\masterchief\\masterchief", None, "shield"),
         ];
-        let Some(gpu) = super::super::device::gpu_for("an_effects_card_play_draws_its_particles_in_each_game") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("an_effects_card_play_draws_its_particles_in_each_game") else {
             return;
         };
         let mut tried = 0;
@@ -585,7 +588,7 @@ mod tests {
         assert!(flame.iter().any(|(permutation, shown)| permutation == "armor_fx_00" && *shown), "control: armor_fx_00's systems show: {flame:?}");
         assert!(flame.iter().all(|(permutation, shown)| *shown == (permutation == "armor_fx_00")), "only that permutation's: {flame:?}");
         // The picture at rest: nothing of the armor effect draws.
-        let Some(gpu) = super::super::device::gpu_for("halo4_armor_effects_draw_only_on_their_shown_permutation") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("halo4_armor_effects_draw_only_on_their_shown_permutation") else {
             return;
         };
         let with = shoot_with_options(gpu, &source, &shot, &options(true));
@@ -614,7 +617,7 @@ mod tests {
             eprintln!("halo4_hologram_draws_over_the_grid: kit skipped");
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("halo4_hologram_draws_over_the_grid") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("halo4_hologram_draws_over_the_grid") else {
             return;
         };
         let shot = Shot { model: "objects\\characters\\storm_cortana\\storm_cortana".to_owned(), shaders: true, lights: true, yaw: 0.3, pitch: 0.15, kind: Some("biped".to_owned()) };

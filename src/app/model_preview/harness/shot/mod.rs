@@ -10,7 +10,7 @@ use crate::app::model_preview::*;
 use crate::app::model_preview::state::ModelRenderMode;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::common::camera::preview_center_radius;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::load::PreviewLoadSettings;
 use crate::app::model_preview::load::load_model_preview;
 use crate::app::model_preview::common::grid::preview_background;

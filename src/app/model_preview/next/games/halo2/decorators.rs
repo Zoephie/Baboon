@@ -66,24 +66,27 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::decorators::decorators_halo2::DecoratorSlot;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelUse;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use blam_render::rasterizer::ShaderId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render::render_mesh::VertexAttribute;
+use blam_render::render::render_mesh::VertexFormat;
+use blam_render::render::render_mesh::VertexLayout;
 use blam_sim::math::bounds::Aabb;
-use crate::app::model_preview::next::scene::DrawContext;
-use crate::app::model_preview::next::scene::EntryName;
-use crate::app::model_preview::next::scene::MaterialEntry;
-use crate::app::model_preview::next::scene::MaterialId;
-use crate::app::model_preview::next::scene::MaterialPasses;
-use crate::app::model_preview::next::scene::MeshDesc;
-use crate::app::model_preview::next::scene::MeshPart;
-use crate::app::model_preview::next::scene::PartKind;
-use crate::app::model_preview::next::scene::PassRef;
-use crate::app::model_preview::next::scene::SortPoint;
-use crate::app::model_preview::next::scene::VertexKind;
-use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialEntry;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshPart;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_mesh::SortPoint;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render::HEADER_BYTES;
 
 /// A cell's edge, world units.
 pub const CELL: f32 = 8.0;
@@ -311,7 +314,7 @@ pub enum TranslatedUse {
     Water {
         water: Box<Halo2Water>,
         z_far: f32,
-        cull: Option<crate::app::model_preview::next::gpu::pipeline::CullKey>,
+        cull: Option<blam_render::rasterizer::rasterizer_states::CullKey>,
         named: Vec<(String, u32)>,
         flipbook: Option<Arc<super::water::WaterFlipbook>>,
     },

@@ -26,17 +26,25 @@ use blam_sim::tag_files::TagRef;
 use super::detail_objects::{CeDetailObjects, DETAIL_OBJECTS, DETAIL_TAG, ce_place_detail_instances};
 use super::structure::CeStructureBuilder;
 use crate::app::model_preview::decorators::DecoratorSet;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::shaders::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use crate::app::model_preview::next::games::halo3::object_decorators::{draw_from_direct_view, shown_types};
-use crate::app::model_preview::next::gpu::DEPTH_CLEAR;
+use blam_render::rasterizer::DEPTH_CLEAR;
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
-use crate::app::model_preview::next::scene::{Scene, VisibleSet};
+use blam_render::render::render_scene::Scene;
+use blam_render::render::render_visibility::VisibleSet;
 #[cfg(test)]
-use crate::app::model_preview::next::scene::DrawableTags;
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, TargetRef, TargetSet};
-use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, StageDesc};
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_stages::DrawOrder;
+use blam_render::render::render_stages::PassFilter;
+use blam_render::render::render_stages::Select;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::render_stages::TargetSet;
+use blam_render::render::ClearValues;
+use blam_render::render::FrameDesc;
+use blam_render::render::StageDesc;
 use crate::core::source::TagSource;
 
 /// `frame`'s detail object collection, when it is one.

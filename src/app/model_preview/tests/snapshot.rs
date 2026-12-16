@@ -8,11 +8,11 @@
 //! bottom row first as the wgpu snapshot mattes them (GL's tests read half
 //! floats); the snapshot's image is top row first.
 
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
-use crate::app::model_preview::next::gpu::Gpu;
-use crate::app::model_preview::next::harness::device;
+use blam_render::rasterizer::Gpu;
+use blam_render::harness::device;
 use crate::app::model_preview::next::effects::held_bloom::{HeldBloom, WHOLE as WHOLE_WINDOW};
 use crate::app::model_preview::next::harness::object_shot::ObjectRig;
 use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotRequest};

@@ -74,18 +74,29 @@ use crate::app::model_preview::next::games::halo_ce::decals::{PlacedDecals, ce_p
 use crate::app::model_preview::next::games::halo_ce::level_objects::{CeLevelObjects, CeObjectBuilder, ce_place_level_objects};
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::structure::{CeLevelPart, CeStructureBuilder, ce_bsp_structure, ce_level_frame, ce_sky_stage};
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::games::halo_ce::materials::{DECAL, OPAQUE, TRANSPARENT};
 use crate::app::model_preview::next::games::halo_ce::structure::{DIFFUSE, IMMEDIATE, LIGHTMAP, MIRROR_GLASS, TRANSPARENT_WATER, structure_layout};
-use crate::app::model_preview::next::gpu::{ShaderId, VertexLayoutId};
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
 use crate::app::model_preview::next::level::debug_frame::material_colour;
-use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, PickId, Scene, VertexKind};
-use crate::app::model_preview::next::stages::FrameDesc;
-use crate::app::model_preview::next::stages::plain::PlainMaterial;
-use crate::app::model_preview::next::stages::desc::{StageKind, StageView, TargetRef};
-use crate::app::model_preview::next::stages::StageDesc;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::SortLayer;
+use blam_render::render_methods::render_method_submit::StorageData;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render::render_instance::PickId;
+use blam_render::render::render_scene::Scene;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::FrameDesc;
+use blam_render::render::render_plain::PlainMaterial;
+use blam_render::render::render_stages::StageKind;
+use blam_render::render::render_stages::StageView;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::StageDesc;
 use blam_sim::render::render_view::{Mat4, look_along};
 use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::games::halo_ce::structure::{CeStructureMaterial, MIRROR_COLOR, MIRROR_DEPTH, ce_mirror_glass_stage, ce_mirror_reflection_stage, mirror_targets};
@@ -100,7 +111,7 @@ use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeLightRec
 use crate::app::model_preview::next::games::halo_ce::shadows::{CeShadows, casts_in, ce_place_shadows, ce_shadow_stages};
 use crate::app::model_preview::next::games::halo_ce::specular_lights::{CeSpecularReceivers, LIGHT_SPECULAR, ce_place_specular_receivers};
 use crate::app::model_preview::next::games::halo_ce::sun_glow::{CeSunGlow, ce_place_sun_glow, ce_sun_glow_stages};
-use crate::app::model_preview::next::scene::VisibleSet;
+use blam_render::render::render_visibility::VisibleSet;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
@@ -312,7 +323,10 @@ impl CePart {
 /// The dynamic lights' diffuse stage (pass 8): every light's receivers from
 /// `view`, each through its (light, environment) material, added.
 pub fn ce_light_stage(view: View, instances: &[u32]) -> StageDesc {
-    use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, TargetSet};
+    use blam_render::render::render_stages::DrawOrder;
+    use blam_render::render::render_stages::PassFilter;
+    use blam_render::render::render_stages::Select;
+    use blam_render::render::render_stages::TargetSet;
     StageDesc {
         name: "dynamic lights",
         kind: StageKind::Draw,
@@ -328,7 +342,10 @@ pub fn ce_light_stage(view: View, instances: &[u32]) -> StageDesc {
 /// The dynamic lights' specular stage (pass 12): every light's specular
 /// receivers from `view`, each through its (light, environment) material.
 pub fn ce_specular_stage(view: View, instances: &[u32]) -> StageDesc {
-    use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, TargetSet};
+    use blam_render::render::render_stages::DrawOrder;
+    use blam_render::render::render_stages::PassFilter;
+    use blam_render::render::render_stages::Select;
+    use blam_render::render::render_stages::TargetSet;
     StageDesc {
         name: "specular lights",
         kind: StageKind::Draw,
@@ -410,7 +427,7 @@ impl MaterialPasses for CeDebugEntries {
         if is_plain(entry) { None } else { self.inner.blend_constant(entry) }
     }
 
-    fn pose(&self, scene: &crate::app::model_preview::next::scene::Scene, instance: u32) -> Option<Arc<Vec<[f32; 4]>>> {
+    fn pose(&self, scene: &blam_render::render::render_scene::Scene, instance: u32) -> Option<Arc<Vec<[f32; 4]>>> {
         self.inner.pose(scene, instance)
     }
 
@@ -839,7 +856,8 @@ mod tests {
     use blam_sim::math::bounds::dot;
     use blam_sim::math::bounds::normalize;
     use blam_sim::math::bounds::sub;
-    use crate::app::model_preview::next::scene::{DrawableTags, VisibleSet};
+    use blam_render::render::render_instance::DrawableTags;
+    use blam_render::render::render_visibility::VisibleSet;
 
     /// The mirrored view keeps what lies on the real camera's side of the
     /// mirror and clips what lies behind it (between the mirrored camera
@@ -1031,8 +1049,9 @@ mod tests {
     /// and not from a cluster that does not name it (the control).
     #[test]
     fn ce_shared_surfaces_draw_once_from_either_cluster() {
-        use crate::app::model_preview::next::scene::cull::RegionCluster;
-        use crate::app::model_preview::next::scene::{VisibilityRegionView, cull};
+        use blam_render::render::render_visibility::RegionCluster;
+        use blam_render::render::render_visibility::VisibilityRegionView;
+        use blam_render::render::render_visibility::cull;
         let Some((_, scene)) = compose(LEVELS[1].0) else { return };
         let ce = scene.ce.as_ref().expect("a CE part");
         let mut seen: HashMap<[u32; 9], u32> = HashMap::new();
@@ -1140,11 +1159,12 @@ mod tests {
     }
 
     fn mirror_gate(scenario: &str, name: &'static str, stage: &str, entry: EntryName) {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render::run_frame;
         let Some((level, scene)) = compose(scenario) else { return };
         let Some(gpu) = device::gpu_for(name) else { return };
         let ce = scene.ce.as_ref().expect("a CE part");
@@ -1228,7 +1248,9 @@ mod tests {
             // target itself (copied over the frame), the depth EQUAL test,
             // the destination-alpha factor, or the sampled colour.
             use crate::app::model_preview::next::games::halo_ce::structure::mirror_pass_state;
-            use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, PassState};
+            use blam_render::rasterizer::BlendKey;
+            use blam_render::rasterizer::CompareKey;
+            use blam_render::rasterizer::PassState;
             let mut shown = frame.clone();
             shown.stages.push(StageDesc {
                 name: "mirror probe",
@@ -1270,7 +1292,7 @@ mod tests {
             // its block carries beside the lightmap pass's of the same part.
             {
                 use crate::app::model_preview::next::games::halo_ce::structure::STRUCTURE_STRIDE;
-                use crate::app::model_preview::next::scene::material::DrawContext;
+                use blam_render::render_methods::render_method_submit::DrawContext;
                 let float = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
                 let found = scene.scene.instances.iter().enumerate().take(ce.structure_instances as usize).find_map(|(i, instance)| {
                     let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
@@ -1358,8 +1380,8 @@ mod tests {
                     // the lightmap pass and through the mirror pass as a last
                     // stage, dst × red, depth ALWAYS, its cull and no cull.
                     {
-                        use crate::app::model_preview::next::scene::Scene;
-                        use crate::app::model_preview::next::scene::material::MaterialEntry;
+                        use blam_render::render::render_scene::Scene;
+                        use blam_render::render_methods::render_method_submit::MaterialEntry;
                         let only = part.clone();
                         let mut cut = Scene {
                             meshes: scene.scene.meshes.clone(),
@@ -1387,7 +1409,7 @@ mod tests {
                         };
                         let (base, base_stats) = shoot(&frame);
                         for (label, probe_entry) in [("lightmap", LIGHTMAP), ("mirror", entry)] {
-                            for (cull_label, cull) in [("its cull", None), ("no cull", Some(crate::app::model_preview::next::gpu::CullKey::NONE))] {
+                            for (cull_label, cull) in [("its cull", None), ("no cull", Some(blam_render::rasterizer::CullKey::NONE))] {
                                 let mut alone = frame.clone();
                                 let mut state = PassState {
                                     blend: [BlendKey::new(Some(wgpu::BlendState { color: keep_red, alpha: keep_red })); 4],
@@ -1401,8 +1423,8 @@ mod tests {
                                 alone.stages.push(StageDesc {
                                     name: "part probe",
                                     kind: StageKind::Draw,
-                                    targets: crate::app::model_preview::next::stages::desc::TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
-                                    select: crate::app::model_preview::next::stages::desc::Select { tags: DrawableTags::STRUCTURE, pass: crate::app::model_preview::next::stages::desc::PassFilter::All },
+                                    targets: blam_render::render::render_stages::TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                                    select: blam_render::render::render_stages::Select { tags: DrawableTags::STRUCTURE, pass: blam_render::render::render_stages::PassFilter::All },
                                     entry: probe_entry,
                                     state_override: Some(state),
                                     blend_constant: Some([1.0, 0.0, 0.0, 1.0]),
@@ -1424,7 +1446,7 @@ mod tests {
                     // red, depth ALWAYS, no stencil, cull as each pass (and once
                     // with no cull). Which entries' draws land at all.
                     for (label, probe_entry) in [("lightmap", LIGHTMAP), ("diffuse", DIFFUSE), ("mirror", entry)] {
-                        for (cull_label, cull) in [("its cull", None), ("no cull", Some(crate::app::model_preview::next::gpu::CullKey::NONE))] {
+                        for (cull_label, cull) in [("its cull", None), ("no cull", Some(blam_render::rasterizer::CullKey::NONE))] {
                             let mut alone = frame.clone();
                             let mut state = PassState {
                                 blend: [BlendKey::new(Some(wgpu::BlendState { color: keep_red, alpha: keep_red })); 4],
@@ -1438,8 +1460,8 @@ mod tests {
                             alone.stages.push(StageDesc {
                                 name: "instance probe",
                                 kind: StageKind::Draw,
-                                targets: crate::app::model_preview::next::stages::desc::TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
-                                select: crate::app::model_preview::next::stages::desc::Select { tags: DrawableTags::STRUCTURE, pass: crate::app::model_preview::next::stages::desc::PassFilter::All },
+                                targets: blam_render::render::render_stages::TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                                select: blam_render::render::render_stages::Select { tags: DrawableTags::STRUCTURE, pass: blam_render::render::render_stages::PassFilter::All },
                                 entry: probe_entry,
                                 state_override: Some(state),
                                 blend_constant: Some([1.0, 0.0, 0.0, 1.0]),
@@ -1538,16 +1560,24 @@ mod tests {
     /// object path gave before) it covers none.
     #[test]
     fn ce_transparent_structure_draws_its_front() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo_ce::structure::turned_cull;
-        use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, PassState, SceneTargets};
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::scene::Scene;
-        use crate::app::model_preview::next::scene::material::MaterialEntry;
-        use crate::app::model_preview::next::scene::mesh::MeshPart;
-        use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, TargetSet};
-        use crate::app::model_preview::next::stages::run_frame;
+        use blam_render::rasterizer::BlendKey;
+        use blam_render::rasterizer::CompareKey;
+        use blam_render::rasterizer::CullKey;
+        use blam_render::rasterizer::PassState;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render::render_scene::Scene;
+        use blam_render::render_methods::render_method_submit::MaterialEntry;
+        use blam_render::render::render_mesh::MeshPart;
+        use blam_render::render::render_stages::ClearValues;
+        use blam_render::render::render_stages::PassFilter;
+        use blam_render::render::render_stages::Select;
+        use blam_render::render::render_stages::TargetSet;
+        use blam_render::render::run_frame;
         let float = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         let entries = [TRANSPARENT, IMMEDIATE, TRANSPARENT_WATER, MIRROR_GLASS];
         for (scenario, name) in LEVELS {
@@ -1619,7 +1649,7 @@ mod tests {
                     name: "clear",
                     kind: StageKind::Clear,
                     targets: targets.clone(),
-                    clear: Some(ClearValues { color: Some([1.0, 1.0, 1.0, 1.0]), depth: Some(crate::app::model_preview::next::gpu::DEPTH_CLEAR), stencil: Some(0) }),
+                    clear: Some(ClearValues { color: Some([1.0, 1.0, 1.0, 1.0]), depth: Some(blam_render::rasterizer::DEPTH_CLEAR), stencil: Some(0) }),
                     ..StageDesc::default()
                 }];
                 if let Some(cull) = cull {
@@ -1693,11 +1723,13 @@ mod tests {
     /// notes and timings are printed. `BABOON_APP_SHOTS` saves the frames.
     #[test]
     fn ce_levels_compose_and_draw() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render::FrameStats;
+        use blam_render::render::run_frame;
         let Some(gpu) = device::gpu_for("ce_levels_compose_and_draw") else { return };
         let mut failures = Vec::new();
         let (mut fog_changed, mut sky_changed, mut decal_changed, mut levels) = (false, false, false, 0);
@@ -1973,15 +2005,15 @@ mod tests {
 
     /// One settled frame of `scene` from `view`, every instance visible.
     fn settled_frame(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
-        targets: &crate::app::model_preview::next::gpu::SceneTargets,
+        gpu: &blam_render::rasterizer::Gpu,
+        caches: &mut blam_render::cache::ResourceCaches,
+        targets: &blam_render::rasterizer::SceneTargets,
         scene: &LevelScene,
         frame: &FrameDesc,
         view: &View,
-    ) -> (Vec<u8>, crate::app::model_preview::next::stages::FrameStats) {
-        use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::stages::run_frame;
+    ) -> (Vec<u8>, blam_render::render::FrameStats) {
+        use blam_render::harness::shot::shoot_into;
+        use blam_render::render::run_frame;
         let all = VisibleSet { instances: (0..scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
         let mut last = None;
         for _ in 0..8 {
@@ -2008,9 +2040,10 @@ mod tests {
     /// density 0), gets no stage. Prints each level's fog screens.
     #[test]
     fn ce_fog_screen_draws_inside_the_fog() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
         use blam_sim::render::render_fog_halo1::PlanarFogSource;
         let Some(gpu) = device::gpu_for("ce_fog_screen_draws_inside_the_fog") else { return };
         let mut levels = 0;
@@ -2089,10 +2122,11 @@ mod tests {
     /// camera turned away (the flare behind the eye), changes nothing.
     #[test]
     fn ce_lens_flares_draw() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo_ce::flares::{FlarePlace, FlareSource};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
         let Some(gpu) = device::gpu_for("ce_lens_flares_draw") else { return };
         let (mut levels, mut sources, mut drawn) = (0, 0usize, false);
         for (scenario, name) in LEVELS {
@@ -2214,10 +2248,11 @@ mod tests {
     /// light), draws nothing (≤ 2 pixels): its occlusion square is hidden.
     #[test]
     fn ce_object_light_flares_draw_and_walls_hide_them() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo_ce::flares::FlarePlace;
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
         use blam_sim::physics::collision_bsp::CollisionTestFlags;
         use blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster;
         use blam_tags::math::{RealPoint3d, RealVector3d};
@@ -2356,11 +2391,12 @@ mod tests {
     /// camera turned away draws no chain.
     #[test]
     fn ce_sun_glow_follows_the_flares() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
         use crate::app::model_preview::next::games::halo_ce::flares::FlarePlace;
         use crate::app::model_preview::next::games::halo_ce::sun_glow::{SUN_GLOW_STAGE_NAMES, draws_sun_glow};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
         let Some(gpu) = device::gpu_for("ce_sun_glow_follows_the_flares") else { return };
         let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
         let is_glow = |name: &str| SUN_GLOW_STAGE_NAMES.contains(&name);
@@ -2539,9 +2575,10 @@ mod tests {
     /// out (the map stays clear), changes nothing.
     #[test]
     fn ce_object_shadows_darken_the_structure() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
         let Some(gpu) = device::gpu_for("ce_object_shadows_darken_the_structure") else { return };
         let shadow_stages = ["shadow map", "shadow blur", "shadows"];
         let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
@@ -2677,9 +2714,10 @@ mod tests {
     /// changes nothing.
     #[test]
     fn ce_dynamic_lights_add_to_the_structure() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
         let Some(gpu) = device::gpu_for("ce_dynamic_lights_add_to_the_structure") else { return };
         let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
         let (mut levels, mut lights, mut drawn) = (0, 0usize, false);
@@ -2774,9 +2812,10 @@ mod tests {
     /// camera turned away, changes nothing.
     #[test]
     fn ce_specular_lights_highlight_the_structure() {
-        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-        use crate::app::model_preview::next::gpu::SceneTargets;
-        use crate::app::model_preview::next::harness::device;
+        use blam_render::cache::Budget;
+        use blam_render::cache::ResourceCaches;
+        use blam_render::rasterizer::SceneTargets;
+        use blam_render::harness::device;
         let Some(gpu) = device::gpu_for("ce_specular_lights_highlight_the_structure") else { return };
         let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
         let (mut levels, mut reaching, mut drawn) = (0, 0usize, false);
@@ -2886,7 +2925,7 @@ mod tests {
         use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use crate::app::model_preview::next::games::halo_ce::structure::LIGHTMAP;
-        use crate::app::model_preview::next::scene::VertexKind;
+        use blam_render::render_methods::render_method_submit::VertexKind;
         let scenario = LEVELS[4].0;
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -2924,7 +2963,7 @@ mod tests {
         assert!(skies(unnamed_ce) > 0 && skies(unnamed_ce) == skies(named_ce), "the sky drawn plainly");
         // Every structure part answers its stage: an opaque one the lightmap
         // stage, a transparent one its shader's slot.
-        use crate::app::model_preview::next::scene::PartKind;
+        use blam_render::render::render_mesh::PartKind;
         let scene = &unnamed.scene;
         let slots = [IMMEDIATE, TRANSPARENT_WATER, TRANSPARENT, MIRROR_GLASS];
         for instance in scene.instances.iter().take(unnamed_ce.structure_instances as usize) {

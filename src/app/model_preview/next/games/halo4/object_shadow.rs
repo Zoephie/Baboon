@@ -49,7 +49,7 @@ use super::materials::{H4Material, NORMAL_TARGET, normal_axis};
 #[cfg(test)]
 use super::materials::H4LevelGlobals;
 use super::shadows::{SHADOW_SIDE, across_source, down_source};
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 #[cfg(test)]
 use blam_sim::render_methods::render_method_types::Gen3Value;
@@ -60,22 +60,46 @@ use blam_sim::render::render_lightmap_shadows_halo4::FADE;
 use blam_sim::render::render_lightmap_shadows_halo4::H4ShadowCamera;
 use blam_sim::render::render_lightmap_shadows_halo4::SLOPE_BIAS;
 use blam_sim::render::render_lightmap_shadows_halo4::VSM;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
+use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
 use crate::app::model_preview::next::games::halo3::materials::node_rows;
 use crate::app::model_preview::next::games::halo3::shadows::{SHADOW_MAP_FORMAT, invert4};
 use crate::app::model_preview::next::games::reach::materials::{NodeMaps, mapped_pose};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, SamplerState, ShaderId, VertexLayoutId};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{
-    DrawContext, DrawableTags, EntryName, Instance, MaterialId, MaterialPasses, MeshDesc, MeshId, PartKind, PassRef, VertexKind, VisibleSet,
-};
-use crate::app::model_preview::next::scene::mesh::VertexLayout;
-use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::{ClearValues, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use blam_render::rasterizer::rasterizer_states::BlendKey;
+use blam_render::rasterizer::rasterizer_states::CullKey;
+use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
+use blam_render::rasterizer::DEPTH_CLEAR;
+use blam_render::rasterizer::PassState;
+use blam_render::rasterizer::SamplerState;
+use blam_render::rasterizer::ShaderId;
+use blam_render::rasterizer::VertexLayoutId;
+use blam_render::render_methods::render_method_submit::MaterialTexture;
+use blam_render::render_methods::render_method_submit::DrawContext;
+use blam_render::render::render_instance::DrawableTags;
+use blam_render::render_methods::render_method_submit::EntryName;
+use blam_render::render::render_instance::Instance;
+use blam_render::render_methods::render_method_submit::MaterialId;
+use blam_render::render_methods::render_method_submit::MaterialPasses;
+use blam_render::render::render_mesh::MeshDesc;
+use blam_render::render::render_mesh::MeshId;
+use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::PassRef;
+use blam_render::render_methods::render_method_submit::VertexKind;
+use blam_render::render::render_visibility::VisibleSet;
+use blam_render::render::render_mesh::VertexLayout;
+use blam_render::render::render_stages::TargetRef;
+use blam_render::render::ClearValues;
+use blam_render::render::PassFilter;
+use blam_render::render::Select;
+use blam_render::render::StageDesc;
+use blam_render::render::StageKind;
+use blam_render::render::StageView;
+use blam_render::render::TargetDesc;
+use blam_render::render::TargetSet;
 use blam_shade::interface::texture_binding;
 
 /// The object's depth mirror: drawn only by the generate stage.
@@ -711,7 +735,7 @@ mod tests {
     /// control: with every material a caster, no part is marked.
     #[test]
     fn only_casters_reach_the_generate() {
-        use crate::app::model_preview::next::scene::MeshPart;
+        use blam_render::render::render_mesh::MeshPart;
         let mut object = screen_quad(&[MaterialId(0)]);
         let second = MeshPart { material: MaterialId(1), ..object.parts[0].clone() };
         object.parts.push(second);

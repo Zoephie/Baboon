@@ -19,7 +19,7 @@ use eframe::egui;
 use super::{CARD_MEASURE, LabelRole, OverlayCx, OverlayKey, OverlayKind, OverlayOut};
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::stages::overlay::OverlayLines;
+use blam_render::render::render_debug::OverlayLines;
 
 pub const RULER: OverlayKey = OverlayKey("ruler");
 

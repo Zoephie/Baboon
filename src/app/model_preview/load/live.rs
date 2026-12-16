@@ -10,7 +10,10 @@
 
 use crate::app::Baboon;
 use crate::app::model_preview::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
-use crate::app::model_preview::materials::{MaterialEdit, ResolvedMaterial, resolve_caches, resolve_model_materials};
+use crate::app::model_preview::materials::MaterialEdit;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::materials::resolve_caches;
+use crate::app::model_preview::materials::resolve_model_materials;
 use crate::app::{kits::KitStamp, shell::{WorkerMessage, spawn_worker}};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
