@@ -9,9 +9,6 @@ mod contrails;
 pub(in crate::app::model_preview) mod draw;
 #[cfg(test)]
 mod effects;
-#[cfg(test)]
-mod flags;
-pub(super) mod flag_geometry;
 pub(in crate::app::model_preview) mod frame;
 #[cfg(test)]
 mod functions;
