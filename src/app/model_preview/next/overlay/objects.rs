@@ -30,7 +30,7 @@
 //!   bounding sphere (`render_debug_sphere`, `render/render_debug.cpp:1001`:
 //!   three circles of 16 segments) at the definition's offset, radius ×
 //!   scale, 0.25 where the radius is 0. Collision and physics are the object
-//!   preview's own geometry (`load::overlays`, `ce::overlays`) placed at each
+//!   preview's own geometry (`load::overlays`, the engine's `physics::collision_models_halo1`) placed at each
 //!   placement, read on a worker ([`service_debug_models`], the panel calls
 //!   it each frame) the first time either is on for a level.
 //! - Not offered: **Draw objects not created automatically**. Baboon opens
@@ -290,7 +290,7 @@ pub fn read_debug_models(roots: &KitRoots, definitions: &[(String, String)]) -> 
         };
         let mut lines = ModelLines::default();
         if roots.game == GameId::HaloCe {
-            match crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(&object, &reader) {
+            match blam_sim::physics::collision_models_halo1::halo1_object_collision_overlay(&object, &reader) {
                 Ok(Some(preview)) => lines.collision = preview_edges(&preview),
                 Ok(None) => {}
                 Err(error) => models.notes.push(format!("debug objects: {error}")),

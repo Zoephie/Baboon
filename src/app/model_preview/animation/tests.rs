@@ -5,9 +5,8 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagEntry, TagNameIndex, TagSource};
-use crate::app::model_preview::ce::animation::{
-    ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose, load_object_animations,
-};
+use crate::app::model_preview::ce::animation::load_object_animations;
+use blam_sim::animations::animation_data_halo1::{ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose};
 use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
 use crate::app::model_preview::data::ModelPreviewData;
 use blam_sim::models::models::ModelVariant;

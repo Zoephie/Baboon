@@ -306,7 +306,7 @@ pub(in crate::app::model_preview) fn draw_ce_effects(
         shots: &mut state.ce.shots,
         scales: &mut state.ce.event_scales,
         time: frame::preview_clock(ui),
-        labels: &data.ce.effect_labels,
+        labels: &data.ce_effect_labels,
     };
     draw_ce_event_effects(ui, controls);
 }

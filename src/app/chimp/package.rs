@@ -374,10 +374,9 @@ impl ChimpDocumentUi {
 /// import list carries far more than its materials, and this is the same rule
 /// the material list written into an exported mesh already relies on — so the
 /// textures exported alongside a mesh belong to the materials named in it.
-pub(super) fn is_chimp_material_package(path: &str) -> bool {
-    let leaf = path.rsplit('/').next().unwrap_or(path);
-    leaf.starts_with("MI_") || leaf.starts_with("M_")
-}
+///
+/// The engine's (`blam_tags::iostore::world::model_meshes::is_material_package`).
+pub(super) use blam_tags::iostore::world::model_meshes::is_material_package as is_chimp_material_package;
 
 /// A mesh's material names in its own slot order, which is what a section's
 /// material index counts in (`Materials` on a SkeletalMesh, `StaticMaterials`
@@ -443,16 +442,10 @@ fn chimp_slot_material_names(
         .collect()
 }
 
-/// The materials a package imports (`MI_`/`M_` packages), by leaf name, in
-/// import order: a mesh's default slot materials when its slots don't say.
-pub(in crate::app) fn material_import_names(header: &FZenPackageHeader) -> Vec<String> {
-    header
-        .imported_package_names
-        .iter()
-        .filter(|path| is_chimp_material_package(path))
-        .map(|path| path.rsplit('/').next().unwrap_or(path).to_owned())
-        .collect()
-}
+// The materials a package imports (`MI_`/`M_` packages), by leaf name, in
+// import order: a mesh's default slot materials when its slots don't say.
+// The engine's (`blam_tags::iostore::world::model_meshes`).
+pub(in crate::app) use blam_tags::iostore::world::model_meshes::material_import_names;
 
 fn decode_chimp_mesh_preview(
     world: &World,

@@ -151,7 +151,7 @@ pub(super) fn own_object_overlays(
     let object = is_object_family_group(model.header.group_tag, reader.source().game());
     (blam_tags::game::Game::of(model) == blam_tags::game::Game::Halo1 && object).then(|| {
         (
-            crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(model, reader),
+            blam_sim::physics::collision_models_halo1::halo1_object_collision_overlay(model, reader),
             Ok(None),
         )
     })
@@ -188,7 +188,7 @@ pub(in crate::app::model_preview) fn own_state_moves(
     data: &ModelPreviewData,
     function_values: Option<&blam_sim::objects::object_functions::FunctionValues>,
 ) -> bool {
-    crate::app::model_preview::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
+    blam_sim::objects::objects_halo1::object_functions(&data.object).any(|functions| functions.move_at_rest())
         || data.model.reach.shield.as_ref().is_some_and(|shield| {
             let damage = function_values
                 .and_then(|values| values.get(blam_sim::objects::damage_reach::SHIELD_DAMAGE))
@@ -231,7 +231,7 @@ pub(in crate::app::model_preview) fn own_clip_after_listing(
     let Some(clip) = waiting.take() else {
         return OwnClip::NotOwn;
     };
-    match crate::app::model_preview::ce::weapons::clip_after_listing(
+    match blam_sim::units::units_halo1::clip_after_listing(
         weapons,
         clips,
         &clip,
@@ -318,7 +318,7 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
     }
     match blam_tags::game::Game::of(shader) {
         blam_tags::game::Game::Halo1 => {
-            Some(crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader(
+            Some(blam_render::render_methods::render_method_submit_halo1::resolve::resolve_ce_shader(
                 reader,
                 shader,
                 group,

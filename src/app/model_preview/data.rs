@@ -57,9 +57,10 @@ pub(in crate::app) struct ModelPreviewData {
     /// (see `resolve_model_textures`). Plain ones stay drawn with Game Shaders
     /// off; turned on, they are resolved again.
     pub(in crate::app) textures_game_shaders: bool,
-    /// An opened Halo CE object's own: its functions, what it brings with
-    /// it and what it can hold.
-    pub(in crate::app) ce: super::ce::object::CeObjectData,
+    /// An opened Halo CE object's Effects buttons' names, made once as it
+    /// loads (its functions, what it brings and what it can hold are the
+    /// load's: `LoadedObject::ce`).
+    pub(in crate::app) ce_effect_labels: super::ce::panel::CeEffectLabels,
     /// `.model` tags only: the linked animation graph's animation list, once
     /// the worker has read it. `None` elsewhere and before it lands.
     pub(in crate::app) animations: Option<std::sync::Arc<Vec<PreviewAnimationEntry>>>,
@@ -103,7 +104,7 @@ impl ModelPreviewData {
             textures_id: geometry_id,
             textures: None,
             textures_game_shaders: false,
-            ce: Default::default(),
+            ce_effect_labels: Default::default(),
             animations: None,
             shader_inputs: Default::default(),
             editor_materials: Default::default(),

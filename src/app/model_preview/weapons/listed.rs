@@ -2,7 +2,8 @@
 //! first opens, as listing reads every weapon in the kit.
 
 use blam_sim::units::unit_animation::Equippable;
-use crate::app::model_preview::ce::weapons::{CeEquippable, list_ce_weapons};
+use crate::app::model_preview::ce::weapons::list_ce_weapons;
+use blam_sim::units::units_halo1::CeEquippable;
 use crate::app::model_preview::load::{OpenedTag, TagReader, read_opened_tag};
 use crate::core::game::GameId;
 use crate::core::source::{TagEntry, TagSource};

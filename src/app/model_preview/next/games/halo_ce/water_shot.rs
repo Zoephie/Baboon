@@ -212,7 +212,7 @@ mod tests {
     /// one too. Control: a group with no plane keeps white.
     #[test]
     fn the_water_tint_follows_the_view_across_its_plane() {
-        use crate::app::model_preview::next::games::halo_ce::materials::CeWaterTint;
+        use blam_render::render_methods::render_method_submit_halo1::materials::CeWaterTint;
         let tint = CeWaterTint { normal: [0.0, 0.0, 1.0], perpendicular: [0.3, 0.5, 0.4], parallel: [1.0, 1.0, 1.0] };
         assert_eq!(tint.constant([0.0, 0.0, -1.0]), [0.3, 0.5, 0.4, 0.0]);
         assert_eq!(tint.constant([1.0, 0.0, 0.0]), [1.0, 1.0, 1.0, 0.0]);

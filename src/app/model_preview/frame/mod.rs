@@ -118,9 +118,9 @@ fn prepare_game_frames(
     state: &ModelPreviewState,
     time: f32,
 ) {
-    frame.ce = ce::frame::CeFrame::of(data, &state.ce, time);
+    frame.ce = ce::frame::ce_frame_of(data, &state.ce, time);
     super::h2::frame::prepare(frame);
-    ce::frame::prepare(frame);
+    blam_render::render::render_halo1::prepare(frame);
 }
 
 /// The parts of `visible` the Material Editor's hovered material covers.
