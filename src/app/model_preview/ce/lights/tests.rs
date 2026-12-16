@@ -38,8 +38,6 @@ use blam_tags::math::real_math::lerp;
 #[allow(unused_imports)]
 use blam_sim::objects::lights_halo1::light::*;
 #[allow(unused_imports)]
-use blam_sim::objects::lights_halo1::flare::*;
-#[allow(unused_imports)]
 use blam_sim::objects::lights_halo1::point::*;
 #[allow(unused_imports)]
 use blam_sim::objects::lights_halo1::effect::*;
