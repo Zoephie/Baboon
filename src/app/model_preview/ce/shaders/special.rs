@@ -17,7 +17,7 @@ use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9DrawPass, Dx9DrawTexture,
     Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,
 };
-use crate::app::model_preview::dx9::passes::Dx9Address;
+use blam_sim::render_methods::render_state_dx9::Dx9Address;
 use blam_sim::tag_files::tag_fields as fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;

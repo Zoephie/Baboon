@@ -107,8 +107,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::app::model_preview::next::effects::cloth::ClothPatch;
-use crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE;
+use blam_render::objects::cloth::ClothPatch;
+use blam_render::render_methods::render_method_submit::SKINNED_STRIDE;
 use super::materials::{
     FRAME_COPY_TARGET, H2_TARGET_FORMAT, H2PassMaterial, SHADOW_MAP_FORMAT, SHADOW_MAP_SIDE, SHADOW_MAP_TARGET, TEXACCUM_TARGET, h2_prt_stream, h2_skinned_layout,
     h2_vertices, object_pass_stages, stencil_equal, stencil_mark,
@@ -121,21 +121,23 @@ use blam_sim::models::model_features::paths;
 use blam_sim::render::render_view::camera_view_frame;
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::models::render_models::VertexStreamKind;
-use crate::app::model_preview::dx9::sort::{posed_sort_point, sort_points};
+use blam_sim::render::render_transparents_dx9::posed_sort_point;
+use blam_sim::render::render_transparents_dx9::sort_points;
 use blam_sim::render::render_lights_dx9::DEFAULT_LIGHTS;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::render_lights_dx9::Dx9Light;
 use blam_sim::render::render_lights_dx9::SHADOWED_LIGHT;
 use blam_sim::effects::effects::EffectOnsets;
 use blam_render::render::render::ModelGpuFrame;
-use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
+use blam_render::render::lighting_interface::gen3_lighting_constants;
 use blam_sim::objects::lights_halo2::has_specular;
 use blam_sim::objects::lights_halo2::overbrighten;
 use crate::app::model_preview::load::has_vertex_stream;
 use crate::app::model_preview::materials::TextureSlot;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
-use crate::app::model_preview::next::effects::systems::ParticleSet;
+use blam_render::effects::effects::EffectsLayer;
+use blam_render::effects::effects::particle_stage;
+use blam_render::effects::particle_system::ParticleSet;
 use blam_render::rasterizer::DEPTH_CLEAR;
 use blam_render::rasterizer::rasterizer_states::StencilKey;
 use blam_sim::math::bounds::Aabb;
@@ -232,7 +234,7 @@ pub const HOLOGRAM_BLOOM: EntryName = EntryName("h2 hologram bloom");
 /// on (`sub_6C18F0`; `object_overshield_amount` is the vitality past 1).
 pub const SHIELD_LAYERS: [(Dx9Layer, EntryName, &str); 2] = [
     (Dx9Layer::ShieldDamaged, EntryName("h2 shield damaged"), "current_shield_damage"),
-    (Dx9Layer::Overshield, EntryName("h2 overshield"), crate::app::model_preview::gen3::shield_quantities::OVERSHIELD),
+    (Dx9Layer::Overshield, EntryName("h2 overshield"), blam_sim::objects::damage_reach::OVERSHIELD),
 ];
 
 /// The object's own sphere lights the frame draws, at most: each has its
@@ -1566,7 +1568,7 @@ pub(super) mod tests {
     #[test]
     fn the_particles_draw_before_the_sprites() {
         use super::super::object_sprites::H2_OBJECT_SPRITES;
-        use crate::app::model_preview::next::effects::layer::PARTICLES;
+        use blam_render::effects::effects::PARTICLES;
         let options = H2FrameOptions { default_lights: false, prt: false, self_shadow: false };
         let features = H2FrameFeatures { shields: [false, true], sprites: true, particles: true, ..H2FrameFeatures::default() };
         let frame = h2_object_frame_with([0.0; 3], options, &features);

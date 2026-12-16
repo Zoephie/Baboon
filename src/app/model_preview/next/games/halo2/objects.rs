@@ -323,10 +323,10 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot_into;
-        use crate::app::model_preview::next::level::debug_frame::visible_level;
+        use blam_render::render::render_visibility::visible_level;
         use crate::app::model_preview::next::level::halo2_compose::{H2FrameToggles, build_halo2_level_scene};
-        use crate::app::model_preview::next::level::scene_build::point3d;
-        use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+        use blam_render::render::render_structure::point3d;
+        use blam_render::render::views::render_player_view::LevelSource;
         use blam_render::render::render_scene::Scene;
         use blam_render::render::render_visibility::VisibleSet;
         use blam_render::render::FrameDesc;

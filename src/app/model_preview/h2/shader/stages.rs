@@ -1,7 +1,7 @@
 //! Halo 2's reading of a pass's vertex shader: the stage the kit's file
 //! names, and how its texture registers are laid out.
 
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 
 impl Dx9VertexStage {
     /// From a pass's `vertex shader` reference, which ignores case as every

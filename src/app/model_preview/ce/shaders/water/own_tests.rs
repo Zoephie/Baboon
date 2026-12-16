@@ -20,21 +20,21 @@ use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
 #[allow(unused_imports)]
 use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9Compare;
+use blam_sim::render_methods::render_state_dx9::Dx9Compare;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9Cull;
+use blam_sim::render_methods::render_state_dx9::Dx9Cull;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9Depth;
+use blam_sim::render_methods::render_state_dx9::Dx9Depth;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 #[allow(unused_imports)]
 use blam_sim::render::render_blend_halo1::FramebufferBlend;
 #[allow(unused_imports)]
@@ -70,7 +70,7 @@ use blam_sim::render::render_water_halo1::*;
 #[allow(unused_imports)]
 use blam_sim::render::render_water_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::dx9::passes::Dx9Address;
+use blam_sim::render_methods::render_state_dx9::Dx9Address;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
 use crate::core::game::GameId;
 use std::sync::Arc;

@@ -70,7 +70,7 @@ use blam_render::render::render::ModelGpuFrame;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
-use crate::app::model_preview::next::effects::shader::particle_layout;
+use blam_render::effects::particle_emitter::particle_layout;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
@@ -815,7 +815,7 @@ pub(in crate::app::model_preview) struct CeFedSprites {
     look: RunLook,
     image: Arc<Image>,
     second: Option<Arc<Image>>,
-    feed: Arc<dyn crate::app::model_preview::next::effects::material::CornerFeed>,
+    feed: Arc<dyn blam_render::effects::particle_emitter_material::CornerFeed>,
     part: usize,
     sort_offset: f32,
     vertex: ShaderStage,
@@ -830,7 +830,7 @@ impl CeFedSprites {
         look: RunLook,
         image: Arc<Image>,
         second: Option<Arc<Image>>,
-        feed: Arc<dyn crate::app::model_preview::next::effects::material::CornerFeed>,
+        feed: Arc<dyn blam_render::effects::particle_emitter_material::CornerFeed>,
         part: usize,
         sort_offset: f32,
     ) -> Self {
@@ -1054,7 +1054,7 @@ mod tests {
     /// A fixed set of records for [`CeFedSprites`].
     struct FixedRecords(StorageData);
 
-    impl crate::app::model_preview::next::effects::material::CornerFeed for FixedRecords {
+    impl blam_render::effects::particle_emitter_material::CornerFeed for FixedRecords {
         fn corners(&self, _part: usize, _view: &blam_sim::render::render_view::View) -> StorageData {
             self.0.clone()
         }
@@ -1072,8 +1072,11 @@ mod tests {
     fn a_fed_zsprite_stands_nearer_by_its_radius() {
         use blam_sim::camera::flying_camera::FlyingCamera;
         use blam_sim::render::render_view::DepthConvention;
-        use crate::app::model_preview::next::effects::layer::{PARTICLES, add_part, particle_stage, placeholder_mesh};
-        use crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY;
+        use blam_render::effects::effects::PARTICLES;
+        use blam_render::effects::effects::add_part;
+        use blam_render::effects::effects::particle_stage;
+        use blam_render::effects::effects::placeholder_mesh;
+        use blam_render::effects::particle_emitter::PARTICLE_ENTRY;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot;
         use blam_render::render::ClearValues;
@@ -1148,7 +1151,7 @@ mod tests {
     #[test]
     fn a_fed_part_sorts_from_its_sprites_centroid() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY;
+        use blam_render::effects::particle_emitter::PARTICLE_ENTRY;
         use blam_tags::math::RealPoint3d;
         let mut floats = Vec::new();
         for x in [2.0, 6.0] {

@@ -61,7 +61,7 @@ use blam_sim::math::real_math::cross;
 use blam_sim::math::real_math::perpendicular;
 use crate::app::model_preview::decorators::{ClassKind, Halo2Set, Record, bake_halo_2, read_halo_2_set};
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::decorators::decorators_halo2::DecoratorSlot;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelUse;

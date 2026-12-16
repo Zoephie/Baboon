@@ -52,8 +52,9 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use crate::app::model_preview::dx9::passes::{Dx9DrawPass, PASS_GLSL_VERSION};
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_render::render::render::HEADER_BYTES;
@@ -764,7 +765,7 @@ mod tests {
             assert_eq!(linked.interface.attributes.len(), 10);
             naga_check(vertex, Stage::Vertex).unwrap_or_else(|why| panic!("per vertex {per_vertex}: {why}"));
         }
-        let mut pass = Dx9DrawPass::new(Dx9VertexStage::Lightmap, String::from(PIXEL), crate::app::model_preview::dx9::passes::Dx9Depth::default());
+        let mut pass = Dx9DrawPass::new(Dx9VertexStage::Lightmap, String::from(PIXEL), blam_sim::render_methods::render_state_dx9::Dx9Depth::default());
         pass.vertex_source = Some(Arc::from(world_stage_source(Dx9VertexStage::Lightmap, false)));
         assert!(level_pass_stages(&pass).is_ok());
         assert!(pass_stages(&pass).is_err(), "the object path refuses a carried stage");
@@ -835,7 +836,7 @@ mod tests {
     /// near (`z` −1) as reversed 1 and far as 0.
     #[test]
     fn self_shadow_and_gel_stages_link_and_validate() {
-        use crate::app::model_preview::dx9::passes::dx9_shadow_passes;
+        use blam_render::render::render_lightmap_shadows_dx9::dx9_shadow_passes;
         use blam_shade::hlsl::emit::Stage;
         use blam_shade::hlsl::naga_check::naga_check;
         let [(_, caster), (_, mask)] = dx9_shadow_passes();
@@ -876,7 +877,7 @@ mod tests {
     /// on `1 − v` (the mirror row: `v(y) + v(−y) = 1`).
     #[test]
     fn object_stages_read_the_clip_before_the_turn() {
-        use crate::app::model_preview::dx9::passes::Dx9Depth;
+        use blam_sim::render_methods::render_state_dx9::Dx9Depth;
         let pass = Dx9DrawPass::new(Dx9VertexStage::LightmapTarget, String::from(PIXEL), Dx9Depth::default());
         let object = pass_stages(&pass).unwrap_or_else(|why| panic!("{why}"));
         let StageSource::Glsl { source: vertex, .. } = &object.vertex.source else { panic!("GLSL") };
@@ -903,7 +904,7 @@ mod tests {
         let v = |y: f32, w: f32| (y + w) * 0.5 / w;
         assert!((v(0.5, 1.0) + v(-0.5, 1.0) - 1.0).abs() < 1e-6);
         // The caster's own clip holds y too: one turn, after its main.
-        let [(_, caster), _] = crate::app::model_preview::dx9::passes::dx9_shadow_passes();
+        let [(_, caster), _] = blam_render::render::render_lightmap_shadows_dx9::dx9_shadow_passes();
         let StageSource::Glsl { source: caster, .. } = &pass_stages(&caster).unwrap().vertex.source else { panic!("GLSL") };
         assert!(caster.contains(BABOON_SHADOW_CLIP_HELD) && caster.matches("gl_Position.y = -gl_Position.y;").count() == 1);
     }

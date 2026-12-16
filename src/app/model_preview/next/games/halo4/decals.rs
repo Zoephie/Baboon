@@ -66,9 +66,14 @@ use crate::app::model_preview::h4::materials::{h4_blend, resolve_h4_effect_mater
 use crate::app::model_preview::load::TagReader;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use crate::app::model_preview::next::games::halo3::decals::DECAL_FLOAT_BIAS;
-use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
-use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, pass_state, sampler_groups, write_member};
-use crate::app::model_preview::next::games::halo3::transparents::pick_kind;
+use blam_render::render::views::render_player_view::constant_texture;
+use blam_render::render_methods::render_method_submit::MemberValue;
+use blam_render::render_methods::render_method_submit::camera_matrices;
+use blam_render::render_methods::render_method_submit::material_texture;
+use blam_render::render_methods::render_method_submit::pass_state;
+use blam_render::render_methods::render_method_submit::sampler_groups;
+use blam_render::render_methods::render_method_submit::write_member;
+use blam_render::render::render_layer_filter::pick_kind;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
 use blam_render::rasterizer::rasterizer_states::DepthBiasKey;

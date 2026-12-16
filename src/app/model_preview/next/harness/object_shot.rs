@@ -448,7 +448,7 @@ mod tests {
     /// Run alone: the switch is process-wide.
     #[test]
     fn shadowgen_object_view_shots() {
-        use crate::app::model_preview::next::games::halo3::materials::SELF_SHADOW_OWN_OFF;
+        use blam_render::render_methods::render_method_submit::SELF_SHADOW_OWN_OFF;
         use crate::core::game::GameId;
         use std::sync::atomic::Ordering;
         let (Some(dir), Ok(models)) = (std::env::var_os("BABOON_SHADOWGEN_SHOTS"), std::env::var("BABOON_SHADOWGEN_MODELS")) else {
@@ -657,7 +657,8 @@ mod tests {
         use blam_sim::objects::object_functions::CURRENT_SHIELD_DAMAGE;
         use blam_sim::objects::object_functions::SHIELD_DEPLETED;
         use blam_sim::objects::object_functions::SHIELD_VITALITY;
-        use crate::app::model_preview::gen3::shield_quantities::{gen3_shield_showing, object_shield_of};
+        use blam_sim::objects::damage_reach::gen3_shield_showing;
+        use blam_sim::objects::damage_reach::object_shield_of;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo3) else {
             eprintln!("halo3_shield_collapse_runs_the_shield: kit skipped");

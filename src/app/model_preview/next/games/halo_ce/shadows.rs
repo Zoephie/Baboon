@@ -54,7 +54,7 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
+use blam_render::render_methods::render_method_submit::skinned_layout;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;

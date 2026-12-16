@@ -13,7 +13,7 @@ use crate::app::{
     export::load_referenced_tag_from_source,
 };
 use super::*;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;

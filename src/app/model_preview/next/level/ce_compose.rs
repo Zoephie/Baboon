@@ -67,20 +67,24 @@ use std::sync::Arc;
 use blam_sim::scenario::scenario_level_assembly_halo1::Halo1LevelAssembly;
 use blam_sim::scenario::scenario_zone_state::Level;
 
-use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene};
+use blam_render::render::render_structure::InstanceOrigin;
+use blam_render::render::render_structure::LevelScene;
+use blam_render::render::render_structure::MeshOrigin;
+use blam_render::render::render_structure::Timings;
+use blam_render::render::render_structure::build_level_scene;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+use blam_render::render::views::render_player_view::LevelSource;
 use crate::app::model_preview::next::games::halo_ce::decals::{PlacedDecals, ce_place_decals};
 use crate::app::model_preview::next::games::halo_ce::level_objects::{CeLevelObjects, CeObjectBuilder, ce_place_level_objects};
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::structure::{CeLevelPart, CeStructureBuilder, ce_bsp_structure, ce_level_frame, ce_sky_stage};
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
-use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
+use blam_render::render_methods::render_method_submit::skinned_layout;
 use crate::app::model_preview::next::games::halo_ce::materials::{DECAL, OPAQUE, TRANSPARENT};
 use crate::app::model_preview::next::games::halo_ce::structure::{DIFFUSE, IMMEDIATE, LIGHTMAP, MIRROR_GLASS, TRANSPARENT_WATER, structure_layout};
 use blam_render::rasterizer::ShaderId;
 use blam_render::rasterizer::VertexLayoutId;
-use crate::app::model_preview::next::level::debug_frame::material_colour;
+use blam_render::render::render_debug_structure::material_colour;
 use blam_render::render_methods::render_method_submit::DrawContext;
 use blam_render::render_methods::render_method_submit::MaterialTexture;
 use blam_render::render_methods::render_method_submit::SortLayer;
@@ -101,8 +105,8 @@ use blam_sim::render::render_view::{Mat4, look_along};
 use blam_sim::math::bounds::normalize;
 use crate::app::model_preview::next::games::halo_ce::structure::{CeStructureMaterial, MIRROR_COLOR, MIRROR_DEPTH, ce_mirror_glass_stage, ce_mirror_reflection_stage, mirror_targets};
 use blam_sim::scenario::scenario_level_assembly_halo1::halo1_render_camera_mirror;
-use crate::app::model_preview::next::effects::layer::particle_stage;
-use crate::app::model_preview::next::effects::weather::CeWeatherLayer;
+use blam_render::effects::effects::particle_stage;
+use blam_render::effects::weather_particle_systems_halo1::CeWeatherLayer;
 use crate::app::model_preview::next::games::halo_ce::detail_objects::{CeDetailObjects, ce_detail_stage, ce_place_detail_objects};
 use crate::app::model_preview::next::games::halo_ce::level_view::CeViewValues;
 use crate::app::model_preview::next::games::halo_ce::flares::{CeFlares, ce_flare_stage, ce_place_flares};
@@ -147,7 +151,7 @@ pub struct CePart {
     /// Effect scenery's particle parts (W11), drawn by their own stage.
     pub effect_scenery: Vec<(u32, f32)>,
     /// Their sets, run on the level clock (`debug_frame::advance_level`).
-    pub effect_scenery_feed: Option<Arc<crate::app::model_preview::next::effects::scenery::CeSceneryFeed>>,
+    pub effect_scenery_feed: Option<Arc<blam_render::effects::effect_scenery_halo1::CeSceneryFeed>>,
     /// The fog screen's material and quad (pass 22); `None` without a kit.
     pub fog_screen: Option<PlacedFogScreen>,
     /// The sky lights' and structure markers' lens flares (pass 23).
@@ -606,15 +610,15 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             // Effect scenery's sets run to the still first (CE-FX-AUDIT): the
             // lights their effects hold join the dynamic lights, and the
             // decals they made (`decal` parts) join the structure's.
-            let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game).with_kit_root(source.kit_root.clone());
+            let mut loader = blam_render::effects::effect_scenery::EffectSceneryLoader::new(&tag_source, source.game).with_kit_root(source.kit_root.clone());
             let sets = loader.ce_sets(level, blam_sim::game::game_time::STILL_TIME, Some(&assembly));
             let effect_light_slots;
             // The clusters the effects' decals land in (copies run on).
-            let mut decal_cells = crate::app::model_preview::next::effects::scenery::ce_probe_decal_cells(&sets);
+            let mut decal_cells = blam_render::effects::effect_scenery_halo1::ce_probe_decal_cells(&sets);
             {
                 let reader = source.reader();
                 let mut looks = crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks::default();
-                let effect_lights = crate::app::model_preview::next::effects::scenery::ce_effect_lights(&sets, &reader, &mut looks);
+                let effect_lights = blam_render::effects::effect_scenery_halo1::ce_effect_lights(&sets, &reader, &mut looks);
                 notes.push(format!("effect lights: {} places on the level clock", effect_lights.lights.len()));
                 objects.lights.extend(effect_lights.lights.into_iter().map(Arc::new));
                 effect_light_slots = effect_lights.slots;
@@ -649,8 +653,8 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             // (`effect_scenery_feed`, `debug_frame::advance_level`).
             let first_effects = part.scene.instances.len() as u32;
             notes.extend(loader.notes.iter().map(|n| format!("effect scenery: {n}")));
-            let start = super::scene_build::starting_camera(&part.scene).view([1280, 720]);
-            let layer = crate::app::model_preview::next::effects::scenery::CeSceneryLayer::attach(sets, &mut part.scene, &start, Some(Arc::clone(&view)));
+            let start = blam_render::render::render_structure::starting_camera(&part.scene).view([1280, 720]);
+            let layer = blam_render::effects::effect_scenery_halo1::CeSceneryLayer::attach(sets, &mut part.scene, &start, Some(Arc::clone(&view)));
             notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
             notes.push(format!("effect scenery: {:?}", layer.counts));
             effect_scenery = layer.instances();
@@ -927,8 +931,9 @@ mod tests {
     /// time and the sprites.
     #[test]
     fn ce_effect_scenery_runs_on_the_level_clock() {
-        use crate::app::model_preview::next::effects::material::CornerFeed as _;
-        use crate::app::model_preview::next::level::debug_frame::{LevelClock, advance_level};
+        use blam_render::effects::particle_emitter_material::CornerFeed as _;
+        use blam_render::render::render::LevelClock;
+        use blam_render::render::render::advance_level;
         let Some((level, scene)) = compose(LEVELS[0].0) else { return };
         let feed = scene.ce.as_ref().and_then(|ce| ce.effect_scenery_feed.clone()).expect("a10 has effect scenery");
         let steam = level

@@ -1,7 +1,7 @@
 use blam_sim::tag_files::tag_fields::path_elements;
 use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
-use crate::app::model_preview::dx9::passes::Dx9Compare;
-use crate::app::model_preview::dx9::passes::Dx9Depth;
+use blam_sim::render_methods::render_state_dx9::Dx9Compare;
+use blam_sim::render_methods::render_state_dx9::Dx9Depth;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::pass_animation_dx9::animated_vector;
 use blam_sim::objects::object_functions::read_change_colors;

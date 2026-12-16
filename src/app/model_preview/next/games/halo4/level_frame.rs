@@ -51,7 +51,7 @@ use blam_render::cache::texture_cache::OwnedTexture;
 use blam_render::cache::texture_cache::TextureKey;
 use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
+use blam_render::render::views::render_player_view::BitmapSource;
 use blam_render::rasterizer::DEPTH_CLEAR;
 use blam_render::rasterizer::SamplerState;
 use blam_render::render_methods::render_method_submit::MaterialTexture;
@@ -861,7 +861,7 @@ mod tests {
             matches!(control, OwnedTexture::Raw { width: 1, height: 1, ref bytes, .. } if bytes.iter().all(|b| *b == 0)),
             "the control: a cube binding of a 2D image is the zero stand-in"
         );
-        assert!(crate::app::model_preview::next::games::halo3::level_frame::kind_mismatches().iter().any(|(p, _, bound)| p == path && bound == "Cube"), "the control's mismatch is reported");
+        assert!(blam_render::render::views::render_player_view::kind_mismatches().iter().any(|(p, _, bound)| p == path && bound == "Cube"), "the control's mismatch is reported");
     }
     use blam_render::render::render_stages::TargetFormats;
 

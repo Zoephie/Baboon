@@ -68,7 +68,10 @@ use super::weather::CORNER_FLOATS;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, TAPS, camera_facing_patch, flare_taps_wgsl};
+use blam_render::render::render_lens_flares::OcclusionPatch;
+use blam_render::render::render_lens_flares::TAPS;
+use blam_render::render::render_lens_flares::camera_facing_patch;
+use blam_render::render::render_lens_flares::flare_taps_wgsl;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
@@ -392,7 +395,7 @@ impl H2LensFlareMaterial {
         let pass_ref = PassRef {
             vertex: vertex.id(),
             fragment: Some(fragment.id()),
-            layout: crate::app::model_preview::next::effects::shader::particle_layout().id(),
+            layout: blam_render::effects::particle_emitter::particle_layout().id(),
             interface: Some(Arc::new(interface)),
             state: lens_flare_state(r.flags & reflection_flags::OCCLUDED_BY_SOLID_OBJECTS != 0),
         };
@@ -778,7 +781,7 @@ mod tests {
                 bounds: Aabb::from_points(corners),
             }
         };
-        let mut flare = crate::app::model_preview::next::effects::layer::placeholder_mesh(SPRITE_CORNERS as u32, MaterialId(1), [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
+        let mut flare = blam_render::effects::effects::placeholder_mesh(SPRITE_CORNERS as u32, MaterialId(1), [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
         for part in &mut flare.parts {
             part.kind = PartKind::Opaque;
             part.sort = None;
@@ -839,7 +842,7 @@ mod tests {
         let quad = lens_flare_sprite_corners(&sprite, &camera).expect("the sprite's corners");
         let mut sprite_box = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for corner in &quad {
-            let (pixel, _) = crate::app::model_preview::next::effects::flare_occlusion::project(&view, corner.position).expect("the corner is ahead");
+            let (pixel, _) = blam_render::render::render_lens_flares::project(&view, corner.position).expect("the corner is ahead");
             let flipped = size[1] as f32 - pixel[1];
             sprite_box = [sprite_box[0].min(pixel[0]), sprite_box[1].min(pixel[1]).min(flipped), sprite_box[2].max(pixel[0]), sprite_box[3].max(pixel[1]).max(flipped)];
         }

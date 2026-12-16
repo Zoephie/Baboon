@@ -44,7 +44,7 @@ use blam_sim::objects::lights::Halo3Lights;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::render::render_lens_flares_reach::reach_flare_tag;
 #[cfg(test)]
-use crate::app::model_preview::next::games::reach::level_frame::ReachSlot;
+use blam_render::render::views::render_player_view_reach::frame::ReachSlot;
 
 /// The owner a `structure_meta` flag's flare carries: Halo 3's owners name
 /// lights, objects and skies; a flag is none of them, so it is a "sky"

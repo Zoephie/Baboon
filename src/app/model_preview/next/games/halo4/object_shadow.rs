@@ -50,7 +50,8 @@ use super::materials::{H4Material, NORMAL_TARGET, normal_axis};
 use super::materials::H4LevelGlobals;
 use super::shadows::{SHADOW_SIDE, across_source, down_source};
 use blam_render::render::render::ModelGpuFrame;
-use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
+use blam_render::rasterizer::hlsl_constant_mapping_gen3::camera_to_world;
+use blam_render::rasterizer::hlsl_constant_mapping_gen3::view_projection;
 #[cfg(test)]
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::common::camera::DEPTH_UNITS;
@@ -66,9 +67,11 @@ use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::{DepthConvention, MAT4_IDENTITY, Mat4};
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
-use crate::app::model_preview::next::games::halo3::materials::node_rows;
-use crate::app::model_preview::next::games::halo3::shadows::{SHADOW_MAP_FORMAT, invert4};
-use crate::app::model_preview::next::games::reach::materials::{NodeMaps, mapped_pose};
+use blam_render::render_methods::render_method_submit::node_rows;
+use blam_render::render::render_lightmap_shadows::SHADOW_MAP_FORMAT;
+use blam_render::render::render_lightmap_shadows::invert4;
+use blam_render::render_methods::render_method_submit_reach::NodeMaps;
+use blam_render::render_methods::render_method_submit_reach::mapped_pose;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
 use blam_render::rasterizer::rasterizer_states::DepthBiasKey;
@@ -726,7 +729,7 @@ mod tests {
         assert_eq!(state.cull, CullKey::BACK);
         assert_eq!(generate_state(true).cull, CullKey::NONE);
         assert!(state.depth_write);
-        assert_ne!(crate::app::model_preview::next::games::halo3::shadows::shadow_generate_state(), state);
+        assert_ne!(blam_render::render::render_lightmap_shadows::shadow_generate_state(), state);
     }
 
     /// Only casters' parts reach the generate: a part of a material without

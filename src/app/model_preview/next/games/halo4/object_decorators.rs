@@ -43,7 +43,7 @@ use crate::app::model_preview::load::TagReader;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_sim::render::render_view::View;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
-use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
+use blam_render::render::views::render_player_view::BitmapSource;
 use crate::app::model_preview::next::games::halo3::object_decorators::{ClockedDecorator, DecoratorClock, draw_from_direct_view, gen3_set, shown_types};
 use crate::app::model_preview::next::games::reach::object_decorators::{HALO4_WHOLE_END, pack_blocks, preview_definition};
 use blam_render::rasterizer::DEPTH_CLEAR;

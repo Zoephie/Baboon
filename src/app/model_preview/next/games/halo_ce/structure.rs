@@ -84,7 +84,7 @@ use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::mat_row;
-use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
+use blam_render::render_methods::render_method_submit::skinned_layout;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
@@ -621,10 +621,10 @@ pub(super) fn wrap(filter: Filter, anisotropy: u16) -> SamplerState {
 
 /// The normalization cube a lightmap pass's stage 3 binds.
 pub(super) fn normalization() -> MaterialTexture {
-    let unit = crate::app::model_preview::dx9::passes::Dx9DrawTexture {
+    let unit = blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture {
         slot: 3,
         kind: SamplerKind::Cube,
-        source: crate::app::model_preview::dx9::passes::Dx9TextureSource::Normalization,
+        source: blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource::Normalization,
         mips: None,
         address: None,
     };
@@ -2096,7 +2096,7 @@ mod tests {
         let mut part = CeLevelPart::new();
         ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), None, &mut part);
         let size = [640, 480];
-        let view = crate::app::model_preview::next::level::scene_build::aim_at_bounds(&part.scene.bounds).view(size);
+        let view = blam_render::render::render_structure::aim_at_bounds(&part.scene.bounds).view(size);
         let visible = VisibleSet { instances: (0..part.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         part.register(&mut caches.shaders);

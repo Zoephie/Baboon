@@ -43,11 +43,11 @@ use blam_tags::{TagFile, TagStruct};
 use super::template::{Dx9ParameterValue, Dx9Pass};
 use super::resolve::h2_stored_mips;
 use super::{H2Map, prepare_draw_pass_stored, resolve_h2_layer_passes};
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
 use blam_sim::render::pass_animation_dx9::animation_function;
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::decode_image;
@@ -1053,7 +1053,7 @@ mod tests {
     /// and fresnel wrapped.
     #[test]
     fn kit_pool_water_reads_its_own_vertex_shader_and_address_states() {
-        use crate::app::model_preview::dx9::passes::Dx9Address;
+        use blam_sim::render_methods::render_state_dx9::Dx9Address;
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
         let Some(source) = kit_source(GameId::Halo2) else {
@@ -1106,7 +1106,7 @@ mod tests {
     /// (`metal_crackle`, DXT1) about 0.5. Control: white reads 1.
     #[test]
     fn kit_05a_bridge_passes_carry_the_shaders_values() {
-        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::core::game::GameId;
         let Some(source) = kit_source(GameId::Halo2) else {

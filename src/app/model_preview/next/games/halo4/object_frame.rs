@@ -81,7 +81,9 @@ use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::models::models::RenderModelVertex;
 use blam_render::render::render::ModelGpuFrame;
 use blam_sim::effects::screen_effect::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
+use blam_render::rasterizer::hlsl_constant_mapping_gen3::HALF_LENS;
+use blam_render::rasterizer::hlsl_constant_mapping_gen3::camera_to_world;
+use blam_render::rasterizer::hlsl_constant_mapping_gen3::view_projection;
 use blam_sim::render_methods::render_method_types::Gen3Value;
 use crate::app::model_preview::h4::grading::h4_grading_scale_offset;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
@@ -90,15 +92,15 @@ use crate::app::model_preview::load::TagReader;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
-use crate::app::model_preview::next::effects::cloth::ClothPatch;
+use blam_render::objects::cloth::ClothPatch;
 use blam_render::cache::texture_cache::OwnedTexture;
 use blam_render::cache::texture_cache::TextureKey;
 use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
 use crate::app::model_preview::next::games::halo3::object_frame::{composite_state, halo3_object_frame};
-use crate::app::model_preview::next::games::reach::materials::NodeMaps;
-use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
+use blam_render::render_methods::render_method_submit_reach::NodeMaps;
+use blam_render::render::views::object_view_reach::split_by_node_maps;
 use crate::app::model_preview::next::host::object_view::FramePass;
 use blam_render::rasterizer::Filter;
 use blam_render::rasterizer::SamplerState;
@@ -2032,7 +2034,7 @@ mod gate {
         run_feature_gate(&FeatureGate {
             name: "halo4_object_shield_matches_the_gl_preview",
             candidates: &[("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\characters\\storm_elite_ai\\storm_elite_ai", "biped")],
-            on: |_, _, options| options.forced.push((crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE.to_owned(), 0.5)),
+            on: |_, _, options| options.forced.push((blam_sim::objects::damage_reach::SHIELD_DAMAGE.to_owned(), 0.5)),
             off: |features| H4ObjectFeatures { shield: false, ..features },
             holds: |features| features.shield,
             own_stages: &[],

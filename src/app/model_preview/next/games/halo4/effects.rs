@@ -65,15 +65,17 @@ use blam_sim::effects::effects::marker_name;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::effects::halo4_material::{H4Counts, H4ParticleParts};
-use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts};
+use blam_render::gpu_particle::particle_emitter_gpu_halo4::H4Counts;
+use blam_render::gpu_particle::particle_emitter_gpu_halo4::H4ParticleParts;
+use blam_render::effects::effects::EffectsLayer;
+use blam_render::effects::effects::LayerCounts;
 #[cfg(test)]
-use crate::app::model_preview::next::effects::layer::particle_stage;
-use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
-use crate::app::model_preview::next::effects::systems::ParticleSet;
+use blam_render::effects::effects::particle_stage;
+use blam_render::effects::effect_scenery::EffectSceneryLoader;
+use blam_render::effects::particle_system::ParticleSet;
 use blam_sim::game::game_time::STILL_TIME;
-use crate::app::model_preview::next::effects::weather::stand_in_object;
-use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+use blam_render::effects::weather_particle_systems::stand_in_object;
+use blam_render::render::views::render_player_view::LevelSource;
 use blam_sim::math::bounds::frame;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
@@ -167,7 +169,7 @@ pub fn flag_markers(names: &[String]) -> Vec<RenderModelPreviewMarker> {
 /// `default_mp_big` entry 0 has scale 1 and `disable particles continue
 /// offscreen`.
 pub fn h4_particle_throttle(reader: &TagReader, scenario: &str) -> ParticleThrottle {
-    crate::app::model_preview::next::effects::systems::level_particle_throttle(reader, scenario, crate::app::model_preview::next::games::halo4::engine_game(reader.source().game()))
+    blam_sim::render::rasterizer_performance_throttles::level_particle_throttle(reader, scenario, crate::app::model_preview::next::games::halo4::engine_game(reader.source().game()))
 }
 
 /// The ten lighting constants a scenery set's gen3 quads read: the probe's
@@ -423,7 +425,7 @@ pub fn h4_effects_layer(
     // unrun and run together below.
     let heap = Arc::new(blam_sim::effects::particles::collision_heap::CollisionHeap::default());
     let object_colliders: Arc<dyn blam_sim::physics::collisions::ObjectColliders> =
-        Arc::new(crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game));
+        Arc::new(blam_sim::physics::collision_models::ObjectCollision::build(level, &tag_source, source.game));
     let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_collision_heap(Arc::clone(&heap)).with_object_collision(object_colliders);
     for mut set in loader.sets(level, STILL_TIME, None) {
         let object = set.object.unwrap_or(u32::MAX);
@@ -438,7 +440,7 @@ pub fn h4_effects_layer(
     let mut strips: Vec<super::level_strips::H4PlacedStrip> = Vec::new();
     {
         use super::level_strips::{H4LevelStrip, H4PlacedStrip};
-        use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
+        use blam_render::gpu_particle::light_volume_gpu::LevelPart;
         for (_, part) in loader.effect_parts(level, STILL_TIME) {
             match part {
                 LevelPart::Volume(volume) if volume.at.h4_material().is_some() => {
@@ -507,7 +509,7 @@ pub fn h4_effects_layer(
     }
     {
         let mut together: Vec<&mut ParticleSet> = sets.iter_mut().collect();
-        crate::app::model_preview::next::effects::systems::advance_sets_lockstep(&mut together, &heap, STILL_TIME, view, None);
+        blam_render::effects::particle_system::advance_sets_lockstep(&mut together, &heap, STILL_TIME, view, None);
     }
     let described: Vec<(String, [f32; 3])> = sets.iter().map(|set| (set.name.clone(), set.origin())).collect();
     let layer = EffectsLayer::attach(sets, scene, view, Some(TargetRef::Depth));
@@ -914,7 +916,7 @@ mod tests {
     #[test]
     fn valhalla_launch_pad_streams_are_released_off_the_screen() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
         let throttle = h4_particle_throttle(&TagReader::new(&tag_source), "levels\\multi\\z11_valhalla\\z11_valhalla");
@@ -938,7 +940,7 @@ mod tests {
     #[test]
     fn valhalla_launch_pad_lod_distance_takes_the_throttles_scale() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
         let pad = centre_west_pad(&assembly);
@@ -970,7 +972,9 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot_into;
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_sim::structures::cluster_partitions::engine_point;
+        use blam_render::render::render_visibility::visible_level;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use blam_render::render::FrameDesc;
         use blam_render::render::run_frame;
@@ -1006,7 +1010,7 @@ mod tests {
         // from this camera spawn them.
         for step in 1..=60 {
             let dt = 1.0 / 30.0;
-            crate::app::model_preview::next::level::debug_frame::advance_level(&loaded.scene, &camera, SIZE, crate::app::model_preview::next::level::debug_frame::LevelMoment { time: step as f32 * dt, dt });
+            blam_render::render::render::advance_level(&loaded.scene, &camera, SIZE, blam_render::render::render::LevelMoment { time: step as f32 * dt, dt });
         }
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let mut draw = |with_pads: bool| -> Vec<u8> {
@@ -1116,7 +1120,11 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot_into;
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, visible_level};
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_render::render::render::LevelMoment;
+        use blam_render::render::render::advance_level;
+        use blam_sim::structures::cluster_partitions::engine_point;
+        use blam_render::render::render_visibility::visible_level;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use blam_render::render::FrameDesc;
         use blam_render::render::run_frame;
@@ -1235,7 +1243,9 @@ mod tests {
     #[test]
     fn valhalla_level_pads_spawn_on_the_live_clock() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::level::debug_frame::{LevelMoment, advance_level, engine_point};
+        use blam_render::render::render::LevelMoment;
+        use blam_render::render::render::advance_level;
+        use blam_sim::structures::cluster_partitions::engine_point;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         const FRAME: f32 = 1.0 / 30.0;
         // The streams were made in the compose's pre-roll and have lived
@@ -1301,7 +1311,7 @@ mod tests {
     #[test]
     fn valhalla_pad_streams_stay_while_their_emitters_sphere_is_in_view() {
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
         let throttle = h4_particle_throttle(&TagReader::new(&tag_source), "levels\\multi\\z11_valhalla\\z11_valhalla");
@@ -1341,7 +1351,7 @@ mod tests {
     fn valhalla_falls_off_screen_freeze_unseen() {
         use blam_sim::render::render_view::ViewFrame;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use blam_sim::structures::cluster_partitions::engine_point;
         let Some((assembly, source)) = valhalla() else { return };
         let tag_source = source.tag_source();
         let throttle = h4_particle_throttle(&TagReader::new(&tag_source), "levels\\multi\\z11_valhalla\\z11_valhalla");
@@ -1536,7 +1546,9 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot_into;
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_sim::structures::cluster_partitions::engine_point;
+        use blam_render::render::render_visibility::visible_level;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use blam_render::render::FrameDesc;
         use blam_render::render::run_frame;
@@ -1566,7 +1578,7 @@ mod tests {
         // transparents draw them: `TRANSPARENTS_SELECT`).
         use crate::app::model_preview::next::games::halo4::level_frame::{LEVEL_TAGS, TRANSPARENTS_SELECT};
         use blam_render::render::render_instance::DrawableTags;
-        let start = crate::app::model_preview::next::level::scene_build::starting_camera(&loaded.scene.scene);
+        let start = blam_render::render::render_structure::starting_camera(&loaded.scene.scene);
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let seen = visible_level(&loaded.level, &loaded.scene, &start, SIZE, true, &mut walk);
         let frame = loaded.scene.frame(DebugColour::Game);
@@ -1639,7 +1651,7 @@ mod tests {
     /// colour and the direction, not the dark colour.
     #[test]
     fn effect_lighting_follows_the_lightprobe_sample() {
-        use crate::app::model_preview::next::effects::halo4_material::DEFAULT_LIGHTING;
+        use blam_render::gpu_particle::particle_emitter_gpu_halo4::DEFAULT_LIGHTING;
         use blam_sim::structures::structure_lighting_info_halo4::Halo4AnalyticLight;
         use blam_tags::math::RealPoint3d;
         let close = |a: [[f32; 4]; 4], b: [[f32; 4]; 4]| (0..4).all(|r| (0..4).all(|c| (a[r][c] - b[r][c]).abs() < 1e-5));
@@ -1682,7 +1694,7 @@ mod tests {
     /// lighting off the assembly has no samples (the default stands).
     #[test]
     fn cliffside_steam_vents_take_their_flags_lightprobe() {
-        use crate::app::model_preview::next::effects::halo4_material::DEFAULT_LIGHTING;
+        use blam_render::gpu_particle::particle_emitter_gpu_halo4::DEFAULT_LIGHTING;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AssemblyOptions, halo4_level_assembly_with};
         use blam_sim::scenario::scenario_zone_state::level_load;

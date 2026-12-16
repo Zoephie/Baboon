@@ -90,10 +90,10 @@ use blam_sim::render::render_water_halo2::Halo2Water;
 use blam_tags::TagStruct;
 
 use super::decorators::{DecoratorVertex, decorator_layout};
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::pass_animation_dx9::animation_function;
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::render::render_view::View;
 use blam_render::rasterizer::rasterizer_states::CullKey;
@@ -509,7 +509,7 @@ impl WaterPass {
     /// each signed stage's image as a signed texture, and every other image
     /// stage sampled with the pass's own address modes (`address`).
     pub fn replaced_textures(&self) -> Vec<(u32, MaterialTexture)> {
-        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
         use blam_shade::interface::TextureKind as InterfaceTextureKind;
         let mut out: Vec<(u32, MaterialTexture)> = self.reflection.iter().map(|&slot| (slot, reflection_texture())).collect();
         let addressed = |slot: u32, mut texture: MaterialTexture| {
@@ -1269,7 +1269,7 @@ mod tests {
     #[test]
     fn kit_water_bump_diagnostic() {
         use blam_sim::bitmaps::bitmap_images::Image;
-        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
             eprintln!("kit_water_bump_diagnostic: kit skipped (no Halo 2 kit)");
@@ -1360,7 +1360,7 @@ mod tests {
     #[test]
     fn kit_the_ocean_mask_clamps_at_the_tunnel() {
         use blam_sim::bitmaps::bitmap_images::Image;
-        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
             eprintln!("kit_the_ocean_mask_clamps_at_the_tunnel: kit skipped (no Halo 2 kit)");

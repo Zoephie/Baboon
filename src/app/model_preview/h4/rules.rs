@@ -2,7 +2,7 @@
 
 use blam_sim::game::game_rules::SimRules;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
-use crate::app::model_preview::gen3::rules::Gen3Rules;
+use blam_sim::game::game_rules_gen3::Gen3Rules;
 use crate::app::model_preview::load::GameRules;
 use blam_sim::game::game_rules::LoadRules;
 use blam_sim::effects::particles::ParticleRules;

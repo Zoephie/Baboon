@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::games::halo3::shaders::Halo3Stage;
+use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Stage;
 use blam_render::rasterizer::PassState;
 use blam_render::rasterizer::ShaderId;
 use blam_render::rasterizer::VertexLayoutId;

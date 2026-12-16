@@ -180,7 +180,7 @@ mod tests {
             &[(b"shad", "shaders\\overshield")],
         );
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
-        let overshield = crate::app::model_preview::gen3::shield_quantities::OVERSHIELD.to_owned();
+        let overshield = blam_sim::objects::damage_reach::OVERSHIELD.to_owned();
         assert!(!shader_input_names(data, 0).contains(&overshield));
         let mut preview = (*data.model).clone();
         preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);
@@ -193,8 +193,11 @@ mod tests {
     /// a single-sided one is, and with Game Shaders off every material is.
     #[test]
     fn only_a_two_sided_materials_batches_keep_their_backs() {
-        use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass};
-        use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+        use blam_sim::render_methods::render_state_dx9::Dx9Compare;
+        use blam_sim::render_methods::render_state_dx9::Dx9Cull;
+        use blam_sim::render_methods::render_state_dx9::Dx9Depth;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+        use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
         let state = ModelPreviewState::loaded_with_shaders_for_test(
             "objects\\leaves.render_model",
             &[(b"soso", "shaders\\leaf"), (b"soso", "shaders\\bark")],

@@ -44,8 +44,9 @@ use super::materials::{H4_SKINNED_STRIDE, h4_skinned_layout, normal_axis, skinne
 use super::object_frame::h4_skinned_vertices;
 use super::shaders::H4Shaders;
 use blam_render::render::render::ModelGpuFrame;
-use crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE;
-use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
+use blam_sim::objects::damage_reach::SHIELD_DAMAGE;
+use blam_render::rasterizer::hlsl_constant_mapping_gen3::camera_to_world;
+use blam_render::rasterizer::hlsl_constant_mapping_gen3::view_projection;
 use blam_sim::render_methods::render_method_types::{Gen3Texture, Gen3Value};
 use blam_sim::render::render_shield_reach::draws_shield;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
@@ -57,11 +58,17 @@ use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::effects::halo4_material::{bound_texture, fade_constants, patch_pixel, sampler_groups};
+use blam_render::gpu_particle::particle_emitter_gpu_halo4::bound_texture;
+use blam_render::gpu_particle::particle_emitter_gpu_halo4::fade_constants;
+use blam_render::gpu_particle::particle_emitter_gpu_halo4::patch_pixel;
+use blam_render::gpu_particle::particle_emitter_gpu_halo4::sampler_groups;
 use crate::app::model_preview::next::games::halo2::screen::screen_instance;
-use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, patch_stage, write_member};
-use crate::app::model_preview::next::games::reach::materials::mapped_pose;
-use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
+use blam_render::render_methods::render_method_submit::MemberValue;
+use blam_render::render_methods::render_method_submit::node_rows;
+use blam_render::render_methods::render_method_submit::patch_stage;
+use blam_render::render_methods::render_method_submit::write_member;
+use blam_render::render_methods::render_method_submit_reach::mapped_pose;
+use blam_render::render::views::object_view_reach::split_by_node_maps;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
 use blam_render::rasterizer::PassState;
@@ -366,7 +373,7 @@ impl H4ShieldMaterial {
     /// nodes at the bind pose under the instance's placement. `None`
     /// outside a level.
     fn level_frame(&self, draw: &DrawContext<'_>) -> Option<ShieldFrame> {
-        use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
+        use blam_render::render_methods::render_method_submit::camera_matrices;
         let source = self.level.as_ref()?;
         let view = draw.view;
         let instance = draw.scene.instances.get(draw.instance as usize);

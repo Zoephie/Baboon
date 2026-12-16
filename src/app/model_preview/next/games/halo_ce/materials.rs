@@ -19,20 +19,20 @@ use blam_tags::bitmap::SubresourceOrder;
 use super::stages::{LinkedStages, PIXEL_VARYINGS, link, object_vertex_stage};
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::bitmaps::bitmap_images::ImageTexels;
-use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
-use crate::app::model_preview::dx9::passes::Dx9Address;
+use blam_render::render_methods::render_method_submit_dx9::DX9_REFLECTION_SCALE;
+use blam_sim::render_methods::render_state_dx9::Dx9Address;
 use blam_sim::render::render_blend_dx9::Dx9Blend;
 use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
 use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
-use crate::app::model_preview::dx9::passes::Dx9Compare;
-use crate::app::model_preview::dx9::passes::Dx9Cull;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
-use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
-use crate::app::model_preview::dx9::passes::Dx9TextureSource;
-use crate::app::model_preview::dx9::passes::normalization_face;
+use blam_sim::render_methods::render_state_dx9::Dx9Compare;
+use blam_sim::render_methods::render_state_dx9::Dx9Cull;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture;
+use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
+use blam_render::render_methods::render_method_submit_dx9::normalization_face;
 use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use blam_sim::objects::object_functions::FunctionValues;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
@@ -41,7 +41,7 @@ use blam_render::cache::texture_cache::OwnedTexture;
 use blam_render::cache::texture_cache::TextureKey;
 use blam_render::cache::texture_cache::TextureSource;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::games::halo3::materials::next_level;
+use blam_render::render_methods::render_method_submit::next_level;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
@@ -486,7 +486,7 @@ pub(in crate::app::model_preview) fn image_texture(image: &Arc<Image>) -> Materi
     // `hcex_tex_2d_copytohw` creates it (H4-WARTHOG); the capped decode only
     // for what has none.
     if let Some((key, source)) =
-        crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear, true)
+        blam_render::render_methods::render_method_submit::stored_blocks_texture(image, blam_sim::bitmaps::bitmap_images::ImageTexels::Linear, true)
     {
         return MaterialTexture { key, sampler, source };
     }
@@ -1130,7 +1130,7 @@ impl MaterialPasses for CePassMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::dx9::passes::Dx9Depth;
+    use blam_sim::render_methods::render_state_dx9::Dx9Depth;
 
     fn pass() -> Dx9DrawPass {
         Dx9DrawPass::new(Dx9VertexStage::CeModel, String::new(), Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true })
@@ -1275,7 +1275,7 @@ mod tests {
         )
         .expect("the water resolves");
         let reflection = passes.into_iter().find(|pass| pass.stage == Dx9VertexStage::Bumped).expect("a reflection pass");
-        let layout = crate::app::model_preview::next::games::halo3::materials::skinned_layout().id();
+        let layout = blam_render::render_methods::render_method_submit::skinned_layout().id();
         let made = CePassMaterial::new(reflection, crate::app::model_preview::next::games::halo_ce::structure::TRANSPARENT_WATER, layout, false).expect("a wgpu pass");
         Some(match frame {
             Some(frame) => made.with_ripple_frame(frame),

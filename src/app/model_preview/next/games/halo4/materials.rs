@@ -58,7 +58,16 @@ use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
-use crate::app::model_preview::next::games::halo3::materials::{BoundTexture, Halo3LevelObjectState, MemberValue, camera_matrices, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member};
+use blam_render::render_methods::render_method_submit::BoundTexture;
+use blam_render::render_methods::render_method_submit::Halo3LevelObjectState;
+use blam_render::render_methods::render_method_submit::MemberValue;
+use blam_render::render_methods::render_method_submit::camera_matrices;
+use blam_render::render_methods::render_method_submit::material_texture;
+use blam_render::render_methods::render_method_submit::node_rows;
+use blam_render::render_methods::render_method_submit::pass_state;
+use blam_render::render_methods::render_method_submit::patch_stage;
+use blam_render::render_methods::render_method_submit::sampler_groups;
+use blam_render::render_methods::render_method_submit::write_member;
 use blam_render::rasterizer::SamplerState;
 use blam_render::rasterizer::ShaderId;
 use blam_render::render_methods::render_method_submit::MaterialTexture;
@@ -76,7 +85,9 @@ use blam_render::render_methods::render_method_submit::VertexKind;
 use blam_shade::hlsl::emit::Stage;
 use blam_shade::interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
 
-pub use crate::app::model_preview::next::games::halo3::materials::{ALBEDO, ALBEDO_TARGET, NORMAL_TARGET};
+pub use blam_render::render_methods::render_method_submit::ALBEDO;
+pub use blam_render::render_methods::render_method_submit::ALBEDO_TARGET;
+pub use blam_render::render_methods::render_method_submit::NORMAL_TARGET;
 
 /// The material's lit pass: opaque parts into the light after the albedo
 /// pass, blended parts among the transparents.
@@ -589,13 +600,13 @@ pub struct H4Material {
     object: Mutex<Option<Arc<H4ObjectValues>>>,
     level: Mutex<Option<Arc<dyn H4LevelGlobals>>>,
     /// Each part's node map, by (mesh, part) (R-B's `NodeMaps`).
-    node_maps: Mutex<Option<Arc<crate::app::model_preview::next::games::reach::materials::NodeMaps>>>,
+    node_maps: Mutex<Option<Arc<blam_render::render_methods::render_method_submit_reach::NodeMaps>>>,
     /// Sky instances that follow the camera (Reach's rule, Halo 4's
     /// `adjust_sky_object_position` the same: the 360's 0x82b76ea0).
-    sky_follow: Mutex<Option<Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>>>,
+    sky_follow: Mutex<Option<Arc<blam_render::render_methods::render_method_submit_reach::SkyFollow>>>,
     /// The level's turning devices, whose draws take their pose per draw
     /// (`halo3::device_animation`).
-    devices: Mutex<Option<crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations>>,
+    devices: Mutex<Option<blam_render::render::render_objects::DeviceAnimations>>,
     /// The level's objects' function values by object index
     /// ([`Self::set_level_objects`]); a draw of no object reads none.
     level_objects: Mutex<Option<Arc<[Halo3LevelObjectState]>>>,
@@ -752,7 +763,8 @@ impl H4Material {
     ///
     /// [`SHADOW_GENERATE`]: crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE
     pub fn with_shadow_generate(mut self, shaders: &mut H4Shaders, shader: &str, depth: DepthConvention) -> Self {
-        use crate::app::model_preview::next::games::halo3::shadows::{SHADOW_GENERATE, shadow_generate_state};
+        use blam_render::render::render_lightmap_shadows::SHADOW_GENERATE;
+        use blam_render::render::render_lightmap_shadows::shadow_generate_state;
         const TECHNIQUE: &str = "shadow_generate";
         // Only opaque parts cast (the caster mirrors take opaque parts).
         if self.gen3.blend != Gen3Blend::Opaque || !shaders.has_technique(shader, TECHNIQUE) {
@@ -775,7 +787,7 @@ impl H4Material {
     /// Whether it casts through its own [`Self::with_shadow_generate`] pass.
     #[cfg(test)]
     pub fn casts_own_shadow(&self) -> bool {
-        self.passes.iter().any(|pass| pass.entry == crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE)
+        self.passes.iter().any(|pass| pass.entry == blam_render::render::render_lightmap_shadows::SHADOW_GENERATE)
     }
 
     /// Whether it draws through `RenderHolograms` ([`Self::hologram`]).
@@ -889,12 +901,12 @@ impl H4Material {
 
     /// The parts' node maps (R-B's `split_by_node_maps`); `None` where every
     /// part names the model's nodes directly.
-    pub fn set_node_maps(&self, maps: Option<Arc<crate::app::model_preview::next::games::reach::materials::NodeMaps>>) {
+    pub fn set_node_maps(&self, maps: Option<Arc<blam_render::render_methods::render_method_submit_reach::NodeMaps>>) {
         *self.node_maps.lock().unwrap_or_else(PoisonError::into_inner) = maps;
     }
 
     /// The level's turning devices (by object index).
-    pub fn set_device_animations(&self, devices: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations) {
+    pub fn set_device_animations(&self, devices: blam_render::render::render_objects::DeviceAnimations) {
         *self.devices.lock().unwrap_or_else(PoisonError::into_inner) = Some(devices);
     }
 
@@ -909,7 +921,7 @@ impl H4Material {
     }
 
     /// The level's camera-attached sky instances.
-    pub fn set_sky_follow(&self, follow: Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>) {
+    pub fn set_sky_follow(&self, follow: Arc<blam_render::render_methods::render_method_submit_reach::SkyFollow>) {
         *self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner) = Some(follow);
     }
 
@@ -967,7 +979,7 @@ impl H4Material {
         let (change_colors, change_color_count) = level.as_ref().and_then(|level| level.object_change_colors(instance)).unwrap_or(([[1.0; 3]; 4], 0));
         // A turning device's pose at the view's time; else the default.
         let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let pose = crate::app::model_preview::next::games::halo3::device_animation::device_pose_for(devices.as_deref(), instance.map(|i| i.pick), draw.scene.constants.view.time);
+        let pose = blam_render::render::render_objects::device_pose_for(devices.as_deref(), instance.map(|i| i.pick), draw.scene.constants.view.time);
         // The object's function values (`set_level_objects`); none for a draw of no object.
         let objects = self.level_objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let functions = Halo3LevelObjectState::functions_for(objects.as_deref(), instance.map(|i| i.pick), draw.scene.constants.view.time);
@@ -978,7 +990,7 @@ impl H4Material {
             transform: instance.map(|instance| {
                 let follow = self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 match follow.as_ref().and_then(|follow| follow.get(&draw.instance)) {
-                    Some(&(root, parallax)) => crate::app::model_preview::next::games::reach::materials::sky_follow_transform(instance.transform, root, parallax, view.position),
+                    Some(&(root, parallax)) => blam_render::render_methods::render_method_submit_reach::sky_follow_transform(instance.transform, root, parallax, view.position),
                     None => draw.scene.placed(draw.instance).unwrap_or(instance.transform),
                 }
             }),
@@ -1027,7 +1039,7 @@ impl H4Material {
                     let local;
                     let pose = match map {
                         Some(map) => {
-                            local = crate::app::model_preview::next::games::reach::materials::mapped_pose(&values.pose, map);
+                            local = blam_render::render_methods::render_method_submit_reach::mapped_pose(&values.pose, map);
                             &local
                         }
                         None => &values.pose,
@@ -1236,7 +1248,7 @@ const ATMOSPHERE_ON: &str = "s_atmosphere_fog_enable";
 ///
 /// [`direct_depth_decode`]: crate::app::model_preview::next::games::halo3::materials::direct_depth_decode
 pub fn h4_depth_constants(view: &View) -> Option<[f32; 4]> {
-    crate::app::model_preview::next::games::halo3::materials::direct_depth_decode(view).map(|(a, b)| [a + b, -b, 1.0, 0.0])
+    blam_render::render_methods::render_method_submit::direct_depth_decode(view).map(|(a, b)| [a + b, -b, 1.0, 0.0])
 }
 
 /// `textures` (a pass's, in binding order) with `psDepthSampler`
@@ -1352,7 +1364,7 @@ mod tests {
     fn foliage_casts_through_its_own_alpha_tested_shadow_generate() {
         use blam_sim::models::models::RenderModelMaterial;
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE;
+        use blam_render::render::render_lightmap_shadows::SHADOW_GENERATE;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
             eprintln!("no Halo 4 kit, skipped");
@@ -1392,7 +1404,7 @@ mod tests {
         use blam_sim::bitmaps::bitmap_images::Image;
         use blam_sim::bitmaps::bitmap_images::ImageTexels;
         use crate::app::model_preview::gen3::materials::{BlocksView, StoredBlocks, register_stored_blocks, stored_blocks_generation};
-        use crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture;
+        use blam_render::render_methods::render_method_submit::stored_blocks_texture;
         let image = Arc::new(Image::volume_of(1, 1, 1, vec![0; 4]));
         let bind = || stored_blocks_texture(&image, ImageTexels::Linear, true).map(|(key, _)| key);
         let memo: GenerationMemo<&str, Option<blam_render::cache::texture_cache::TextureKey>> = GenerationMemo::default();
@@ -1663,7 +1675,7 @@ mod tests {
         assert!(frame.stages.iter().any(|s| s.name == H4_DEPTH_READ_STAGE && s.depth_read_only));
         let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };
         let interface = WgpuInterface { textures: vec![binding("psDepthSampler_texture", 1), binding("color_map_texture", 0)], ..Default::default() };
-        let solid = || crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::D2, [255; 4]);
+        let solid = || blam_render::render::views::render_player_view::constant_texture(InterfaceTextureKind::D2, [255; 4]);
         let mut textures = vec![solid(), solid()];
         bind_depth_sampler(&interface, &mut textures);
         assert_eq!(textures.iter().map(|t| t.frame_target()).collect::<Vec<_>>(), [None, Some(TargetRef::Depth)]);

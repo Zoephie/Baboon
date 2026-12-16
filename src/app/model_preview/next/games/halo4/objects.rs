@@ -30,9 +30,10 @@ use blam_sim::scenario::scenario_lightmap_halo4::{DEFAULT_LIGHTING, Halo4Vmf, MI
 
 use super::level_frame::{ALBEDO, SHADOW_MASK_TARGET, STATIC_LIGHTING, TRANSPARENT};
 use super::materials::{H4_DYNAMIC_CUBEMAP, H4LevelGlobals, H4Material, h4_skinned_layout};
-use crate::app::model_preview::next::games::halo3::cubemaps::{CubemapSource, cubemap_sampler};
+use blam_render::cubemaps::cubemap::CubemapSource;
+use blam_render::cubemaps::cubemap::cubemap_sampler;
 use blam_sim::cubemaps::cubemap::{CubemapChoice, Halo3Cubemaps};
-use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+use blam_render::render::views::render_player_view::LevelSource;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::BackendTags;
 use super::object_frame::{H4VertexExtra, h4_skinned_vertices_with, h4_vertex_extra};
@@ -47,8 +48,8 @@ use blam_sim::render::render_view::View;
 use blam_sim::render::render_view::DepthConvention;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::objects::object_definitions::Halo3ObjectModel;
-use crate::app::model_preview::next::games::reach::materials::NodeMaps;
-use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
+use blam_render::render_methods::render_method_submit_reach::NodeMaps;
+use blam_render::render::views::object_view_reach::split_by_node_maps;
 use blam_render::rasterizer::SamplerState;
 use blam_sim::math::bounds::Aabb;
 use blam_render::render_methods::render_method_submit::MaterialTexture;
@@ -177,7 +178,7 @@ impl H4DynamicCubemaps {
         }
         let source = self.source.as_ref()?;
         Some(MaterialTexture {
-            key: crate::app::model_preview::next::games::halo3::cubemaps::cubemap_texture_key(&source.tags_root, &choice),
+            key: blam_render::cubemaps::cubemap::cubemap_texture_key(&source.tags_root, &choice),
             sampler: cubemap_sampler(),
             source: Arc::new(CubemapSource { tags_root: source.tags_root.clone(), game: source.game, definitions_root: source.definitions_root.clone(), choice }),
         })
@@ -340,7 +341,7 @@ impl<'a> H4ObjectMeshes<'a> {
     }
 
     /// Every material built poses the level's turning devices per draw.
-    pub fn set_device_animations(&self, devices: &crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations) {
+    pub fn set_device_animations(&self, devices: &blam_render::render::render_objects::DeviceAnimations) {
         for (_, _, material) in self.materials.values().flatten() {
             material.set_device_animations(Arc::clone(devices));
         }
@@ -348,7 +349,7 @@ impl<'a> H4ObjectMeshes<'a> {
 
     /// Every material built reads the level's objects' function values
     /// (`H4Material::set_level_objects`).
-    pub fn set_level_objects(&self, objects: &Arc<[crate::app::model_preview::next::games::halo3::materials::Halo3LevelObjectState]>) {
+    pub fn set_level_objects(&self, objects: &Arc<[blam_render::render_methods::render_method_submit::Halo3LevelObjectState]>) {
         for (_, _, material) in self.materials.values().flatten() {
             material.set_level_objects(Arc::clone(objects));
         }
@@ -356,7 +357,7 @@ impl<'a> H4ObjectMeshes<'a> {
 
     /// Every material built moves the camera-attached sky instances of
     /// `follow` with the camera.
-    pub fn set_sky_follow(&self, follow: &Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>) {
+    pub fn set_sky_follow(&self, follow: &Arc<blam_render::render_methods::render_method_submit_reach::SkyFollow>) {
         for (_, _, material) in self.materials.values().flatten() {
             material.set_sky_follow(Arc::clone(follow));
         }
@@ -379,8 +380,8 @@ impl<'a> H4ObjectMeshes<'a> {
 
     fn load_model(&mut self, path: &str) -> Result<Arc<LoadedRenderModel>, String> {
         // A placed object's cloth, as a model of its own (`effects::cloth`).
-        if let Some((group, object)) = crate::app::model_preview::next::effects::cloth::cloth_object_of(path) {
-            return crate::app::model_preview::next::effects::cloth::load_cloth_preview(self.source, crate::app::model_preview::next::games::halo4::engine_game(self.source.game()), group, object).map(Arc::new);
+        if let Some((group, object)) = blam_render::objects::cloth::cloth_object_of(path) {
+            return blam_render::objects::cloth::load_cloth_preview(self.source, crate::app::model_preview::next::games::halo4::engine_game(self.source.game()), group, object).map(Arc::new);
         }
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         use crate::core::format::TagNameIndexExt as _;
@@ -466,7 +467,7 @@ impl<'a> H4ObjectMeshes<'a> {
         model: &Halo3ObjectModel,
         regions: &RegionMask,
         pose: Option<&[[f32; 4]]>,
-    ) -> Result<crate::app::model_preview::next::games::reach::objects::ShieldSource, String> {
+    ) -> Result<blam_render::render::render_objects_reach::ShieldSource, String> {
         let preview = self.model(&model.render_model)?;
         let drawn = |region: &str, permutation: &str| {
             let Some(at) = model.regions.iter().position(|(name, _)| name.eq_ignore_ascii_case(region)) else {
@@ -496,7 +497,7 @@ impl<'a> H4ObjectMeshes<'a> {
             Some(_) => crate::app::model_preview::next::games::halo3::objects::preview_vertex_bounds(&vertices, (preview.bounds_min, preview.bounds_max)),
             None => (preview.bounds_min, preview.bounds_max),
         };
-        Ok(crate::app::model_preview::next::games::reach::objects::ShieldSource { vertices, indices: preview.indices.clone(), parts, bounds: Aabb { min, max } })
+        Ok(blam_render::render::render_objects_reach::ShieldSource { vertices, indices: preview.indices.clone(), parts, bounds: Aabb { min, max } })
     }
 
     fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Result<Vec<(MeshId, [f32; 12])>, String> {
@@ -736,7 +737,7 @@ mod tests {
         };
         let at = |cluster: Option<(u8, u16)>, cubemap: Option<u16>| Instance { cluster, cubemap, ..instance(InstanceLighting::Probe(0)) };
         let bound = cubemaps.texture(Some(&at(Some((0, 1)), None))).expect("the BSP's cube");
-        assert_eq!(bound.key, crate::app::model_preview::next::games::halo3::cubemaps::cubemap_texture_key(&source.tags_root, &CubemapChoice::Bitmap { path: cube.path, image: 0 }));
+        assert_eq!(bound.key, blam_render::cubemaps::cubemap::cubemap_texture_key(&source.tags_root, &CubemapChoice::Bitmap { path: cube.path, image: 0 }));
         assert_eq!(bound.sampler, cubemap_sampler());
         assert!(cubemaps.texture(Some(&at(None, None))).is_none(), "control: no cluster");
         assert!(cubemaps.texture(Some(&at(Some((1, 0)), None))).is_none(), "control: a BSP without a cubemap");
@@ -761,7 +762,12 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at, visible_level};
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_render::render::render::LevelMoment;
+        use blam_render::render::render::advance_level;
+        use blam_render::render::render::draw_until_ready;
+        use blam_render::render::render::scene_at;
+        use blam_render::render::render_visibility::visible_level;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
         use crate::core::game::GameId;
         use blam_sim::visibility::visibility_collection::CameraClusterState;

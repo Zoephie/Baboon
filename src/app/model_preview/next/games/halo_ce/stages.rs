@@ -36,8 +36,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, translate};
 use blam_shade::hlsl::parse::parse;
 use blam_shade::hlsl::pre::{Lines, Preprocessor};
@@ -489,7 +489,7 @@ pub(in crate::app::model_preview) fn object_vertex_stage(stage: Dx9VertexStage) 
     if stage == Dx9VertexStage::Bumped
         && let Some(end) = text.rfind('}')
     {
-        text.insert_str(end, crate::app::model_preview::dx9::stage::CE_BUMPED_FOG);
+        text.insert_str(end, blam_render::rasterizer::dx9::compile_vertex_shaders::source_halo1::CE_BUMPED_FOG);
     }
     wgpu_vertex(&text, &OBJECT_ATTRIBUTES, &OBJECT_VARYINGS)
 }

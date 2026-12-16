@@ -5,7 +5,7 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::animations::animation_pose::DecodedAnimationPose;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::objects::object_markers::MarkerFrame;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::{
     GameId, model_preview::data::{ModelPreviewData}, TagEntry, TagSource,
@@ -197,7 +197,7 @@ pub(in crate::app::model_preview) fn own_state_moves(
     crate::app::model_preview::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
         || data.model.reach.shield.as_ref().is_some_and(|shield| {
             let damage = function_values
-                .and_then(|values| values.get(crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE))
+                .and_then(|values| values.get(blam_sim::objects::damage_reach::SHIELD_DAMAGE))
                 .copied()
                 .unwrap_or(0.0);
             shield.settings.showing(damage)
@@ -293,9 +293,9 @@ pub(super) fn load_unreal_model(
 /// then Halo 2's gel mask and Halo 3's shadow apply, which draw through the
 /// same machinery.
 pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPass)> {
-    let mut passes = crate::app::model_preview::dx9::passes::dx9_shadow_passes().to_vec();
+    let mut passes = blam_render::render::render_lightmap_shadows_dx9::dx9_shadow_passes().to_vec();
     passes.push(crate::app::model_preview::h2::gel_mask::gel_mask_pass());
-    passes.push(crate::app::model_preview::h3::shadow::shadow_apply_pass());
+    passes.push(blam_render::render::render_lightmap_shadows::shadow_apply_pass());
     passes
 }
 

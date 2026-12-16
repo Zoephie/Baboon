@@ -3,9 +3,9 @@
 
 use super::decorator_stage::{decorator_vertex_source};
 use blam_sim::decorators::decorators_halo2::{DecoratorSlot, is_decorator_vertex_shader};
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use blam_sim::tag_files::tag_fields::has_flag;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use blam_sim::render::pass_animation_dx9::animation_function;
 use crate::app::model_preview::materials::DetailComposition;

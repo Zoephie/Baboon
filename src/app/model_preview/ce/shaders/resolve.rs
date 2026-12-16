@@ -3,9 +3,9 @@
 use super::{
     CeNumeric, ce_camo_pass, ce_model_passes, ce_transparent_passes, read_ce_camo_settings,
 };
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
-use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
 use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use crate::app::model_preview::materials::ResolveCaches;
 use crate::app::model_preview::materials::decode_game_image;
@@ -198,8 +198,9 @@ fn cached_dx9_image(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9Depth};
-    use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+    use blam_sim::render_methods::render_state_dx9::Dx9Compare;
+    use blam_sim::render_methods::render_state_dx9::Dx9Depth;
+    use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;

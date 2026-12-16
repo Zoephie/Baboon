@@ -59,27 +59,29 @@ use super::shaders::{DEPTH_BIAS_MEMBER, H2_ATTRIBUTES, H2Stages, pass_stages};
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use blam_sim::bitmaps::bitmap_images::Image;
 use blam_sim::models::models::RenderModelVertex;
-use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
+use blam_render::render_methods::render_method_submit_dx9::DX9_REFLECTION_SCALE;
 use blam_sim::render::render_blend_dx9::Dx9Blend;
 use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
 use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
-use crate::app::model_preview::dx9::passes::Dx9Compare;
-use crate::app::model_preview::dx9::passes::Dx9Cull;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_sim::render_methods::render_state_dx9::Dx9Compare;
+use blam_sim::render_methods::render_state_dx9::Dx9Cull;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use blam_sim::render::render_lights_dx9::Dx9Light;
-use crate::app::model_preview::dx9::passes::Dx9TextureSource;
-use crate::app::model_preview::dx9::passes::normalization_face;
-use crate::app::model_preview::dx9::shadow_light::{dx9_shadow_toward, shadow_matrix};
+use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
+use blam_render::render_methods::render_method_submit_dx9::normalization_face;
+use blam_render::render::render_lightmap_shadows_dx9::dx9_shadow_toward;
+use blam_render::render::render_lightmap_shadows_dx9::shadow_matrix;
 #[cfg(test)]
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use blam_render::render::render::ModelGpuFrame;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::cache::texture_cache::OwnedTexture;
 use blam_render::cache::texture_cache::TextureKey;
 use blam_render::cache::texture_cache::TextureSource;
 use blam_render::rasterizer::rasterizer_textures::mip_below;
-use crate::app::model_preview::next::games::halo3::materials::{SKINNED_STRIDE, skinned_layout};
+use blam_render::render_methods::render_method_submit::SKINNED_STRIDE;
+use blam_render::render_methods::render_method_submit::skinned_layout;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
@@ -116,7 +118,7 @@ pub const FRAME_COPY_TARGET: TargetRef = TargetRef::Frame(1);
 /// target 2 is its own (`target_z`); no level pass reads this one.
 pub const SHADOW_MAP_TARGET: TargetRef = TargetRef::Frame(2);
 /// `SHADOW_MAP_SIZE`, the GL preview's map side.
-pub const SHADOW_MAP_SIDE: u32 = crate::app::model_preview::dx9::shadow_light::SHADOW_MAP_SIZE as u32;
+pub const SHADOW_MAP_SIDE: u32 = blam_render::render::render_lightmap_shadows_dx9::SHADOW_MAP_SIZE as u32;
 /// The map's format: depth, sampled as an unfilterable float.
 pub const SHADOW_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -604,7 +606,7 @@ fn unit_texture_with(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image
             // A game bitmap goes up as its stored levels at its own size,
             // as `upload_dx9_image`'s texture is created (H4-WARTHOG); the
             // capped decode only for what has none.
-            if let Some((key, source)) = crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, stored_texels(image), true) {
+            if let Some((key, source)) = blam_render::render_methods::render_method_submit::stored_blocks_texture(image, stored_texels(image), true) {
                 return MaterialTexture { key, sampler, source };
             }
             let address = Arc::as_ptr(image) as usize;
@@ -689,8 +691,8 @@ fn pass_textures_with(pass: &Dx9DrawPass, interface: &WgpuInterface, ties: MipTi
 /// MCC's `AddressU/V/W` for every stage of every pass, H2-TUNNEL), when it
 /// is bound to a flat image: targets, generated maps, cubes and volumes
 /// keep their own samplers. `None` keeps the bitmap's own.
-pub(in crate::app::model_preview) fn unit_address(unit: &crate::app::model_preview::dx9::passes::Dx9DrawTexture) -> Option<[wgpu::AddressMode; 3]> {
-    use crate::app::model_preview::dx9::passes::Dx9Address;
+pub(in crate::app::model_preview) fn unit_address(unit: &blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture) -> Option<[wgpu::AddressMode; 3]> {
+    use blam_sim::render_methods::render_state_dx9::Dx9Address;
     let Dx9TextureSource::Image(Some(image)) = &unit.source else { return None };
     if !matches!(**image, Image::Flat(_)) {
         return None;
@@ -1048,8 +1050,8 @@ mod tests {
     use super::*;
     use blam_sim::bitmaps::bitmap_images::ImageTexels;
     use blam_render::rasterizer::rasterizer_textures::generated_mips;
-    use crate::app::model_preview::next::games::halo3::materials::next_level;
-    use crate::app::model_preview::dx9::passes::Dx9Depth;
+    use blam_render::render_methods::render_method_submit::next_level;
+    use blam_sim::render_methods::render_state_dx9::Dx9Depth;
     use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 
     fn pass() -> Dx9DrawPass {
@@ -1361,7 +1363,8 @@ mod tests {
 
     #[test]
     fn object_pass_stages_take_their_address_states() {
-        use crate::app::model_preview::dx9::passes::{Dx9Address, Dx9DrawTexture};
+        use blam_sim::render_methods::render_state_dx9::Dx9Address;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture;
         use blam_tags::bitmap::SamplerKind;
         let image = Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: Arc::new(vec![10, 20, 30, 255].into()),
@@ -1386,7 +1389,7 @@ mod tests {
 
     #[test]
     fn shadow_and_gel_passes_bind_their_sources() {
-        use crate::app::model_preview::dx9::passes::dx9_shadow_passes;
+        use blam_render::render::render_lightmap_shadows_dx9::dx9_shadow_passes;
         let [_, (_, mask)] = dx9_shadow_passes();
         let built = H2PassMaterial::new(&mask, 0, EntryName("mask"), None, false).unwrap();
         let map = built.textures(EntryName("mask"));

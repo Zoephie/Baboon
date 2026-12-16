@@ -490,7 +490,7 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
             // frame copy for frame distortion (W3; the game copies before
             // each such system, `sub_915630`: one copy before the list is the
             // deviation).
-            stages.push(crate::app::model_preview::next::effects::distortion::frame_copy_stage(TargetRef::Ldr, FRAME_COPY_TARGET));
+            stages.push(blam_render::render::render_distortions::frame_copy_stage(TargetRef::Ldr, FRAME_COPY_TARGET));
             stages.push(StageDesc {
                 select: Select { tags: WORLD.union(DrawableTags::PARTICLES), pass: PassFilter::Transparent },
                 ..world("h2 transparent", shared("transparent"), TargetRef::Ldr, PassFilter::Transparent, DrawOrder::BackToFront)

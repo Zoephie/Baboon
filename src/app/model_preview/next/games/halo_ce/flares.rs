@@ -103,12 +103,13 @@ use crate::app::model_preview::materials::decode_image;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
+use blam_render::render::render_lens_flares::flare_taps_wgsl;
 #[cfg(test)]
-use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, project};
+use blam_render::render::render_lens_flares::OcclusionPatch;
+use blam_render::render::render_lens_flares::project;
 #[cfg(test)]
-use crate::app::model_preview::next::effects::flare_occlusion::flare_taps;
-use crate::app::model_preview::next::games::reach::screen_fog::screen_quad_layout;
+use blam_render::render::render_lens_flares::flare_taps;
+use blam_render::sky_atm::atmosphere_fog_reach::screen_quad_layout;
 use blam_render::rasterizer::rasterizer_states::BlendKey;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_render::rasterizer::rasterizer_states::CullKey;
@@ -1172,7 +1173,7 @@ mod tests {
     /// control that the two rules differ).
     #[test]
     fn the_occlusion_share_counts_the_whole_square() {
-        use crate::app::model_preview::next::effects::flare_occlusion::camera_facing_patch;
+        use blam_render::render::render_lens_flares::camera_facing_patch;
         let v = view([1.0, 0.0, 0.0]);
         let t = tag(Vec::new());
         let at = |p: [f32; 3]| FlareSource { place: FlarePlace::Marker { position: p, forward: [-1.0, 0.0, 0.0] }, tag: 0, color: [1.0; 4], value: 0.0, scale: 1.0, sky: None };

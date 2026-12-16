@@ -2,7 +2,7 @@
 //! (`game_rules::{REACH_LOAD_RULES, REACH_SIM_RULES}`) with the renderer's
 //! own.
 
-use crate::app::model_preview::gen3::rules::Gen3Rules;
+use blam_sim::game::game_rules_gen3::Gen3Rules;
 use blam_sim::render::parameter_animation_gen3::Gen3Clock;
 use crate::app::model_preview::load::GameRules;
 use blam_sim::game::game_rules::{REACH_LOAD_RULES, REACH_SIM_RULES};

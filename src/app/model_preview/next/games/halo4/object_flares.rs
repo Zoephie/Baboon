@@ -65,9 +65,12 @@ use blam_render::rasterizer::rasterizer_shader_definitions::ShaderCache;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, flare_counts_wgsl};
-use crate::app::model_preview::next::effects::shader::particle_layout;
-use crate::app::model_preview::next::games::halo3::materials::gen3_texture;
+use blam_render::rasterizer::rasterizer_occlusion_queries::FlarePatch;
+use blam_render::rasterizer::rasterizer_occlusion_queries::FlareResolvePass;
+use blam_render::rasterizer::rasterizer_occlusion_queries::MAX_FLARES;
+use blam_render::rasterizer::rasterizer_occlusion_queries::flare_counts_wgsl;
+use blam_render::effects::particle_emitter::particle_layout;
+use blam_render::render_methods::render_method_submit::gen3_texture;
 use blam_render::rasterizer::BlendKey;
 use blam_render::rasterizer::CompareKey;
 use blam_render::rasterizer::CullKey;
@@ -467,7 +470,7 @@ pub fn flare_stage_place(stages: &[StageDesc]) -> usize {
 /// [`flare_stage_place`]. The stage's index: the resolve goes before it.
 pub fn add_flares(desc: &mut FrameDesc, result: TargetRef) -> usize {
     debug_assert_eq!(TargetRef::Frame(desc.targets.len() as u32), result, "the flares' result target lands where their materials read it");
-    desc.targets.push(crate::app::model_preview::next::effects::flare_resolve::result_target());
+    desc.targets.push(blam_render::rasterizer::rasterizer_occlusion_queries::result_target());
     let at = flare_stage_place(&desc.stages);
     desc.stages.insert(at, flare_stage());
     at

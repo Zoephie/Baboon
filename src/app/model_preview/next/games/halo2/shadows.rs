@@ -77,7 +77,7 @@ use super::level::{bone_rows, h2_level_layout};
 use super::materials::{H2_TARGET_FORMAT, write_member};
 use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenVertex, screen_stage, screen_state};
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, link};
-use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
 use blam_sim::render::render_view::View;

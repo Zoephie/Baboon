@@ -9,7 +9,7 @@
 //! chooses them for something with no lightmap of its own.
 
 use blam_sim::bitmaps::bitmap_images::Image;
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
 use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use blam_shade::translate::translate_halo2::{ConstantBinding, PixelShaderOptions, translate};

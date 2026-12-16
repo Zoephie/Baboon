@@ -16,7 +16,11 @@ mod tests {
     use blam_render::rasterizer::SceneTargets;
     use blam_render::harness::shot::shoot_into;
     use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
-    use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, scene_at};
+    use blam_render::render::render_debug_structure::DebugColour;
+    use blam_render::render::render::LevelMoment;
+    use blam_render::render::render::advance_level;
+    use blam_sim::structures::cluster_partitions::engine_point;
+    use blam_render::render::render::scene_at;
     use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
     use blam_render::render::run_frame;
     use crate::core::game::GameId;

@@ -159,7 +159,7 @@ pub(in crate::app::model_preview) fn h4_frame_values(
     _stops: f32,
 ) -> Option<Gen3Value> {
     if name == "ps_lighting_constants" && frame.light_follows_camera {
-        let camera = crate::app::model_preview::gen3::frame_values::camera_to_world(frame);
+        let camera = blam_render::rasterizer::hlsl_constant_mapping_gen3::camera_to_world(frame);
         let backward = [camera[2], camera[6], camera[10]];
         return Some(Gen3Value::FloatArray(h4_turned_vmf(backward).to_vec()));
     }

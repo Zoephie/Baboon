@@ -128,7 +128,7 @@ fn finish_materials(materials: &[RenderModelMaterial], textures: &mut [ResolvedM
     for texture in textures.iter_mut() {
         texture.own_dx9_layers = texture.dx9_layers.clone();
     }
-    crate::app::model_preview::dx9::resolved::finish_dx9_layers(
+    blam_render::render_methods::render_method_submit_dx9::finish_dx9_layers(
         &materials[..textures.len().min(materials.len())],
         textures,
         &crate::app::model_preview::load::shadow_passes(),

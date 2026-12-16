@@ -76,7 +76,8 @@ use super::{BuildFn, CARD_CLUSTERS, OverlayCx, OverlayKey, OverlayKind, with_ove
 use crate::app::model_preview::next::editor::selection::Selection;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::level::debug_frame::{ClusterPaletteKind, DebugColour};
+use blam_sim::structures::structure_cluster_palettes::ClusterPaletteKind;
+use blam_render::render::render_debug_structure::DebugColour;
 use crate::app::model_preview::next::level::load::LoadedLevel;
 use blam_render::render::render_scene::Scene;
 use blam_sim::math::real_math::cross;

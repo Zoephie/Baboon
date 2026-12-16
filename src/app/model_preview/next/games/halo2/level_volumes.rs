@@ -46,10 +46,14 @@ use blam_sim::objects::lights_halo2::AttachmentDraw;
 use blam_sim::effects::liquid_halo2::H2LiquidAt;
 use blam_sim::effects::liquid_halo2::LiquidScratch;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
-use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial};
-use crate::app::model_preview::next::effects::scenery::{ce_world_corners, local_frame};
-use crate::app::model_preview::next::effects::shader::pack_corners;
+use blam_render::effects::effects::add_part;
+use blam_render::effects::effects::placeholder_mesh;
+use blam_render::effects::particle_emitter_material::CornerFeed;
+use blam_render::effects::particle_emitter_material::MaterialFeed;
+use blam_render::effects::particle_emitter_material::ParticleMaterial;
+use blam_render::effects::effect_scenery_halo1::ce_world_corners;
+use blam_render::effects::effect_scenery_halo1::local_frame;
+use blam_render::effects::particle_emitter::pack_corners;
 use blam_sim::render::render_view::view_frame_of;
 use blam_sim::math::bounds::Aabb;
 use blam_sim::math::bounds::transform_point;
@@ -331,7 +335,7 @@ mod tests {
         use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
-        use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+        use blam_render::render::views::render_player_view::LevelSource;
         let scenario = "scenarios\\multi\\ascension\\ascension";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -364,7 +368,7 @@ mod tests {
         use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
-        use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+        use blam_render::render::views::render_player_view::LevelSource;
         let scenario = "scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -405,7 +409,7 @@ mod tests {
             let material = &scene.scene.materials[mesh.desc.parts[0].material.0 as usize].passes;
             let transparent = crate::app::model_preview::next::games::halo2::level_frame::transparent_entry();
             assert!(material.pass(transparent, VertexKind::World).is_some(), "sorted with the transparents");
-            assert!(material.pass(crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY, VertexKind::World).is_none(), "control: not drawn again in a stage of its own");
+            assert!(material.pass(blam_render::effects::particle_emitter::PARTICLE_ENTRY, VertexKind::World).is_none(), "control: not drawn again in a stage of its own");
         }
         // The control: the script's phantoms.
         let phantoms = [[-480.69003, 26.055235, 54.243134], [-480.84216, 21.950102, 54.243423]];

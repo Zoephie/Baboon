@@ -44,9 +44,9 @@ use blam_tags::bitmap::BitmapType;
 use super::materials::{h2_pass_state, pass_textures, write_member};
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, level_pass_stages};
 use blam_sim::models::models::RenderModelVertex;
-use crate::app::model_preview::dx9::passes::DX9_REFLECTION_SCALE;
+use blam_render::render_methods::render_method_submit_dx9::DX9_REFLECTION_SCALE;
 use blam_sim::render::pass_animation_dx9::Dx9Clock;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 use crate::app::model_preview::h2::shader::level_resolve::H2LevelPass;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_render::cache::texture_cache::OwnedTexture;
@@ -324,11 +324,11 @@ pub fn fog_rows(fog: &Halo2RenderFog, camera: [f32; 3], forward: [f32; 3]) -> [[
 /// H2-FOG): c12 and c14 and c13 as [`fog_rows`] gives them, and c15 =
 /// (clamp01(−eye distance / opaque depth), 0, atmospheric max density,
 /// planar max density), the opaque depth floored at 1e-4 as the game does.
-pub fn particle_fog(fog: &Halo2RenderFog, camera: [f32; 3], forward: [f32; 3]) -> crate::app::model_preview::next::effects::shader::H2ParticleFog {
+pub fn particle_fog(fog: &Halo2RenderFog, camera: [f32; 3], forward: [f32; 3]) -> blam_render::effects::particle_emitter::H2ParticleFog {
     let [c12, _, c14, c13] = fog_rows(fog, camera, forward);
     let eye = (-fog.planar.eye_distance / fog.planar.max_depth.max(1e-4)).clamp(0.0, 1.0);
     let c15 = [eye, 0.0, fog.atmospheric.max_density, fog.planar.max_density];
-    crate::app::model_preview::next::effects::shader::H2ParticleFog { rows: [c12, c13, c14, c15] }
+    blam_render::effects::particle_emitter::H2ParticleFog { rows: [c12, c13, c14, c15] }
 }
 
 /// The vertex fog's rows every pass reads (`u_h2_fog`, the
@@ -348,12 +348,12 @@ pub fn vertex_fog(fog: &H2FogView) -> Vec<f32> {
 /// not in the view's planar fog (`structure_cluster_in_planar_fog`) draws
 /// with c15.w, the planar max density, 0 (no planar fog; the atmospheric
 /// term stays).
-pub fn particle_fog_in_cluster(fog: crate::app::model_preview::next::effects::shader::H2ParticleFog, in_planar_fog: bool) -> crate::app::model_preview::next::effects::shader::H2ParticleFog {
+pub fn particle_fog_in_cluster(fog: blam_render::effects::particle_emitter::H2ParticleFog, in_planar_fog: bool) -> blam_render::effects::particle_emitter::H2ParticleFog {
     let mut rows = fog.rows;
     if !in_planar_fog {
         rows[3][3] = 0.0;
     }
-    crate::app::model_preview::next::effects::shader::H2ParticleFog { rows }
+    blam_render::effects::particle_emitter::H2ParticleFog { rows }
 }
 
 /// A `FOG …` extern's value for `fog` (3-h2-carryover §2.3's table: the
@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!(vertex_fog(&view), rows.as_flattened().to_vec());
         // A particle system out of the planar fog's clusters: c15.w 0, the
         // rest kept; in it (control), unchanged.
-        let fog = crate::app::model_preview::next::effects::shader::H2ParticleFog { rows };
+        let fog = blam_render::effects::particle_emitter::H2ParticleFog { rows };
         assert_eq!(particle_fog_in_cluster(fog, true), fog);
         let out = particle_fog_in_cluster(fog, false);
         assert_eq!(out.rows[3], [rows[3][0], 0.0, 0.5, 0.0]);
@@ -1022,7 +1022,7 @@ mod tests {
     /// too, and a lightmap stage (control) does not.
     #[test]
     fn transparent_generic_stages_write_the_vertex_fog() {
-        use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+        use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
         for stage in [Dx9VertexStage::Default, Dx9VertexStage::Reflection, Dx9VertexStage::Offset] {
             assert!(stage.source("#version 330 core").contains("v_color1 = vec4(h2_vertex_fog(position));"), "{stage:?}");
         }

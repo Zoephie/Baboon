@@ -128,7 +128,13 @@ use blam_sim::scenario::scenario_lightmap::LightmapKind;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
-use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_level_scene, point3d, starting_camera};
+use blam_render::render::render_structure::InstanceOrigin;
+use blam_render::render::render_structure::LevelScene;
+use blam_render::render::render_structure::MeshOrigin;
+use blam_render::render::render_structure::Timings;
+use blam_render::render::render_structure::build_level_scene;
+use blam_render::render::render_structure::point3d;
+use blam_render::render::render_structure::starting_camera;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::h2::shader::level_resolve::{H2LevelResolver, H2LevelUse, H2LightmapMode};
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
@@ -150,7 +156,7 @@ use crate::app::model_preview::next::games::halo2::screen::{LINEAR_CLAMP, screen
 use crate::app::model_preview::next::games::halo2::shadows::H2ShadowShared;
 use crate::app::model_preview::next::games::halo2::rest_pose::{GroundRay, rest_skinning, skin_vertices, vehicle_rest_skinning};
 use crate::app::model_preview::next::games::halo2::objects::{H2ObjectFlare, object_flares, posed_markers};
-use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+use blam_render::render::views::render_player_view::LevelSource;
 use blam_render::render_methods::render_method_submit::MaterialTexture;
 use blam_sim::math::bounds::Aabb;
 use blam_render::render::render_instance::DrawableTags;
@@ -474,10 +480,10 @@ pub struct Halo2Part {
     /// Effect scenery's particle parts (W11) and what the layer counted
     /// (`distortions`: frame distortions, W3).
     pub effects: Range<u32>,
-    pub effect_counts: crate::app::model_preview::next::effects::layer::LayerCounts,
+    pub effect_counts: blam_render::effects::effects::LayerCounts,
     /// Effect scenery's sets, which the live view runs on its clock
     /// (`debug_frame::advance_level`); a still holds them at `STILL_TIME`.
-    pub effect_feeds: Vec<Arc<crate::app::model_preview::next::effects::layer::SetFeed>>,
+    pub effect_feeds: Vec<Arc<blam_render::effects::effects::SetFeed>>,
     /// Each effect feed's cluster (its object's), for the particle fog's
     /// per-system c15.w ([`particle_fog_in_cluster`](crate::app::model_preview::next::games::halo2::level::particle_fog_in_cluster)).
     pub effect_clusters: Vec<Option<(BspIndex, u16)>>,
@@ -1075,7 +1081,7 @@ impl PlanarFlags {
 /// object's sphere reaches from the one holding its centre. An object in no
 /// cluster is left out (the game draws it nowhere).
 pub fn object_cluster_lists(level: &Level, scene: &blam_render::render::render_scene::Scene, objects: Range<u32>) -> Vec<(u32, Vec<(BspIndex, u16)>)> {
-    let partition = super::debug_frame::level_object_partition(level, scene);
+    let partition = blam_render::render::render_visibility::level_object_partition(level, scene);
     let mut lists: std::collections::BTreeMap<u32, Vec<(BspIndex, u16)>> = std::collections::BTreeMap::new();
     for (&cluster, instances) in &partition.clusters {
         for &instance in instances.iter().filter(|i| objects.contains(i)) {
@@ -1336,7 +1342,8 @@ fn push_mesh(out: &mut LevelScene, layer: u16, local: &mut u16, desc: MeshDesc) 
 /// pose its vertices hold. A gear of more than one node stays at rest,
 /// noted.
 fn h2_turn_gears(b: &mut H2ObjectBuilder<'_>, level: &Level, machines: &[(u32, usize, bool)], out: &mut LevelScene) {
-    use crate::app::model_preview::next::games::halo3::device_animation::{BakedGearMotion, position_clip};
+    use blam_render::render::render_objects::BakedGearMotion;
+    use blam_render::render::render_objects::position_clip;
     use blam_sim::devices::devices::{DeviceAnimation, GEAR_VELOCITY_EPSILON, device_rest_ratio, gear_rates, gear_velocity, gear_wrap};
     for &(at, i, posed) in machines {
         let Some(object) = level.objects.get(i) else { continue };
@@ -1511,8 +1518,8 @@ pub(in crate::app::model_preview) type H2PlacedCloth = (MeshId, Arc<blam_sim::mo
 
 /// `out`'s Halo 2 cloth: each of `placed` stepped on the level's clock in
 /// its mesh's level records (no PRT or bucket colours: a sheet has none).
-pub(in crate::app::model_preview) fn h2_level_cloth(placed: Vec<H2PlacedCloth>, scene: &blam_render::render::render_scene::Scene) -> crate::app::model_preview::next::effects::cloth::LevelCloth {
-    let mut cloth = crate::app::model_preview::next::effects::cloth::LevelCloth::default();
+pub(in crate::app::model_preview) fn h2_level_cloth(placed: Vec<H2PlacedCloth>, scene: &blam_render::render::render_scene::Scene) -> blam_render::objects::cloth::LevelCloth {
+    let mut cloth = blam_render::objects::cloth::LevelCloth::default();
     for (mesh, preview, rows) in placed {
         let Some(entry) = scene.meshes.get(mesh.0 as usize) else { continue };
         cloth.add(mesh, Arc::clone(&entry.desc.vertices), preview, rows, u64::from(crate::app::model_preview::next::games::halo2::level::H2_LEVEL_STRIDE), h2_cloth_encoder());
@@ -1522,7 +1529,7 @@ pub(in crate::app::model_preview) fn h2_level_cloth(placed: Vec<H2PlacedCloth>, 
 
 /// Halo 2's level records for a sheet's vertices (`model_vertex_bytes`,
 /// no PRT or bucket colours: a sheet has none).
-pub(in crate::app::model_preview) fn h2_cloth_encoder() -> crate::app::model_preview::next::effects::cloth::ClothEncoder {
+pub(in crate::app::model_preview) fn h2_cloth_encoder() -> blam_render::objects::cloth::ClothEncoder {
     Box::new(|vertices: &[blam_sim::models::models::RenderModelVertex], _: &[u32]| Ok(crate::app::model_preview::next::games::halo2::level::model_vertex_bytes(vertices, None, None)))
 }
 
@@ -2029,7 +2036,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // each standing from when its part makes it; colony parts make nothing
     // (`h2::effect_decals`: the `colonies` global is off).
     {
-        use crate::app::model_preview::next::effects::scenery::runs_at_rest;
+        use blam_sim::effects::effect_scenery::runs_at_rest;
         use crate::app::model_preview::next::games::halo2::decals::{DECAL_SAMPLER, H2DecalMaterial, decal_mesh};
         use blam_sim::objects::lights_halo2::place::attachment_value;
         use crate::app::model_preview::next::games::halo2::effect_decals::{H2DecalPartAt, place_effect_decals};
@@ -2166,7 +2173,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         use crate::app::model_preview::next::games::halo2::water::{water_mesh, water_pass};
         let path = water.shader.as_ref().map(|s| s.path.clone()).unwrap_or_default();
         let built = water_pass(materials.resolver.reader(), &path).and_then(|built| {
-            water_reads_frame_copy = built.pass.textures.iter().any(|unit| matches!(unit.source, crate::app::model_preview::dx9::passes::Dx9TextureSource::FrameCopy));
+            water_reads_frame_copy = built.pass.textures.iter().any(|unit| matches!(unit.source, blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource::FrameCopy));
             // The reflection target, and the signed bump as MCC creates it.
             let replace: Vec<(u32, MaterialTexture)> = built.replaced_textures();
             let usage = TranslatedUse::Water { water: Box::new(water.clone()), z_far: H2_Z_FAR, cull: built.cull, named: built.named.clone(), flipbook: built.flipbook.clone() };
@@ -2414,15 +2421,18 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // level frame makes before the particles ([`FRAME_COPY_TARGET`],
     // `H2LevelOptions::particles`).
     let (effects, effect_counts, effect_feeds, effect_clusters, expensive_effects) = {
-        use crate::app::model_preview::next::effects::layer::EffectsLayer;
-        use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, name_layer_origins, object_cluster, place_in_cluster};
+        use blam_render::effects::effects::EffectsLayer;
+        use blam_render::effects::effect_scenery::EffectSceneryLoader;
+        use blam_render::effects::effect_scenery_halo1::name_layer_origins;
+        use blam_render::effects::effect_scenery_halo1::object_cluster;
+        use blam_render::effects::effect_scenery_halo1::place_in_cluster;
         use blam_sim::game::game_time::STILL_TIME;
-        use crate::app::model_preview::next::effects::systems::default_probe_lighting;
+        use blam_render::effects::particle_system::default_probe_lighting;
         use crate::app::model_preview::next::games::halo2::materials::FRAME_COPY_TARGET;
         // H2-FX-AUDIT: colliders that `collide with media` meet the planar
         // fog planes whose fog names a global material (`H2Media`).
         let media = {
-            use crate::app::model_preview::next::effects::scenery::h2_media_planes;
+            use blam_sim::effects::effect_scenery_halo2::h2_media_planes;
             let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
             let materials: Vec<String> = provider
                 .read_tag("globals", "globals\\globals")
@@ -2441,7 +2451,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         let wind = h2_level_wind(level, source, &mut notes);
         // Placed objects for colliders that `collide with scenery`,
         // `vehicles` or `bipeds` (`next::effects::object_collision`).
-        let objects = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game);
+        let objects = blam_sim::physics::collision_models::ObjectCollision::build(level, &tag_source, source.game);
         notes.push(format!("effect scenery: {} object collision BSPs placed", objects.len()));
         notes.extend(objects.notes.iter().take(8).map(|n| format!("object collision: {n}")));
         let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_h2_media(Arc::new(media)).with_object_collision(Arc::new(objects));
@@ -2488,7 +2498,9 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // `games::halo2::level_volumes`): drawn with the particles, from each
     // object the game creates at load.
     let sprites = {
-        use crate::app::model_preview::next::effects::scenery::{name_layer_origins, object_cluster, runs_at_rest};
+        use blam_render::effects::effect_scenery_halo1::name_layer_origins;
+        use blam_render::effects::effect_scenery_halo1::object_cluster;
+        use blam_sim::effects::effect_scenery::runs_at_rest;
         use crate::app::model_preview::next::games::halo2::level_volumes::{Halo2LevelSprites, LevelSpriteSource};
         use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
         let mut sources = Vec::new();
@@ -2523,8 +2535,9 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // one transparent list (`sub_815E80` → `sub_B2DBA0`, `sub_8E0190`): their
     // materials answer the transparent stage's entry, writing its one target.
     {
-        use crate::app::model_preview::next::effects::sorted::{SortedEntry, sort_effects};
-        let entry = SortedEntry { sorted: crate::app::model_preview::next::games::halo2::level_frame::transparent_entry(), own: crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY };
+        use blam_render::render::render_transparents::SortedEntry;
+        use blam_render::render::render_transparents::sort_effects;
+        let entry = SortedEntry { sorted: crate::app::model_preview::next::games::halo2::level_frame::transparent_entry(), own: blam_render::effects::particle_emitter::PARTICLE_ENTRY };
         sort_effects(&mut out.scene, effects.start, entry, 1, |_, tags| tags.intersects(DrawableTags::PARTICLES));
     }
 
@@ -2589,7 +2602,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                             let capacity = material.capacity();
                             out.scene.materials.push(MaterialEntry { passes: Arc::new(material) });
                             let id = MaterialId(out.scene.materials.len() as u32 - 1);
-                            let mut mesh = crate::app::model_preview::next::effects::layer::placeholder_mesh(capacity, id, [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
+                            let mut mesh = blam_render::effects::effects::placeholder_mesh(capacity, id, [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
                             for part in &mut mesh.parts {
                                 part.kind = PartKind::Opaque;
                                 part.sort = None;
@@ -2638,7 +2651,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         fn flare_instance(out: &mut LevelScene, local_mesh: &mut u16, material: H2LensFlareMaterial) -> u32 {
             out.scene.materials.push(MaterialEntry { passes: Arc::new(material) });
             let id = MaterialId(out.scene.materials.len() as u32 - 1);
-            let mut mesh = crate::app::model_preview::next::effects::layer::placeholder_mesh(SPRITE_CORNERS as u32, id, [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
+            let mut mesh = blam_render::effects::effects::placeholder_mesh(SPRITE_CORNERS as u32, id, [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
             for part in &mut mesh.parts {
                 part.kind = PartKind::Opaque;
                 part.sort = None;
@@ -2950,7 +2963,7 @@ fn structure_mesh(
 /// cluster data resource owns it, then each such resource's), and each
 /// cluster's entry. None when nothing has a wind, or when the entries read do
 /// not line up with the merged palette (noted).
-fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -> Option<crate::app::model_preview::next::effects::scenery::H2LevelWind> {
+fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -> Option<blam_sim::effects::effect_scenery_halo2::H2LevelWind> {
     use blam_sim::render::render_weather_halo2::halo2_cluster_weather;
     use blam_sim::scenario::wind_halo2::H2Wind;
     use blam_sim::scenario::wind_halo2::WindDefinition;
@@ -3008,7 +3021,7 @@ fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -
         return None;
     }
     notes.push(format!("wind: {} clusters blown", clusters.len()));
-    Some(crate::app::model_preview::next::effects::scenery::H2LevelWind { wind, clusters })
+    Some(blam_sim::effects::effect_scenery_halo2::H2LevelWind { wind, clusters })
 }
 
 /// The level's dynamic lights (W9d, `games::halo2::dynamic_lights`): the
@@ -3121,7 +3134,7 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
     // sphere it reaches, which picks its receivers.
     let mut effect_lights = 0usize;
     for record in records {
-        use crate::app::model_preview::next::effects::scenery::runs_at_rest;
+        use blam_sim::effects::effect_scenery::runs_at_rest;
         use crate::app::model_preview::next::games::halo2::dynamic_lights::H2LevelEffectLight;
         use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
         if record.light.effect_lights.is_empty() {
@@ -4494,7 +4507,7 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::harness::device;
         use blam_render::harness::shot::shoot_into;
-        use crate::app::model_preview::next::level::debug_frame::visible_level;
+        use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render_scene::Scene;
         use blam_render::render::render_visibility::VisibleSet;
         use blam_render::render::FrameStats;

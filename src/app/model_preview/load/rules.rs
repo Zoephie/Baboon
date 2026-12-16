@@ -3,7 +3,7 @@
 //! shared readers read its flags rather than naming a game. What its panel
 //! adds (its own controls, its view menu) is `panel::games`'.
 
-use crate::app::model_preview::gen3::rules::Gen3Rules;
+use blam_sim::game::game_rules_gen3::Gen3Rules;
 #[allow(unused_imports)]
 use blam_sim::game::game_rules::SimRules;
 use blam_sim::game::game_rules::LoadRules;

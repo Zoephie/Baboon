@@ -45,11 +45,17 @@ use crate::app::model_preview::h4::materials::shaders::h4_explicit_path;
 use crate::app::model_preview::load::TagReader;
 use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
-use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
-use crate::app::model_preview::next::games::reach::imposters::{
-    IMPOSTER_SELECT, IMPOSTER_STENCIL_REFERENCE, ImposterSelection, ImpostersPlaced, imposter_layout, place_imposters, try_imposter_layout,
-};
+use blam_render::render::views::render_player_view::BitmapSource;
+use blam_render::render::views::render_player_view::constant_texture;
+use blam_render::render_methods::render_method_submit::MemberValue;
+use blam_render::render_methods::render_method_submit::write_member;
+use blam_render::structures::structure_instance_imposters_reach::IMPOSTER_SELECT;
+use blam_render::structures::structure_instance_imposters_reach::IMPOSTER_STENCIL_REFERENCE;
+use blam_render::structures::structure_instance_imposters_reach::ImposterSelection;
+use blam_render::structures::structure_instance_imposters_reach::ImpostersPlaced;
+use blam_render::structures::structure_instance_imposters_reach::imposter_layout;
+use blam_render::structures::structure_instance_imposters_reach::place_imposters;
+use blam_render::structures::structure_instance_imposters_reach::try_imposter_layout;
 use blam_render::rasterizer::CullKey;
 use blam_render::rasterizer::Filter;
 use blam_render::rasterizer::PassState;
@@ -395,7 +401,11 @@ mod tests {
         use blam_render::rasterizer::SceneTargets;
         use blam_render::rasterizer::read_back_rgba8;
         use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_render::render::render::LevelMoment;
+        use blam_render::render::render::advance_level;
+        use blam_render::render::render::draw_until_ready;
+        use blam_render::render::render::scene_at;
         use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
         use blam_sim::visibility::visibility_collection::CameraClusterState;
         use blam_tags::math::RealPoint3d;

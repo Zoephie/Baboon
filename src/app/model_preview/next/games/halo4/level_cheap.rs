@@ -34,7 +34,7 @@ use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use blam_sim::effects::cheap_attachments_reach::{CheapHost, object_hosts};
 use crate::core::source::TagSource;
 
-pub use crate::app::model_preview::next::games::reach::level_cheap::CheapExposure;
+pub use blam_render::effects::cheap_particle_emitters_reach::CheapExposure;
 
 /// Every object of `objects` and every spawned flag effect of `flags` as a
 /// cheap particle host (module doc).
@@ -66,7 +66,7 @@ pub(in crate::app::model_preview) fn h4_cheap_hosts(
 /// at `intensity`, with no object.
 fn flag_host(reader: &crate::app::model_preview::load::TagReader, flag: &Halo4AttachedAtFlag, intensity: f32, definitions: &std::path::Path) -> Option<CheapHost> {
     let path = flag.tag.path.as_str();
-    let object = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::app::model_preview::next::games::halo4::engine_game(reader.source().game()), path).ok()?;
+    let object = blam_render::effects::weather_particle_systems::stand_in_object(definitions, crate::app::model_preview::next::games::halo4::engine_game(reader.source().game()), path).ok()?;
     let effect = reader.load(path, "effect", *b"effe").ok()?;
     let names: Vec<String> = std::iter::once(String::new())
         .chain(blam_sim::tag_files::tag_fields::elements(effect.root(), "locations").into_iter().map(|location| blam_sim::effects::effects::marker_name(location, "marker name")))
@@ -116,7 +116,7 @@ mod tests {
     /// make none.
     #[test]
     fn cliffside_spark_burst_flag_emits_cheap_particles() {
-        use crate::app::model_preview::next::games::reach::level_cheap::ReachLevelCheap;
+        use blam_render::effects::cheap_particle_emitters_reach::ReachLevelCheap;
         use blam_sim::tag_files::TagRef;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo4) else { return };
         let definitions = crate::core::bundled::locate_definitions_root();

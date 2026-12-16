@@ -1901,7 +1901,7 @@ fn a_looping_event_bursts_its_starting_count_every_pass() {
 /// at exactly −1 and every particle was NaN from frame 1.)
 #[test]
 fn s3d_turf_steam_probe() {
-    use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+    use blam_render::effects::effect_scenery::EffectSceneryLoader;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
     let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -1963,8 +1963,8 @@ fn s3d_turf_vent_steam_is_drawn() {
     use blam_sim::math::real_math::cross;
     use blam_sim::math::real_math::dot;
     use blam_sim::game::game_time::STILL_TIME;
-    use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
-    use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+    use blam_render::effects::effect_scenery::EffectSceneryLoader;
+    use blam_render::render::views::render_player_view::HALO3_EFFECT_OBJECTS;
     use crate::core::game::GameId;
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
@@ -2349,7 +2349,7 @@ fn a_world_oriented_system_on_its_own_marker_moves_by_the_node_origin() {
 /// rise (the user's "fall down a bit then float upwards").
 #[test]
 fn an_upturned_placements_world_sparks_fall_down_the_world() {
-    use crate::app::model_preview::next::effects::systems::field_world_of;
+    use blam_render::effects::particle_system::field_world_of;
     use blam_sim::math::bounds::transform_vector;
     let transform = [
         0.9364663, 0.33423495, -0.10638564, 0.20005822, -0.75809395, -0.62070143, -0.2881104,
@@ -2428,7 +2428,7 @@ fn an_upturned_placements_world_sparks_fall_down_the_world() {
 /// side, as the user saw the streams slant past their splashes.
 #[test]
 fn a_leaning_placements_drips_land_straight_below() {
-    use crate::app::model_preview::next::effects::systems::field_world_of;
+    use blam_render::effects::particle_system::field_world_of;
     use blam_sim::math::bounds::affine_inverse;
     use blam_sim::math::bounds::transform_point;
     let transform = [

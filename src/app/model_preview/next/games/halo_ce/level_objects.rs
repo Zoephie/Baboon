@@ -79,20 +79,20 @@ use blam_sim::models::models::RenderModelMaterial;
 
 use super::level_view::CeLevelView;
 use super::materials::{CeLighting, CeObjectValues, CePassMaterial, DECAL, OPAQUE, TRANSPARENT, complex_fog};
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use super::object_frame::object_vertices;
 use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, fallback_map};
 use blam_sim::bitmaps::bitmap_images::Image;
 use crate::app::model_preview::materials::TextureSlot;
 use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::models::models::RenderModelLayer;
-use crate::app::model_preview::dx9::sort::sort_points;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
-use crate::app::model_preview::dx9::passes::Dx9Fragment;
+use blam_sim::render::render_transparents_dx9::sort_points;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9Fragment;
 use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::ResolveCaches;
-use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
+use blam_render::render_methods::render_method_submit::skinned_layout;
 use blam_sim::objects::object_placement::placement_transform;
 use blam_render::rasterizer::rasterizer_states::CompareKey;
 use blam_sim::math::bounds::Aabb;
@@ -878,7 +878,7 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
     // for a placement the game creates only by script (`runs_at_rest`:
     // its attachments start when `object_create` makes it).
     if facts.attachments.iter().any(|a| a.tag.group == "light")
-        && crate::app::model_preview::next::effects::scenery::runs_at_rest(crate::core::game::GameId::HaloCe, placement)
+        && blam_sim::effects::effect_scenery::runs_at_rest(crate::core::game::GameId::HaloCe, placement)
         && let Some(markers) = builder.markers(&model)
     {
         out.lights = ce_object_lights(index, &facts.attachments, assembly, &markers, &transform, change, functions.as_ref(), &builder.reader, &mut caches.looks);
@@ -1127,7 +1127,7 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::games::halo_ce::materials::sky_transform;
     use blam_sim::math::bounds::transform_point;
-    use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+    use blam_render::render::views::render_player_view::LevelSource;
 
     /// A placement's `desired permutation` picks each region's `-<n>`
     /// permutation, else one with no number.
@@ -1193,7 +1193,7 @@ mod tests {
 
     /// a10 from the CE kit, composed as the app composes it; `None` (and a
     /// skip line) without the kit.
-    fn a10() -> Option<(Level, LevelSource, crate::app::model_preview::next::level::scene_build::LevelScene)> {
+    fn a10() -> Option<(Level, LevelSource, blam_render::render::render_structure::LevelScene)> {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -1418,7 +1418,7 @@ mod tests {
     #[test]
     fn animated_scenery_is_bounded_picked_and_shadowed_posed() {
         use crate::app::model_preview::next::level::picking::{pick, skinned_vertex_position};
-        use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
+        use blam_render::render::render_structure::mesh_vertex_position;
         use blam_sim::math::bounds::transform_point;
         let Some((level, _source, built)) = a10() else { return };
         let ce = built.ce.as_ref().expect("a CE part");

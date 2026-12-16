@@ -289,7 +289,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
         let mut refused = false;
         match resolve(&reader, &mut caches, &path, group) {
             Ok(gen3) => {
-                let groups = crate::app::model_preview::next::games::halo3::materials::sampler_groups(&gen3);
+                let groups = blam_render::render_methods::render_method_submit::sampler_groups(&gen3);
                 for (pass, textures) in &candidates {
                     refused |= count_pass(&mut tally, "object", &format!("{game:?} {path}.{extension} {pass}"), textures, &groups);
                 }
@@ -304,7 +304,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
                 blam_tags::render_method::ResolvedRenderMethod::resolve(&method, &rmdf, |option| reader.render_method_option(option).map(|o| (*o).clone()))
             });
             if let Some(resolved) = resolved {
-                let groups = crate::app::model_preview::next::games::halo3::level_frame::level_sampler_groups(&method, &resolved, reader.source().game());
+                let groups = blam_render::render::views::render_player_view::level_sampler_groups(&method, &resolved, reader.source().game());
                 for (pass, textures) in &candidates {
                     refused |= count_pass(&mut tally, "level", &format!("{game:?} {path}.{extension} {pass}"), textures, &groups);
                 }
@@ -439,9 +439,11 @@ fn sampler_groups_fit_every_kit_material_pass() {
 /// `reach_water_layer_with`): the bitmap key, or the stand-in a name the
 /// method gives no bitmap falls to. Printed, for the water shaders named.
 fn reach_water_bindings(paths: &[&str], entry: &str) -> Vec<(String, Vec<(String, String)>)> {
-    use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState};
-    use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
-    use crate::app::model_preview::next::games::halo3::transparents::{LayerMaterials, MethodRef};
+    use blam_render::render::views::render_player_view::Halo3LayerMaterials;
+    use blam_render::render::views::render_player_view::Halo3LevelState;
+    use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Vertex;
+    use blam_render::render::render::LayerMaterials;
+    use blam_render::render::render::MethodRef;
     use blam_render::render_methods::render_method_submit::VertexKind;
     let Some(root) = kit_root(GameId::HaloReach) else { return Vec::new() };
     let source = kit_source_at(&root, GameId::HaloReach);

@@ -7,13 +7,13 @@ use blam_sim::render::render_globals_dx9::DEFAULT_INDIRECT_COLOR;
 use blam_sim::render::render_globals_dx9::DEFAULT_INDIRECT_VECTOR;
 use blam_sim::render::pass_animation_dx9::Dx9AnimatedRow;
 use blam_sim::render::pass_animation_dx9::Dx9Animation;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
-use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
-use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture;
+use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
 use blam_sim::render::pass_animation_dx9::Dx9RowForm;
-use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
 use blam_sim::render::render_globals_dx9::fill_components;
-use crate::app::model_preview::dx9::passes::identity_rows;
+use blam_render::render_methods::render_method_submit_dx9::identity_rows;
 use super::passes::{
     ACTIVE_CAMO_AMOUNT, ACTIVE_CAMO_BUMP, CAMERA_FEEDS, LIGHT_FALLOFF, LIGHT_GEL,
     TEXACCUM_TARGET, VECTOR_NORMALIZATION, change_color_channel, reads_frame_copy,

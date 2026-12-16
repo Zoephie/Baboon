@@ -410,7 +410,7 @@ pub fn forward_gobo_textures(
     exists: impl Fn(&str) -> bool,
 ) -> (Vec<H4ForwardSpot>, Vec<Option<MaterialTexture>>) {
     use super::level_frame::H4Bitmap;
-    use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
+    use blam_render::render::views::render_player_view::BitmapSource;
     let mut kept = spots.to_vec();
     let mut textures = Vec::with_capacity(spots.len());
     for spot in &mut kept {
