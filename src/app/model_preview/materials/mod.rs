@@ -11,9 +11,6 @@ use blam_sim::render::render_layers_dx9::Dx9Layer;
 #[cfg(test)]
 use blam_tags::bitmap::SamplerKind;
 
-use blam_render::render_methods::render_method_submit::prepare_gen3_material;
-use blam_sim::render_methods::render_method_types::reference_shader;
-use blam_sim::render_methods::render_method_types::shader_version_update;
 
 mod slots;
 #[cfg(test)]
@@ -29,7 +26,9 @@ mod resolve;
 pub(in crate::app) use resolve::*;
 #[allow(unused_imports)]
 use blam_sim::render::rasterizer_glow::*;
+#[cfg(test)]
 mod binding;
+#[cfg(test)]
 pub(in crate::app::model_preview) use binding::*;
 #[cfg(test)]
 mod tests;

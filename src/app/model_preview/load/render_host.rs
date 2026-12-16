@@ -1,18 +1,16 @@
 //! Baboon as blam-render's host (`blam_render::host::RenderHost`): loads read
 //! through the tag store's instance table (open documents and all) with the
-//! preview's rules; objects load as the object view loads them; materials
-//! resolve through the editor's caches; Halo 2 objects pose at rest through
-//! the preview's player.
+//! preview's rules; objects load as the object view loads them (materials
+//! resolve as the renderer resolves them); Halo 2 objects pose at rest
+//! through the preview's player.
 
 use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Once};
 
 use blam_render::host::{HostObject, ObjectLoadSettings, RenderHost, RestSkinning};
-use blam_render::rasterizer::rasterizer_shader_definitions::ResolveCaches;
-use blam_render::render_methods::render_method_submit::ResolvedMaterial;
 use blam_sim::game::game_rules_gen3::Gen3Rules;
-use blam_sim::models::models::{LoadedObject, RenderModelMaterial, RenderModelVertex};
+use blam_sim::models::models::{LoadedObject, RenderModelVertex};
 use blam_sim::objects::object_rest_pose_halo2::{GroundRay, Halo2RestPose};
 use blam_sim::tag_files::BackendTags;
 use blam_sim::tag_files::tag_loader::TagLoader;
@@ -109,10 +107,6 @@ impl RenderHost for BaboonRenderHost {
         };
         let data = super::load_model_preview(tag, entry, names, Some(source), &settings)?;
         Ok(Arc::new(PreviewObject(data)))
-    }
-
-    fn resolve_model_textures(&self, reader: &TagLoader, caches: &mut ResolveCaches, materials: &[RenderModelMaterial]) -> Vec<ResolvedMaterial> {
-        crate::app::model_preview::materials::resolve_model_textures_with(reader, caches, materials)
     }
 
     fn rest_skinning(

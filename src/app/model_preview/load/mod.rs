@@ -31,10 +31,6 @@ pub(in crate::app::model_preview) use guard::{feature, feature_into};
 mod detail;
 mod stand_in;
 mod imposter;
-mod decorators;
-pub(in crate::app::model_preview) use decorators::{
-    DECORATOR_SET_GROUP, DETAIL_OBJECT_COLLECTION_GROUP,
-};
 mod render_model;
 pub(in crate::app) use render_model::build_render_preview;
 pub(in crate::app) use jobs::MergedOverlays;
@@ -45,8 +41,7 @@ use blam_sim::tag_files::object_load::{ObjectLoadName, ObjectLoadOptions, load_g
 pub(in crate::app::model_preview) use games::{
     decode_own_animation, list_own_animations,
     OwnClip, own_clip_after_listing, own_shield_gates, own_state_moves, own_view_settings,
-    read_pose_solvers,
-    resolve_own_shader, rules, shadow_passes,
+    rules,
 };
 mod rules;
 pub(in crate::app::model_preview) use rules::GameRules;

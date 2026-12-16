@@ -1,22 +1,25 @@
 //! Halo CE's animations, read through the kit: the object's
-//! `model_animations` and gbxmodel loaded here, listed and decoded by the
-//! engine (`animations::animation_data_halo1`).
+//! `model_animations` and gbxmodel, loaded, listed and decoded by the
+//! engine (`animations::model_animations`, `animations::animation_data_halo1`).
 
 use crate::app::TagSource;
 use blam_sim::animations::animation_pose::DecodedAnimationPose;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
-use crate::app::{export::load_referenced_tag_from_source, editor::object_reference};
+use crate::app::export::load_referenced_tag_from_source;
 use blam_tags::TagFile;
 
+/// The engine's tag reads, through `source` as the export reads it.
+fn read_of(source: &TagSource) -> impl Fn(&str, &str, [u8; 4]) -> anyhow::Result<TagFile> + '_ {
+    move |path, extension, group| load_referenced_tag_from_source(source, path, extension, group)
+}
+
 /// A Halo CE object's `model_animations`.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn load_object_animations(
     source: &TagSource,
     object: &TagFile,
 ) -> Result<TagFile, String> {
-    let reference = object_reference(object, "animation graph")
-        .ok_or("This object references no model_animations.")?;
-    load_referenced_tag_from_source(source, &reference, "model_animations", *b"antr")
-        .map_err(|error| error.to_string())
+    blam_sim::animations::model_animations::load_object_animations(&read_of(source), object)
 }
 
 /// A Halo CE object's animations as the preview lists them, from the
@@ -25,23 +28,17 @@ pub(in crate::app::model_preview) fn list_ce_animations(
     source: &TagSource,
     object: &TagFile,
 ) -> Result<Vec<PreviewAnimationEntry>, String> {
-    let antr = load_object_animations(source, object)?;
-    Ok(blam_sim::animations::animation_data_halo1::ce_animation_entries(&antr))
+    blam_sim::animations::model_animations::list_ce_animations(&read_of(source), object)
 }
 
 /// The Halo CE half of `decode_held_animation` (in `animation::decode`): the
-/// object's graph and gbxmodel, decoded by the engine
-/// ([`decode_ce_animation`](blam_sim::animations::animation_data_halo1::decode_ce_animation)).
+/// object's graph and gbxmodel, decoded by the engine.
 pub(in crate::app::model_preview) fn decode_ce_animation(
     source: &TagSource,
     object: &TagFile,
     animation_index: usize,
 ) -> Result<DecodedAnimationPose, String> {
-    let antr = load_object_animations(source, object)?;
-    let gbxmodel = object_reference(object, "model").and_then(|reference| {
-        load_referenced_tag_from_source(source, &reference, "gbxmodel", *b"mod2").ok()
-    });
-    blam_sim::animations::animation_data_halo1::decode_ce_animation(&antr, gbxmodel.as_ref(), animation_index)
+    blam_sim::animations::model_animations::decode_ce_animation(&read_of(source), object, animation_index)
 }
 
 #[cfg(test)]

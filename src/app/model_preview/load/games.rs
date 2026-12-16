@@ -5,22 +5,16 @@ use blam_sim::models::models::LoadedRenderModel;
 use blam_sim::animations::animation_pose::DecodedAnimationPose;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
 use blam_sim::objects::object_markers::MarkerFrame;
-use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
-use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::{
     GameId, model_preview::data::{ModelPreviewData}, TagEntry, TagSource,
     editor::is_object_family_group,
 };
 use blam_tags::TagFile;
-use blam_render::render_methods::render_method_submit::ResolvedMaterial;
-use crate::app::model_preview::materials::ResolveCaches;
 use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
-use blam_sim::models::models::RenderModelMaterial;
 use super::jobs::PreviewLoadSettings;
 use blam_sim::objects::objects::ObjectLoad;
 use super::{GameRules, LoadCx, TagReader};
 use crate::app::model_preview::panel::games::OwnViewSettings;
-use std::sync::Arc;
 
 /// What the engine's object readers read through: the load's loader, its
 /// game's load rules, and the per-game readers of what an attached object
@@ -62,81 +56,24 @@ pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static Gam
 }
 
 /// The object's change colors, functions and its game's own features, each
-/// noted if its reader crashes, by the kit's game.
+/// noted if its reader crashes, by the kit's game (the renderer's dispatch).
 pub(super) fn read_object_features(
     object: &ObjectLoad<'_, TagReader>,
     data: &mut ModelPreviewData,
     notes: &mut Vec<String>,
 ) {
-    let ObjectLoad {
-        reader,
-        ..
-    } = *object;
-    match reader.source().game() {
-        Some(GameId::Halo3 | GameId::Halo3Odst) => object.read_h3_features(&mut data.object, notes),
-        Some(GameId::HaloReach) => object.read_reach_features(&mut data.object, notes),
-        Some(GameId::Halo4 | GameId::Halo2Amp) => {
-            let tracer_material = blam_render::gpu_particle::tracer_gpu_halo4::h4_tracer_material(reader);
-            object.read_h4_features(&mut data.object, notes, &tracer_material);
-        }
-        Some(GameId::Halo2) => object.read_h2_features(&mut data.object, notes),
-        _ => {}
-    }
+    blam_render::objects::object_load::read_object_features(object, &mut data.object, notes);
 }
 
-/// An attached object's own features, by its game's readers: Halo 4's and
-/// Reach's own (`Game::of` calls them `Halo3` too, and they read their
-/// attachments, lights and held weapons differently), the Halo 3 family's
-/// with the unit's extension weapons, or Halo 2's.
-pub(in crate::app::model_preview) fn read_attached_features<
-    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
->(
-    cx: &LoadCx<'_, F>,
-    attached: &LoadedRenderModel,
-    preview: &mut LoadedRenderModel,
-) {
-    let center = || crate::app::model_preview::common::camera::preview_center(attached);
-    match cx.reader.source().game() {
-        Some(GameId::Halo4 | GameId::Halo2Amp) => {
-            let tracer_material = blam_render::gpu_particle::tracer_gpu_halo4::h4_tracer_material(cx.reader);
-            blam_sim::objects::object_attachments_halo4::read_h4_attached_features(cx, center(), preview, &tracer_material);
-        }
-        Some(GameId::HaloReach) => {
-            blam_sim::objects::object_attachments_reach::read_reach_attached_features(cx, center(), preview);
-        }
-        _ if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 => {
-            blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);
-            blam_sim::objects::objects::read_extension_weapons(cx, preview);
-        }
-        _ => blam_sim::objects::object_attachments_halo2::read_h2_attached_features(cx, preview),
-    }
-}
-
-/// What a unit's `extension of parent` weapon, `cx`'s object, plays at the
-/// unit's markers, by the weapon's own generation: the Halo 3 family's
-/// attached features, or Halo 2's effects.
-pub(in crate::app::model_preview) fn read_extension_weapon_features<
-    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
->(
-    cx: &LoadCx<'_, F>,
-    preview: &mut LoadedRenderModel,
-) {
-    if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 {
-        blam_sim::objects::object_attachments::read_h3_attached_features(cx, preview);
-    } else {
-        blam_sim::objects::object_attachments_halo2::read_h2_extension_weapon_features(cx, preview);
-    }
-}
+// An attached object's own features and what a unit's `extension of parent`
+// weapon plays, by game: the renderer's dispatch.
+pub(in crate::app::model_preview) use blam_render::objects::object_load::{read_attached_features, read_extension_weapon_features};
 
 /// What a model's game reads of its own once its preview is built: Halo
-/// 4's colour grading, for Game Shaders.
+/// 4's colour grading, for Game Shaders (the renderer's).
 pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPreviewData) {
-    if let Some(reader) = reader.filter(|reader| {
-        reader.game_shaders() && matches!(reader.source().game(), Some(GameId::Halo4 | GameId::Halo2Amp))
-    }) {
-        // Just built: no other handle shares it, so this does not copy.
-        Arc::make_mut(&mut data.model).h4.color_grading =
-            blam_sim::render::camera_fx_settings_halo4::read_h4_color_grading(reader);
+    if let Some(reader) = reader {
+        blam_render::objects::object_load::read_model_features(reader, &mut data.object);
     }
 }
 
@@ -177,7 +114,6 @@ pub(in crate::app::model_preview) fn decode_own_animation(
         .then(|| crate::app::model_preview::ce::animation::decode_ce_animation(source, model, animation_index))
 }
 
-pub(in crate::app::model_preview) use blam_sim::animations::animation_ik::solve::read_pose_solvers;
 
 /// Whether what a game keeps of its own on the opened object moves with
 /// time alone: a Halo CE object's functions (and those of what is attached
@@ -280,65 +216,5 @@ pub(super) fn load_unreal_model(
         reader,
         settings.campaign_evolved.high_detail,
     )
-}
-
-/// Every lit dx9 material's and gen3 material's shadow passes: dx9's own,
-/// then Halo 2's gel mask and Halo 3's shadow apply, which draw through the
-/// same machinery.
-pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPass)> {
-    let mut passes = blam_render::render::render_lightmap_shadows_dx9::dx9_shadow_passes().to_vec();
-    passes.push(blam_render::render::render_lights_halo2::gel_mask_pass());
-    passes.push(blam_render::render::render_lightmap_shadows::shadow_apply_pass());
-    passes
-}
-
-
-/// A material whose game resolves its own shaders, as `resolve_model_textures`
-/// asks: Halo 4's materials, Halo CE's shaders and Halo 2's `shad`. None for a
-/// render method, which the shared path resolves.
-pub(in crate::app::model_preview) fn resolve_own_shader(
-    reader: &blam_sim::tag_files::tag_loader::TagLoader,
-    shader: &TagFile,
-    group: [u8; 4],
-    material: &RenderModelMaterial,
-    caches: &mut ResolveCaches,
-) -> Option<ResolvedMaterial> {
-    if group == super::DECORATOR_SET_GROUP {
-        return Some(crate::app::model_preview::decorators::resolve_decorator_material(reader, shader, caches));
-    }
-    if group == super::DETAIL_OBJECT_COLLECTION_GROUP {
-        return Some(crate::app::model_preview::decorators::resolve_detail_object_material(reader, shader, caches));
-    }
-    if group == *b"mat " {
-        return Some(blam_render::render_methods::render_method_submit_halo4::resolve_h4_material(
-            reader, shader, caches,
-        ));
-    }
-    match blam_tags::game::Game::of(shader) {
-        blam_tags::game::Game::Halo1 => {
-            Some(blam_render::render_methods::render_method_submit_halo1::resolve::resolve_ce_shader(
-                reader,
-                shader,
-                group,
-                material.ce.permutation,
-                caches,
-            ))
-        }
-        blam_tags::game::Game::Halo2 if group == *b"shad" => {
-            let mut textures = blam_render::render_methods::render_method_submit_halo2::prepare::resolve_h2_shader(
-                reader,
-                shader,
-                caches,
-                material.h2.decorator,
-            );
-            // `decorator_tex` alpha-tests its base map at 128, and the decal
-            // templates blend by its alpha: a decorator cuts out on it.
-            if material.h2.decorator.is_some() {
-                textures.alpha_test_from_base();
-            }
-            Some(textures)
-        }
-        _ => None,
-    }
 }
 

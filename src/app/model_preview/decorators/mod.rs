@@ -22,8 +22,6 @@ mod halo_ce;
 pub(in crate::app::model_preview) use bake::relayout;
 pub(in crate::app::model_preview) use blam_sim::decorators::decorator_set_model::{PERMUTATION, type_name};
 // The packing of a set's placements and the passes are blam-render's.
-pub(in crate::app::model_preview) use blam_render::decorators::decorator_passes::resolve_decorator_material;
-pub(in crate::app::model_preview) use blam_render::structures::structure_detail_objects_halo1::resolve_detail_object_material;
 #[allow(unused_imports)]
 pub(in crate::app::model_preview) use blam_sim::models::render_models_dx9::DecoratorStream;
 
