@@ -1551,7 +1551,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // its quad, material and copy target; per view, [`Halo4Part::frame_now`]
     // splices it in when the camera is in a water volume.
     let underwater = if source.game == crate::core::game::GameId::Halo2Amp {
-        use crate::app::model_preview::next::games::halo4::h2a_water::{H2aUnderwater, H2aUnderwaterPass, read_water_volumes, underwater_copy_target, underwater_quad};
+        use crate::app::model_preview::next::games::halo4::h2a_water::{H2aUnderwater, H2aUnderwaterPass, underwater_copy_target, underwater_quad};
+        use blam_sim::physics::water_physics_h2a::read_water_volumes;
         let volumes = read_water_volumes(&reader, &level.scenario.path);
         if volumes.is_empty() {
             None
@@ -3402,7 +3403,8 @@ mod tests {
     fn ca_relic_underwater_fogs_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::games::halo4::h2a_water::{UNDERWATER_COPY_STAGE, UNDERWATER_STAGE, camera_volume};
+        use crate::app::model_preview::next::games::halo4::h2a_water::{UNDERWATER_COPY_STAGE, UNDERWATER_STAGE};
+        use blam_sim::physics::water_physics_h2a::camera_volume;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         let Some(loaded) = load_ca_relic("ca_relic_underwater_fogs_the_picture") else { return };
