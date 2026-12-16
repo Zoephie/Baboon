@@ -255,9 +255,9 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
     } else if level.scenario.game == GameId::HaloCe {
         let assembly = blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly(&level, &provider);
         timings.step("halo1 level assembly (engine)");
-        let scene = super::ce_compose::build_halo1_level_scene(&level, &source, assembly);
+        let scene = blam_render::render::views::render_player_view_halo1::build_halo1_level_scene(&level, &source, assembly);
         timings.step("scene build and dressing");
-        level.warnings.extend(scene.ce.as_ref().and_then(|ce| super::ce_compose::plain_warning(&ce.notes)));
+        level.warnings.extend(scene.ce.as_ref().and_then(|ce| blam_render::render::views::render_player_view_halo1::plain_warning(&ce.notes)));
         (None, scene, None)
     } else {
         // The object lighting rays meet the placed objects (OBJLIGHT); the

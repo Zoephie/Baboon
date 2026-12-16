@@ -324,7 +324,7 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
     }
     match blam_tags::game::Game::of(shader) {
         blam_tags::game::Game::Halo1 => {
-            Some(crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader(
+            Some(blam_render::render_methods::render_method_submit_halo1::resolve::resolve_ce_shader(
                 reader,
                 shader,
                 group,

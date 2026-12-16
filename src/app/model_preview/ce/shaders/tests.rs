@@ -1,10 +1,11 @@
-use super::glass::decal_bias;
-use crate::core::source::TagSource;
-use super::*;
+use blam_render::render_methods::render_method_submit_halo1::glass::decal_bias;
+use blam_tags::tag_file_backends::TagSource;
+use blam_render::render_methods::render_method_submit_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
+use blam_render::harness::glslang::assert_links_under_glslang;
+use blam_render::harness::glslang::glslang_missing;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
-use crate::core::game::GameId;
+use blam_tags::game::GameId;
 use blam_sim::tag_files::tag_options_halo1::CeOption;
 use blam_sim::tag_files::tag_options_halo1::FadeMode;
 use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
@@ -46,7 +47,7 @@ fn camo_without_globals_says_why() {
     std::fs::create_dir_all(&tags).unwrap();
     let source = TagSource::LooseFolder {
         root: tags,
-        game: Some(crate::core::game::GameId::HaloCe),
+        game: Some(blam_tags::game::GameId::HaloCe),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let Err(error) = read_ce_camo_settings(&crate::app::model_preview::load::TagReader::new(&source)) else {

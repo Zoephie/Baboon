@@ -16,6 +16,7 @@ pub(in crate::app::model_preview) mod object;
 pub(super) mod panel;
 pub(in crate::app::model_preview) mod render_model;
 pub(in crate::app::model_preview) mod rules;
-pub(super) mod shaders;
+#[cfg(test)]
+mod shaders;
 pub(super) mod weapons;
 

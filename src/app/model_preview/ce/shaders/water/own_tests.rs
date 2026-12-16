@@ -1,4 +1,4 @@
-//! Tests of `crate::app::model_preview::ce::shaders::water` that read through the preview (its kits and reader).
+//! Tests of `blam_render::render_methods::render_method_submit_halo1::water` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
 #[allow(unused_imports)]
@@ -20,21 +20,21 @@ use blam_sim::render::render_blend_dx9::Dx9BlendEquation;
 #[allow(unused_imports)]
 use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9Compare;
+use blam_sim::render_methods::render_state_dx9::Dx9Compare;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9Cull;
+use blam_sim::render_methods::render_state_dx9::Dx9Cull;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9Depth;
+use blam_sim::render_methods::render_state_dx9::Dx9Depth;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9DrawTexture;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawTexture;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+use blam_render::render_methods::render_method_submit_dx9::Dx9TextureSource;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::PASS_GLSL_VERSION;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
 #[allow(unused_imports)]
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::Dx9VertexStage;
 #[allow(unused_imports)]
 use blam_sim::render::render_blend_halo1::FramebufferBlend;
 #[allow(unused_imports)]
@@ -46,21 +46,21 @@ use blam_shade::translate::translate_halo1::{TranslatedFxShader, translate_fx};
 #[allow(unused_imports)]
 use blam_tags::bitmap::SamplerKind;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::base::*;
+use blam_render::render_methods::render_method_submit_halo1::base::*;
 #[allow(unused_imports)]
 use blam_sim::math::periodic_functions_halo1::*;
 #[allow(unused_imports)]
 use blam_sim::render::pass_animation_halo1::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::model::*;
+use blam_render::render_methods::render_method_submit_halo1::model::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::transparent::*;
+use blam_render::render_methods::render_method_submit_halo1::transparent::*;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::numeric::*;
+use blam_sim::render::pass_animation_halo1::*;
 #[allow(unused_imports)]
 use blam_sim::render::render_water_halo1::water_ripple_registers;
 #[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::camo::*;
+use blam_render::render_methods::render_method_submit_halo1::camo::*;
 #[allow(unused_imports)]
 use blam_sim::render::pass_animation_halo1::nonzero;
 #[allow(unused_imports)]
@@ -70,9 +70,9 @@ use blam_sim::render::render_water_halo1::*;
 #[allow(unused_imports)]
 use blam_sim::render::render_water_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::dx9::passes::Dx9Address;
+use blam_sim::render_methods::render_state_dx9::Dx9Address;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
-use crate::core::game::GameId;
+use blam_tags::game::GameId;
 use std::sync::Arc;
 
 const B30_WATER: &str = "levels\\b30\\shaders\\water";
@@ -215,7 +215,9 @@ fn the_reflection_reads_the_bump_in_place_of_s0() {
 /// its pixel stage links with the `Bumped` object stage and naga takes it.
 #[test]
 fn the_rippled_reflection_links_for_wgpu() {
-    use crate::app::model_preview::next::games::halo_ce::stages::{PIXEL_VARYINGS, link, object_vertex_stage};
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::PIXEL_VARYINGS;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::link;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::object_vertex_stage;
     use blam_shade::hlsl::emit::Stage;
     use blam_shade::hlsl::naga_check::naga_check;
     let Some(passes) = b30_water_passes() else { return };

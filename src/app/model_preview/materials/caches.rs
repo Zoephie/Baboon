@@ -35,7 +35,7 @@ pub(in crate::app::model_preview) struct ResolveCaches {
     pub(in crate::app::model_preview) dx9_images:
         HashMap<(String, SamplerKind, usize), Option<Arc<Image>>>,
     /// Halo CE's: its camouflage, bitmap image counts and model shader.
-    pub(in crate::app::model_preview) ce: crate::app::model_preview::ce::shaders::resolve::CeResolveCaches,
+    pub(in crate::app::model_preview) ce: blam_render::render_methods::render_method_submit_halo1::resolve::CeResolveCaches,
     /// The kit's own group → extension names. The cross-game table answers
     /// with the H3+ meaning on a collision, and Halo CE's
     /// `shader_transparent_meter` (`smet`) is Halo 4's `structure_meta` there.

@@ -23,7 +23,7 @@ mod tests {
             eprintln!("the_x10_sky_turns_over_its_period: kit skipped (no Halo CE kit)");
             return;
         };
-        let mut builder = super::super::level_objects::CeObjectBuilder::new(&source);
+        let mut builder = blam_render::render::render_objects_halo1::CeObjectBuilder::new(&source);
         let model = "sky\\sky_x10\\sky_x10";
         let nodes = builder.nodes(model).expect("the x10 sky model loads");
         let read = CeSkyAnimation::read(builder.reader(), model, model, &[(0, 200.0)], &nodes).expect("the graph reads");
@@ -62,14 +62,15 @@ mod tests {
         use crate::app::model_preview::next::stages::desc::{ClearValues, StageKind, TargetRef, TargetSet};
         use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, run_frame};
         use crate::core::game::GameId;
-        use super::super::materials::CeObjectValues;
-        use super::super::structure::{ce_frame_targets, ce_sky_stage};
+        use blam_render::render_methods::render_method_submit_halo1::materials::CeObjectValues;
+        use blam_render::render::render_structure_halo1::ce_frame_targets;
+        use blam_render::render::render_structure_halo1::ce_sky_stage;
         let Some(source) = kit_source(GameId::HaloCe) else {
             eprintln!("the_x10_sky_moves_on_the_gpu: kit skipped (no Halo CE kit)");
             return;
         };
         let Some(gpu) = device::gpu_for("the_x10_sky_moves_on_the_gpu") else { return };
-        let mut builder = super::super::level_objects::CeObjectBuilder::new(&source);
+        let mut builder = blam_render::render::render_objects_halo1::CeObjectBuilder::new(&source);
         let model = "sky\\sky_x10\\sky_x10";
         let mut scene = Scene::default();
         let mesh = builder.mesh(&mut scene, model, true).expect("the x10 sky meshes");
@@ -81,7 +82,7 @@ mod tests {
             fade: FadeRange::default(),
             cluster: None,
             tags: DrawableTags::SKY,
-            pick: PickId::new(super::super::level_objects::SKY_PICK_KIND, 0),
+            pick: PickId::new(blam_render::render::render_objects_halo1::SKY_PICK_KIND, 0),
         });
         let nodes = builder.nodes(model).expect("the x10 sky model loads");
         let animation: Arc<CeSkyAnimation> = match CeSkyAnimation::read(builder.reader(), model, model, &[(0, 200.0)], &nodes).expect("the graph reads") {

@@ -116,9 +116,9 @@ fn prepare_game_frames(
     state: &ModelPreviewState,
     time: f32,
 ) {
-    frame.ce = ce::frame::CeFrame::of(data, &state.ce, time);
+    frame.ce = ce::frame::ce_frame_of(data, &state.ce, time);
     super::h2::frame::prepare(frame);
-    ce::frame::prepare(frame);
+    blam_render::render::render_halo1::prepare(frame);
 }
 
 /// The parts of `visible` the Material Editor's hovered material covers.
@@ -183,7 +183,7 @@ pub(in crate::app::model_preview) struct ModelGpuFrame {
     /// The selected variant's change colors, for the game's passes.
     pub(in crate::app::model_preview) change_colors: [[f32; 3]; 4],
     /// Halo CE's: each object's state, point lights and the panel's plays.
-    pub(in crate::app::model_preview) ce: ce::frame::CeFrame,
+    pub(in crate::app::model_preview) ce: blam_sim::objects::objects_halo1::CeFrame,
     /// Whether those change by themselves.
     pub(in crate::app::model_preview) object_moves: bool,
     /// What the game's shaders can read of the object's functions.

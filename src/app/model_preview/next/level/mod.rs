@@ -4,7 +4,8 @@
 //! picking, and a Halo 3 level's composed layers (`halo3_compose`). Owned by
 //! B-4 (stage 2), then B-6 and B-10.
 
-pub mod ce_compose;
+#[cfg(test)]
+mod ce_compose;
 pub mod debug_frame;
 mod frame_perf;
 pub mod halo2_compose;
