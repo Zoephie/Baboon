@@ -449,8 +449,16 @@ impl H2Shading {
     }
 }
 
-/// The shading of the Halo 2 HUD shader at `path`.
-pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, String> {
+/// Whether the Halo 2 HUD shader at `path` distorts the world behind the
+/// HUD, read from its pass alone: a shader whose source can't be drawn
+/// here is still left out if it does, rather than shown as its bitmap.
+pub(crate) fn h2_shader_reads_scene(reader: &TagReader, path: &str) -> bool {
+    h2_pass_of(reader, path).is_ok_and(|pass| h2_pass_reads_scene(&pass))
+}
+
+/// The one pass of the Halo 2 HUD shader at `path`, the game's HUD colours
+/// in place of the externs it reads them by.
+fn h2_pass_of(reader: &TagReader, path: &str) -> Result<Dx9Pass, String> {
     let shader = reader.load(path, "shader", *b"shad").map_err(|error| format!("{path}: {error}"))?;
     let load = |path: &str, group: &str, tag: &[u8; 4]| reader.load(path, group, *tag).ok();
     // A HUD template's one pass, on whatever layer it names.
@@ -474,6 +482,12 @@ pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, St
             *value = Dx9ParameterValue::Color(color);
         }
     }
+    Ok(pass)
+}
+
+/// The shading of the Halo 2 HUD shader at `path`.
+pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, String> {
+    let pass = h2_pass_of(reader, path)?;
     let root = reader.source().loose_root().ok_or("Halo 2 HUD shaders need a loose kit")?;
     let file = root.join("rasterizer").join("pixel_shaders_dx9").join(pass.pixel_shader_file());
     let psh = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;

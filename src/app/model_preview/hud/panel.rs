@@ -3,7 +3,7 @@
 //! its header, the screen, and a footer; and a sidebar of cards for the
 //! game values, the game state and the widgets.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
@@ -197,6 +197,9 @@ struct Built {
     dual_wield: bool,
     /// Each Halo 2 widget's shading, by collection and widget.
     h2_shading: HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
+    /// Halo 2 widgets whose shader distorts the world behind the HUD but
+    /// can't be drawn here: left out, as a drawn one is.
+    h2_screen_readers: HashSet<(usize, usize)>,
     /// The HUD an object page names, `None` on a HUD's own page.
     hud_path: Option<String>,
     /// The skin read.
@@ -788,6 +791,7 @@ fn build(
     let mut elite_images = HashMap::new();
     let mut passes = HashMap::new();
     let mut h2_shading = HashMap::new();
+    let mut h2_screen_readers = HashSet::new();
     // Halo 2's shaders, read once each, for their widgets to share.
     let mut shaders: HashMap<String, Option<Arc<super::read_h2::H2Shading>>> = HashMap::new();
     let mut inputs = BTreeSet::new();
@@ -847,6 +851,8 @@ fn build(
                     });
                 if let Some(shading) = shading {
                     h2_shading.insert((collection_index, widget_index), shading.clone());
+                } else if super::read_h2::h2_shader_reads_scene(&reader, path) {
+                    h2_screen_readers.insert((collection_index, widget_index));
                 }
             }
             let shader_reads = h2_shading.get(&(collection_index, widget_index)).map(|shading| shading.reads.clone());
@@ -877,6 +883,7 @@ fn build(
         kind,
         dual_wield: dual_wields(source.game()),
         h2_shading,
+        h2_screen_readers,
         hud_path: hud_path.map(str::to_owned),
         skin,
         live: live.iter().map(|(path, stamp, _)| (path.clone(), *stamp)).collect(),
@@ -1604,6 +1611,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         texts: &texts,
         passes: &built.passes,
         h2_shading: &built.h2_shading,
+        h2_screen_readers: &built.h2_screen_readers,
     };
     let states = state.shown_states();
     let settings = SceneSettings {

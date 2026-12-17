@@ -499,6 +499,8 @@ pub(crate) struct HudSources<'a> {
     pub(crate) passes: &'a HashMap<String, Result<Arc<HudPass>, String>>,
     /// Each Halo 2 widget's shading, by collection and widget.
     pub(crate) h2_shading: &'a HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
+    /// Halo 2 widgets distorting the world behind, with no shading here.
+    pub(crate) h2_screen_readers: &'a std::collections::HashSet<(usize, usize)>,
 }
 
 /// What a scene is drawn for: the screen mode, game state and values, and
@@ -539,7 +541,7 @@ impl HiddenLayers {
 
 /// The scene `settings` ask for.
 pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>) -> HudScene {
-    let HudSources { hud, globals, images, elite_images, texts, passes, h2_shading } = *sources;
+    let HudSources { hud, globals, images, elite_images, texts, passes, h2_shading, h2_screen_readers } = *sources;
     let SceneSettings { mode, hidden, states, values, motion, look, curved, lowered_crosshair, background } = *settings;
     let elite = values.get(super::layout::ELITE) >= 0.5;
     let image_of = |key: &(usize, usize)| {
@@ -594,7 +596,10 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
             }
             // A distortion of the world behind, which a plain background
             // shows as nothing.
-            if look == Look::Game && h2.is_some_and(|shading| shading.reads_screen) {
+            if look == Look::Game
+                && (h2.is_some_and(|shading| shading.reads_screen)
+                    || h2_screen_readers.contains(&(quad.collection, quad.widget)))
+            {
                 return None;
             }
             Some(HudQuad {
