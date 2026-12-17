@@ -23,7 +23,7 @@
 //! committed one: with a scratch folder, a run that keeps every gate's
 //! picture to look at. Each line records the test that drew it.
 //!
-//! - `<adapter>`: [`Gpu::adapter_key`](crate::app::model_preview::next::gpu::Gpu::adapter_key)
+//! - `<adapter>`: [`Gpu::adapter_key`](blam_render::rasterizer::Gpu::adapter_key)
 //!   (`apple-m5-metal`); `BABOON_OBJECT_GOLDENS_ADAPTER` overrides it.
 //! - `<gate>`: the gate's name, given by the caller: two gates may draw one
 //!   shot through different stages, so each keeps its own golden.
@@ -43,31 +43,31 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, save_shot_png};
-use crate::app::model_preview::next::harness::device;
-use crate::app::model_preview::next::harness::gates::sha256_hex;
+use blam_render::harness::device;
+use blam_render::harness::gates::sha256_hex;
 
 /// Set to `1`: this run records each gate's picture as its golden.
 pub(in crate::app::model_preview) const BLESS_VAR: &str = "BABOON_OBJECT_GOLDENS_BLESS";
 /// The folder the pictures go under (outside the repository).
 pub(in crate::app::model_preview) const DIR_VAR: &str = "BABOON_OBJECT_GOLDENS_DIR";
 /// An adapter key used in place of the device's.
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 pub(in crate::app::model_preview) const ADAPTER_VAR: &str = "BABOON_OBJECT_GOLDENS_ADAPTER";
 /// A file naming what a blessing run may record, one entry a line: a case
 /// key (`<gate>/<game>/<case>`) or a test (its whole path, or its last
 /// `::` segment). Anything else drawn that run is left unblessed, said.
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 pub(in crate::app::model_preview) const BLESS_ONLY_VAR: &str = "BABOON_OBJECT_GOLDENS_BLESS_ONLY";
 /// A manifest used in place of the committed one (a scratch run that
 /// records every gate's picture to look at, without touching the repository).
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 pub(in crate::app::model_preview) const MANIFEST_VAR: &str = "BABOON_OBJECT_GOLDENS_MANIFEST";
 
 /// The manifest: per adapter, per `<gate>/<game>/<case>`, the picture's line.
 pub(in crate::app::model_preview) type Manifest = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
 
 /// Whether this run blesses the object goldens (`BABOON_OBJECT_GOLDENS_BLESS=1`).
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 pub(in crate::app::model_preview) fn blessing() -> bool {
     std::env::var_os(BLESS_VAR).is_some_and(|value| value == "1")
 }
@@ -76,7 +76,7 @@ pub(in crate::app::model_preview) fn blessing() -> bool {
 /// bottom row first, at [`SHOT_SIZE`]), to compare `ours` (the gate's
 /// picture of it) with. Blessing, `ours` is recorded as the golden and
 /// returned.
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 pub(in crate::app::model_preview) fn golden_pixels(gate: &str, shot: &Shot, options: &ShotOptions, ours: &[u8]) -> Vec<u8> {
     let adapter = adapter();
     let (manifest, pictures) = (manifest_path(), pictures_dir(&adapter));
@@ -93,7 +93,7 @@ pub(in crate::app::model_preview) fn golden_pixels(gate: &str, shot: &Shot, opti
 }
 
 /// This machine's adapter key, or `BABOON_OBJECT_GOLDENS_ADAPTER`'s.
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 fn adapter() -> String {
     std::env::var(ADAPTER_VAR).ok().filter(|key| !key.is_empty()).unwrap_or_else(|| {
         device::gpu().expect("an adapter: the object goldens are filed under its key").adapter_key()
@@ -101,7 +101,7 @@ fn adapter() -> String {
 }
 
 /// The committed manifest's path, or `BABOON_OBJECT_GOLDENS_MANIFEST`'s.
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 pub(in crate::app::model_preview) fn manifest_path() -> PathBuf {
     match std::env::var_os(MANIFEST_VAR).filter(|path| !path.is_empty()) {
         Some(path) => PathBuf::from(path),
@@ -112,7 +112,7 @@ pub(in crate::app::model_preview) fn manifest_path() -> PathBuf {
 /// The entries of `BABOON_OBJECT_GOLDENS_BLESS_ONLY`'s file (blank lines
 /// and `#` comments left out), or none when it is unset; panics when the
 /// file won't read.
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 fn bless_only() -> Option<Vec<String>> {
     let path = std::env::var_os(BLESS_ONLY_VAR).filter(|path| !path.is_empty())?;
     let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{BLESS_ONLY_VAR} {}: {error}", Path::new(&path).display()));
@@ -165,7 +165,7 @@ fn bless_hint() -> String {
 
 /// `$BABOON_OBJECT_GOLDENS_DIR/object-goldens/<adapter>`; panics when the
 /// variable is unset or names a folder inside the repository.
-#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS tests"))]
 fn pictures_dir(adapter: &str) -> PathBuf {
     let Some(root) = std::env::var_os(DIR_VAR).filter(|root| !root.is_empty()) else {
         panic!("the object goldens' pictures need {DIR_VAR}: a folder outside the repository (they are game art); to make them, {}", bless_hint());

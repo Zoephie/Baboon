@@ -1,10 +1,18 @@
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
+use blam_sim::effects::light_volumes::light_volume_properties::VolumePropertyExt;
 use crate::app::export::load_referenced_tag_from_source;
-use super::lod::{DistanceVolumeLod, lod_amount, max_profile_count, precompiles};
-use super::*;
+use blam_sim::effects::light_volumes::light_volume_definitions_reach::{DistanceVolumeLod, lod_amount, max_profile_count, precompiles};
+use blam_sim::effects::light_volumes::*;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::effects::effects::EffectTimes;
+use blam_sim::render::render_exposure::stops_alt_exposure;
+use blam_sim::effects::strips::EPSILON;
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use blam_tags::render_method::AlphaBlendMode;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::render::render_quads::AntennaQuad;
 use crate::app::model_preview::harness::kit::kit_source;
-use crate::core::game::GameId;
+use blam_tags::game::GameId;
 use blam_tags::TagFunction;
 use std::sync::Arc;
 
@@ -178,10 +186,10 @@ pub(in crate::app::model_preview) fn definition(reach: bool, alpha: Gen3VolumePr
         alpha,
         intensity: fixed(2.0),
         brightness_ratio: 1.0,
-        blend: Gen3Blend::AddSrcTimesSrcAlpha,
+        blend: AlphaBlendMode::AddSrcTimesSrcAlpha,
         bitmap: None,
         sampler: None,
-        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
+        sort_layer: blam_sim::render::render_quads::GlobalSortLayer::Normal,
         own_terms: reach,
         circular: None,
         depth_fade: None,
@@ -198,7 +206,7 @@ pub(in crate::app::model_preview) fn at(definition: Gen3VolumeDefinition) -> Gen
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
-        follow: crate::app::model_preview::common::view::PartFollow::Turned,
+        follow: blam_sim::render::render_view::PartFollow::Turned,
         only_under: None,
         scale_by: String::new(),
         secondary_by: String::new(),
@@ -348,7 +356,7 @@ fn a_profile_colour_takes_intensity_on_alpha_and_each_games_exposure() {
         "a baked row's alpha is the ratio over the overdraw"
     );
     let multiply = Gen3VolumeDefinition {
-        blend: Gen3Blend::Multiply,
+        blend: AlphaBlendMode::Multiply,
         ..definition(true, fixed(0.5))
     };
     assert_eq!(
@@ -467,7 +475,7 @@ fn kit_reach_volumes_read_circular_depth_fade_and_lod() {
         let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl")
             .expect(path);
         read_definition(
-            &crate::app::model_preview::load::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             elements(tag.root(), "light_volumes")[0],
         )
         .expect(path)
@@ -503,7 +511,7 @@ fn kit_reach_volumes_read_their_fog() {
         let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl")
             .expect(path);
         read_definition(
-            &crate::app::model_preview::load::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             elements(tag.root(), "light_volumes")[0],
         )
         .expect(path)
@@ -527,7 +535,7 @@ fn kit_halo_3_volumes_keep_their_map() {
     let tag =
         load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl").expect(path);
     let volume = read_definition(
-        &crate::app::model_preview::load::TagReader::new(&source),
+        &crate::app::model_preview::load::reader::TagReader::new(&source),
         elements(tag.root(), "light_volumes")[0],
     )
     .expect(path);
@@ -560,7 +568,7 @@ fn a_volume_draws_nothing_while_its_scale_reads_off() {
         ..at(definition(true, fixed(1.0)))
     };
     let drawn = |volume: &Gen3LightVolumeAt, value: f32| {
-        let values: crate::app::model_preview::functions::FunctionValues =
+        let values: blam_sim::objects::object_functions::FunctionValues =
             [("teleporter_active".to_owned(), value)].into_iter().collect();
         volume.quads(Some(&values), None, &view(10.0), 0.5, 0.0, 0.0).len()
     };
@@ -576,7 +584,7 @@ fn a_volume_draws_nothing_while_its_scale_reads_off() {
 /// The effect attachments of `object` flagged `force always on`, each its
 /// path and primary scale.
 fn forced_effects(object: &blam_tags::TagFile) -> Vec<(String, String)> {
-    crate::app::model_preview::common::attached::object_attachments(object, &[u32::from_be_bytes(*b"effe")])
+    blam_sim::objects::object_attachments::object_attachments(object, &[u32::from_be_bytes(*b"effe")])
         .into_iter()
         .filter(|attachment| attachment.force_on)
         .map(|attachment| (attachment.path, attachment.scale_by))
@@ -610,7 +618,7 @@ fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
     let markers: Vec<_> = ["fx_base", "fx_top"]
         .into_iter()
         .enumerate()
-        .map(|(at, name)| crate::app::model_preview::data::RenderModelPreviewMarker {
+        .map(|(at, name)| blam_sim::models::render_model_markers::RenderModelPreviewMarker {
             name: name.to_owned(),
             position: [0.0, 0.0, at as f32],
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -618,7 +626,7 @@ fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
             ..Default::default()
         })
         .collect();
-    let frame = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+    let frame = |marker: &blam_sim::models::render_model_markers::RenderModelPreviewMarker| {
         (
             MarkerFrame {
                 axes: marker.axes,
@@ -629,10 +637,10 @@ fn kit_reach_forced_effect_attachments_still_stop_with_their_scale() {
             0,
         )
     };
-    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let reader = crate::app::model_preview::load::reader::TagReader::new(&source);
     let volumes = read_h3_light_volumes(&reader, &teleporter, 0, &markers, frame);
     let laid_out = |value: f32| {
-        let values: crate::app::model_preview::functions::FunctionValues =
+        let values: blam_sim::objects::object_functions::FunctionValues =
             [("teleporter_active".to_owned(), value)].into_iter().collect();
         volumes
             .iter()

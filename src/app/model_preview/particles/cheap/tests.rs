@@ -1,13 +1,18 @@
-use crate::app::{
-    model_preview::data::RenderModelPreviewMarker, export::load_referenced_tag_from_source,
-};
-use crate::app::model_preview::common::random::Random;
+use blam_sim::effects::effects::{EffectOnsets, EffectTimes};
+use blam_tags::math::real_math::dot;
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_sim::render::render_view::ViewFrame;
+use blam_render::rasterizer::rasterizer_textures::StoredBlocksTexture as _;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
+use crate::app::export::load_referenced_tag_from_source;
+use blam_sim::math::random_math::Random;
 use super::*;
-use crate::app::model_preview::particles::SimFrame;
+use blam_sim::effects::particles::SimFrame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::sync::Arc;
-use crate::app::model_preview::common::view::PartFollow;
+use blam_sim::render::render_view::PartFollow;
 
 fn texels(width: usize, height: usize, texels: Vec<[f32; 4]>) -> CheapTexels {
     CheapTexels {
@@ -700,9 +705,9 @@ fn an_anchored_world_oriented_emitter_moves_by_its_node_origin_alone() {
 /// instead of copying it computes exactly what the copy used to.
 #[test]
 fn a_cheap_step_reads_the_function_values_without_copying_them() {
-    use crate::app::model_preview::functions::{
-        copied_function_values, function_value_copies, FunctionValues,
-    };
+    use blam_sim::objects::object_functions::copied_function_values;
+    use blam_sim::objects::object_functions::function_value_copies;
+    use blam_sim::objects::object_functions::FunctionValues;
 
     let mut one = emitter(
         definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
@@ -1306,19 +1311,7 @@ fn kit_space_junk_emits_from_its_up_vector() {
     );
 }
 
-/// IEEE half to single, for the kit's `abgrfp16` type texture.
-fn half_to_f32(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let mantissa = f32::from(bits & 0x3ff);
-    sign * match exponent {
-        0 => mantissa / 1024.0 * 2f32.powi(-14),
-        // All ones is infinity with no mantissa, and NaN with one.
-        31 if mantissa == 0.0 => f32::INFINITY,
-        31 => f32::NAN,
-        _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
-    }
-}
+use blam_tags::math::floating_point_tools::half_to_f32;
 
 #[test]
 fn a_half_reads_its_infinities_and_nans_apart() {
@@ -1420,8 +1413,8 @@ fn kit_the_render_texture_reads_on_demand_as_before() {
         assert!(lazy.as_slice() == eager(level as u32).as_slice(), "level {level}");
     }
     {
-        use crate::app::model_preview::next::cache::textures::OwnedTexture;
-        use crate::app::model_preview::next::gpu::TextureKind;
+        use blam_render::cache::texture_cache::OwnedTexture;
+        use blam_render::rasterizer::TextureKind;
         let blocks = render.blocks.as_ref().expect("the array's stored blocks");
         let Ok(OwnedTexture::Bitmap { kind, width, height, mips, bytes, order, .. }) = blocks.load() else { panic!("the array as stored") };
         assert_eq!((kind, width, height, mips), (TextureKind::D2Array(14), image.width(), image.height(), 7));

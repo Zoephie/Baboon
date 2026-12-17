@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::core::game::GameFacts;
-use blam_tags::schema_compare::{diff_layouts, FieldChange, FieldChangeKind, LayoutDiff};
+use blam_tags::tag_files::schema_compare::{diff_layouts, FieldChange, FieldChangeKind, LayoutDiff};
 use blam_tags::{TagField, TagStruct};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -551,7 +551,7 @@ pub(in crate::app) fn draw_layout_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_tags::schema_compare::{FieldChange, StructDiff};
+    use blam_tags::tag_files::schema_compare::{FieldChange, StructDiff};
 
     fn painted(ui_fn: impl FnMut(&mut Ui)) -> Vec<String> {
         let ctx = egui::Context::default();
@@ -582,7 +582,7 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let schema = definitions.join("halo2_mcc").join("biped.json");
         let mut classic =
-            TagFile::new_classic(&schema, blam_tags::classic::ClassicEngine::Halo2V4).unwrap();
+            TagFile::new_classic(&schema, blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4).unwrap();
         classic.header.group_version += 1;
         let current = TagFile::new(&schema).unwrap();
         assert!(!diff_layouts(&classic, &current).is_empty());

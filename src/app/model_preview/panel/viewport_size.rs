@@ -1,14 +1,15 @@
 //! The viewport with its stats footer.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
 use crate::app::ui_kit::style::{
     foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
 };
-use crate::app::model_preview::{
-    materials::MaterialTextures,
-    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial},
-    state::ModelPreviewState, viewport::draw_model_viewport,
-};
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::viewport::draw_model_viewport;
+use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelMaterial};
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 use eframe::egui;
 use eframe::egui::{RichText, Sense, Stroke, Ui, Vec2};
@@ -25,7 +26,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     // appearance under the cursor reads as a glitch, not as progress. Game
     // Shaders turned on waits the same way for the textures it resolves.
     let waiting_for_textures = state.render_mode.uses_textures()
-        && !data.preview.materials.is_empty()
+        && !data.model.materials.is_empty()
         && data.textures_for(state.game_shaders).is_none();
     // A reload (Game Shaders, a weapon) waits the same way, the page around
     // it drawn from the model as it was.
@@ -41,7 +42,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     } else {
         let origin = ui.cursor().min;
         draw_model_viewport(ui, data, state, desired_size);
-        if state.pose.on && !data.preview.nodes.is_empty() {
+        if state.pose.on && !data.model.nodes.is_empty() {
             draw_pose_strip(ui, data, state, egui::Rect::from_min_size(origin, desired_size));
         }
     }
@@ -79,7 +80,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     }
     // While the LOD model stands in for the render model, its counts show.
     let swapped = data
-        .preview
+        .model
         .lod_model
         .as_ref()
         .filter(|lod| lod.missing.is_none() && state.show_lod_model && state.show_render);
@@ -88,7 +89,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
         None => {
             let id = egui::Id::unique(("model_render_counts", data.mesh_id));
             footer.ctx().data_mut(|memory| {
-                *memory.get_temp_mut_or_insert_with(id, || render_counts(&data.preview))
+                *memory.get_temp_mut_or_insert_with(id, || render_counts(&data.model))
             })
         }
     };
@@ -109,7 +110,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     if state.render_mode.uses_textures()
         && let Some(textures) = data.textures.as_deref()
         && let Some((summary, detail)) =
-            texture_resolve_note(textures, &data.preview.materials, &data.preview.batches, state.game_shaders)
+            texture_resolve_note(textures, &data.model.materials, &data.model.batches, state.game_shaders)
     {
         footer
             .label(RichText::new(summary).small().color(subtle_dark()))
@@ -122,7 +123,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
         && let Some((summary, detail)) = game_shaders_note(
             renderer_notes(footer.ctx(), data.geometry_id),
             data.textures.as_deref().map_or(&[], Vec::as_slice),
-            &data.preview.materials,
+            &data.model.materials,
         )
     {
         footer
@@ -159,10 +160,10 @@ fn wgpu_notes(view: Option<Vec<String>>, failure: Option<&str>, context: String)
 /// The model's own vertices and triangles: its render geometry, without the
 /// collision, physics or stand-in geometry drawn with it. The footer counts
 /// once per load of the mesh (`mesh_id`), not every frame.
-fn render_counts(preview: &RenderModelPreview) -> (usize, usize) {
+fn render_counts(preview: &LoadedRenderModel) -> (usize, usize) {
     let mut used = vec![false; preview.vertices.len()];
     let mut triangles = 0;
-    for batch in preview.batches.iter().filter(|batch| batch.layer == ModelPreviewLayer::Render) {
+    for batch in preview.batches.iter().filter(|batch| batch.layer == RenderModelLayer::Render) {
         let start = (batch.index_start as usize).min(preview.indices.len());
         let end = start.saturating_add(batch.index_count as usize).min(preview.indices.len());
         triangles += (end - start) / 3;
@@ -201,8 +202,8 @@ fn model_counts(ui: &Ui, vertices: usize, triangles: usize) -> egui::text::Layou
 /// nothing was left out.
 pub(in crate::app::model_preview) fn game_shaders_note(
     renderer: Option<(Vec<String>, String)>,
-    textures: &[MaterialTextures],
-    materials: &[RenderModelPreviewMaterial],
+    textures: &[ResolvedMaterial],
+    materials: &[RenderModelMaterial],
 ) -> Option<(String, String)> {
     let untranslated: Vec<String> = textures
         .iter()
@@ -249,9 +250,9 @@ pub(in crate::app::model_preview) fn game_shaders_note(
 /// A line saying which materials resolved badly, and the reasons, for hover.
 /// `None` when every material resolved from its definition.
 pub(in crate::app::model_preview) fn texture_resolve_note(
-    textures: &[MaterialTextures],
-    materials: &[RenderModelPreviewMaterial],
-    batches: &[RenderModelPreviewBatch],
+    textures: &[ResolvedMaterial],
+    materials: &[RenderModelMaterial],
+    batches: &[RenderModelBatch],
     game_shaders: bool,
 ) -> Option<(String, String)> {
     // A material only flat-coloured batches draw (a collision face set, a
@@ -339,17 +340,16 @@ fn draw_pose_strip(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPrevie
         .show(&mut strip, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let most_chain = crate::app::model_preview::viewport::deepest_chain(&data.preview.nodes);
-                super::view_menu::draw_pose_tools(ui, state, !data.preview.joint_limits.is_empty(), most_chain);
+                let most_chain = crate::app::model_preview::viewport::deepest_chain(&data.model.nodes);
+                super::view_menu::draw_pose_tools(ui, state, !data.model.joint_limits.is_empty(), most_chain);
             });
         });
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::{
-        ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex,
-    };
+    use blam_sim::models::models::LoadedRenderModel;
+    use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelVertex};
 
     /// The footer's notes carry the adapter as their context, and a
     /// renderer that could not start says so first; a clean view and a
@@ -373,17 +373,17 @@ mod tests {
     /// adds nothing.
     #[test]
     fn the_footer_counts_the_render_geometry_alone() {
-        let batch = |index_start, layer| RenderModelPreviewBatch {
+        let batch = |index_start, layer| RenderModelBatch {
             index_start,
             index_count: 3,
             layer,
             ..Default::default()
         };
-        let preview = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 7],
+        let preview = LoadedRenderModel {
+            vertices: vec![RenderModelVertex::default(); 7],
             // A render triangle on 0-2, a collision one on 3-5, vertex 6 unused.
             indices: vec![0, 1, 2, 3, 4, 5],
-            batches: vec![batch(0, ModelPreviewLayer::Render), batch(3, ModelPreviewLayer::Collision)],
+            batches: vec![batch(0, RenderModelLayer::Render), batch(3, RenderModelLayer::Collision)],
             ..Default::default()
         };
         assert_eq!(super::render_counts(&preview), (3, 1));

@@ -15,9 +15,9 @@
 //!   release selects every element whose screen box lies inside the band.
 
 use super::history::NavigationHistory;
-use super::subjects::SubjectRef;
-use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::Aabb;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
+use blam_sim::render::render_view::View;
+use blam_tags::math::real_math::Aabb;
 
 /// What a click or a band does to the selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -329,8 +329,9 @@ impl EditorTabState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::editor::subjects::{ObjectType, SubjectSource};
+    use blam_sim::camera::flying_camera::FlyingCamera;
+    use blam_sim::objects::object_placement::ObjectType;
+    use blam_sim::scenario::scenario_subjects::SubjectSource;
     use blam_tags::math::RealPoint3d;
 
     fn s(i: u32) -> SubjectRef {
@@ -391,7 +392,7 @@ mod tests {
 
     /// A camera at the origin looking along +x; unit boxes ahead of it.
     fn view() -> View {
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
         camera.view([800, 600])
     }
 

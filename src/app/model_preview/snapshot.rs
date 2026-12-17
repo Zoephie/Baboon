@@ -11,7 +11,7 @@
 //! [`SnapshotImage`]); [`matte_pixel`] is the same sum, which the tests hold
 //! both shaders to.
 
-use super::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 

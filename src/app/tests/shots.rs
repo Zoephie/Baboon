@@ -56,8 +56,8 @@ impl Harness {
         let renderer = render_state.renderer.read();
         let idle = renderer
             .callback_resources
-            .get::<crate::app::model_preview::next::host::egui::ViewportResources>()
-            .is_none_or(crate::app::model_preview::next::host::egui::ViewportResources::pipelines_idle);
+            .get::<blam_render::render::views::render_view::ViewportResources>()
+            .is_none_or(blam_render::render::views::render_view::ViewportResources::pipelines_idle);
         idle && crate::app::model_preview::next::host::object_view::last_view_settled(&self.ctx)
     }
 }
@@ -337,18 +337,18 @@ fn app_shots_of_the_compare_view() {
     };
     let mut ops = vec![BlockOp {
         path: "barrels".to_owned(),
-        kind: BlockOpKind::Duplicate(0),
+        kind: BlockEdit::Duplicate(0),
     }];
     if let Some(path) = path_of("attachments") {
         ops.push(BlockOp {
             path,
-            kind: BlockOpKind::Delete(0),
+            kind: BlockEdit::Delete(0),
         });
     }
     if let Some(path) = path_of("first person") {
         ops.push(BlockOp {
             path,
-            kind: BlockOpKind::Reorder { order: vec![1, 0] },
+            kind: BlockEdit::Reorder { order: vec![1, 0] },
         });
     }
     for op in ops {
@@ -872,7 +872,7 @@ fn app_shots_of_the_disk_banner() {
         let TagEntryLocation::LooseFile(path) = &entry.location else {
             panic!("a loose tag");
         };
-        let now = DiskStamp::of_file(path).unwrap();
+        let now = TagFileStamp::of_file(path).unwrap();
         h.app.model.kits[h.app.model.active]
             .disk
             .notices
@@ -1362,8 +1362,9 @@ fn app_shots_of_a_hud_preview() {
 /// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
 /// no adapter.
 pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
-    use crate::app::model_preview::next::gpu::{Gpu, device::block_on};
-    if crate::app::model_preview::next::gpu::device::gpu_tests_skipped() {
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::rasterizer::block_on;
+    if blam_render::rasterizer::rasterizer::gpu_tests_skipped() {
         return None;
     }
     use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
@@ -1597,10 +1598,10 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     let shot = loop {
         let shot = h.shoot_wgpu(&render_state);
         let renderer = render_state.renderer.read();
-        let resources = renderer.callback_resources.get::<host::egui::ViewportResources>();
-        let settled = failed.is_some() || resources.is_some_and(host::egui::ViewportResources::level_settled);
+        let resources = renderer.callback_resources.get::<blam_render::render::views::render_view::ViewportResources>();
+        let settled = failed.is_some() || resources.is_some_and(blam_render::render::views::render_view::ViewportResources::level_settled);
         if settled {
-            if let Some(stats) = resources.and_then(host::egui::ViewportResources::last_stats) {
+            if let Some(stats) = resources.and_then(blam_render::render::views::render_view::ViewportResources::last_stats) {
                 println!("frame: {} draws, {} instances, {} triangles", stats.draws, stats.instances, stats.triangles);
             }
             break shot;

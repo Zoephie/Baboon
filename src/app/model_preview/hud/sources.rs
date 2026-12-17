@@ -4,7 +4,7 @@
 
 use blam_tags::TagFile;
 
-use crate::app::model_preview::common::fields::{bounds, elements, holder_of, ref_path};
+use blam_sim::tag_files::tag_fields::{bounds, elements, holder_of, ref_path};
 use crate::app::model_preview::load::TagReader;
 
 /// The game globals, whose player representations give each player biped
@@ -156,7 +156,7 @@ pub(crate) fn resting_values(weapon: &TagFile) -> Vec<(String, f32)> {
 /// The weapon whose own HUD is `hud_path`, in a loose kit: each weapon's
 /// file is searched for the path before the one naming it is read.
 pub(crate) fn weapon_of_hud(reader: &TagReader, hud_path: &str) -> Option<std::sync::Arc<TagFile>> {
-    let root = reader.source.loose_root()?;
+    let root = reader.source().loose_root()?;
     let key = tag_path_key(hud_path);
     let needle = key.as_bytes();
     crate::app::model_preview::load::loose_weapon_paths(root).into_iter().find_map(|path| {

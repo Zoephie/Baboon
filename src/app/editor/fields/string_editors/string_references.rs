@@ -601,8 +601,8 @@ mod tests {
     use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use crate::app::loose_fixture::LooseKit;
-    use blam_tags::classic::ClassicEngine;
-    use blam_tags::fields::{TagFieldData, TagReferenceData};
+    use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
+    use blam_tags::tag_files::tag_fields::{TagFieldData, TagReferenceData};
     use blam_tags::string_list::{self as strings, StringListEdit};
     use blam_tags::{StringIdData, TagFile};
 

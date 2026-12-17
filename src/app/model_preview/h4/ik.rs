@@ -6,8 +6,7 @@
 //! `docs/h4-preview-research/objects.md` §3.6.
 //!
 //! Moved to `blam_sim::animations::ik_sets_halo4`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-pub use blam_sim::animations::ik_sets_halo4::*;
-#[cfg(test)]
 mod own_tests;

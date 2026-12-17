@@ -1619,7 +1619,7 @@ fn gate_options() {
             };
             // A classic tag's layout follows its header's group, which Halo 2
             // stores reversed; MCC tags carry their own.
-            let group = blam_tags::classic::ClassicHeader::parse(&bytes)
+            let group = blam_tags::tag_files::tag_files_dx9::ClassicHeader::parse(&bytes)
                 .map_or(0, |(header, _)| u32::from_be_bytes(header.group_tag));
             let Ok(tag) = read_tag_from_bytes(&bytes, Some(game), Some(&definitions), group) else {
                 unread.push(path.display().to_string());

@@ -10,7 +10,7 @@ fn installed_models_resolve_material_and_target_damage_section_pickers() {
         ("haloreach_mcc", "objects/characters/spartan_jorge/spartan_jorge.model"),
         ("halo2amp_mcc", "objects/characters/storm_masterchief/storm_masterchief.model"),
     ] {
-        let targets = blam_tags::index_targets::IndexTargets::load(definitions.join(game)).unwrap();
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(definitions.join(game)).unwrap();
         let path = std::path::PathBuf::from(crate::core::test_kits::tag_path(game, rel));
         if !path.exists() { crate::core::test_kits::skip_missing_kit_file(game, &path); continue; }
         let tag = crate::core::source::read_tag_at_path(&path, GameId::from_id(game), Some(&definitions), u32::from_be_bytes(*b"hlmt")).unwrap();
@@ -46,7 +46,7 @@ fn installed_models_resolve_their_indirect_damage_section_picker() {
         ("halo3_mcc", "objects/characters/masterchief/masterchief.model"),
         ("halo3odst_mcc", "objects/characters/brute/brute.model"),
     ] {
-        let targets = blam_tags::index_targets::IndexTargets::load(definitions.join(game)).unwrap();
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(definitions.join(game)).unwrap();
         let path = std::path::PathBuf::from(crate::core::test_kits::tag_path(game, rel));
         if !path.exists() { crate::core::test_kits::skip_missing_kit_file(game, &path); continue; }
         let tag = crate::core::source::read_tag_at_path(&path, GameId::from_id(game), Some(&definitions), u32::from_be_bytes(*b"hlmt")).unwrap();
@@ -125,7 +125,7 @@ fn palette_addition_reaches_the_block_index_dropdown() {
         };
         // The rules the app resolves with, not an empty table that
         // leaves every annotated field to its declared fallback.
-        let targets = blam_tags::index_targets::IndexTargets::load(defs.join(game)).unwrap();
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(defs.join(game)).unwrap();
 
         // The dropdown a `vehicles` element's block-index field would show.
         let options = |tag: &blam_tags::TagFile| -> Option<Vec<String>> {
@@ -173,7 +173,7 @@ fn palette_addition_reaches_the_block_index_dropdown() {
             &mut tag,
             vec![BlockOp {
                 path: "vehicle palette".to_owned(),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             }],
             &mut dirty,
         );
@@ -277,7 +277,7 @@ fn adding_to_a_targeted_block_reaches_its_dropdown_at_every_depth() {
             continue;
         };
         // The rules the app resolves with (see the palette test).
-        let targets = blam_tags::index_targets::IndexTargets::load(defs.join(game)).unwrap();
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(defs.join(game)).unwrap();
         let mut struct_paths = Vec::new();
         collect_block_index_fields(&tag.root(), "", &mut struct_paths, 0);
         struct_paths.sort();
@@ -319,7 +319,7 @@ fn adding_to_a_targeted_block_reaches_its_dropdown_at_every_depth() {
                 &mut tag,
                 vec![BlockOp {
                     path: target.clone(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 }],
                 &mut dirty,
             );
@@ -368,7 +368,7 @@ fn closed_block_index_dropdowns_do_not_label_every_target_element() {
                 tag,
                 vec![BlockOp {
                     path: target.clone(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 }],
                 &mut Dirty::default(),
             );

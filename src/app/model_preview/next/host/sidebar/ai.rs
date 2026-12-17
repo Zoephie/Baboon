@@ -12,7 +12,8 @@ use blam_tags::game::GameId;
 use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::overlay::ai::{EncounterFocus, field_text};
+use blam_sim::scenario::scenario_ai_shapes::field_text;
+use crate::app::model_preview::next::overlay::ai::EncounterFocus;
 use crate::app::model_preview::next::overlay::{self, CARD_AI, card_subjects, count_line, element_list, element_text};
 use crate::app::ui_kit::ValueComboBox;
 use crate::app::ui_kit::button_icons::ButtonIcon;

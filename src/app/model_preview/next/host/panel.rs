@@ -40,30 +40,31 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::visibility::visibility_collection::CameraClusterState;
 use blam_tags::TagFile;
 use blam_tags::game::GameId;
-use blam_sim::scenario::scenario_constants::LevelFamily;
+use blam_tags::game::GameFamily;
 use eframe::egui;
 
-use super::egui::LevelFrame;
-use super::layers::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
+use blam_render::render::views::render_view::LevelFrame;
+use blam_render::render::render_layer_filter::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
 use super::sidebar::{self, CardCx, LogLevel, PanelRequests, SidebarState};
 use super::state::{host, with_tab_state};
 use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
 use super::input::{Focus, HistoryStep, Intent, Platform, Probe};
 use super::readouts::{StripValues, draw_status_strip as draw_readouts};
 use super::viewport::{LevelInput, add_level_callback, level_input, level_response, size_px, view_rect};
-use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
-use crate::app::model_preview::next::editor::subjects::ObjectType;
+use blam_sim::objects::object_placement::ObjectType;
 use crate::app::model_preview::next::editor::{band_candidates, selection_overlay};
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::level::picking::pick_subject_in;
-use crate::app::model_preview::next::level::debug_frame::{
-    DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,
-};
-use crate::app::model_preview::next::camera::FreeCamera;
-use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel};
-use crate::app::model_preview::next::level::picking::{Picked, pick_in};
-use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene};
+use blam_render::render::render::{LevelClock, advance_level, level_animates};
+use blam_render::render::render_debug_structure::DebugColour;
+use blam_render::render::render_visibility::{VisibleLevel, camera_ray};
+use blam_sim::camera::flying_camera::FlyingCamera;
+use crate::app::model_preview::next::level::load::LevelJob;
+use blam_render::main::main_game::{LevelRequest, LoadedLevel};
+use blam_render::render::render_picking::{PickHit, pick_in};
+use blam_render::render::render_structure::{InstanceOrigin, LevelScene};
 use crate::app::editor::FieldEditContext;
 
 /// How long a newly shown level keeps repainting while its pipelines build.
@@ -117,7 +118,7 @@ pub fn scenario_path(display_path: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibleKey {
     pub level: u64,
-    pub camera: FreeCamera,
+    pub camera: FlyingCamera,
     pub size: [u32; 2],
     pub all_clusters: bool,
     pub layers: LevelLayers,
@@ -134,11 +135,11 @@ pub struct LevelViewInner {
     pub colour: DebugColour,
     pub all_clusters: bool,
     /// The camera, and the level it was placed for.
-    pub camera: Option<(u64, FreeCamera)>,
+    pub camera: Option<(u64, FlyingCamera)>,
     pub cluster_state: CameraClusterState,
     /// The walk of the last frame drawn, and what it was walked for.
     pub visible: Option<(VisibleKey, Arc<VisibleLevel>)>,
-    pub picked: Option<Picked>,
+    pub picked: Option<PickHit>,
     /// When the loaded level was first shown (egui time), by level.
     shown_since: Option<(u64, f64)>,
     /// The level's clock (module doc), restarted for each level loaded.
@@ -155,11 +156,11 @@ pub struct LevelViewInner {
     pub live: crate::app::model_preview::next::editor::sync::LiveSync,
     /// The level walked with every cluster, by level and layers: drawn
     /// first while the view waits to be shown (POP-IN, `present`).
-    warm: Option<((u64, LevelLayers), Arc<crate::app::model_preview::next::scene::VisibleSet>)>,
+    warm: Option<((u64, LevelLayers), Arc<blam_render::render::render_visibility::VisibleSet>)>,
     /// The view's gate as its last frame left it, by level (`present`).
-    gate: (u64, Arc<Mutex<super::present::GateReport>>),
+    gate: (u64, Arc<Mutex<blam_render::render::views::render_view_present::GateReport>>),
     /// What went wrong drawing the level, as the paint callback last wrote
-    /// it, by level ([`LevelFrame::problems`](super::egui::LevelFrame::problems)),
+    /// it, by level ([`LevelFrame::problems`](blam_render::render::views::render_view::LevelFrame::problems)),
     /// and the last problem logged, so each is logged once.
     problems: (u64, Arc<Mutex<Option<String>>>),
     logged_problem: Option<String>,
@@ -168,7 +169,7 @@ pub struct LevelViewInner {
 impl LevelViewInner {
     /// The loaded level's gate as its last frame left it (`present`).
     #[cfg(test)]
-    pub fn gate_report(&self) -> Option<super::present::GateReport> {
+    pub fn gate_report(&self) -> Option<blam_render::render::views::render_view_present::GateReport> {
         let loaded = self.loaded.as_ref()?;
         (self.gate.0 == loaded.id).then(|| *self.gate.1.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -214,7 +215,7 @@ impl LevelViewInner {
 /// scenario (another zone set or BSP) keeps the camera where it was, moved
 /// to the new level's id; with no camera yet (the first load) there is none,
 /// and the level's start camera is used.
-fn carried_camera(camera: Option<(u64, FreeCamera)>, level: u64) -> Option<(u64, FreeCamera)> {
+fn carried_camera(camera: Option<(u64, FlyingCamera)>, level: u64) -> Option<(u64, FlyingCamera)> {
     camera.map(|(_, camera)| (level, camera))
 }
 
@@ -272,7 +273,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     let merged_docs = crate::app::model_preview::next::editor::edit::merged_documents(edit.as_ref().and_then(|edit| edit.open_tags), inner.loaded.as_deref());
     let stamp = edit.as_ref().map(|edit| crate::app::model_preview::next::editor::edit::level_stamp(edit.document_revision, &merged_docs));
     let request = |selection: Option<BspSelection>| -> Option<LevelRequest> {
-        Some(LevelRequest {
+        Some(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tag.tags_root?.to_path_buf(),
             kit_root: tag.kit_root.map(Path::to_path_buf),
             game: tag.game?,
@@ -320,14 +321,14 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     if let (Some(loaded), Some(stamp)) = (inner.loaded.clone(), stamp) {
         use crate::app::model_preview::next::editor::sync::SyncResponse;
         let creation = crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key);
-        let mut builder = crate::app::model_preview::next::level::object_patch::object_builder(&loaded);
+        let mut builder = blam_render::render::render_scene_patch::object_builder(&loaded);
         let provider = || {
-            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tag.tags_root?, tag.game?, tag.definitions_root?)
+            let mut provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
             for (group, path, document) in crate::app::model_preview::next::editor::edit::load_documents(&merged_docs) {
                 provider = provider.with_document(&group, &path, document);
             }
-            Some(Box::new(provider) as Box<dyn blam_sim::tag_files::TagProvider>)
+            Some(provider)
         };
         match inner.live.sync(&loaded, stamp, &creation, provider, builder.as_deref_mut()) {
             SyncResponse::Patched { .. } => {
@@ -355,9 +356,9 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     // pathfinding, each once per level, only when due.
     if let Some(loaded) = inner.loaded.clone() {
         crate::app::model_preview::next::overlay::structure::prime(ui.ctx(), tag.key, &loaded, || {
-            let provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tag.tags_root?, tag.game?, tag.definitions_root?)
+            let provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
-            Some(Box::new(provider) as Box<dyn blam_sim::tag_files::TagProvider>)
+            Some(provider)
         });
     }
     // The toolbar and the cards draw before the view, so what they change
@@ -411,7 +412,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
             }
             // No tag count yet: `predicted_tags` waits on tag prediction.
             None => {
-                super::present::draw_loading_card(ui, view, LOADING_NOTE, &super::present::LoadingProgress::default());
+                super::present::draw_loading_card(ui, view, LOADING_NOTE, &blam_render::render::views::render_view_present::LoadingProgress::default());
             }
         }
         draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, None);
@@ -574,7 +575,7 @@ pub fn selection_label(level: &Level, selection: Option<BspSelection>) -> String
 }
 
 /// What a pick names, for the panel.
-pub fn describe_pick(level: &Level, scene: &LevelScene, picked: &Picked) -> String {
+pub fn describe_pick(level: &Level, scene: &LevelScene, picked: &PickHit) -> String {
     let bsp_of = |index: u8| level.bsps.iter().find(|b| b.index == index);
     let cluster = picked.cluster.map_or("no cluster".to_owned(), |c| format!("cluster {} of BSP {}", c.cluster, c.bsp));
     let what = match picked.origin {
@@ -623,7 +624,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let Some(index) = inner.placement_index.as_ref().map(|(_, index)| Arc::clone(index)) else { return };
     // What the view draws: the live patch and the drag's overrides (P3-C), else the level's own.
     let drawn_scene = inner.live.frame_scene(loaded);
-    let scene: &crate::app::model_preview::next::scene::Scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
+    let scene: &blam_render::render::render_scene::Scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
     let live_subjects = inner.live.subjects(loaded);
     let editor = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.clone());
     // The overlays (P2), built before the input so their markers are click and band candidates.
@@ -890,7 +891,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let weak = ui.visuals().weak_text_color();
     if visible.start.is_none()
         && !inner.all_clusters
-        && matches!(loaded.level.scenario.family, LevelFamily::Halo1 | LevelFamily::Halo2)
+        && matches!(loaded.level.scenario.family, GameFamily::Halo1 | GameFamily::Halo2)
     {
         centre_note(
             ui,
@@ -906,7 +907,7 @@ mod tests {
     #[test]
     fn switching_the_zone_set_keeps_the_camera() {
         use blam_tags::math::RealPoint3d;
-        let camera = FreeCamera { position: RealPoint3d { x: 12.0, y: -3.0, z: 4.5 }, yaw: 1.1, pitch: -0.2, fov_y: 1.2, speed: 4.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 12.0, y: -3.0, z: 4.5 }, yaw: 1.1, pitch: -0.2, fov_y: 1.2, speed: 4.0 };
         // A load after the first keeps the camera, under the new level's id.
         assert_eq!(super::carried_camera(Some((7, camera)), 8), Some((8, camera)));
         // Control: the first load has no camera to keep, so the start camera is used.

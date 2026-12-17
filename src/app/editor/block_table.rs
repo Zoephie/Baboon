@@ -94,7 +94,7 @@ impl BlockTableState {
 
     pub(in crate::app) fn stage(
         &mut self,
-        kind: BlockOpKind,
+        kind: BlockEdit,
         names: &TagNameIndex,
     ) -> Result<(), String> {
         self.stage_all(vec![kind], names)
@@ -104,7 +104,7 @@ impl BlockTableState {
     /// fails. Rows they add get fresh ids, from `next_id` up.
     pub(in crate::app) fn stage_all(
         &mut self,
-        kinds: Vec<BlockOpKind>,
+        kinds: Vec<BlockEdit>,
         names: &TagNameIndex,
     ) -> Result<(), String> {
         let mut candidate = self.candidate()?;
@@ -122,11 +122,11 @@ impl BlockTableState {
         while let Some(kind) = kinds.next() {
             // A run of deletes (a multi-row delete) is one change to the tag
             // and one remap of its indices, not one per row.
-            if let BlockOpKind::Delete(first) = kind
-                && let Some(BlockOpKind::Delete(_)) = kinds.peek()
+            if let BlockEdit::Delete(first) = kind
+                && let Some(BlockEdit::Delete(_)) = kinds.peek()
             {
                 let mut deletes = vec![first];
-                while let Some(BlockOpKind::Delete(at)) = kinds.peek() {
+                while let Some(BlockEdit::Delete(at)) = kinds.peek() {
                     deletes.push(*at);
                     kinds.next();
                 }
@@ -134,7 +134,7 @@ impl BlockTableState {
                     .root()
                     .field_path(&self.request.path)
                     .and_then(|field| field.as_block().map(|block| block.len()))
-                    .and_then(|len| crate::core::document::apply::original_positions_of_deletes(len, &deletes))
+                    .and_then(|len| blam_tags::tag_files::tag_group_editing::block_edits::original_positions_of_deletes(len, &deletes))
                     .is_some();
                 if in_range {
                     crate::core::document::apply::apply_block_deletes_with_targets(&mut candidate, &self.request.path, &deletes, &targets)?;
@@ -146,7 +146,7 @@ impl BlockTableState {
                 // One is out of range, or the block is gone: replay them one
                 // at a time, for that op's own error.
                 for at in deletes {
-                    let op = BlockOp { path, kind: BlockOpKind::Delete(at) };
+                    let op = BlockOp { path, kind: BlockEdit::Delete(at) };
                     apply_one_block_op_with_targets(&mut candidate, &op, &targets)?;
                     path = op.path;
                     rows.remove(at);
@@ -162,8 +162,8 @@ impl BlockTableState {
                 (block.len(), block.definition().max_count() as usize)
             };
             let adds = match &kind {
-                BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_) => 1,
-                BlockOpKind::Paste { elements, .. } | BlockOpKind::Duplicates { elements, .. } => {
+                BlockEdit::Add | BlockEdit::Insert(_) | BlockEdit::Duplicate(_) => 1,
+                BlockEdit::Paste { elements, .. } | BlockEdit::Duplicates { elements, .. } => {
                     elements.len()
                 }
                 _ => 0,
@@ -180,10 +180,10 @@ impl BlockTableState {
             let BlockOp { path: lent, kind } = op;
             path = lent;
             match kind {
-                BlockOpKind::Reorder { order } => {
+                BlockEdit::Reorder { order } => {
                     rows = order.into_iter().map(|index| rows[index].clone()).collect();
                 }
-                BlockOpKind::Insert(index) => {
+                BlockEdit::Insert(index) => {
                     rows.insert(
                         index,
                         table_row(
@@ -197,7 +197,7 @@ impl BlockTableState {
                     );
                     next_id += 1;
                 }
-                BlockOpKind::Add => {
+                BlockEdit::Add => {
                     rows.push(table_row(
                         &candidate,
                         &self.request.path,
@@ -208,17 +208,17 @@ impl BlockTableState {
                     )?);
                     next_id += 1;
                 }
-                BlockOpKind::Duplicate(index) => {
+                BlockEdit::Duplicate(index) => {
                     let mut row = rows[index].clone();
                     row.id = next_id;
                     row.original_index = None;
                     rows.insert(index + 1, row);
                     next_id += 1;
                 }
-                BlockOpKind::Delete(index) => {
+                BlockEdit::Delete(index) => {
                     rows.remove(index);
                 }
-                BlockOpKind::Paste { at, elements } | BlockOpKind::Duplicates { at, elements } => {
+                BlockEdit::Paste { at, elements } | BlockEdit::Duplicates { at, elements } => {
                     let labeler = entry_labeler(&candidate, names, self.game, self.definitions_root.as_deref());
                     for index in at..at + elements.len() {
                         rows.insert(
@@ -372,7 +372,7 @@ impl BlockTableState {
         }
         let at = self.selected_indices().last().map_or(self.rows.len(), |last| last + 1);
         let first = self.next_id;
-        self.stage_all(vec![BlockOpKind::Paste { at, elements: clip.elements.clone() }], names)?;
+        self.stage_all(vec![BlockEdit::Paste { at, elements: clip.elements.clone() }], names)?;
         self.select_added(first);
         Ok(())
     }
@@ -434,7 +434,7 @@ impl BlockTableState {
         let at = staying.iter().filter(|&&index| index < before).count();
         let order: Vec<usize> = staying[..at].iter().chain(&moving).chain(&staying[at..]).copied().collect();
         if order.iter().copied().ne(0..self.rows.len()) {
-            self.stage_all(vec![BlockOpKind::Reorder { order }], names)?;
+            self.stage_all(vec![BlockEdit::Reorder { order }], names)?;
         }
         self.selected.clone_from(cut);
         self.anchor = self.selected.first().copied();
@@ -449,7 +449,7 @@ impl BlockTableState {
             return Ok(());
         };
         let first = self.next_id;
-        self.stage_all(vec![BlockOpKind::Duplicates { at: last + 1, elements: elements.into() }], names)?;
+        self.stage_all(vec![BlockEdit::Duplicates { at: last + 1, elements: elements.into() }], names)?;
         self.select_added(first);
         Ok(())
     }
@@ -469,7 +469,7 @@ impl BlockTableState {
             .rev()
             .flat_map(|(start, count)| {
                 let at = if below { start + count } else { start };
-                std::iter::repeat_n(BlockOpKind::Insert(at), count)
+                std::iter::repeat_n(BlockEdit::Insert(at), count)
             })
             .collect::<Vec<_>>();
         if inserts.is_empty() {
@@ -487,7 +487,7 @@ impl BlockTableState {
             .selected_indices()
             .into_iter()
             .rev()
-            .map(BlockOpKind::Delete)
+            .map(BlockEdit::Delete)
             .collect::<Vec<_>>();
         if deletes.is_empty() {
             return Ok(());
@@ -639,7 +639,7 @@ mod tests {
                 tag,
                 &BlockOp {
                     path: path.to_owned(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 },
             )
             .unwrap();
@@ -706,7 +706,7 @@ mod tests {
 
     fn staged(tag: &TagFile) -> BlockTableState {
         let baseline_bytes = tag.write_to_bytes().unwrap();
-        let game = matches!(tag.container, blam_tags::file::TagContainer::Classic { .. })
+        let game = matches!(tag.container, blam_tags::tag_files::single_tag_file::TagContainer::Classic { .. })
             .then_some(GameId::Halo2);
         let definitions_root = game.as_ref().map(|_| {
             crate::app::test_definition_path("halo2_mcc/model.json")
@@ -763,7 +763,7 @@ mod tests {
         table.rows[2].name = "renamed_variant".to_owned();
         table
             .stage(
-                BlockOpKind::Reorder {
+                BlockEdit::Reorder {
                     order: vec![2, 0, 1],
                 },
                 &TagNameIndex::default(),
@@ -823,7 +823,7 @@ mod tests {
         let mut table = staged(&live);
         let names = TagNameIndex::default();
         table.rows[0].name = "renamed".to_owned();
-        table.stage(BlockOpKind::Duplicate(0), &names).unwrap();
+        table.stage(BlockEdit::Duplicate(0), &names).unwrap();
         assert_eq!(table.rows[1].original_index, None);
         assert_eq!(table.rows[1].name, "renamed");
         assert_eq!(
@@ -835,10 +835,10 @@ mod tests {
                 .read_int_any("parent variant"),
             Some(2)
         );
-        table.stage(BlockOpKind::Insert(0), &names).unwrap();
+        table.stage(BlockEdit::Insert(0), &names).unwrap();
         assert_eq!(table.rows[0].original_index, None);
         // Remove original variant 1. Both copies of variant 0 referenced it.
-        table.stage(BlockOpKind::Delete(3), &names).unwrap();
+        table.stage(BlockEdit::Delete(3), &names).unwrap();
         for index in [1, 2] {
             let region = table
                 .tag
@@ -877,7 +877,7 @@ mod tests {
         assert!(
             table
                 .stage(
-                    BlockOpKind::Reorder {
+                    BlockEdit::Reorder {
                         order: vec![1, 1, 2]
                     },
                     &names
@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(table.tag.write_to_bytes().unwrap(), before);
         table
             .stage(
-                BlockOpKind::Reorder {
+                BlockEdit::Reorder {
                     order: vec![2, 0, 1],
                 },
                 &names,
@@ -895,7 +895,7 @@ mod tests {
             .unwrap();
         table
             .stage(
-                BlockOpKind::Reorder {
+                BlockEdit::Reorder {
                     order: vec![1, 2, 0],
                 },
                 &names,
@@ -917,7 +917,7 @@ mod tests {
         table.rows[1].name = "renamed".to_owned();
         table
             .stage(
-                BlockOpKind::Reorder {
+                BlockEdit::Reorder {
                     order: vec![2, 0, 1],
                 },
                 &TagNameIndex::default(),
@@ -1017,7 +1017,7 @@ mod tests {
         let mut table = staged(&live);
         table
             .stage(
-                BlockOpKind::Reorder {
+                BlockEdit::Reorder {
                     order: vec![2, 0, 1],
                 },
                 &TagNameIndex::default(),
@@ -1289,7 +1289,7 @@ mod tests {
             for &at in &deletes {
                 apply_one_block_op_with_targets(
                     &mut one_at_a_time,
-                    &BlockOp { path: "variants".to_owned(), kind: BlockOpKind::Delete(at) },
+                    &BlockOp { path: "variants".to_owned(), kind: BlockEdit::Delete(at) },
                     &targets,
                 )
                 .unwrap();
@@ -1298,7 +1298,7 @@ mod tests {
             for &at in &deletes {
                 expected_names.remove(at);
             }
-            table.stage_all(deletes.iter().copied().map(BlockOpKind::Delete).collect(), &names).unwrap();
+            table.stage_all(deletes.iter().copied().map(BlockEdit::Delete).collect(), &names).unwrap();
             assert_eq!(names_of(&table), expected_names, "{deletes:?}");
             assert_eq!(table.tag.write_to_bytes().unwrap(), one_at_a_time.write_to_bytes().unwrap(), "{deletes:?}");
         }
@@ -1306,7 +1306,7 @@ mod tests {
         // unset, where remapping by the first delete alone would have left
         // it naming variant 0's old place, the survivor itself.
         let mut table = staged(&fixture());
-        table.stage_all(vec![BlockOpKind::Delete(1), BlockOpKind::Delete(0)], &names).unwrap();
+        table.stage_all(vec![BlockEdit::Delete(1), BlockEdit::Delete(0)], &names).unwrap();
         assert_eq!(names_of(&table), ["variant_2"]);
         assert_eq!(
             table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
@@ -1315,7 +1315,7 @@ mod tests {
 
         let mut table = staged(&fixture());
         let before = table.tag.write_to_bytes().unwrap();
-        assert!(table.stage_all(vec![BlockOpKind::Delete(1), BlockOpKind::Delete(5)], &names).is_err());
+        assert!(table.stage_all(vec![BlockEdit::Delete(1), BlockEdit::Delete(5)], &names).is_err());
         assert_eq!(names_of(&table), ["variant_0", "variant_1", "variant_2"]);
         assert_eq!(table.tag.write_to_bytes().unwrap(), before, "a refused run stages nothing");
     }

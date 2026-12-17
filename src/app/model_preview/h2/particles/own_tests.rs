@@ -1,31 +1,14 @@
 //! Tests of `crate::app::model_preview::h2::particles` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_tags::bitmap::BitmapDefinition;
-#[allow(unused_imports)]
-use blam_tags::TagStruct;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::{
-    AlbedoConstants, Billboard, EmissionShape, Emitter, MOST_FRAMES, ParticleAlbedo, ParticleAxis,
-    ParticleController, ParticleLook, ParticleProperty, ParticleTrigger, ParticleUpdate,
-    SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_h2_flock, read_movement, sprite_corner,
-    sprite_frame,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::{H2_LOD, baked_lod_with};
-#[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
-#[allow(unused_imports)]
-use std::sync::Arc;
+use blam_tags::render_method::AlphaBlendMode;
+use blam_sim::effects::particles::ParticleAlbedo;
+use blam_sim::effects::particles::ParticleController;
+use blam_sim::effects::particles::SeedAllocator;
+use blam_sim::effects::particles::read_h2_flock;
 
-use crate::app::model_preview::particles::lod_amount;
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::particles::*;
+use blam_sim::effects::particles::lod_amount;
+use blam_sim::effects::particles_halo2::*;
 
 /// H2-FX-AUDIT, kit: `particle_physics\default` (flags physics, collide
 /// with structure, swarm, wind) runs physics, the collider and the swarm,
@@ -58,23 +41,23 @@ fn halo_2_passes_come_from_their_templates_and_distortion_reads_the_frame() {
         pass("particle_additive"),
         Some((
             ParticleAlbedo::Diffuse,
-            Gen3Blend::AddSrcTimesSrcAlpha,
+            AlphaBlendMode::AddSrcTimesSrcAlpha,
             false
         ))
     );
     assert_eq!(
         pass("particle_alpha_blend_tint"),
-        Some((ParticleAlbedo::BrightTint, Gen3Blend::AlphaBlend, false))
+        Some((ParticleAlbedo::BrightTint, AlphaBlendMode::AlphaBlend, false))
     );
     assert_eq!(
         pass("particle_alpha_multiply_add"),
-        Some((ParticleAlbedo::MultiplyAdd, Gen3Blend::PreMultiplied, false))
+        Some((ParticleAlbedo::MultiplyAdd, AlphaBlendMode::PreMultipliedAlpha, false))
     );
     assert_eq!(
         pass("particle_alpha_blend_distortion"),
         Some((
             ParticleAlbedo::FrameDistortion,
-            Gen3Blend::AlphaBlend,
+            AlphaBlendMode::AlphaBlend,
             false
         ))
     );

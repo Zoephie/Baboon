@@ -30,7 +30,7 @@
 //! cull none, `ZENABLE` 1, `ZFUNC` `LESSEQUAL`, blend off, `ZWRITEENABLE`
 //! 1), so its translucent surfaces, drawn after from the debug cache with
 //! blending and no depth write, are hidden behind a nearer line
-//! ([`OverlayLines::write_depth`](crate::app::model_preview::next::stages::overlay::OverlayLines::write_depth)).
+//! (`OverlayLines::write_depth`).
 //! The fans draw after the lines in both games. The shaded view is still drawn, from
 //! the cluster the camera was last in (`starting_cluster`, which the
 //! renderer already follows); objects draw as they do there.
@@ -46,124 +46,37 @@
 //! in no leaf. Halo 3 on: `c_world_view::get_starting_cluster` falling back
 //! to the stored cluster (`render_debug_lost_camera`), the point in no
 //! cluster, as the status bar shows it.
+//!
+//! The lost test and the world bounds are the engine's
+//! (`blam_sim::structures::structures::{camera_lost, world_bounds}`), the
+//! lines blam-render's (`render_debug_structure::outside_bsp`); the per-tab
+//! cache and the bounds' reader thread are here.
 
 use std::sync::{Arc, OnceLock};
 
-use blam_sim::physics::collision_bsp::CollisionSurface;
-use blam_sim::physics::collisions::LeafLocator as _;
+use blam_render::main::main_game::LoadedLevel;
+pub use blam_render::render::render_debug_structure::outside_bsp::{compose, geometry_out};
+#[cfg(all(test, target_os = "macos"))]
+pub use blam_render::render::render_debug_structure::outside_bsp::{EDGE_COLOUR, WORLD_BOUNDS_COLOUR};
+#[cfg(test)]
+use blam_render::render::views::render_player_view::LevelSource;
+use blam_tags::math::real_math::Aabb;
+#[cfg(test)]
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
-use blam_tags::game::GameId;
-use blam_tags::math::RealPoint3d;
+pub use blam_sim::structures::structures::{active_structures, camera_lost, world_bounds};
+#[cfg(all(test, target_os = "macos"))]
+pub use blam_sim::structures::structures::fills_invisible_surfaces;
 use eframe::egui;
 
 use super::OverlayOut;
-#[cfg(test)]
-use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::level::provider::SourceProvider;
-use crate::app::model_preview::next::scene::Aabb;
-
-/// The collision edges: `global_real_argb_green` (Halo 2 MCC `0xC76290`,
-/// Halo 3 `0x140E36A70`: argb 1, 0, 1, 0).
-pub const EDGE_COLOUR: [u8; 4] = [0, 255, 0, 255];
-/// The world bounds: `global_real_argb_red` (argb 1, 1, 0, 0).
-pub const WORLD_BOUNDS_COLOUR: [u8; 4] = [255, 0, 0, 255];
-/// Halo CE's and Halo 2's invisible surfaces: argb 0.25, 1, 0, 0 (CE
-/// Sapien's `j_0`, Halo 2 MCC `0xD958B0`).
-pub const INVISIBLE_SURFACE_COLOUR: [u8; 4] = [255, 0, 0, 64];
-
-fn point(p: RealPoint3d) -> [f32; 3] {
-    [p.x, p.y, p.z]
-}
-
-/// Whether Sapien would call the camera at `eye` lost: Halo CE and Halo 2
-/// when the point is in no leaf, Halo 3 on when it is in no cluster.
-pub fn camera_lost(level: &Level, eye: [f32; 3]) -> bool {
-    let p = RealPoint3d { x: eye[0], y: eye[1], z: eye[2] };
-    match level.scenario.game {
-        GameId::HaloCe | GameId::Halo2 => level.collision.leaf_at(level.active, p).is_none(),
-        _ => level.collision.cluster_at(level.active, p).is_none(),
-    }
-}
-
-/// Whether `game`'s Sapien fills the invisible collision surfaces.
-pub fn fills_invisible_surfaces(game: GameId) -> bool {
-    matches!(game, GameId::HaloCe | GameId::Halo2)
-}
-
-/// Whether `game`'s Sapien writes depth with these lines (Halo 2 only).
-pub fn lines_write_depth(game: GameId) -> bool {
-    game == GameId::Halo2
-}
-
-/// The edges (and, Halo CE / Halo 2, the invisible surfaces) of each
-/// active BSP's structure collision.
-pub fn geometry_out(level: &Level) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    let fill = fills_invisible_surfaces(level.scenario.game);
-    out.lines.write_depth = lines_write_depth(level.scenario.game);
-    for b in level.collision.bsps.iter().filter(|b| level.active.contains(b.index)) {
-        let bsp = &b.structure;
-        for edge in &bsp.edges {
-            let (Some(&a), Some(&z)) = (bsp.vertices.get(edge.start_vertex as usize), bsp.vertices.get(edge.end_vertex as usize)) else { continue };
-            out.lines.line(point(a), point(z), EDGE_COLOUR);
-        }
-        if !fill {
-            continue;
-        }
-        for (s, surface) in bsp.surfaces.iter().enumerate() {
-            if surface.flags & CollisionSurface::INVISIBLE == 0 {
-                continue;
-            }
-            let polygon: Vec<[f32; 3]> = bsp.surface_polygon(s as u32).into_iter().map(point).collect();
-            for pair in polygon.windows(2).skip(1) {
-                out.lines.triangle(polygon[0], pair[0], pair[1], INVISIBLE_SURFACE_COLOUR);
-            }
-        }
-    }
-    out
-}
-
-/// The structure tags of `level`'s active BSPs.
-fn active_structures(level: &Level) -> Vec<TagRef> {
-    level
-        .bsps
-        .iter()
-        .filter(|b| level.active.contains(b.index))
-        .filter_map(|b| level.scenario.bsps.get(usize::from(b.index)).and_then(|s| s.structure.clone()))
-        .collect()
-}
-
-/// The union of `structures`' `world bounds`; `None` when none reads or
-/// the union holds no x extent (Halo 3's `world_bounds.x1 > x0`).
-pub fn world_bounds(structures: &[TagRef], provider: &mut dyn TagProvider) -> Option<Aabb> {
-    let mut union = Aabb::EMPTY;
-    for r in structures {
-        let Ok(tag) = provider.read_tag(&r.group, &r.path) else { continue };
-        let root = tag.root();
-        let [x, y, z] = ["world bounds x", "world bounds y", "world bounds z"].map(|name| root.read_real_bounds(name));
-        union = union.union(Aabb { min: [x.lower, y.lower, z.lower], max: [x.upper, y.upper, z.upper] });
-    }
-    (union.max[0] > union.min[0]).then_some(union)
-}
 
 /// [`world_bounds`] of `level`'s active BSPs, read from `source`.
 #[cfg(test)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub fn level_world_bounds(level: &Level, source: &LevelSource) -> Option<Aabb> {
-    let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
-    world_bounds(&active_structures(level), &mut provider)
-}
-
-/// What the camera outside the BSP adds: `geometry` and the bounds box.
-pub fn compose(geometry: &OverlayOut, bounds: Option<&Aabb>) -> OverlayOut {
-    let mut out = geometry.clone();
-    if let Some(bounds) = bounds {
-        out.lines.aabb(bounds, WORLD_BOUNDS_COLOUR);
-    }
-    out
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    world_bounds(&active_structures(level), &provider)
 }
 
 /// A level's lost-camera drawing, built the first time the camera leaves.
@@ -188,7 +101,7 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
         (c.geometry.clone(), c.bounds.clone())
     });
     let geometry = geometry.unwrap_or_else(|| {
-        let built = Arc::new(geometry_out(&loaded.level));
+        let built: Arc<OverlayOut> = Arc::new(geometry_out(&loaded.level));
         let stored = Arc::clone(&built);
         with_tab_state::<OutsideCache, _>(ctx, tab_key, move |c| c.geometry = Some(stored));
         built
@@ -201,8 +114,8 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
         std::thread::Builder::new()
             .name("outside-bsp world bounds".to_owned())
             .spawn(move || {
-                let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
-                let _ = filled.set(world_bounds(&structures, &mut provider));
+                let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+                let _ = filled.set(world_bounds(&structures, &provider));
                 ctx.request_repaint();
             })
             .ok();
@@ -220,14 +133,25 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::gpu::SceneTargets;
-    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-    use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at, visible_level};
-    use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-    use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_sim::physics::collision_bsp::CollisionSurface;
+    use blam_sim::physics::collisions::LeafLocator as _;
+    use blam_tags::game::GameId;
+    use blam_tags::math::RealPoint3d;
+
+    fn point(p: RealPoint3d) -> [f32; 3] {
+        [p.x, p.y, p.z]
+    }
+    use blam_render::cache::cache_budget::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_sim::camera::flying_camera::FlyingCamera;
+    use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
+    use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+    use blam_render::render::render::{LevelMoment, advance_level, scene_at};
+    use blam_render::render::render_debug_structure::DebugColour;
+    use blam_render::render::render_visibility::visible_level;
+    use blam_render::main::main_game::{LevelRequest, load_level};
+    use blam_render::render::render_debug::{OverlayInput, OverlayRenderer};
+    use blam_render::render::render::run_frame;
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
     const SIZE: [u32; 2] = [480, 270];
@@ -238,7 +162,7 @@ mod tests {
             eprintln!("skip {scenario}: {var} not set");
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(game),
             kit_root: None,
             game,
@@ -263,17 +187,17 @@ mod tests {
 
     /// Above the collision's top by half its width, looking almost straight
     /// down at its middle.
-    fn above(level: &Level, start: FreeCamera) -> FreeCamera {
+    fn above(level: &Level, start: FlyingCamera) -> FlyingCamera {
         let b = collision_box(level);
         let width = (b.max[0] - b.min[0]).max(b.max[1] - b.min[1]);
         let centre = [(b.min[0] + b.max[0]) * 0.5, (b.min[1] + b.max[1]) * 0.5, b.max[2] + width * 0.5];
-        FreeCamera { position: RealPoint3d { x: centre[0], y: centre[1], z: centre[2] }, yaw: 0.0, pitch: -1.45, ..start }
+        FlyingCamera { position: RealPoint3d { x: centre[0], y: centre[1], z: centre[2] }, yaw: 0.0, pitch: -1.45, ..start }
     }
 
     /// The level drawn from `camera` (the walk keeping `walk`, as the app's
     /// does), then `overlay` over it; the LDR pixels, rows as read back.
-    fn shoot(loaded: &LoadedLevel, caches: &mut ResourceCaches, camera: &FreeCamera, walk: &mut CameraClusterState, overlay: Option<&OverlayOut>) -> Vec<u8> {
-        let gpu = crate::app::model_preview::next::harness::device::gpu_for("outside_bsp").expect("a GPU");
+    fn shoot(loaded: &LoadedLevel, caches: &mut ResourceCaches, camera: &FlyingCamera, walk: &mut CameraClusterState, overlay: Option<&OverlayOut>) -> Vec<u8> {
+        let gpu = blam_render::harness::device::gpu_for("outside_bsp").expect("a GPU");
         let visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, false, walk);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
         let scene = scene_at(&loaded.scene.scene, 0.0);
@@ -309,7 +233,7 @@ mod tests {
     }
 
     /// The screen rectangle (columns, rows as read back) `b` projects to.
-    fn screen_rect(camera: &FreeCamera, b: &Aabb) -> ([f32; 2], [f32; 2]) {
+    fn screen_rect(camera: &FlyingCamera, b: &Aabb) -> ([f32; 2], [f32; 2]) {
         let view = camera.view(SIZE);
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for k in 0..8usize {
@@ -328,19 +252,19 @@ mod tests {
 
     fn check(game: GameId, scenario: &str) {
         let Some(loaded) = load(game, scenario) else { return };
-        let gpu = crate::app::model_preview::next::harness::device::gpu_for("outside_bsp").expect("a GPU");
+        let gpu = blam_render::harness::device::gpu_for("outside_bsp").expect("a GPU");
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let level = &loaded.level;
         let inside = loaded.start_camera();
         let outside = above(level, inside);
-        let eye = |c: &FreeCamera| [c.position.x, c.position.y, c.position.z];
-        let at = |c: &FreeCamera| RealPoint3d { x: c.position.x, y: c.position.y, z: c.position.z };
-        let cluster = |c: &FreeCamera| level.collision.cluster_at(level.active, at(c));
-        let leaf = |c: &FreeCamera| level.collision.leaf_at(level.active, at(c));
+        let eye = |c: &FlyingCamera| [c.position.x, c.position.y, c.position.z];
+        let at = |c: &FlyingCamera| RealPoint3d { x: c.position.x, y: c.position.y, z: c.position.z };
+        let cluster = |c: &FlyingCamera| level.collision.cluster_at(level.active, at(c));
+        let leaf = |c: &FlyingCamera| level.collision.leaf_at(level.active, at(c));
         assert!(cluster(&inside).is_some() && leaf(&inside).is_some(), "{scenario}: the spawn is in a leaf and a cluster");
         assert!(cluster(&outside).is_none() && leaf(&outside).is_none(), "{scenario}: above the collision is in no leaf or cluster");
         assert!(!camera_lost(level, eye(&inside)) && camera_lost(level, eye(&outside)), "{scenario}: lost follows the camera's leaf / cluster");
-        assert_eq!(geometry_out(level).lines.write_depth, game == GameId::Halo2, "{scenario}: only Halo 2's lines write depth");
+        assert_eq!(geometry_out::<()>(level).lines.write_depth, game == GameId::Halo2, "{scenario}: only Halo 2's lines write depth");
 
         // The transition, through the app's entry, one tab: in, out, in.
         let ctx = egui::Context::default();
@@ -348,14 +272,14 @@ mod tests {
         assert!(frame(&ctx, tab, &loaded, eye(&inside)).is_none(), "{scenario}: nothing added in the level");
         let added = frame(&ctx, tab, &loaded, eye(&outside)).expect("the wireframe outside");
         assert!(added.lines.vertices.iter().all(|v| [EDGE_COLOUR, WORLD_BOUNDS_COLOUR].contains(&v.colour)));
-        assert_eq!(added.lines.triangles.is_empty(), !fills_invisible_surfaces(game) || geometry_out(level).lines.triangles.is_empty());
+        assert_eq!(added.lines.triangles.is_empty(), !fills_invisible_surfaces(game) || geometry_out::<()>(level).lines.triangles.is_empty());
         assert!(frame(&ctx, tab, &loaded, eye(&inside)).is_none(), "{scenario}: gone again back inside");
 
         // The pictures: the walk enters at the spawn, then leaves (the
         // shaded view keeps the last cluster, as the app's does).
         let mut walk = CameraClusterState::default();
         let inside_pixels = shoot(&loaded, &mut caches, &inside, &mut walk, frame(&ctx, tab, &loaded, eye(&inside)).as_ref());
-        let geometry = geometry_out(level);
+        let geometry: OverlayOut = geometry_out(level);
         let bounds = level_world_bounds(level, &loaded.source);
         let wireframe = compose(&geometry, bounds.as_ref());
         let without = shoot(&loaded, &mut caches, &outside, &mut walk.clone(), None);
@@ -403,7 +327,7 @@ mod tests {
         }
         let Some(loaded) = load(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
         let invisible = loaded.level.collision.bsps.iter().flat_map(|b| &b.structure.surfaces).filter(|s| s.flags & CollisionSurface::INVISIBLE != 0).count();
-        let out = geometry_out(&loaded.level);
+        let out = geometry_out::<()>(&loaded.level);
         println!("riverworld: {invisible} invisible surfaces, {} triangles", out.lines.triangles.len() / 3);
         assert!(out.lines.triangles.is_empty());
         assert!(out.lines.vertices.iter().all(|v| v.colour == EDGE_COLOUR));
@@ -415,7 +339,7 @@ mod tests {
             eprintln!("skip {scenario}: {var} not set");
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(game),
             kit_root: None,
             game,

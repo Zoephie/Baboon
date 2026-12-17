@@ -1,39 +1,21 @@
 //! Tests of `crate::app::model_preview::gen3::effects::screen` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{Rows, rows4_scaling, rows_product};
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagFunction, TagStruct};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
-#[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::{
-    data::{RenderModelPreviewMarker},
-    load::TagReader,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
+use blam_tags::TagFunction;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::render::render_view::PartFollow;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::effects::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectTimes;
 
 use crate::app::export::load_referenced_tag_from_source;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::screen::*;
-use crate::app::model_preview::gen3::effects::screen_materials::add_screen_shader_materials;
-use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMaterial};
+use blam_sim::effects::screen_effect::*;
+use blam_sim::effects::screen_effect::add_screen_shader_materials;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::harness::kit::kit_source;
-use crate::core::game::GameId;
+use blam_tags::game::GameId;
 
 #[test]
 fn only_odst_loses_what_is_older_than_object_falloff_and_only_on_an_object() {
@@ -368,13 +350,13 @@ fn kit_reach_hides_body_damage_and_reads_its_noise_map() {
     assert!(!elements(tag.root(), "screen effects").is_empty());
     assert!(
         read_definitions(
-            &crate::app::model_preview::load::TagReader::new(&source),
+            &crate::app::model_preview::load::reader::TagReader::new(&source),
             tag.root()
         )
         .is_empty()
     );
-    let (image, ..) = crate::app::model_preview::reach::screen_noise::read_reach_screen_noise(
-        &crate::app::model_preview::load::TagReader::new(&source),
+    let (image, ..) = blam_sim::render::screen_postprocess_reach::read_reach_screen_noise(
+        &crate::app::model_preview::load::reader::TagReader::new(&source),
     )
     .expect("monochrome_random");
     assert!(image.whole());
@@ -397,7 +379,7 @@ fn kit_halo3_lightning_without_a_lifetime_reads_its_raw_age() {
     };
     let path = "levels\\solo\\040_voi\\voi_lightning";
     let tag = load_referenced_tag_from_source(&source, path, "area_screen_effect", *b"sefc").expect(path);
-    let definitions = read_definitions(&crate::app::model_preview::load::TagReader::new(&source), tag.root());
+    let definitions = read_definitions(&crate::app::model_preview::load::reader::TagReader::new(&source), tag.root());
     let definition = definitions.first().expect("one definition");
     assert!(definition.lifetime <= REAL_EPSILON, "no lifetime");
     let time = definition.time_falloff.as_ref().expect("a time falloff");
@@ -528,12 +510,12 @@ fn a_screen_shader_carries_the_material_it_draws_with() {
         remade: false,
         definitions: Arc::clone(&definitions),
     };
-    let mut preview = RenderModelPreview::default();
-    preview.materials.push(RenderModelPreviewMaterial {
+    let mut preview = LoadedRenderModel::default();
+    preview.materials.push(RenderModelMaterial {
         shader_path: "shaders\\body".to_owned(),
         ..Default::default()
     });
-    preview.materials.push(RenderModelPreviewMaterial {
+    preview.materials.push(RenderModelMaterial {
         shader_path: "fx\\old".to_owned(),
         shader_group: rmss,
         ..Default::default()

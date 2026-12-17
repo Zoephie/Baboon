@@ -100,7 +100,7 @@ impl Baboon {
 fn references(
     path: &Path,
     entries: &[TagEntry],
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
     names: &TagNameIndex,
 ) -> Option<usize> {
     let entry = entries
@@ -329,7 +329,7 @@ fn inside_root<'a>(root: &Path, path: &'a Path) -> &'a Path {
 /// tags are reported once, not again on every rebuilt review.
 fn refuse_unread_referrers(
     all_before: &[TagEntry],
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
     roots: &[(PathBuf, PathBuf)],
     names: &TagNameIndex,
     first_pass: bool,
@@ -365,7 +365,7 @@ fn refuse_unread_referrers(
 /// Every tag that refers to a tag under one of the moving `roots`, as keys.
 fn moving_referrers(
     all_before: &[TagEntry],
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
     roots: &[(PathBuf, PathBuf)],
     names: &TagNameIndex,
 ) -> HashSet<String> {
@@ -619,7 +619,7 @@ impl Batch<'_> {
         &self,
         inventory: &Inventory,
         all_before: &[TagEntry],
-        index: &ReverseDependencyIndex,
+        index: &TagDependencies,
         referrers: &HashSet<String>,
         rebuilt: Option<String>,
     ) -> Result<disk::Plan, String> {
@@ -775,7 +775,7 @@ impl Batch<'_> {
         &self,
         plan: &disk::Plan,
         all_before: &[TagEntry],
-        index: &ReverseDependencyIndex,
+        index: &TagDependencies,
     ) -> Result<Applied, String> {
         let Self { root, names, game, roots, moving, renaming, same_folder, kind, label, context, tx, .. } = *self;
         let source_kind = &self.source_kind;
@@ -939,7 +939,7 @@ impl Batch<'_> {
         plan: &disk::Plan,
         applied: Applied,
         all_before: Vec<TagEntry>,
-        mut index: ReverseDependencyIndex,
+        mut index: TagDependencies,
         mut index_changes: RefactorIndexChanges,
     ) -> FolderRefactorFinished {
         let Self { root, game, roots, moving, same_folder, single_folder, tx, .. } = *self;

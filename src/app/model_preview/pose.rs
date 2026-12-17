@@ -19,12 +19,14 @@
 //! about forward and its angle off the plane square to left; a limited
 //! hinge's turn about up, measured from left.
 
-use crate::app::model_preview::data::RenderModelPreviewNode;
-use super::common::fields::elements;
-use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
-use crate::core::game::GameId;
-use blam_tags::{TagFieldData, TagFile, TagStruct};
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+use blam_tags::math::matrix_math::Matrix4;
+use blam_tags::math::{RealQuaternion, RealVector3d};
+use blam_sim::animations::animation_pose_solver::{JointLimit, LimitKind};
 use std::collections::{BTreeMap, BTreeSet};
+use blam_tags::math::real_math::distance;
+use blam_tags::math::real_math::length as norm;
+use blam_tags::math::real_math::minus as sub;
 
 /// The hand pose, and the posing under way.
 #[derive(Debug, Clone, PartialEq)]
@@ -217,7 +219,7 @@ impl Lock {
         direction: [f32; 3],
         axes: &Axes,
     ) -> Option<[f32; 3]> {
-        let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).map(|(a, b)| a * b).sum::<f32>();
+        use blam_tags::math::real_math::dot;
         let unit = |axis: usize| axes[axis];
         let from_origin = sub(anchor, origin);
         match self {
@@ -476,7 +478,7 @@ pub(in crate::app::model_preview) fn apply(
     edit: &PoseEdit,
 ) {
     #[cfg(test)]
-    crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::POSE_APPLY_CALLS);
+    blam_sim::game::game_counters::bump(&blam_sim::game::game_counters::POSE_APPLY_CALLS);
     if !edit.is_posed() {
         return;
     }
@@ -734,7 +736,7 @@ fn refine(
                     if norm(from) < 1e-6 || norm(to) < 1e-6 {
                         continue;
                     }
-                    let cross = super::common::math::cross(from, to);
+                    let cross = blam_tags::math::real_math::cross(from, to);
                     let sine = cross.iter().zip(&axis).map(|(a, b)| a * b).sum::<f32>();
                     let cosine = from.iter().zip(&to).map(|(a, b)| a * b).sum::<f32>();
                     let axis = RealVector3d {
@@ -914,47 +916,6 @@ fn place(
     }
 }
 
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|axis| a[axis] - b[axis])
-}
-
-fn norm(v: [f32; 3]) -> f32 {
-    v.iter().map(|value| value * value).sum::<f32>().sqrt()
-}
-
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    norm(sub(a, b))
-}
-
-/// A physics model's joint limit, its nodes by name.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct JointLimit {
-    pub name: String,
-    /// `node a`'s and `node b`'s names: the side held still and the side
-    /// limited against it.
-    pub a: String,
-    pub b: String,
-    /// Each side's frame in its node's space, its `forward`, `left` and
-    /// `up` the columns.
-    pub frame_a: RealQuaternion,
-    pub frame_b: RealQuaternion,
-    pub kind: LimitKind,
-}
-
-/// What a joint limit allows, in radians, as the game hands it to Havok.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum LimitKind {
-    /// `hkRagdollConstraintData`: the twist about forward, the cone's half
-    /// angle about forward, and the angle off the plane square to left.
-    Ragdoll {
-        twist: [f32; 2],
-        cone: f32,
-        plane: [f32; 2],
-    },
-    /// `hkLimitedHingeConstraintData`: the turn about up, from left.
-    Hinge { angle: [f32; 2] },
-}
-
 /// A joint limit with its nodes found in the skeleton.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResolvedLimit {
@@ -1001,124 +962,12 @@ pub(crate) fn resolve_limits(
     resolved
 }
 
-/// How a game's `c_havok_component::create_constraint` hands a physics
-/// model's joint ranges to Havok.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LimitReading {
-    /// Halo 3 (0x1803206F0, Ares `havok_component.cpp`): the twist as the
-    /// tag has it, the cone the larger of its two ends, the plane's and the
-    /// hinge's ranges negated. Halo 2's and ODST's elbows, knees and hips
-    /// bend the way they bend read so.
-    Negated,
-    /// Reach (X360 0x83178580) and Halo 4 (0x83322CC0): every range as the
-    /// tag has it, the twist and plane each held to a quarter turn either
-    /// side of straight, the cone the larger of its two ends' sizes, short
-    /// of a half turn. Read Halo 3's way their elbows and knees would bend
-    /// backward and their legs splay inward.
-    AsTagged,
-}
-
-impl LimitReading {
-    /// Halo 2 Anniversary's multiplayer (Halo 4's engine) and Campaign
-    /// Evolved (Reach's tags) are taken as Halo 4's and Reach's: neither's
-    /// code was read, nor its characters tried.
-    fn of(game: Option<GameId>) -> Self {
-        match game {
-            Some(GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp | GameId::CampaignEvolved) => Self::AsTagged,
-            _ => Self::Negated,
-        }
-    }
-}
-
-/// The physics model's ragdoll and limited hinge constraints, read by name,
-/// each range as `game` hands it to Havok ([`LimitReading`]). The tag holds
-/// degrees.
-pub(in crate::app::model_preview) fn read_joint_limits(physics: &TagFile, game: Option<GameId>) -> Vec<JointLimit> {
-    let root = physics.root();
-    let names: Vec<String> = elements(root, "nodes")
-        .iter()
-        .map(|node| node.read_string_id("name").unwrap_or_default())
-        .collect();
-    let real = |holder: &TagStruct<'_>, name: &str| limit_radians(holder.read_real(name));
-    let ordered = |low: f32, high: f32| [low.min(high), low.max(high)];
-    let negated = |low: f32, high: f32| ordered(-low, -high);
-    // Reach's and Halo 4's: a quarter turn at most either side of straight,
-    // the least never past straight, nor the most short of it.
-    let quarter = std::f32::consts::FRAC_PI_2;
-    let straddling = |low: f32, high: f32| {
-        let [low, high] = ordered(low, high);
-        [low.min(0.0).max(-quarter), high.min(quarter).max(0.0)]
-    };
-    let reading = LimitReading::of(game);
-    let mut limits = Vec::new();
-    for constraint in elements(root, "ragdoll constraints") {
-        let range = |low: &str, high: &str| (real(&constraint, low), real(&constraint, high));
-        let (twist, cone, plane) = (range("min twist", "max twist"), range("min cone", "max cone"), range("min plane", "max plane"));
-        let kind = match reading {
-            LimitReading::Negated => LimitKind::Ragdoll {
-                twist: ordered(twist.0, twist.1),
-                cone: cone.0.max(cone.1),
-                plane: negated(plane.0, plane.1),
-            },
-            LimitReading::AsTagged => LimitKind::Ragdoll {
-                twist: straddling(twist.0, twist.1),
-                cone: cone.0.abs().max(cone.1.abs()).min(std::f32::consts::PI - 1e-4),
-                plane: straddling(plane.0, plane.1),
-            },
-        };
-        limits.extend(read_bodies(&constraint, &names, kind));
-    }
-    for constraint in elements(root, "limited hinge constraints") {
-        let (low, high) = (real(&constraint, "limit min angle"), real(&constraint, "limit max angle"));
-        let kind = LimitKind::Hinge {
-            angle: match reading {
-                LimitReading::Negated => negated(low, high),
-                LimitReading::AsTagged => ordered(low, high),
-            },
-        };
-        limits.extend(read_bodies(&constraint, &names, kind));
-    }
-    limits
-}
-
-/// A limit's degrees in radians, 0 for one missing or not finite: a NaN
-/// bound would make every `clamp` on the limit panic mid-drag.
-fn limit_radians(degrees: Option<f32>) -> f32 {
-    degrees
-        .filter(|degrees| degrees.is_finite())
-        .unwrap_or(0.0)
-        .to_radians()
-}
-
-/// A constraint's `constraint bodies`: its two nodes and their frames.
-fn read_bodies(
-    constraint: &TagStruct<'_>,
-    names: &[String],
-    kind: LimitKind,
-) -> Option<JointLimit> {
-    let bodies = constraint.field("constraint bodies")?.as_struct()?;
-    let node = |field: &str| {
-        let index = usize::try_from(bodies.read_int_any(field)?).ok()?;
-        names.get(index).filter(|name| !name.is_empty()).cloned()
-    };
-    let vector = |field: &str| match bodies.field(field).and_then(|field| field.value()) {
-        Some(TagFieldData::RealVector3d(vector)) => Some(vector),
-        _ => None,
-    };
-    let frame = |side: &str| {
-        let [forward, left, up] =
-            ["forward", "left", "up"].map(|axis| vector(&format!("{side} {axis}")));
-        Some(RealQuaternion::from_basis_columns(forward?, left?, up?).normalized())
-    };
-    Some(JointLimit {
-        name: bodies.read_string_id("name").unwrap_or_default(),
-        a: node("node a")?,
-        b: node("node b")?,
-        frame_a: frame("a")?,
-        frame_b: frame("b")?,
-        kind,
-    })
-}
+// Reading a physics model's joint limits is the engine's
+// (`animations::animation_pose_solver::read_joint_limits`).
+#[cfg(test)]
+use blam_sim::animations::animation_pose_solver::read_joint_limits;
+#[cfg(test)]
+use crate::core::game::GameId;
 
 /// `limit`'s node b turned so its frame keeps to the limit against node a's.
 fn hold(
@@ -1347,14 +1196,6 @@ mod tests {
         assert!(!descends(&nodes, 2, 3));
     }
 
-    #[test]
-    fn a_limit_that_is_not_a_number_reads_as_straight() {
-        assert_eq!(limit_radians(Some(f32::NAN)), 0.0);
-        assert_eq!(limit_radians(Some(f32::INFINITY)), 0.0);
-        assert_eq!(limit_radians(None), 0.0);
-        assert!((limit_radians(Some(90.0)) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-    }
-
     /// A point as the math types take it.
     fn point(position: [f32; 3]) -> RealPoint3d {
         RealPoint3d {
@@ -1415,7 +1256,7 @@ mod tests {
         use crate::app::model_preview::{state::ModelPreviewState, animation::pose_beneath};
         let (data, limits) = stock_rig(game, path)?;
         let base = pose_beneath(&data, &ModelPreviewState::default());
-        Some((data.preview.nodes.clone(), base, limits))
+        Some((data.model.nodes.clone(), base, limits))
     }
 
     /// The kit's render model at `path` as the panel loads it, and its
@@ -1428,7 +1269,7 @@ mod tests {
             .load(path, "physics_model", *b"phmo")
             .unwrap_or_else(|error| panic!("{game:?} {path}.physics_model: {error}"));
         let data = kit_preview(&root, game, path, "render_model", *b"mode");
-        let limits = resolve_limits(&data.preview.nodes, &read_joint_limits(&physics, Some(game)));
+        let limits = resolve_limits(&data.model.nodes, &read_joint_limits(&physics, Some(game)));
         Some((data, limits))
     }
 
@@ -1784,8 +1625,8 @@ mod tests {
             *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
-        let nodes = &data.preview.nodes;
+        state.pose.follow(&data.model.nodes);
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (upperarm, hand) = (find("r_upperarm"), find("r_hand"));
         let bind = armature_node_matrices(&data, &state);
@@ -1940,8 +1781,8 @@ mod tests {
             *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
-        let nodes = &data.preview.nodes;
+        state.pose.follow(&data.model.nodes);
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let hand = find("r_hand");
         let base = pose_beneath(&data, &state);
@@ -2089,7 +1930,7 @@ mod tests {
             "render_model",
             *b"mode",
         );
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let resolved = resolve_limits(nodes, &limits);
         assert_eq!(
             resolved.len(),
@@ -2107,7 +1948,7 @@ mod tests {
             panic!("the elbow is a hinge")
         };
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
+        state.pose.follow(&data.model.nodes);
         let base = pose_beneath(&data, &state);
         let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
         let shoulder = base[find("r_upperarm")].translation();
@@ -2246,10 +2087,10 @@ mod tests {
         else {
             return;
         };
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let mut state = ModelPreviewState::default();
-        state.pose.follow(&data.preview.nodes);
+        state.pose.follow(&data.model.nodes);
         let base = pose_beneath(&data, &state);
         let feet = [find("l_foot"), find("r_foot")];
         for foot in feet {
@@ -2337,11 +2178,11 @@ mod tests {
         else {
             return;
         };
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let hand = nodes.iter().position(|node| node.name == "l_hand").unwrap();
         for limited in [false, true] {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(&data.preview.nodes);
+            state.pose.follow(&data.model.nodes);
             let base = pose_beneath(&data, &state);
             let start = base[hand].translation();
             let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
@@ -2385,7 +2226,7 @@ mod tests {
         else {
             return;
         };
-        let nodes = &data.preview.nodes;
+        let nodes = &data.model.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (thigh, foot) = (find("l_thigh"), find("l_foot"));
         let hip = limits
@@ -2397,7 +2238,7 @@ mod tests {
         // `angle` (out to the left for a positive one) and held.
         let swung = |angle: f32| {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(&data.preview.nodes);
+            state.pose.follow(&data.model.nodes);
             let base = pose_beneath(&data, &state);
             let parent = base[nodes[thigh].parent as usize];
             // About +x: a leg hanging down swings toward +y, the left.

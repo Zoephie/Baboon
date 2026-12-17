@@ -1,7 +1,7 @@
 //! What the panel sets of a Campaign Evolved preview, and what a load reads.
 
 use crate::app::model_preview::state::ModelPreviewState;
-use crate::app::model_preview::load::OwnViewSettings;
+use crate::app::model_preview::panel::games::OwnViewSettings;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 
 /// The panel's Campaign Evolved settings, and what the cached preview was

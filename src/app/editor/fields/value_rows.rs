@@ -208,7 +208,7 @@ pub(in crate::app) fn draw_foundation_value_row(
     // The target block of a block-index or block-flags field, when it could be
     // found among the struct's siblings or ancestors; `None` for other fields
     // and unresolvable (custom) indices → numeric editor.
-    block_index: Option<&BlockIndexTarget>,
+    block_index: Option<&IndexTarget>,
     tag_reference_value_width: f32,
 ) {
     let FieldValue { field, type_name, value } = shown;
@@ -840,12 +840,12 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
 fn data_definitions(
     definitions_root: Option<&std::path::Path>,
     game: Option<GameId>,
-) -> Option<std::sync::Arc<blam_tags::data_text::DataDefinitions>> {
+) -> Option<std::sync::Arc<blam_tags::tag_files::tag_data_text::DataDefinitions>> {
     use std::sync::Arc;
-    static CACHE: crate::core::game_cache::DefinitionsCache<Option<Arc<blam_tags::data_text::DataDefinitions>>> =
+    static CACHE: crate::core::game_cache::DefinitionsCache<Option<Arc<blam_tags::tag_files::tag_data_text::DataDefinitions>>> =
         crate::core::game_cache::DefinitionsCache::new();
     let game = game?;
-    CACHE.get(definitions_root, game, |root| match blam_tags::data_text::DataDefinitions::load(root.join(game.as_str())) {
+    CACHE.get(definitions_root, game, |root| match blam_tags::tag_files::tag_data_text::DataDefinitions::load(root.join(game.as_str())) {
         Ok(definitions) => Some(Arc::new(definitions)),
         // Cached as missing, so this is said once: text data fields then
         // show only their size, and the log says why.
@@ -906,10 +906,10 @@ fn decoded_data_text(
     id: egui::Id,
     document_revision: (u64, u64),
     bytes: &[u8],
-    definition: blam_tags::data_text::DataDefinitionInfo,
+    definition: blam_tags::tag_files::tag_data_text::DataDefinitionInfo,
 ) -> (std::sync::Arc<str>, bool) {
     let decode = || {
-        let stored = blam_tags::data_text::text_from_data(bytes, definition);
+        let stored = blam_tags::tag_files::tag_data_text::text_from_data(bytes, definition);
         let crlf = uses_crlf_throughout(&stored);
         let shown = if crlf { stored.replace("\r\n", "\n") } else { stored };
         (std::sync::Arc::<str>::from(shown), crlf)
@@ -997,11 +997,11 @@ fn draw_foundation_data_row(
     // with. A character the field's code page has no byte for is refused, as
     // too long a text is: written, it would turn into `?` without a word.
     let stored_bytes = move |text: &str| -> Result<Vec<u8>, String> {
-        if let Some(c) = blam_tags::data_text::first_unstorable_char(text) {
+        if let Some(c) = blam_tags::tag_files::tag_data_text::first_unstorable_char(text) {
             return Err(format!("\u{201C}{c}\u{201D} cannot be stored in this field"));
         }
         let text = if crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
-        blam_tags::data_text::data_from_text(&text, definition).map_err(|too_long| too_long.to_string())
+        blam_tags::tag_files::tag_data_text::data_from_text(&text, definition).map_err(|too_long| too_long.to_string())
     };
     let data_edit = |path: &str, bytes: Vec<u8>| {
         field_edit_ops(path, &crate::core::document::value::encode_hex(&bytes))
@@ -1322,7 +1322,7 @@ fn is_block_flags(value: &TagFieldData) -> bool {
 /// field's width have no bit, and are left off.
 pub(in crate::app) fn block_flags_names(
     edit: &FieldEditContext<'_>,
-    target: &BlockIndexTarget,
+    target: &IndexTarget,
     value: &TagFieldData,
 ) -> Vec<(u32, String)> {
     let labeler = BlockLabeler::new(edit, edit.names());
@@ -1334,7 +1334,7 @@ pub(in crate::app) fn block_flags_names(
 pub(in crate::app) fn block_flags_labels(
     root: Option<TagStruct<'_>>,
     labeler: &BlockLabeler<'_>,
-    target: &BlockIndexTarget,
+    target: &IndexTarget,
     value: &TagFieldData,
 ) -> Vec<(u32, String)> {
     let bits = match value {
@@ -1684,7 +1684,7 @@ mod tests {
     /// context with no revision never caches.
     #[test]
     fn a_text_data_row_decodes_once_per_document_revision() {
-        let definition = blam_tags::data_text::DataDefinitionInfo { flags: 1 << 1, max_size: 1024 };
+        let definition = blam_tags::tag_files::tag_data_text::DataDefinitionInfo { flags: 1 << 1, max_size: 1024 };
         let ctx = egui::Context::default();
         let mut seen = Vec::new();
         let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
@@ -1992,7 +1992,7 @@ mod tests {
                 tag,
                 vec![crate::core::document::ops::BlockOp {
                     path: path.to_owned(),
-                    kind: crate::core::document::ops::BlockOpKind::Add,
+                    kind: crate::core::document::ops::BlockEdit::Add,
                 }],
                 &mut Default::default(),
             );
@@ -2676,10 +2676,10 @@ mod tests {
             for route in ["enter", "blur", "save"] {
                 let mut tag = TagFile::new_classic(
                     crate::app::test_definition_path("halo2_mcc/new_hud_definition.json"),
-                    blam_tags::classic::ClassicEngine::Halo2V4,
+                    blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
                 ).unwrap();
                 crate::core::document::apply::apply_one_block_op(&mut tag, &BlockOp {
-                    path: "bitmap widgets".into(), kind: BlockOpKind::Add,
+                    path: "bitmap widgets".into(), kind: BlockEdit::Add,
                 }).unwrap();
                 let path = "bitmap widgets[0]/fullscreen offset";
                 let ctx = egui::Context::default();
@@ -2744,10 +2744,10 @@ mod tests {
                 for marked in [Marked::Editable, Marked::EditableInExpertMode] {
                     let mut tag = TagFile::new_classic(
                         crate::app::test_definition_path("halo2_mcc/new_hud_definition.json"),
-                        blam_tags::classic::ClassicEngine::Halo2V4,
+                        blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
                     ).unwrap();
                     crate::core::document::apply::apply_one_block_op(&mut tag, &BlockOp {
-                        path: block.to_owned(), kind: BlockOpKind::Add,
+                        path: block.to_owned(), kind: BlockEdit::Add,
                     }).unwrap();
                     let path = format!("{block}[0]/{name}");
                     tag.root_mut().field_path_mut(&path).unwrap().set(
@@ -2769,9 +2769,9 @@ mod tests {
                         &mut tag, &path, "-32768, 32767",
                     ).unwrap();
                     let bytes = tag.write_to_bytes().unwrap();
-                    let reopened = blam_tags::classic::read_classic_tag_file(
+                    let reopened = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(
                         &bytes,
-                        blam_tags::layout::TagLayout::from_json(
+                        blam_tags::tag_files::tag_group_layout::TagLayout::from_json(
                             crate::app::test_definition_path("halo2_mcc/new_hud_definition.json"),
                         ).unwrap(),
                     ).unwrap();

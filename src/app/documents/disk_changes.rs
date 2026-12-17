@@ -1,6 +1,6 @@
 //! Noticing that an open tag's file changed on disk outside Baboon: Explorer,
 //! Tool's bitmap monitoring, another editor. Each open document remembers its
-//! file as it was read or saved ([`DiskStamp`]); when Baboon's window regains
+//! file as it was read or saved ([`TagFileStamp`]); when Baboon's window regains
 //! focus the open loose tags are checked against it off the UI thread. A tag
 //! with no unsaved edits is read again; one with edits gets a banner asking
 //! whether to reload it or keep the edits. A tag whose file is gone stays
@@ -24,8 +24,8 @@ pub(in crate::app) const TRUSTED_WATCH: std::time::Duration = std::time::Duratio
 /// One open tag's file, checked against the stamp it had when the check began.
 pub(in crate::app) struct OpenTagCheck {
     pub(in crate::app) key: String,
-    pub(in crate::app) checked: DiskStamp,
-    pub(in crate::app) result: DiskCheck,
+    pub(in crate::app) checked: TagFileStamp,
+    pub(in crate::app) result: TagFileCheck,
 }
 
 /// Why an open tag is being read again from its file.
@@ -42,7 +42,7 @@ pub(in crate::app) enum DiskReload {
 pub(in crate::app) enum DiskNotice {
     /// The file changed while the tag had unsaved edits. Holds the file as
     /// it is now, which Keep My Edits accepts as the version it replaces.
-    Changed(DiskStamp),
+    Changed(TagFileStamp),
     /// Nothing is at the tag's path any more. Holds the tag's browser entry:
     /// the kit's next index refresh drops it, and the tab, its banner and
     /// Save still need it.
@@ -74,7 +74,7 @@ pub(in crate::app) struct DiskWatch {
     /// Files Baboon itself just wrote, by [`file_key`], as it wrote them.
     /// The burst they cause is not a change: the save already updated the
     /// browser, the tag and its previews.
-    pub(in crate::app) own_writes: HashMap<String, DiskStamp>,
+    pub(in crate::app) own_writes: HashMap<String, TagFileStamp>,
     /// Loose saves being written on a worker, tag key to file. The file is
     /// Baboon's own while it is written, and its document is left out of
     /// the checks against disk until the save lands and restamps it.
@@ -91,7 +91,7 @@ impl DiskWatch {
     /// Baboon just wrote `path`: the watch's report of it is not a change.
     pub(in crate::app) fn note_own_write(&mut self, path: &Path) {
         if self.folder.is_some()
-            && let Ok(stamp) = DiskStamp::of_file(path)
+            && let Ok(stamp) = TagFileStamp::of_file(path)
         {
             self.own_writes.insert(file_key(path), stamp);
         }
@@ -110,7 +110,7 @@ impl DiskWatch {
             return true;
         }
         if let Some(stamp) = self.own_writes.get(&key) {
-            return stamp.check(path) == DiskCheck::Same;
+            return stamp.check(path) == TagFileCheck::Same;
         }
         path.is_dir() && self.own_writes.keys().any(|written| written.starts_with(&format!("{key}{}", std::path::MAIN_SEPARATOR)))
     }
@@ -184,6 +184,11 @@ impl Baboon {
             let paths: Vec<&Path> =
                 burst.paths.iter().map(PathBuf::as_path).filter(|path| !disk.own_write(path)).collect();
             disk.own_writes.clear();
+            // The tag instance table forgets what it kept of the files the
+            // watch named (its stamp check would find them too, on next use).
+            if let Some(source) = self.model.kits[index].source.as_ref() {
+                crate::core::source::store::instances().mark_changed(&source.source, &paths);
+            }
             if paths.is_empty() && !burst.incomplete {
                 continue;
             }
@@ -240,7 +245,7 @@ impl Baboon {
             return;
         }
         // Held documents (a Material Editor's shaders) are checked as tabs are.
-        let files: Vec<(String, PathBuf, DiskStamp)> = kit
+        let files: Vec<(String, PathBuf, TagFileStamp)> = kit
             .open_tabs
             .iter()
             .chain(kit.held_documents.keys().filter(|key| !kit.open_tabs.contains(key)))
@@ -304,13 +309,13 @@ impl Baboon {
                 continue;
             }
             // The file is back: whatever it holds is answered below.
-            if was_missing && !matches!(result, DiskCheck::Missing | DiskCheck::Unreadable(_)) {
+            if was_missing && !matches!(result, TagFileCheck::Missing | TagFileCheck::Unreadable(_)) {
                 kit.disk.notices.remove(&key);
             }
             match result {
-                DiskCheck::Same | DiskCheck::Unreadable(_) => {}
-                DiskCheck::Restamped(stamp) => doc.disk = Some(stamp),
-                DiskCheck::Changed(_) if !doc.dirty.is_set() => {
+                TagFileCheck::Same | TagFileCheck::Unreadable(_) => {}
+                TagFileCheck::Restamped(stamp) => doc.disk = Some(stamp),
+                TagFileCheck::Changed(_) if !doc.dirty.is_set() => {
                     if kit.loading_tags.contains(&key) {
                         continue;
                     }
@@ -330,12 +335,12 @@ impl Baboon {
                 }
                 // Unsaved edits are never replaced without asking. A banner
                 // already up takes the newer file, so Keep accepts that one.
-                DiskCheck::Changed(now) => {
+                TagFileCheck::Changed(now) => {
                     kit.disk.notices.insert(key, DiskNotice::Changed(now));
                 }
                 // The tab stays open with what it holds; saving puts the
                 // file back.
-                DiskCheck::Missing => {
+                TagFileCheck::Missing => {
                     if let (Some(entry), false) = (entry, was_missing) {
                         kit.disk.notices.insert(key, DiskNotice::Missing(entry));
                     }

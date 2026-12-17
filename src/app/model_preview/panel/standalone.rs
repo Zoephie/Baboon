@@ -1,9 +1,10 @@
 //! Chimp's standalone mesh viewer, which draws an Unreal mesh with no tag.
 
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::ui_kit::checkbox::ThemedCheckbox;
 use crate::app::ui_kit::style::subtle_dark;
 use crate::app::model_preview::{
-    data::{ModelPreviewData, RenderModelPreview, model_preview_data},
+    data::{ModelPreviewData, model_preview_data},
     state::{ModelPreviewState, ModelRenderMode}, viewport::draw_model_viewport,
     common::camera::min_preview_scale,
 };
@@ -14,7 +15,7 @@ use eframe::egui::{RichText, Ui, Vec2};
 /// a Chimp StaticMesh/SkeletalMesh document.
 pub(in crate::app) fn standalone_mesh_preview(
     source_key: String,
-    preview: RenderModelPreview,
+    preview: LoadedRenderModel,
 ) -> ModelPreviewData {
     model_preview_data(source_key.clone(), source_key, preview, Vec::new())
 }
@@ -30,7 +31,7 @@ pub(in crate::app) fn draw_standalone_mesh_preview(
     // surfaces. Keep backfaces visible unconditionally; classic tag viewers
     // continue to use their own independent toggle in draw_model_preview_panel.
     state.show_backfaces = true;
-    let least = min_preview_scale(&data.preview);
+    let least = min_preview_scale(&data.model);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Scale").color(subtle_dark()));
         super::view_menu::draw_zoom_controls(ui, least, &mut state.scale);
@@ -65,8 +66,8 @@ pub(in crate::app) fn draw_standalone_mesh_preview(
     ui.small(
         RichText::new(format!(
             "{} vertices, {} triangles",
-            data.preview.vertices.len(),
-            data.preview.indices.len() / 3
+            data.model.vertices.len(),
+            data.model.indices.len() / 3
         ))
         .color(subtle_dark()),
     );

@@ -449,7 +449,7 @@ impl Baboon {
             && routed
         {
             let deletes_model_variant = confirm.path == "variants"
-                && matches!(confirm.kind, BlockOpKind::Delete(_))
+                && matches!(confirm.kind, BlockEdit::Delete(_))
                 && self.model.kits[self.model.active]
                     .parsed_tags
                     .get(&confirm.tag_key)
@@ -609,7 +609,7 @@ mod tests {
             opened_at: None,
             tag_key: "gone".to_owned(),
             path: "regions".to_owned(),
-            kind: BlockOpKind::Delete(0),
+            kind: BlockEdit::Delete(0),
             message: String::new(),
             confirm_label: "Delete".to_owned(),
         });

@@ -86,12 +86,7 @@ fn locate_beside_exe(name: &str, dev: &[PathBuf]) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-pub(crate) fn definitions_missing_message(path: &Path) -> String {
-    format!(
-        "Could not find definitions folder. Expected it at {} — ensure the definitions submodule is initialised with 'git submodule update --init'.",
-        path.display()
-    )
-}
+pub(crate) use blam_tags::tag_file_backends::single_tag_file_backend::definitions_missing_message;
 
 /// The bundled script documentation, in the help docs root.
 pub(crate) const SCRIPT_DOCS_FILE: &str = "script_docs.sqlite3";

@@ -2,11 +2,14 @@
 //! permutations a preview starts in, and which regions it draws.
 
 use crate::app::ModelVariantRegionChoice;
-use crate::app::model_preview::{
-    data::{ModelPreviewData, ModelPreviewLayer, ModelVariantPreview, RenderModelPreview, RenderModelPreviewRegion},
-    state::{ModelPreviewState, ModelRegionSelection}, load::PHYSICS_REGION,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::models::RenderModelLayer;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use crate::app::model_preview::load::PHYSICS_REGION;
 use std::collections::HashMap;
+pub(super) use blam_sim::models::models::{default_permutation_of, region_choice, selection_of};
 
 /// The variant to select on load: the one an object names, else one literally
 /// named `default`, else the first (the canonical entry — `chief`, `minor`,
@@ -42,62 +45,9 @@ pub(super) fn compute_variant_selection(
     variant: Option<usize>,
 ) -> HashMap<String, ModelRegionSelection> {
     selection_of(
-        &data.preview,
+        &data.model,
         variant.and_then(|idx| data.variants.get(idx)),
     )
-}
-
-/// The selection a preview starts in with no variant chosen, as Halo CE's
-/// load resolves an object's markers with before the panel has any.
-pub(super) fn base_selection(
-    preview: &RenderModelPreview,
-) -> HashMap<String, ModelRegionSelection> {
-    selection_of(preview, None)
-}
-
-/// The region selection `selected_variant` (`None` = base) gives
-/// `preview`; an attached object's own, when it chooses its instances as it
-/// joins its parent ([`super::load::AttachedVariant`]).
-pub(super) fn selection_of(
-    preview: &RenderModelPreview,
-    selected_variant: Option<&ModelVariantPreview>,
-) -> HashMap<String, ModelRegionSelection> {
-    let mut selections = HashMap::new();
-    for region in &preview.regions {
-        let (enabled, permutation) = region_choice(preview, selected_variant, region);
-        selections.insert(
-            region.name.clone(),
-            ModelRegionSelection {
-                enabled,
-                permutation: permutation.to_owned(),
-            },
-        );
-    }
-    selections
-}
-
-/// Whether `region` draws under `selected_variant`, and in which
-/// permutation.
-fn region_choice<'a>(
-    preview: &RenderModelPreview,
-    selected_variant: Option<&'a ModelVariantPreview>,
-    region: &'a RenderModelPreviewRegion,
-) -> (bool, &'a str) {
-    let named = selected_variant.and_then(|variant| variant.regions.get(&region.name));
-    let hidden =
-        selected_variant.is_some_and(|variant| variant.hidden_regions.contains(&region.name));
-    match named {
-        Some(name) if region.permutations.contains(name) => (true, name.as_str()),
-        // The game resolves a name the render model lacks to no permutation.
-        Some(_) => (false, default_permutation_of(region)),
-        None => {
-            let empty = preview.instances.empty_regions.contains(&region.name);
-            (
-                !hidden && !empty && !region.permutations.is_empty(),
-                default_permutation_of(region),
-            )
-        }
-    }
 }
 
 /// Whether `selections` is what selecting `variant` produces
@@ -108,7 +58,7 @@ fn selection_matches(
     variant: Option<usize>,
     selections: &HashMap<String, ModelRegionSelection>,
 ) -> bool {
-    let preview = &data.preview;
+    let preview = &data.model;
     let variant = variant.and_then(|index| data.variants.get(index));
     let regions = &preview.regions;
     let mut distinct = 0;
@@ -132,16 +82,6 @@ fn selection_matches(
 /// permutation, as a name starting `~` keeps one out of its choosing.
 pub(super) fn default_permutation(region: &RenderModelPreviewRegion) -> String {
     default_permutation_of(region).to_owned()
-}
-
-/// [`default_permutation`], borrowed.
-fn default_permutation_of(region: &RenderModelPreviewRegion) -> &str {
-    region
-        .permutations
-        .iter()
-        .find(|permutation| !permutation.starts_with('~'))
-        .or(region.permutations.first())
-        .map_or("", String::as_str)
 }
 
 /// Which variant the live region selection matches.
@@ -200,7 +140,7 @@ pub(super) fn selected_variant_regions(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
 ) -> Vec<ModelVariantRegionChoice> {
-    data.preview
+    data.model
         .regions
         .iter()
         .filter_map(|region| {
@@ -245,11 +185,11 @@ pub(super) fn is_model_physics_overlay_region(
         return false;
     }
     let (mut other_layers, mut physics_part, mut render_part) = (false, false, false);
-    for batch in &data.preview.batches {
-        other_layers |= batch.layer != ModelPreviewLayer::Physics;
+    for batch in &data.model.batches {
+        other_layers |= batch.layer != RenderModelLayer::Physics;
         if batch.region_name == region.name {
-            physics_part |= batch.layer == ModelPreviewLayer::Physics;
-            render_part |= batch.layer == ModelPreviewLayer::Render;
+            physics_part |= batch.layer == RenderModelLayer::Physics;
+            render_part |= batch.layer == RenderModelLayer::Render;
         }
     }
     other_layers && physics_part && !render_part
@@ -275,15 +215,16 @@ pub(super) fn normalized_new_variant_name(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::data::{
-        ModelVariantPreview, RenderModelPreview, RenderModelPreviewRegion, model_preview_data,
-    };
+    use blam_sim::models::models::ModelVariant;
+    use blam_sim::models::models::LoadedRenderModel;
+    use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+    use crate::app::model_preview::data::model_preview_data;
     use super::*;
     use std::collections::HashMap;
 
     #[test]
     fn an_object_s_default_variant_comes_first() {
-        let variant = |name: &str| ModelVariantPreview {
+        let variant = |name: &str| ModelVariant {
             name: name.to_owned(),
             regions: HashMap::new(),
             hidden_regions: Default::default(),
@@ -292,7 +233,7 @@ mod tests {
         let mut data = model_preview_data(
             String::new(),
             String::new(),
-            RenderModelPreview::default(),
+            LoadedRenderModel::default(),
             vec![variant("first"), variant("default"), variant("chosen")],
         );
         assert_eq!(default_variant_index(&data), Some(1));
@@ -315,16 +256,16 @@ mod tests {
             name: name.to_owned(),
             permutations: permutations.iter().map(|name| (*name).to_owned()).collect(),
         };
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             regions: vec![
                 region("body", &["base", "damaged"]),
                 region("head", &["~bare", "helmet"]),
                 region("body", &["base", "burnt"]),
                 region("empty", &[]),
             ],
-            ..RenderModelPreview::default()
+            ..LoadedRenderModel::default()
         };
-        let variant = |name: &str, regions: &[(&str, &str)], hidden: &[&str]| ModelVariantPreview {
+        let variant = |name: &str, regions: &[(&str, &str)], hidden: &[&str]| ModelVariant {
             name: name.to_owned(),
             regions: regions
                 .iter()

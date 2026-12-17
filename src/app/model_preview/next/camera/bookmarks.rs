@@ -7,7 +7,7 @@
 
 use blam_tags::math::RealPoint3d;
 
-use super::FreeCamera;
+use blam_sim::camera::flying_camera::FlyingCamera;
 
 /// One saved view: where the camera stood and where it looked.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +28,7 @@ pub struct Bookmarks {
 
 impl Bookmarks {
     /// Save `camera`'s view as "View N"; its index.
-    pub fn add(&mut self, camera: &FreeCamera) -> usize {
+    pub fn add(&mut self, camera: &FlyingCamera) -> usize {
         self.next += 1;
         self.items.push(Bookmark { name: format!("View {}", self.next), position: camera.position, yaw: camera.yaw, pitch: camera.pitch });
         self.items.len() - 1
@@ -36,7 +36,7 @@ impl Bookmarks {
 
     /// Put `camera` at bookmark `index`'s view, keeping its speed and lens.
     /// Whether there was one.
-    pub fn apply(&self, index: usize, camera: &mut FreeCamera) -> bool {
+    pub fn apply(&self, index: usize, camera: &mut FlyingCamera) -> bool {
         let Some(bookmark) = self.items.get(index) else { return false };
         camera.position = bookmark.position;
         camera.yaw = bookmark.yaw;
@@ -45,7 +45,7 @@ impl Bookmarks {
     }
 
     /// Save `camera`'s view over bookmark `index` (its name kept).
-    pub fn update(&mut self, index: usize, camera: &FreeCamera) {
+    pub fn update(&mut self, index: usize, camera: &FlyingCamera) {
         if let Some(bookmark) = self.items.get_mut(index) {
             bookmark.position = camera.position;
             bookmark.yaw = camera.yaw;
@@ -73,10 +73,10 @@ mod tests {
     #[test]
     fn a_bookmark_restores_the_view_and_keeps_the_speed() {
         let mut bookmarks = Bookmarks::default();
-        let saved = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.5, pitch: -0.2, fov_y: 1.0, speed: 4.0 };
+        let saved = FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.5, pitch: -0.2, fov_y: 1.0, speed: 4.0 };
         let index = bookmarks.add(&saved);
         assert_eq!(bookmarks.items[index].name, "View 1");
-        let mut camera = FreeCamera { position: RealPoint3d::default(), yaw: 2.0, pitch: 0.3, fov_y: 1.0, speed: 9.0 };
+        let mut camera = FlyingCamera { position: RealPoint3d::default(), yaw: 2.0, pitch: 0.3, fov_y: 1.0, speed: 9.0 };
         assert!(bookmarks.apply(index, &mut camera));
         assert_eq!((camera.position, camera.yaw, camera.pitch, camera.speed), (saved.position, 0.5, -0.2, 9.0));
         // Control: an index past the end changes nothing.
@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn names_count_on_after_a_removal() {
         let mut bookmarks = Bookmarks::default();
-        let camera = FreeCamera::default();
+        let camera = FlyingCamera::default();
         bookmarks.add(&camera);
         bookmarks.add(&camera);
         bookmarks.remove(0);

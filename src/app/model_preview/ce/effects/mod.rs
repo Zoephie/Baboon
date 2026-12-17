@@ -11,9 +11,10 @@
 //! it in. The preview has no level, and simulates as though the object stood
 //! in one.
 //!
-//! Moved to `blam_sim::effects::halo1::effects`.
+//! Moved to `blam_sim::effects::effects_halo1`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-pub use blam_sim::effects::halo1::effects::*;
-#[cfg(test)]
+use blam_sim::effects::effects_halo1::*;
+
 mod tests;

@@ -1055,7 +1055,7 @@ impl Baboon {
             .get(&result.old_key)
             .map(|document| {
                 let mut refs = Vec::new();
-                collect_tag_dependency_refs(document.tag().root(), &mut refs);
+                refs.extend(crate::core::source::TagDependencies::of_tag(document.tag().root()));
                 refs
             })
             .or_else(|| {
@@ -2014,8 +2014,8 @@ mod tests {
     #[test]
     fn the_reference_graph_moves_the_renamed_tags_row_to_its_new_key() {
         let mut source = source_with_one_tag();
-        let mut index = crate::core::source::ReverseDependencyIndex::default();
-        let target = crate::core::source::DependencyRef {
+        let mut index = crate::core::source::TagDependencies::default();
+        let target = crate::core::source::TagDependency {
             group_tag: u32::from_be_bytes(*b"bitm"),
             rel_path: "objects\\vehicles\\warthog\\bitmaps\\hull".to_owned(),
         };

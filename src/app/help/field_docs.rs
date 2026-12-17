@@ -177,7 +177,7 @@ pub(in crate::app) fn build_def_docs(definitions_root: &Path, game: GameId, grou
 /// Map a `parent_tag` (a four-CC like `obje`, or a group name like `unit`) to
 /// the definition file's group name, as this game names it: a four-CC can be
 /// a different group in another game (`gldf`).
-fn resolve_parent_group(hierarchy: &GroupHierarchy, parent_tag: &str) -> Option<String> {
+fn resolve_parent_group(hierarchy: &TagGroupTable, parent_tag: &str) -> Option<String> {
     if parent_tag.len() == 4
         && let Some(name) = parse_group_tag(parent_tag).and_then(|tag| hierarchy.name(tag))
     {
@@ -279,7 +279,7 @@ fn merge_structs_into(docs: &mut DefDocs, file: &GroupFile) {
                     std::sync::Arc::from(Vec::new())
                 };
                 entries.push(DefEntry::Field {
-                    clean_name: blam_tags::field_name::blay_field_name(name),
+                    clean_name: blam_tags::tag_files::tag_field_names::blay_field_name(name),
                     help: meta.help,
                     unit: meta.unit,
                     range: meta.range,
@@ -343,7 +343,7 @@ fn parse_guid_hex(s: &str) -> Option<[u8; 16]> {
 /// it without depending on the UI layer; these names stay put for the app's
 /// callers.
 pub(in crate::app) use crate::core::group_hierarchy::{
-    GroupHierarchy, bundled_group_hierarchy, group_hierarchy,
+    TagGroupTable, bundled_group_hierarchy, group_hierarchy,
 };
 
 #[cfg(test)]
@@ -539,9 +539,9 @@ mod tests {
         }
         let docs = build_def_docs(&crate::core::bundled::locate_definitions_root(), GameId::Halo2, "biped");
         let bytes = std::fs::read(tag_path).unwrap();
-        let tag = blam_tags::classic::read_classic_tag_file(
+        let tag = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(
             &bytes,
-            blam_tags::layout::TagLayout::from_json(&def).unwrap(),
+            blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).unwrap(),
         )
         .unwrap();
 
@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn the_group_hierarchy_expands_a_parent_to_its_descendants() {
         let hierarchy =
-            GroupHierarchy::load(&crate::core::bundled::locate_definitions_root(), GameId::HaloReach);
+            TagGroupTable::load(&crate::core::bundled::locate_definitions_root(), GameId::HaloReach);
         let tag = |s: &str| blam_tags::parse_group_tag(s).unwrap();
         assert!(hierarchy.is_a(tag("bipd"), tag("unit")));
         assert!(hierarchy.is_a(tag("bipd"), tag("obje")), "two levels up");

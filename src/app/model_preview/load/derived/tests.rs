@@ -1,12 +1,25 @@
-use crate::app::{
-    model_preview::{data::{MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial, RenderModelPreviewRegion}, state::ModelPreviewState, materials::{TextureSlot, resolve_model_textures}},
-    TagSource,
-};
+use blam_sim::models::models::MODEL_ERROR_FALLBACK_COLOR;
+use blam_sim::models::models::ModelErrorPoint;
+use blam_sim::models::models::ModelErrorPrimitive;
+use blam_sim::models::models::ModelErrorShape;
+use blam_sim::models::models::RenderModelLayer;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::models::models::RenderModelMaterial;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::materials::TextureSlot;
+use crate::app::model_preview::materials::resolve_model_textures;
+use crate::app::TagSource;
 use crate::app::model_preview::load::merge::merge_preview_append;
 use crate::app::model_preview::load::overlays::hlmt_collision_overlay;
-use crate::app::model_preview::load::scenario::{bsp_display_name, bsp_region_name, rebrand_preview_region};
-use super::ass::ass_to_preview;
+use crate::app::model_preview::load::scenario::bsp_display_name;
+use blam_sim::geometry::derived_geometry::{physics_model_geometry as build_physics_preview, structure_bsp_geometry as build_sbsp_preview};
+use blam_sim::scenario::scenario::{bsp_region_name, rebrand_model_region as rebrand_preview_region};
+use blam_sim::geometry::derived_geometry::ass_scene::ass_scene_geometry as ass_to_preview;
 use super::*;
+use blam_tags::JmsFile;
+use blam_sim::models::render_models::empty_preview;
+use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
 use blam_tags::geometry::CompressionBounds;
@@ -112,7 +125,7 @@ fn a_bsps_collision_is_batched_by_its_collision_materials() {
     assert!(surfaces.iter().any(|surface| !surface.is_empty()), "named: {surfaces:?}");
     for batch in &collision {
         let surface = &preview.materials[usize::from(batch.material_index)].surface;
-        assert_eq!(batch.layer, ModelPreviewLayer::Collision);
+        assert_eq!(batch.layer, RenderModelLayer::Collision);
         assert_eq!(batch.flat_color, Some(collision_material_color(surface)));
         assert!(!surface.contains('\\'), "a basename, not a path: {surface}");
     }
@@ -206,7 +219,7 @@ fn a_ce_bsps_collision_is_batched_by_material() {
         ]
     );
     assert!(preview.batches.iter().all(|batch| batch.region_name == COLLISION_REGION
-        && batch.layer == ModelPreviewLayer::Collision));
+        && batch.layer == RenderModelLayer::Collision));
     assert_eq!(preview.regions.len(), 1, "one toggle for the layer");
 }
 
@@ -256,7 +269,7 @@ fn collision_cells_keep_variant_names_and_remap_bones_by_name() {
 
     assert_eq!(preview.batches[0].region_name, "armor");
     assert_eq!(preview.batches[0].permutation_name, "major");
-    assert_eq!(preview.batches[0].layer, ModelPreviewLayer::Collision);
+    assert_eq!(preview.batches[0].layer, RenderModelLayer::Collision);
     assert_eq!(preview.vertices[0].node_indices[0], 1.0);
     assert_eq!(preview.vertices[0].node_weights[0], 1.0);
 }
@@ -333,7 +346,7 @@ fn collision_error_points_follow_the_same_bind_pose_as_the_mesh() {
         label: "open edge".into(),
         non_critical: false,
         color: MODEL_ERROR_FALLBACK_COLOR,
-        layer: ModelPreviewLayer::Collision,
+        layer: RenderModelLayer::Collision,
         shape: ModelErrorShape::Vector {
             point,
             normal: [0.0, 1.0, 0.0],
@@ -646,7 +659,7 @@ fn the_ass_collision_layer_becomes_the_collision_region() {
         preview
             .batches
             .iter()
-            .all(|batch| batch.layer == ModelPreviewLayer::Collision)
+            .all(|batch| batch.layer == RenderModelLayer::Collision)
     );
 }
 
@@ -657,7 +670,7 @@ fn the_ass_collision_layer_becomes_the_collision_region() {
 /// all of them stay in the collision region (PR142-D-preview-09).
 #[test]
 fn ass_collision_faces_are_coloured_and_named_by_collision_material() {
-    use super::collision::collision_material_color;
+    use blam_sim::geometry::derived_geometry::collision_material_color;
     let ass = AssFile {
         materials: vec![ass_material("@rock"), ass_material("@metal"), ass_material("@collision_only"), ass_material("stone")],
         objects: vec![ass_mesh(0), ass_mesh(1), ass_mesh(2), ass_mesh(3)],
@@ -726,12 +739,12 @@ fn merging_an_overlay_offsets_every_reference() {
 }
 
 /// One triangle drawn with the second of two materials.
-fn two_material_triangle() -> RenderModelPreview {
+fn two_material_triangle() -> LoadedRenderModel {
     let mut src = empty_preview();
-    src.materials = vec![RenderModelPreviewMaterial::default(); 2];
-    src.vertices = vec![crate::app::model_preview::data::RenderModelPreviewVertex::default(); 3];
+    src.materials = vec![RenderModelMaterial::default(); 2];
+    src.vertices = vec![blam_sim::models::models::RenderModelVertex::default(); 3];
     src.indices = vec![0, 1, 2];
-    src.batches = vec![crate::app::model_preview::data::RenderModelPreviewBatch {
+    src.batches = vec![blam_sim::models::models::RenderModelBatch {
         index_count: 3,
         material_index: 1,
         ..Default::default()
@@ -743,7 +756,7 @@ fn two_material_triangle() -> RenderModelPreview {
 fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
     let full = || {
         let mut dst = empty_preview();
-        dst.materials = vec![RenderModelPreviewMaterial::default(); usize::from(u16::MAX)];
+        dst.materials = vec![RenderModelMaterial::default(); usize::from(u16::MAX)];
         dst
     };
     let mut dst = full();
@@ -755,8 +768,8 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
     crate::app::model_preview::load::merge::merge_attached(
         &mut dst,
         two_material_triangle(),
-        crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
-        crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
+        blam_sim::objects::object_markers::MarkerFrame::ORIGIN,
+        blam_sim::objects::object_markers::MarkerFrame::ORIGIN,
         1,
         "gun",
         None,
@@ -771,12 +784,12 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
 /// used to keep no placement key and an empty region, so none drew.
 #[test]
 fn an_attached_objects_chosen_instances_draw_with_it() {
-    use crate::app::model_preview::{
-        state::ModelRegionSelection, data::{ModelVariantPreview, RenderModelPreviewBatch},
-    };
-    use crate::app::model_preview::load::merge::{AttachedVariant, merge_attached};
+    use blam_sim::models::render_model_markers::ModelRegionSelection;
+    use blam_sim::models::models::ModelVariant;
+    use blam_sim::models::models::RenderModelBatch;
+    use blam_sim::models::render_models_merge::{AttachedVariant, merge_attached};
     // Each batch draws its own triangle: batch `at` the indices from 3 * at.
-    let batch = |at: u32, region: &str| RenderModelPreviewBatch {
+    let batch = |at: u32, region: &str| RenderModelBatch {
         region_name: region.to_owned(),
         permutation_name: if region.is_empty() { String::new() } else { "base".to_owned() },
         index_start: 3 * at,
@@ -784,9 +797,9 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
         ..Default::default()
     };
     let mut other = empty_preview();
-    other.vertices = vec![crate::app::model_preview::data::RenderModelPreviewVertex::default(); 3];
+    other.vertices = vec![blam_sim::models::models::RenderModelVertex::default(); 3];
     other.indices = [0, 1, 2].repeat(4);
-    other.materials = vec![RenderModelPreviewMaterial::default()];
+    other.materials = vec![RenderModelMaterial::default()];
     other.regions = vec![RenderModelPreviewRegion {
         name: "hull".to_owned(),
         permutations: vec!["base".to_owned(), "alt".to_owned()],
@@ -800,7 +813,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
     let masks = other.instances.masks.entry("hull".to_owned()).or_default();
     masks.insert("base".to_owned(), 0b011);
     masks.insert("alt".to_owned(), 0b100);
-    let variant = ModelVariantPreview {
+    let variant = ModelVariant {
         name: "default".to_owned(),
         regions: [("hull".to_owned(), "base".to_owned())].into(),
         hidden_regions: Default::default(),
@@ -811,7 +824,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
         variant: Some(variant),
         instances: 0b110,
     };
-    let origin = crate::app::model_preview::common::marker::MarkerFrame::ORIGIN;
+    let origin = blam_sim::objects::object_markers::MarkerFrame::ORIGIN;
     let mut dst = empty_preview();
     merge_attached(&mut dst, other, origin, origin, 1, "gun", Some(&chosen));
     let drawn: Vec<_> = dst
@@ -835,7 +848,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
 #[test]
 fn a_merge_that_just_fits_sixteen_bits_keeps_its_material() {
     let mut dst = empty_preview();
-    dst.materials = vec![RenderModelPreviewMaterial::default(); usize::from(u16::MAX) - 1];
+    dst.materials = vec![RenderModelMaterial::default(); usize::from(u16::MAX) - 1];
     merge_preview_append(&mut dst, &two_material_triangle());
     assert_eq!(dst.batches.len(), 1);
     assert_eq!(dst.batches[0].material_index, u16::MAX);
@@ -1134,7 +1147,7 @@ fn a_real_bsps_render_layer_keeps_uvs_tangents_and_shader_paths() {
             path.display()
         );
 
-        let sample: Vec<RenderModelPreviewMaterial> =
+        let sample: Vec<RenderModelMaterial> =
             preview.materials.iter().take(12).cloned().collect();
         let resolved = resolve_model_textures(&source, None, &sample, true);
         let base = resolved
@@ -1188,11 +1201,11 @@ fn a_halo_ce_bsp_draws_its_lightmap_materials_shaders() {
             &crate::app::model_preview::load::PreviewLoadSettings::default(),
         )
         .unwrap_or_else(|error| panic!("{path}: {error}"));
-        let preview = &data.preview;
+        let preview = &data.model;
         let render: Vec<usize> = preview
             .batches
             .iter()
-            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .filter(|batch| batch.layer == RenderModelLayer::Render)
             .map(|batch| usize::from(batch.material_index))
             .collect();
         assert!(render.len() > 1, "{path}: one render batch per lightmap material, not {}", render.len());
@@ -1204,7 +1217,7 @@ fn a_halo_ce_bsp_draws_its_lightmap_materials_shaders() {
         let corners: Vec<u32> = preview
             .batches
             .iter()
-            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .filter(|batch| batch.layer == RenderModelLayer::Render)
             .flat_map(|batch| &preview.indices[batch.index_start as usize..][..batch.index_count as usize])
             .copied()
             .collect();
@@ -1224,7 +1237,7 @@ fn a_halo_ce_bsp_draws_its_lightmap_materials_shaders() {
         let collision: Vec<usize> = preview
             .batches
             .iter()
-            .filter(|batch| batch.layer == ModelPreviewLayer::Collision)
+            .filter(|batch| batch.layer == RenderModelLayer::Collision)
             .map(|batch| usize::from(batch.material_index))
             .collect();
         assert!(!collision.is_empty(), "{path}: the collision layer is there");
@@ -1331,7 +1344,7 @@ fn a_capsule_outline_lies_on_the_pill() {
 
 #[test]
 fn collision_materials_take_steady_colours_clear_of_pink() {
-    use super::collision::collision_material_color;
+    use blam_sim::geometry::derived_geometry::collision_material_color;
     // Unnamed faces keep collision's pink; a name gives the same colour
     // each time, whatever its case.
     assert_eq!(collision_material_color(""), COLLISION_COLOR);

@@ -13,7 +13,7 @@ use crate::app::search::{
     FindWithin, SearchCommand, find_render_cell_id, find_render_snapshot_id, find_text_ranges,
 };
 use crate::app::help::{
-    DefDocs, DefEntry, GroupHierarchy, SectionTint, build_def_docs, bundled_group_hierarchy, documentation_path,
+    DefDocs, DefEntry, TagGroupTable, SectionTint, build_def_docs, bundled_group_hierarchy, documentation_path,
     group_hierarchy,
 };
 use crate::app::export::{ExportCommand, load_referenced_tag_from_source};
@@ -34,6 +34,8 @@ pub(in crate::app) mod hud_messages;
 pub(in crate::app) mod actions;
 mod field_meta;
 pub(super) use crate::core::document::apply::*;
+pub(super) use blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTarget;
+pub(super) use blam_tags::tag_files::tag_group_editing::block_index_value;
 pub(super) use crate::core::document::value::*;
 pub(super) use field_meta::*;
 mod bitmap;
@@ -828,8 +830,8 @@ mod responsive_page_tests {
     #[test]
     fn shader_page_wrapper_fits_split_panes() {
         let mut tag = TagFile::new(locate_definitions_root().join("halo2_mcc/shader.json")).unwrap();
-        tag.container = blam_tags::file::TagContainer::Classic {
-            engine: blam_tags::classic::ClassicEngine::Halo2V4,
+        tag.container = blam_tags::tag_files::single_tag_file::TagContainer::Classic {
+            engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
             header: vec![0; 64],
         };
         let entry = TagEntry {

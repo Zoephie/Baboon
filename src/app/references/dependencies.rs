@@ -170,7 +170,7 @@ impl Baboon {
             // Scanned, and there is nothing in it: an empty graph, not a
             // reason to scan again (which is what an empty folder did, forever).
             if let Some(source) = self.model.kits[kit_index].source.as_mut() {
-                source.reverse_dependencies = Some(std::sync::Arc::new(ReverseDependencyIndex::default()));
+                source.reverse_dependencies = Some(std::sync::Arc::new(TagDependencies::default()));
             }
             return;
         }
@@ -242,7 +242,7 @@ impl Baboon {
             }
         }, move |_| WorkerMessage::ReverseDependenciesBuilt {
             stamp,
-            index: ReverseDependencyIndex::default(),
+            index: TagDependencies::default(),
             missing: entry_total,
         });
     }
@@ -259,7 +259,7 @@ pub(in crate::app) fn build_reverse_dependency_index_parallel(
     tag_source: &TagSource,
     entries: &[TagEntry],
     progress: impl Fn(usize) + Sync,
-) -> (ReverseDependencyIndex, usize) {
+) -> (TagDependencies, usize) {
     let total = entries.len();
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
@@ -271,7 +271,7 @@ pub(in crate::app) fn build_reverse_dependency_index_parallel(
     let next = std::sync::atomic::AtomicUsize::new(0);
     let processed = std::sync::atomic::AtomicUsize::new(0);
 
-    let mut index = ReverseDependencyIndex::default();
+    let mut index = TagDependencies::default();
     let mut answered = 0usize;
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -481,144 +481,10 @@ pub(in crate::app) fn collect_tag_references(
     });
 }
 
-/// Collect just the reference *targets* in a tag, without the field-path
-/// bookkeeping [`collect_tag_references`] does for the reference-jump UI.
-/// Indexing walks every element of every block across the whole tag set, where
-/// building a path string per visited field dominates the cost — and the
-/// dependency index discards those paths.
-pub(in crate::app) fn collect_tag_dependency_refs(
-    tag_struct: TagStruct<'_>,
-    refs: &mut Vec<DependencyRef>,
-) {
-    visit_tag_references(tag_struct, None, &mut |_, group_tag, rel_path| {
-        refs.push(DependencyRef {
-            group_tag,
-            rel_path,
-        });
-    });
-}
-
-/// Every set reference under `tag_struct`, with its sanitized path and, when
-/// `path_prefix` is given, the field path it sits at below that prefix.
-/// Without a prefix no path is built: the dependency index walks every tag
-/// and has no use for them.
-fn visit_tag_references(
-    tag_struct: TagStruct<'_>,
-    path_prefix: Option<&str>,
-    visit: &mut impl FnMut(Option<String>, u32, String),
-) {
-    let mut path = path_prefix.map(str::to_owned);
-    let _ = visit_fields(tag_struct, path.as_mut().map(|path| (path, FieldSegment::Positional)), &mut |field, field_path| {
-        if let Some(TagFieldData::TagReference(reference)) = field.value()
-            && let Some((group_tag, rel_path)) = reference.group_tag_and_name
-        {
-            let rel_path = sanitize_ref_path(&rel_path);
-            if !rel_path.is_empty() && !rel_path.eq_ignore_ascii_case("none") {
-                visit(field_path.map(str::to_owned), group_tag, rel_path);
-            }
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-}
-
-/// How [`visit_fields`] writes each field's segment of the path it builds.
-#[derive(Clone, Copy)]
-pub(in crate::app) enum FieldSegment {
-    /// `clean name#ordinal`, as the editor and every edit address a field
-    /// (`append_field_path_for`).
-    Positional,
-    /// The clean name alone, as a breadcrumb reads.
-    Clean,
-}
-
-/// Visit every field under `tag_struct` that holds a value, in the editor's
-/// order: nested structs and exploded resources inline, blocks and arrays
-/// element by element. `path`, when given, is the path of `tag_struct` and is
-/// grown in place for each field (`name/child`, `block[2]/child`), so a walk
-/// that names no field builds no path. `visit` gets each field and its path,
-/// and stops the walk by breaking. A malformed tag can't recurse without end:
-/// the walk goes no deeper than real tags nest by far.
-pub(in crate::app) fn visit_fields<'a>(
-    tag_struct: TagStruct<'a>,
-    mut path: Option<(&mut String, FieldSegment)>,
-    visit: &mut impl FnMut(&blam_tags::TagField<'a>, Option<&str>) -> std::ops::ControlFlow<()>,
-) -> std::ops::ControlFlow<()> {
-    visit_fields_at(tag_struct, &mut path, 0, visit)
-}
-
-fn visit_fields_at<'a>(
-    tag_struct: TagStruct<'a>,
-    path: &mut Option<(&mut String, FieldSegment)>,
-    depth: usize,
-    visit: &mut impl FnMut(&blam_tags::TagField<'a>, Option<&str>) -> std::ops::ControlFlow<()>,
-) -> std::ops::ControlFlow<()> {
-    use std::fmt::Write as _;
-    const MAX_DEPTH: usize = 256;
-    if depth > MAX_DEPTH {
-        return std::ops::ControlFlow::Continue(());
-    }
-    for field in tag_struct.fields() {
-        let parent_len = path.as_ref().map(|(path, _)| path.len());
-        if let Some((path, segment)) = path.as_mut() {
-            if !path.is_empty() {
-                path.push('/');
-            }
-            match segment {
-                FieldSegment::Positional => {
-                    let _ = write!(path, "{}#{}", field.clean_name(), field.ordinal());
-                }
-                FieldSegment::Clean => path.push_str(&clean_field_name(field.name())),
-            }
-        }
-        let flow = if let Some(nested) = struct_or_resource(&field) {
-            visit_fields_at(nested, path, depth + 1, visit)
-        } else if let Some(block) = field.as_block() {
-            visit_elements(block.len(), |index| block.element(index), path, depth, visit)
-        } else if let Some(array) = field.as_array() {
-            visit_elements(array.len(), |index| array.element(index), path, depth, visit)
-        } else {
-            visit(&field, path.as_ref().map(|(path, _)| path.as_str()))
-        };
-        if let (Some((path, _)), Some(len)) = (path.as_mut(), parent_len) {
-            path.truncate(len);
-        }
-        flow?;
-    }
-    std::ops::ControlFlow::Continue(())
-}
-
-/// [`visit_fields_at`] over a block's or an array's elements, each at
-/// `path[index]`.
-fn visit_elements<'a>(
-    len: usize,
-    element: impl Fn(usize) -> Option<TagStruct<'a>>,
-    path: &mut Option<(&mut String, FieldSegment)>,
-    depth: usize,
-    visit: &mut impl FnMut(&blam_tags::TagField<'a>, Option<&str>) -> std::ops::ControlFlow<()>,
-) -> std::ops::ControlFlow<()> {
-    use std::fmt::Write as _;
-    for index in 0..len {
-        let Some(child) = element(index) else { continue };
-        let parent_len = path.as_ref().map(|(path, _)| path.len());
-        if let Some((path, _)) = path.as_mut() {
-            let _ = write!(path, "[{index}]");
-        }
-        let flow = visit_fields_at(child, path, depth + 1, visit);
-        if let (Some((path, _)), Some(len)) = (path.as_mut(), parent_len) {
-            path.truncate(len);
-        }
-        flow?;
-    }
-    std::ops::ControlFlow::Continue(())
-}
-
-/// The struct a field holds: a nested struct, or an exploded pageable
-/// resource's header struct. The editor draws a resource's fields inline
-/// under the resource's own path, and the walkers that skipped resources
-/// missed every reference and value in them.
-pub(in crate::app) fn struct_or_resource<'a>(field: &blam_tags::TagField<'a>) -> Option<TagStruct<'a>> {
-    field.as_struct().or_else(|| field.as_resource().and_then(|resource| resource.as_struct()))
-}
+// The field walk (`tag_field_visitor`) and the reference walk over it
+// (`tag_group_dependencies`) are the engine's.
+pub(in crate::app) use blam_tags::tag_files::tag_field_visitor::{FieldSegment, struct_or_resource, visit_fields};
+use blam_tags::tag_files::tag_group_dependencies::visit_tag_references;
 
 pub(in crate::app) fn build_dependency_candidate_index(
     entries: &[TagEntry],
@@ -646,7 +512,7 @@ pub(in crate::app) fn build_dependency_candidate_index(
 pub(in crate::app) fn read_entry_dependencies(
     source: &TagSource,
     entry: &TagEntry,
-) -> Result<Vec<DependencyRef>, String> {
+) -> Result<Vec<TagDependency>, String> {
     #[cfg(test)]
     DEPENDENCY_READS.with(|reads| {
         if let Some(reads) = reads.borrow_mut().as_mut() { reads.push(entry.key.clone()); }
@@ -654,7 +520,10 @@ pub(in crate::app) fn read_entry_dependencies(
     // A group whose definition has no tag reference field (a bitmap, say)
     // references nothing; reading it, often in full, would only find that out.
     if let (Some(game), Some((_, group))) = (source.game(), tag_path::split_extension(&entry.display_path))
-        && crate::core::reference_groups::cannot_reference(game, group)
+        && {
+            let groups = crate::core::group_hierarchy::bundled_group_hierarchy(Some(game));
+            groups.group_named(group).is_some_and(|tag| groups.never_references(tag))
+        }
     {
         return Ok(Vec::new());
     }
@@ -667,7 +536,7 @@ pub(in crate::app) fn read_entry_dependencies(
             {
                 return Ok(refs
                     .into_iter()
-                    .map(|(group_tag, rel_path)| DependencyRef {
+                    .map(|(group_tag, rel_path)| TagDependency {
                         group_tag,
                         rel_path: sanitize_ref_path(&rel_path),
                     })
@@ -684,9 +553,7 @@ pub(in crate::app) fn read_entry_dependencies(
         TagEntryLocation::NewContainer { .. } => return Ok(Vec::new()),
     }
     let tag = crate::core::source::read_entry_shared(source, entry).map_err(|error| format!("Could not parse tag: {error}"))?;
-    let mut refs = Vec::new();
-    collect_tag_dependency_refs(tag.root(), &mut refs);
-    Ok(refs)
+    Ok(TagDependencies::of_tag(tag.root()))
 }
 
 pub(in crate::app) fn reference_path_from_abs_file(
@@ -1103,7 +970,7 @@ pub(in crate::app) mod tests {
         let model = find_entry(&loaded, *b"hlmt", "objects/characters/elite/elite.model").clone();
         let model_ref =
             dependency_entry_reference_path(&model, &names);
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(biped.key.clone(), deps);
         assert!(
             index
@@ -1134,7 +1001,7 @@ pub(in crate::app) mod tests {
             .expect("load Campaign Evolved tag names");
 
         let started = std::time::Instant::now();
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         let mut failed = 0usize;
         for entry in loaded.full_entry_set() {
             match read_entry_dependencies(&loaded.source, entry) {

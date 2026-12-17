@@ -1,15 +1,18 @@
 //! The panel's controls for a Halo CE object's functions and effects.
 
-use crate::app::model_preview::load::{ObjectControls, SectionControls};
+use crate::app::model_preview::panel::games::{GamePanel, ObjectControls, SectionControls};
 use crate::app::model_preview::panel::{
     CardRows, carry_through_reload, draw_held_regions, name_cell, name_column_width, play_row,
     value_slider, weapon_dropdown, HandPick,
 };
 use crate::app::ui_kit::button_icons::ButtonIcon;
 use crate::app::model_preview::{data::ModelPreviewData, state::ModelPreviewState, frame};
-use crate::app::model_preview::ce::functions::{
-    CeEventCounts, CeFunctionInputs, CeObjectFunctions, CeObjectKey, OUTPUTS, object_time,
-};
+use blam_sim::objects::object_functions::object_functions_halo1::CeEventCounts;
+use blam_sim::objects::object_functions::object_functions_halo1::CeFunctionInputs;
+use blam_sim::objects::object_functions::object_functions_halo1::CeObjectFunctions;
+use blam_sim::objects::object_functions::object_functions_halo1::CeObjectKey;
+use blam_sim::objects::object_functions::object_functions_halo1::OUTPUTS;
+use blam_sim::objects::object_functions::object_functions_halo1::object_time;
 use eframe::egui::{RichText, Ui};
 
 /// What the panel has set and played of an opened Halo CE object.
@@ -22,7 +25,7 @@ pub(in crate::app) struct CePanelState {
     /// Scale A and scale B the panel plays event effects at.
     pub(in crate::app) event_scales: [f32; 2],
     /// The shots the panel has fired from weapons' triggers.
-    pub(in crate::app) shots: super::firing::CeShots,
+    pub(in crate::app) shots: blam_sim::items::weapons_halo1::CeShots,
 }
 
 impl CePanelState {
@@ -40,7 +43,7 @@ impl Default for CePanelState {
         Self {
             function_inputs: Default::default(),
             event_counts: Default::default(),
-            event_scales: super::functions::CE_EVENT_SCALES,
+            event_scales: blam_sim::objects::object_functions::object_functions_halo1::CE_EVENT_SCALES,
             shots: Default::default(),
         }
     }
@@ -61,8 +64,8 @@ impl CeEffectLabels {
     /// The names for `effects` and `firing`, each under its object's name
     /// when `object_name` gives one (it is not the opened one).
     pub(in crate::app::model_preview) fn of(
-        effects: &[super::effects::CeEffectAt],
-        firing: &[super::firing::CeWeaponFiring],
+        effects: &[blam_sim::effects::effects_halo1::CeEffectAt],
+        firing: &[blam_sim::items::weapons_halo1::CeWeaponFiring],
         object_name: impl Fn(u8) -> Option<String>,
     ) -> Self {
         let named = |object: u8, name: &str| {
@@ -91,10 +94,10 @@ impl CeEffectLabels {
 
 /// What the Effects section plays and fires, and where it keeps track.
 pub(in crate::app::model_preview) struct CeEffectControls<'a> {
-    pub(in crate::app::model_preview) firing: &'a [super::firing::CeWeaponFiring],
+    pub(in crate::app::model_preview) firing: &'a [blam_sim::items::weapons_halo1::CeWeaponFiring],
     pub(in crate::app::model_preview) geometry: u64,
     pub(in crate::app::model_preview) counts: &'a mut CeEventCounts,
-    pub(in crate::app::model_preview) shots: &'a mut super::firing::CeShots,
+    pub(in crate::app::model_preview) shots: &'a mut blam_sim::items::weapons_halo1::CeShots,
     pub(in crate::app::model_preview) scales: &'a mut [f32; 2],
     /// The preview's clock, which shots are fired at.
     pub(in crate::app::model_preview) time: f32,
@@ -243,9 +246,9 @@ pub(in crate::app::model_preview) const CONTROLS: ObjectControls = ObjectControl
     },
     effects: SectionControls {
         has: |data| {
-            !data.preview.ce.firing.is_empty()
+            !data.model.ce.firing.is_empty()
                 || data
-                    .preview
+                    .model
                     .ce
                     .effects
                     .iter()
@@ -254,13 +257,13 @@ pub(in crate::app::model_preview) const CONTROLS: ObjectControls = ObjectControl
         draw: draw_ce_effects,
         changed: |data, state| {
             let geometry = data.geometry_id;
-            state.ce.event_scales != super::functions::CE_EVENT_SCALES
+            state.ce.event_scales != blam_sim::objects::object_functions::object_functions_halo1::CE_EVENT_SCALES
                 || state.ce.event_counts.keys().any(|(at, _)| *at == geometry)
                 || state.ce.shots.keys().any(|(at, _)| *at == geometry)
         },
         reset: |data, state| {
             let geometry = data.geometry_id;
-            state.ce.event_scales = super::functions::CE_EVENT_SCALES;
+            state.ce.event_scales = blam_sim::objects::object_functions::object_functions_halo1::CE_EVENT_SCALES;
             state.ce.event_counts.retain(|(at, _), _| *at != geometry);
             state.ce.shots.retain(|(at, _), _| *at != geometry);
         },
@@ -297,13 +300,13 @@ pub(in crate::app::model_preview) fn draw_ce_effects(
     state: &mut ModelPreviewState,
 ) {
     let controls = CeEffectControls {
-        firing: &data.preview.ce.firing,
+        firing: &data.model.ce.firing,
         geometry: data.geometry_id,
         counts: &mut state.ce.event_counts,
         shots: &mut state.ce.shots,
         scales: &mut state.ce.event_scales,
         time: frame::preview_clock(ui),
-        labels: &data.ce.effect_labels,
+        labels: &data.ce_effect_labels,
     };
     draw_ce_event_effects(ui, controls);
 }
@@ -318,7 +321,7 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
     let read = |object: u8| {
         data.textures.as_ref().map(|textures| {
             let mut read = [false; 4];
-            let owned = data.preview.materials.iter().zip(textures.iter());
+            let owned = data.model.materials.iter().zip(textures.iter());
             let passes = owned
                 .filter(|(material, _)| material.object == object)
                 .flat_map(|(_, texture)| texture.dx9_layers.iter().flatten());
@@ -327,14 +330,14 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
                     *read |= output;
                 }
             }
-            let preview = &data.preview;
-            super::functions::mark_outputs_read(&preview.ce.lights, object, &mut read);
-            super::functions::mark_outputs_read(&preview.ce.effects, object, &mut read);
-            super::functions::mark_outputs_read(&preview.ce.contrails, object, &mut read);
-            super::functions::mark_outputs_read(&preview.ce.particle_systems, object, &mut read);
-            super::functions::mark_outputs_read(&preview.ce.light_volumes, object, &mut read);
-            super::functions::mark_outputs_read(&preview.ce.lightning, object, &mut read);
-            super::functions::mark_outputs_read(&preview.ce.glows, object, &mut read);
+            let preview = &data.model;
+            blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.lights, object, &mut read);
+            blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.effects, object, &mut read);
+            blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.contrails, object, &mut read);
+            blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.particle_systems, object, &mut read);
+            blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.light_volumes, object, &mut read);
+            blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.lightning, object, &mut read);
+            blam_sim::objects::object_functions::object_functions_halo1::mark_outputs_read(&preview.ce.glows, object, &mut read);
             read
         })
     };
@@ -360,8 +363,8 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
             (data.geometry_id, object),
             &mut state.ce.function_inputs,
             read(object),
-            super::firing::fired_input(
-                &data.preview.ce.firing,
+            blam_sim::items::weapons_halo1::fired_input(
+                &data.model.ce.firing,
                 &state.ce.shots,
                 data.geometry_id,
                 object,
@@ -408,3 +411,8 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
     let held = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, held.as_deref());
 }
+
+/// Halo CE's additions to the panel: its own controls, and its objects'
+/// functions and effects that run at rest.
+pub(in crate::app::model_preview) const PANEL: GamePanel =
+    GamePanel { object_controls: CONTROLS, runs_on: Some(super::draw::runs_on) };

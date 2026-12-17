@@ -5,11 +5,12 @@
 //! are `next::harness::object_goldens`; the manual shot tool and its
 //! `H2_SHOT_*` variables are `next::harness::object_shot`'s.
 
+use blam_render::gpu_particle::light_volume_gpu_halo4::H4LightVolume as _;
 use crate::app::model_preview::*;
 use crate::app::model_preview::state::ModelRenderMode;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::common::camera::preview_center_radius;
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::load::PreviewLoadSettings;
 use crate::app::model_preview::load::load_model_preview;
 use crate::app::model_preview::common::grid::preview_background;
@@ -340,9 +341,9 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     };
     let mut data = load_model_preview(&tag, &entry, &names, Some(source), &settings).unwrap();
     if options.no_game {
-        Arc::make_mut(&mut data.preview).game = None;
+        Arc::make_mut(&mut data.model).game = None;
     }
-    let textures = materials::resolve_model_textures(source, None, &data.preview.materials, shot.shaders);
+    let textures = materials::resolve_model_textures(source, None, &data.model.materials, shot.shaders);
     let with_passes = textures
         .iter()
         .filter(|t| t.dx9_layers.iter().any(|l| !l.is_empty()))
@@ -352,7 +353,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
         shot.model,
         textures.len()
     );
-    for (material, texture) in data.preview.materials.iter().zip(textures.iter()) {
+    for (material, texture) in data.model.materials.iter().zip(textures.iter()) {
         eprintln!(
             "NOTE MAT {} h3 {} {:?}",
             material.shader_path,
@@ -376,32 +377,32 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     data.textures = Some(Arc::new(textures));
     eprintln!(
         "NOTE {} cheap particle emitters",
-        data.preview.gen3.cheap_emitters.len()
+        data.model.gen3.cheap_emitters.len()
     );
     eprintln!(
         "NOTE H4 {} lights, {} cheap lights, {} light passes, {} flares, {} particle systems ({} on materials), {} light volumes ({} on materials), {} tracers",
-        data.preview.h4.lights.len(),
-        data.preview.h4.cheap_lights.len(),
-        data.preview.h4.light_passes.len(),
-        data.preview.h4.flares.len(),
-        data.preview.particles.len(),
-        data.preview
+        data.model.h4.lights.len(),
+        data.model.h4.cheap_lights.len(),
+        data.passes.h4_light_passes.len(),
+        data.model.h4.flares.len(),
+        data.model.particles.len(),
+        data.model
             .particles
             .iter()
             .filter(|system| system.look.material.is_some())
             .count(),
-        data.preview.gen3.light_volumes.len(),
-        data.preview
+        data.model.gen3.light_volumes.len(),
+        data.model
             .gen3
             .light_volumes
             .iter()
             .filter(|volume| volume.h4_material().is_some())
             .count(),
-        data.preview.h4.tracers.len()
+        data.model.h4.tracers.len()
     );
     // Whole features left out, to see one on its own.
     if !options.dropped.is_empty() {
-        let preview = Arc::make_mut(&mut data.preview);
+        let preview = Arc::make_mut(&mut data.model);
         for feature in &options.dropped {
             match feature.as_str() {
                 // Not features: data the materials draw with.
@@ -435,13 +436,13 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     reset_model_preview_selection(&mut state, &data, variant.or(default_variant_index(&data)));
     // The Material Editor's list, of the materials with a part shown: what
     // `highlight` and `without_material` count in.
-    let shown = crate::app::model_preview::frame::visible_batch_indices(&data.preview, &state);
-    let editor_materials: Vec<_> = crate::app::model_preview::material_editor::editor_materials(&data.preview)
+    let shown = crate::app::model_preview::frame::visible_batch_indices(&data.model, &state);
+    let editor_materials: Vec<_> = crate::app::model_preview::material_editor::editor_materials(&data.model)
         .into_iter()
         .filter(|material| {
             shown
                 .iter()
-                .any(|&batch| material.indices.contains(&data.preview.batches[batch].material_index))
+                .any(|&batch| material.indices.contains(&data.model.batches[batch].material_index))
         })
         .collect();
     let pick = |name: &Option<String>| {
@@ -460,7 +461,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     state.pitch = shot.pitch;
     state.perspective = true;
     // The focus is orbited, at the scale times the fit.
-    let (center, radius) = preview_center_radius(&data.preview);
+    let (center, radius) = preview_center_radius(&data.model);
     eprintln!("NOTE center {center:?} radius {radius}");
     if let Some(point) = options.focus {
         state.focus = std::array::from_fn(|axis| point[axis] - center[axis]);
@@ -523,7 +524,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     // whose text keys the recorded object goldens (a new field there renames
     // every recorded case).
     if std::env::var_os("H2_SHOT_RENDER_ONLY").is_some() {
-        frame.visible_batches.retain(|&batch| preview.batches[batch].layer == crate::app::model_preview::data::ModelPreviewLayer::Render);
+        frame.visible_batches.retain(|&batch| preview.batches[batch].layer == blam_sim::models::models::RenderModelLayer::Render);
     }
     frame.visible_batches.retain(|&batch| {
         let material = preview.batches[batch].material_index as usize;
@@ -535,9 +536,9 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     });
     #[cfg(all(test, target_os = "macos"))]
     if let Some(path) = &options.screen_effect {
-        let (center, _) = preview_center_radius(&data.preview);
+        let (center, _) = preview_center_radius(&data.model);
         let reader = crate::app::model_preview::load::TagReader::new(source);
-        let effect = crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt::blurring_at(&reader, path, center)
+        let effect = blam_sim::effects::screen_effect::Gen3ScreenEffectAt::blurring_at(&reader, path, center)
             .unwrap_or_else(|| panic!("{path}: no blurring definition"));
         Arc::make_mut(&mut frame.preview).gen3.screen_effects.push(effect);
     }

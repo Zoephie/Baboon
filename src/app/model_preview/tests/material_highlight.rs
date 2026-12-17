@@ -53,7 +53,7 @@ fn keep(name: &str, pixels: &[u8]) {
 /// draws alone; and what it lights is the same under either shading.
 #[test]
 fn the_highlight_lights_its_material_and_nothing_else() {
-    let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_highlight_lights_its_material_and_nothing_else") else {
+    let Some(gpu) = blam_render::harness::device::gpu_for("the_highlight_lights_its_material_and_nothing_else") else {
         return;
     };
     let mut ran = 0;

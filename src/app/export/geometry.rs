@@ -208,7 +208,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
             let tag = read_entry(source, entry)?;
             fs::create_dir_all(output)?;
             let stem = tag_file_stem(entry);
-            let skeleton = owning_model_skeleton(source, entry);
+            let skeleton = owning_model_skeleton(&skeleton_tags(source), source, entry);
             let nodes = skeleton.as_ref().map(ModelSkeleton::nodes);
             let mut jms = if collision {
                 collision_jms_for_game(&tag, nodes)?
@@ -295,133 +295,29 @@ pub(in crate::app) fn extract_geometry_for_entry(
     }
 }
 
-/// The rest pose a collision or physics JMS is composed against, plus — on
-/// Campaign Evolved — the `skeleton model` whose Halo-style armature the
-/// finished file is reoriented onto.
-pub(in crate::app) struct ModelSkeleton {
-    nodes: Vec<blam_tags::JmsNode>,
-    campaign_evolved: Option<TagFile>,
+/// The engine's model skeleton (`models::model_definitions`): a `.model`'s
+/// rest pose for its collision and physics geometry.
+pub(in crate::app) use blam_sim::models::model_definitions::ModelSkeleton;
+
+/// What the skeleton reads through: the source, through the tag store's
+/// instance table (an open document answers first), as `read_entry` does.
+pub(in crate::app) fn skeleton_tags(source: &TagSource) -> blam_sim::tag_files::tag_loader::TagReread {
+    blam_sim::tag_files::tag_loader::TagReread::new(
+        std::sync::Arc::new(source.clone()),
+        Some(crate::core::source::store::instances().clone()),
+    )
 }
 
-impl ModelSkeleton {
-    pub(in crate::app) fn nodes(&self) -> &[blam_tags::JmsNode] {
-        &self.nodes
-    }
-
-    fn campaign_evolved(&self) -> Option<&TagFile> {
-        self.campaign_evolved.as_ref()
-    }
-}
-
-/// Collision and physics geometry is stored bone-local, and neither tag carries
-/// its own bone transforms — those live in the `render_model` (or, on Campaign
-/// Evolved, the `skeleton model`) that the owning `.model` names. Extracting one
-/// of those tags on its own therefore had nothing to compose against: every bone
-/// came out at the origin and every hull and shape piled up on top of it, which
-/// is what a rigged model looks like collapsed to 0,0,0.
-///
-/// A standalone tag names no skeleton, so the owner is found by the tag's own
-/// path: `objects/…/flood_tank.collision_model` belongs to
-/// `objects/…/flood_tank.model`. Measured across the 2,486 collision and physics
-/// tags in the Halo 3 tag set, that names a render_model one of the tag's real
-/// owners uses in 2,479 cases; the 7 remaining have no `.model` beside them and
-/// fall through to the render_model at the same path. Anything still unresolved
-/// returns `None` and the export degrades to the old unposed output rather than
-/// to a wrong pose.
+/// The skeleton of the model owning the collision or physics tag `entry`
+/// (`blam_sim::models::model_definitions::owning_model_skeleton`), found by
+/// the tag's own reference path.
 pub(in crate::app) fn owning_model_skeleton(
+    tags: &blam_sim::tag_files::tag_loader::TagReread,
     source: &TagSource,
     entry: &TagEntry,
 ) -> Option<ModelSkeleton> {
     let reference = entry_reference_path(source, entry)?;
-    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", *b"hlmt")
-        && let Some(skeleton) = model_skeleton(source, &model) {
-            return Some(skeleton);
-        }
-    // No `.model` beside the tag (or it named no usable skeleton) — a render
-    // tag at the same path is the next-best owner. Halo CE has no hlmt wrapper
-    // and calls that tag `gbxmodel`; later engines call it `render_model`.
-    let render = load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
-        .or_else(|_| load_referenced_tag_from_source(source, &reference, "gbxmodel", *b"mod2"))
-        .ok()?;
-    Some(ModelSkeleton {
-        nodes: render_model_skeleton(&render).ok()?,
-        campaign_evolved: None,
-    })
-}
-
-/// The rest pose a `.model` supplies to its collision and physics geometry:
-/// the render_model's bind pose, or the `skeleton model` on Campaign Evolved,
-/// which ships no render_model at all.
-pub(in crate::app) fn model_skeleton(source: &TagSource, model: &TagFile) -> Option<ModelSkeleton> {
-    let root = model.root();
-    if let Some(reference) = tag_ref_path(&root, "render model")
-        && let Ok(render) =
-            load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
-            && let Ok(nodes) = render_model_skeleton(&render) {
-                return Some(ModelSkeleton {
-                    nodes,
-                    campaign_evolved: None,
-                });
-            }
-    let reference = tag_ref_path(&root, "skeleton model")?;
-    let skeleton =
-        load_referenced_tag_from_source(source, &reference, "skeleton_model", *b"skel").ok()?;
-    // Deliberately the raw rest pose — see the note in `extract_model_geometry`
-    // on why the reorientation is applied after the geometry is placed.
-    let nodes = JmsFile::skeleton_rest_pose(&skeleton).ok()?;
-    Some(ModelSkeleton {
-        nodes,
-        campaign_evolved: Some(skeleton),
-    })
-}
-
-/// Read the bind pose through the same [`RenderModel`] conversion as the live
-/// preview, then compose it to world space in JMS centimetres. This matters on
-/// Halo CE: gbxmodel stores the inverse of each parent-relative bind rotation,
-/// and `RenderModel::from_tag` corrects that historical on-disk convention.
-pub(in crate::app) fn render_model_skeleton(
-    tag: &TagFile,
-) -> anyhow::Result<Vec<blam_tags::JmsNode>> {
-    let model = RenderModel::from_tag(tag)?;
-    Ok(render_model_skeleton_nodes(&model))
-}
-
-fn render_model_skeleton_nodes(model: &RenderModel) -> Vec<blam_tags::JmsNode> {
-    let mut world: Vec<blam_tags::JmsNode> = Vec::with_capacity(model.nodes.len());
-    for node in &model.nodes {
-        let local_rotation = node.default_rotation.normalized();
-        let local_translation = node.default_translation;
-        let (rotation, translation) = if node.parent_node >= 0
-            && let Some(parent) = world.get(node.parent_node as usize)
-        {
-            (
-                (parent.rotation * local_rotation).normalized(),
-                parent.translation
-                    + (parent.rotation
-                        * blam_tags::math::RealVector3d {
-                            i: local_translation.x * 100.0,
-                            j: local_translation.y * 100.0,
-                            k: local_translation.z * 100.0,
-                        }),
-            )
-        } else {
-            (
-                local_rotation,
-                blam_tags::math::RealPoint3d {
-                    x: local_translation.x * 100.0,
-                    y: local_translation.y * 100.0,
-                    z: local_translation.z * 100.0,
-                },
-            )
-        };
-        world.push(blam_tags::JmsNode {
-            name: node.name.clone(),
-            parent: node.parent_node,
-            rotation,
-            translation,
-        });
-    }
-    world
+    blam_sim::models::model_definitions::owning_model_skeleton(tags, &reference)
 }
 
 /// A tag's own reference path, in the backslash form tag references use.
@@ -432,7 +328,7 @@ fn render_model_skeleton_nodes(model: &RenderModel) -> Vec<blam_tags::JmsNode> {
 /// fallback because building it replaces whatever follows the last dot with the
 /// group's friendly extension, which truncates the handful of authoring names
 /// that contain a literal dot.
-fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> {
+pub(in crate::app) fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> {
     let extension = entry
         .group_name
         .as_deref()
@@ -457,322 +353,9 @@ fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> 
     }
 }
 
-/// Halo 1 keeps collision geometry in `model_collision_geometry`, which stores
-/// its BSPs per node with no region/permutation nesting; every later engine uses
-/// `collision_model`. Reading a Halo 1 tag with the later walker found no `bsps`
-/// under any permutation and wrote an empty file.
-pub(in crate::app) fn collision_jms_for_game(
-    tag: &TagFile,
-    skeleton: Option<&[blam_tags::JmsNode]>,
-) -> anyhow::Result<JmsFile> {
-    Ok(match blam_tags::game::Game::of(tag) {
-        // CE stores each BSP under a node and indexes it by that node's
-        // region/permutation. Keep that hierarchy instead of turning the node
-        // name into a JMS material label, and compose the node-local points
-        // against the same-path gbxmodel skeleton when one is available.
-        blam_tags::game::Game::Halo1 => halo1_collision_jms(tag, skeleton)?,
-        _ => match skeleton {
-            Some(skeleton) => JmsFile::from_collision_model_with_skeleton(tag, skeleton)?,
-            None => JmsFile::from_collision_model(tag)?,
-        },
-    })
-}
-
-#[derive(Clone, Copy)]
-struct CeCollisionEdge {
-    start_vertex: i32,
-    end_vertex: i32,
-    forward_edge: i32,
-    reverse_edge: i32,
-    left_surface: i32,
-    right_surface: i32,
-}
-
-/// Reconstruct a CE collision JMS while retaining the tag's actual
-/// region/permutation cells. `blam-tags`' generic CE exporter labels cells by
-/// node name, which is useful for a flat geometry export but is not enough for
-/// the preview: Model Setup then mistakes `bip01 pelvis` for a permutation and
-/// region, and multiple BSPs on one node lose their permutation identity.
-fn halo1_collision_jms(
-    tag: &TagFile,
-    skeleton: Option<&[blam_tags::JmsNode]>,
-) -> anyhow::Result<JmsFile> {
-    let root = tag.root();
-    let regions = root
-        .field_path("regions")
-        .and_then(|field| field.as_block())
-        .ok_or_else(|| anyhow::anyhow!("model_collision_geometry has no regions block"))?;
-    let nodes = root
-        .field_path("nodes")
-        .and_then(|field| field.as_block())
-        .ok_or_else(|| anyhow::anyhow!("model_collision_geometry has no nodes block"))?;
-    let collision_materials = root
-        .field_path("materials")
-        .and_then(|field| field.as_block())
-        .ok_or_else(|| anyhow::anyhow!("model_collision_geometry has no materials block"))?;
-
-    // Reuse the shared reader for node names/parents. CE collision tags do not
-    // carry bind transforms, so the returned identity transforms are exactly
-    // what an unposed standalone export needs.
-    let mut out = JmsFile::from_model_collision_geometry(tag)?;
-    out.materials.clear();
-    out.vertices.clear();
-    out.triangles.clear();
-    out.regions.clear();
-    for region_index in 0..regions.len() {
-        let name = regions
-            .element(region_index)
-            .and_then(|region| region.read_string("name"))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| format!("region {region_index}"));
-        out.regions.push(name);
-    }
-
-    let skeleton_map = skeleton.map(|target| {
-        out.nodes
-            .iter()
-            .map(|source| target.iter().position(|node| node.name == source.name))
-            .collect::<Vec<_>>()
-    });
-    if let (Some(skeleton), Some(map)) = (skeleton, skeleton_map.as_ref()) {
-        for (node, target_index) in out.nodes.iter_mut().zip(map) {
-            let Some(target) = target_index.and_then(|index| skeleton.get(index)) else {
-                continue;
-            };
-            node.rotation = target.rotation;
-            node.translation = target.translation;
-        }
-    }
-
-    for node_index in 0..nodes.len() {
-        let Some(node) = nodes.element(node_index) else {
-            continue;
-        };
-        let region_index = node.read_int_any("region").unwrap_or(-1) as i32;
-        let region = (region_index >= 0)
-            .then(|| regions.element(region_index as usize))
-            .flatten();
-        let region_name = region
-            .as_ref()
-            .and_then(|region| region.read_string("name"))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "default".to_owned());
-        let permutations = region
-            .as_ref()
-            .and_then(|region| region.field("permutations"))
-            .and_then(|field| field.as_block());
-        let Some(bsps) = node.field("bsps").and_then(|field| field.as_block()) else {
-            continue;
-        };
-
-        for bsp_index in 0..bsps.len() {
-            let permutation_name = permutations
-                .as_ref()
-                .and_then(|permutations| permutations.element(bsp_index))
-                .and_then(|permutation| permutation.read_string("name"))
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "default".to_owned());
-            let Some(bsp) = bsps.element(bsp_index) else {
-                continue;
-            };
-            append_halo1_collision_bsp(
-                &bsp,
-                BspPlacement {
-                    node_index,
-                    region_index,
-                    region_name: &region_name,
-                    permutation_name: &permutation_name,
-                },
-                &collision_materials,
-                skeleton,
-                skeleton_map.as_deref(),
-                &mut out,
-            );
-        }
-    }
-    Ok(out)
-}
-
-/// Where a Halo 1 collision BSP sits in the model: the node it moves with,
-/// and the region and permutation its surfaces belong to.
-#[derive(Clone, Copy)]
-struct BspPlacement<'a> {
-    node_index: usize,
-    region_index: i32,
-    region_name: &'a str,
-    permutation_name: &'a str,
-}
-
-fn append_halo1_collision_bsp(
-    bsp: &TagStruct<'_>,
-    placement: BspPlacement<'_>,
-    collision_materials: &TagBlock<'_>,
-    skeleton: Option<&[blam_tags::JmsNode]>,
-    skeleton_map: Option<&[Option<usize>]>,
-    out: &mut JmsFile,
-) {
-    let BspPlacement { node_index, region_index, region_name, permutation_name } = placement;
-    let Some(surfaces) = bsp.field("surfaces").and_then(|field| field.as_block()) else {
-        return;
-    };
-    let Some(edges) = bsp.field("edges").and_then(|field| field.as_block()) else {
-        return;
-    };
-    let Some(vertices) = bsp.field("vertices").and_then(|field| field.as_block()) else {
-        return;
-    };
-
-    let edge_rows = (0..edges.len())
-        .filter_map(|index| edges.element(index))
-        .map(|edge| CeCollisionEdge {
-            start_vertex: edge.read_int_any("start vertex").unwrap_or(-1) as i32,
-            end_vertex: edge.read_int_any("end vertex").unwrap_or(-1) as i32,
-            forward_edge: edge.read_int_any("forward edge").unwrap_or(-1) as i32,
-            reverse_edge: edge.read_int_any("reverse edge").unwrap_or(-1) as i32,
-            left_surface: edge.read_int_any("left surface").unwrap_or(-1) as i32,
-            right_surface: edge.read_int_any("right surface").unwrap_or(-1) as i32,
-        })
-        .collect::<Vec<_>>();
-    let points = (0..vertices.len())
-        .filter_map(|index| vertices.element(index))
-        .map(
-            |vertex| match vertex.field("point").and_then(|field| field.value()) {
-                Some(TagFieldData::RealPoint3d(point)) => point,
-                Some(TagFieldData::RealVector3d(vector)) => blam_tags::math::RealPoint3d {
-                    x: vector.i,
-                    y: vector.j,
-                    z: vector.k,
-                },
-                _ => blam_tags::math::RealPoint3d::ZERO,
-            },
-        )
-        .map(|point| {
-            let local = point * 100.0;
-            let target = skeleton_map
-                .and_then(|map| map.get(node_index))
-                .copied()
-                .flatten();
-            match target.and_then(|index| skeleton.and_then(|nodes| nodes.get(index))) {
-                Some(node) => node.translation + node.rotation.rotate(local.as_vector()),
-                None => local,
-            }
-        })
-        .collect::<Vec<_>>();
-    // The weight names the node in `out.nodes`, which is the collision tag's
-    // own node list (only its transforms were copied from the skeleton). The
-    // skeleton index would point at the wrong node, or past the end, whenever
-    // the gbxmodel orders its nodes differently.
-    let weight_node = node_index as i16;
-
-    for surface_index in 0..surfaces.len() {
-        let Some(surface) = surfaces.element(surface_index) else {
-            continue;
-        };
-        let first_edge = surface.read_int_any("first edge").unwrap_or(-1) as i32;
-        let polygon = walk_halo1_collision_surface(surface_index as i32, first_edge, &edge_rows);
-        if polygon.len() < 3 {
-            continue;
-        }
-        let source_material = surface.read_int_any("material").unwrap_or(-1) as i32;
-        let shader_name = (source_material >= 0)
-            .then(|| collision_materials.element(source_material as usize))
-            .flatten()
-            .and_then(|material| material.read_string("name"))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "default".to_owned());
-        let label = format!("{permutation_name} {region_name}");
-        let material_index = out
-            .materials
-            .iter()
-            .position(|material| material.name == shader_name && material.material_name == label)
-            .unwrap_or_else(|| {
-                out.materials.push(blam_tags::JmsMaterial {
-                    name: shader_name,
-                    material_name: label,
-                });
-                out.materials.len() - 1
-            }) as i32;
-
-        for corner in 1..polygon.len() - 1 {
-            let triangle = [polygon[0], polygon[corner], polygon[corner + 1]];
-            let base = out.vertices.len() as u32;
-            for point_index in triangle {
-                let position = points
-                    .get(point_index as usize)
-                    .copied()
-                    .unwrap_or(blam_tags::math::RealPoint3d::ZERO);
-                out.vertices.push(blam_tags::JmsVertex {
-                    position,
-                    normal: blam_tags::math::RealVector3d {
-                        i: 0.0,
-                        j: 0.0,
-                        k: 1.0,
-                    },
-                    tangent: None,
-                    binormal: None,
-                    node_sets: vec![(weight_node, 1.0)],
-                    uvs: vec![blam_tags::math::RealPoint2d::ZERO],
-                    color: None,
-                });
-            }
-            out.triangles.push(blam_tags::JmsTriangle {
-                material: material_index,
-                v: [base, base + 1, base + 2],
-                region: region_index.max(0),
-            });
-        }
-    }
-}
-
-fn walk_halo1_collision_surface(
-    surface: i32,
-    first_edge: i32,
-    edges: &[CeCollisionEdge],
-) -> Vec<i32> {
-    if first_edge < 0 {
-        return Vec::new();
-    }
-    let mut polygon = Vec::new();
-    let mut edge_index = first_edge;
-    for _ in 0..=edges.len() {
-        let Some(edge) = edges.get(edge_index as usize) else {
-            break;
-        };
-        let next = if edge.left_surface == surface {
-            polygon.push(edge.start_vertex);
-            edge.forward_edge
-        } else if edge.right_surface == surface {
-            polygon.push(edge.end_vertex);
-            edge.reverse_edge
-        } else {
-            break;
-        };
-        if next == first_edge {
-            break;
-        }
-        if next < 0 || next == edge_index {
-            return Vec::new();
-        }
-        edge_index = next;
-    }
-    polygon
-}
-
-/// Halo 2 physics models store their shapes flat; Halo 3 and later nest them
-/// behind rigid-body shape references.
-pub(in crate::app) fn physics_jms_for_game(
-    tag: &TagFile,
-    skeleton: Option<&[blam_tags::JmsNode]>,
-) -> anyhow::Result<JmsFile> {
-    Ok(match (blam_tags::game::Game::of(tag), skeleton) {
-        (blam_tags::game::Game::Halo2, Some(skeleton)) => {
-            JmsFile::from_physics_model_h2_with_skeleton(tag, skeleton)?
-        }
-        (blam_tags::game::Game::Halo2, None) => JmsFile::from_physics_model_h2(tag)?,
-        (_, Some(skeleton)) => JmsFile::from_physics_model_with_skeleton(tag, skeleton)?,
-        (_, None) => JmsFile::from_physics_model(tag)?,
-    })
-}
+/// A collision or physics model's JMS as its game stores it is blam-tags'
+/// (`jms::{collision_jms_for_game, physics_jms_for_game}`).
+pub(in crate::app) use blam_tags::jms::{collision_jms_for_game, physics_jms_for_game};
 
 pub(in crate::app) fn extract_model_geometry(
     source: &TagSource,
@@ -1248,7 +831,7 @@ pub(in crate::app) fn extract_animations_for_entry(
         summary.written,
         entry.display_path,
         output.display(),
-        target.jma_version(),
+        blam_tags::animation::jma_version(target),
     );
     if summary.skipped > 0 {
         let _ = write!(message, " ({} skipped)", summary.skipped);
@@ -1413,7 +996,7 @@ mod tests {
     /// both, while the same BSPs exported fine through their scenario.
     #[test]
     fn a_classic_structure_bsp_extracts_in_its_own_form() {
-        use blam_tags::classic::ClassicEngine;
+        use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
         let output = crate::core::test_kits::unique_temp_dir("classic-bsp");
         let bsp = |definition: &str, engine| {
             TagFile::new_classic(crate::core::test_kits::definitions().join(definition), engine).unwrap()
@@ -1514,7 +1097,7 @@ mod tests {
                 z: 0.0,
             },
         }];
-        let jms = halo1_collision_jms(&tag, Some(&skeleton)).expect("build CE collision JMS");
+        let jms = blam_tags::jms::halo1_collision_jms(&tag, Some(&skeleton)).expect("build CE collision JMS");
 
         assert_eq!(jms.regions, ["body"]);
         assert_eq!(jms.materials.len(), 1);
@@ -1538,7 +1121,7 @@ mod tests {
             translation: blam_tags::math::RealPoint3d { x, y: 0.0, z: 0.0 },
         };
         let skeleton = vec![node("bip01", 0.0), node("bip01 pelvis", 250.0)];
-        let jms = halo1_collision_jms(&tag, Some(&skeleton)).expect("build CE collision JMS");
+        let jms = blam_tags::jms::halo1_collision_jms(&tag, Some(&skeleton)).expect("build CE collision JMS");
 
         assert_eq!(jms.nodes.len(), 1);
         assert_eq!(jms.nodes[0].name, "bip01 pelvis");
@@ -1547,44 +1130,6 @@ mod tests {
         for vertex in &jms.vertices {
             assert_eq!(vertex.node_sets, [(0, 1.0)]);
         }
-    }
-
-    #[test]
-    fn preview_skeleton_uses_canonical_render_model_pose() {
-        let mut model = RenderModel::default();
-        // This is the corrected rotation produced by the CE gbxmodel reader;
-        // the raw tag stores the conjugate (-i, -j, -k, w).
-        model.nodes.push(blam_tags::render_model::Node {
-            name: "root".to_owned(),
-            parent_node: -1,
-            first_child_node: -1,
-            next_sibling_node: -1,
-            default_translation: blam_tags::math::RealPoint3d {
-                x: 1.0,
-                y: 2.0,
-                z: 3.0,
-            },
-            default_rotation: blam_tags::math::RealQuaternion {
-                i: 0.70710677,
-                j: 0.0,
-                k: 0.0,
-                w: 0.70710677,
-            },
-            inverse_forward: Default::default(),
-            inverse_left: Default::default(),
-            inverse_up: Default::default(),
-            inverse_position: Default::default(),
-            inverse_scale: 1.0,
-            distance_from_parent: 0.0,
-        });
-
-        let nodes = render_model_skeleton_nodes(&model);
-        assert_eq!(nodes.len(), 1);
-        assert!((nodes[0].rotation.i - 0.70710677).abs() < 1.0e-5);
-        assert!((nodes[0].rotation.w - 0.70710677).abs() < 1.0e-5);
-        assert_eq!(nodes[0].translation.x, 100.0);
-        assert_eq!(nodes[0].translation.y, 200.0);
-        assert_eq!(nodes[0].translation.z, 300.0);
     }
 
     #[test]
@@ -1674,7 +1219,7 @@ mod tests {
                 location: TagEntryLocation::LooseFile(path),
             };
 
-            let skeleton = owning_model_skeleton(&source, &entry)
+            let skeleton = owning_model_skeleton(&skeleton_tags(&source), &source, &entry)
                 .unwrap_or_else(|| panic!("{extension}: no owning model resolved"));
             let posed = skeleton
                 .nodes()

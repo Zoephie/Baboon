@@ -7,6 +7,8 @@ use blam_tags::{
     parse_group_tag,
 };
 
+use blam_tags::text::parse_tag_value;
+
 use crate::core::tag_path;
 use crate::core::source::{TagEntry, TagEntryLocation};
 
@@ -84,7 +86,7 @@ pub(crate) fn append_field_path_for(prefix: &str, field: &TagField<'_>) -> Strin
     // `[range]`, `#help` — can't collide with the path grammar's own `type:`,
     // `[index]`, and `#ordinal` tokens (the range-hint-as-index bug). The engine
     // resolves the ordinal positionally; the clean name is the readable/fallback
-    // key. See `blam_tags::field_name` / `blam_tags::TagFieldPath`.
+    // key. See `blam_tags::tag_files::tag_field_names` / `blam_tags::TagFieldPath`.
     let segment = format!("{}#{}", field.clean_name(), field.ordinal());
     if prefix.is_empty() {
         segment
@@ -96,7 +98,7 @@ pub(crate) fn append_field_path_for(prefix: &str, field: &TagField<'_>) -> Strin
 /// A field name as a path segment the resolver will accept.
 ///
 /// The path grammar has **no escapes**: a segment is the field's *clean* name,
-/// and `blam_tags::field_name` is what defines that — including normalising a `/`
+/// and `blam_tags::tag_files::tag_field_names` is what defines that — including normalising a `/`
 /// inside a name to `\`, precisely so the name cannot split a path. Asking the
 /// engine is therefore the whole job.
 ///
@@ -107,7 +109,7 @@ pub(crate) fn append_field_path_for(prefix: &str, field: &TagField<'_>) -> Strin
 /// parameter could be created at all, since they are stored in a field named
 /// `int/bool`.
 pub(crate) fn escape_field_path_segment(field_name: &str) -> String {
-    blam_tags::field_name::clean_field_name(field_name).into_owned()
+    blam_tags::tag_files::tag_field_names::clean_field_name(field_name).into_owned()
 }
 
 pub(crate) fn is_text_editable_value(value: &TagFieldData) -> bool {
@@ -638,25 +640,6 @@ pub(crate) fn parse_bounds_parts<'a>(
         .try_into()
         .map_err(|_| format!("expected {expected} as lower..upper"))?;
     Ok((lower, upper))
-}
-
-/// A typed `tag` field, in every spelling its display writes: `NONE` (any
-/// case) for -1, nothing for 0, `0x` and eight hex digits for a value that
-/// isn't four printable characters, and otherwise one to four characters.
-fn parse_tag_value(input: &str) -> Option<u32> {
-    if input.eq_ignore_ascii_case("none") {
-        return Some(u32::MAX);
-    }
-    if input.is_empty() {
-        return Some(0);
-    }
-    // Ten characters, so never a group tag, which has at most four.
-    if let Some(hex) = input.strip_prefix("0x").or_else(|| input.strip_prefix("0X"))
-        && hex.len() == 8
-    {
-        return u32::from_str_radix(hex, 16).ok();
-    }
-    parse_group_tag(input)
 }
 
 /// A typed string_id: empty, or the display's own `NONE`, is NONE. `none`
@@ -1328,8 +1311,8 @@ mod tests {
             return;
         }
         let bytes = std::fs::read(tag_path).unwrap();
-        let layout = blam_tags::layout::TagLayout::from_json(&def).unwrap();
-        let mut tag = blam_tags::classic::read_classic_tag_file(&bytes, layout).unwrap();
+        let layout = blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).unwrap();
+        let mut tag = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes, layout).unwrap();
 
         let path = {
             let root = tag.root();
@@ -1395,8 +1378,8 @@ mod tests {
             return;
         }
         let bytes = std::fs::read(tag_path).unwrap();
-        let layout = blam_tags::layout::TagLayout::from_json(&def).unwrap();
-        let tag = blam_tags::classic::read_classic_tag_file(&bytes, layout).unwrap();
+        let layout = blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).unwrap();
+        let tag = blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes, layout).unwrap();
         let root = tag.root();
 
         let duplicates: Vec<_> = root.fields_all().filter(|f| f.name() == "bitmap").collect();
@@ -1436,8 +1419,8 @@ mod tests {
             return None;
         }
         let bytes = std::fs::read(tag_path).ok()?;
-        let layout = blam_tags::layout::TagLayout::from_json(&def).ok()?;
-        blam_tags::classic::read_classic_tag_file(&bytes, layout).ok()
+        let layout = blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).ok()?;
+        blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes, layout).ok()
     }
 
     /// A field inside a **versioned** classic block (H2 `bitmap_data`, on-disk 116

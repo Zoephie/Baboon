@@ -149,7 +149,7 @@ pub(in crate::app) fn draw_foundation_block(
             let at = if count == 0 { 0 } else { sel + 1 };
             edit.ops.block_ops.push(BlockOp {
                 path: path_prefix.to_owned(),
-                kind: BlockOpKind::Paste {
+                kind: BlockEdit::Paste {
                     at,
                     elements: elements.clone(),
                 },
@@ -159,7 +159,7 @@ pub(in crate::app) fn draw_foundation_block(
         if actions.replace_element && count > 0 {
             edit.ops.block_ops.push(BlockOp {
                 path: path_prefix.to_owned(),
-                kind: BlockOpKind::ReplaceElement {
+                kind: BlockEdit::ReplaceElement {
                     at: sel,
                     elements: elements.clone(),
                 },
@@ -171,7 +171,7 @@ pub(in crate::app) fn draw_foundation_block(
             edit.out.block_confirm = Some(BlockConfirm::unstamped(
                 edit.tag_key,
                 path_prefix,
-                BlockOpKind::ReplaceBlock { elements },
+                BlockEdit::ReplaceBlock { elements },
                 format!(
                     "Replace ALL {count} entries in this block with {} copied entries?\n\n\
                      Known block-index references to the old entries will be cleared. \
@@ -224,7 +224,7 @@ pub(in crate::app) fn handle_block_actions(
     if actions.add {
         edit.ops.block_ops.push(BlockOp {
             path: path.to_owned(),
-            kind: BlockOpKind::Add,
+            kind: BlockEdit::Add,
         });
         // Select the new (appended) element next frame.
         set_block_selected_index(ui, edit, path, count);
@@ -232,14 +232,14 @@ pub(in crate::app) fn handle_block_actions(
     if actions.insert {
         edit.ops.block_ops.push(BlockOp {
             path: path.to_owned(),
-            kind: BlockOpKind::Insert(sel),
+            kind: BlockEdit::Insert(sel),
         });
         set_block_selected_index(ui, edit, path, sel);
     }
     if actions.duplicate {
         edit.ops.block_ops.push(BlockOp {
             path: path.to_owned(),
-            kind: BlockOpKind::Duplicate(sel),
+            kind: BlockEdit::Duplicate(sel),
         });
         set_block_selected_index(ui, edit, path, sel + 1);
     }
@@ -247,7 +247,7 @@ pub(in crate::app) fn handle_block_actions(
         if expert_mode {
             edit.ops.block_ops.push(BlockOp {
                 path: path.to_owned(),
-                kind: BlockOpKind::Delete(sel),
+                kind: BlockEdit::Delete(sel),
             });
             // The selection stays put, as after a confirmed delete: the
             // element that moves into its place is shown (or the new last
@@ -256,7 +256,7 @@ pub(in crate::app) fn handle_block_actions(
             edit.out.block_confirm = Some(BlockConfirm::unstamped(
                 edit.tag_key,
                 path,
-                BlockOpKind::Delete(sel),
+                BlockEdit::Delete(sel),
                 format!("Delete element {sel} of {count} from this block?"),
                 "Delete",
             ));
@@ -266,7 +266,7 @@ pub(in crate::app) fn handle_block_actions(
         edit.out.block_confirm = Some(BlockConfirm::unstamped(
             edit.tag_key,
             path,
-            BlockOpKind::DeleteAll,
+            BlockEdit::DeleteAll,
             format!("Delete ALL {count} elements from this block?"),
             "Delete",
         ));

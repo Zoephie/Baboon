@@ -1,16 +1,19 @@
 //! What one paint of a preview draws: the frame snapshot the panel builds
 //! from its state, the visibility it derives and the function values.
 
-use super::dx9::passes::Dx9Layer;
-use super::functions::change_colors_for;
-use crate::app::model_preview::{
-    materials::MaterialTextures, common::{self, camera::{ModelGpuCamera, PreviewCamera}},
-    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview},
-    state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce,
-};
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::objects::object_functions::change_colors_for;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::animation::animation_skinning_rows;
+use crate::app::model_preview::ce;
+use blam_sim::models::models::RenderModelLayer;
 use eframe::egui;
 use eframe::egui::Ui;
 use std::sync::Arc;
+
+use blam_render::render::render::ModelGpuFrame;
 
 mod visibility;
 pub(in crate::app::model_preview) use visibility::*;
@@ -29,7 +32,7 @@ pub(in crate::app::model_preview) fn build_frame(
     forced: &[(String, f32)],
 ) -> ModelGpuFrame {
     let camera = PreviewCamera::new(data, state, rect);
-    let preview = Arc::clone(&data.preview);
+    let preview = Arc::clone(&data.model);
     let mut visible_batches = visible_batch_indices(&preview, state);
     // Collision and physics draw in a pass of their own, over the model.
     let overlay_batches = take_overlay_batches(&mut visible_batches, &preview);
@@ -57,6 +60,7 @@ pub(in crate::app::model_preview) fn build_frame(
     }
     let mut frame = ModelGpuFrame {
         preview,
+        passes: Arc::clone(&data.passes),
         geometry_id: data.geometry_id,
         mesh_id: data.mesh_id,
         textures_id: data.textures_id,
@@ -65,7 +69,7 @@ pub(in crate::app::model_preview) fn build_frame(
         shield_batches,
         highlight,
         camera: camera.gpu_uniforms(),
-        render_mode: state.render_mode,
+        render_mode: state.render_mode.into(),
         background,
         show_backfaces: state.show_backfaces,
         show_grid: state.show_grid,
@@ -90,7 +94,7 @@ pub(in crate::app::model_preview) fn build_frame(
         function_values,
         attached_values: attached,
         attached_colors: attached_colors(data),
-        shown: common::features::FeatureShown::of(&data.preview, &state.region_selections),
+        shown: blam_sim::models::model_features::FeatureShown::of(&data.model, &state.region_selections),
         change_colors: change_colors_for(
             &data.change_colors,
             state
@@ -112,9 +116,9 @@ fn prepare_game_frames(
     state: &ModelPreviewState,
     time: f32,
 ) {
-    frame.ce = ce::frame::CeFrame::of(data, &state.ce, time);
-    super::h2::frame::prepare(frame);
-    ce::frame::prepare(frame);
+    frame.ce = ce::frame::ce_frame_of(data, &state.ce, time);
+    blam_render::render::render_halo2::prepare(frame);
+    blam_render::render::render_halo1::prepare(frame);
 }
 
 /// The parts of `visible` the Material Editor's hovered material covers.
@@ -126,82 +130,22 @@ fn highlighted_material_batches(data: &ModelPreviewData, state: &ModelPreviewSta
     let Some(material) = materials.iter().find(|material| &material.key == hovered) else {
         return Vec::new();
     };
-    super::material_editor::highlighted_batches(&data.preview, material)
+    super::material_editor::highlighted_batches(&data.model, material)
         .into_iter()
         .filter(|batch| visible.contains(batch))
         .collect()
 }
 
 /// Moves `visible`'s collision and physics batches out, and returns them.
-fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) -> Vec<usize> {
+fn take_overlay_batches(visible: &mut Vec<usize>, preview: &LoadedRenderModel) -> Vec<usize> {
     let is_overlay = |index: &usize| {
         preview.batches.get(*index).is_some_and(|batch| {
-            matches!(batch.layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics)
+            matches!(batch.layer, RenderModelLayer::Collision | RenderModelLayer::Physics)
         })
     };
     let overlays = visible.iter().copied().filter(is_overlay).collect();
     visible.retain(|index| !is_overlay(index));
     overlays
-}
-
-#[derive(Clone)]
-pub(in crate::app::model_preview) struct ModelGpuFrame {
-    pub(in crate::app::model_preview) preview: Arc<RenderModelPreview>,
-    pub(in crate::app::model_preview) geometry_id: u64,
-    /// See `ModelPreviewData::mesh_id`.
-    pub(in crate::app::model_preview) mesh_id: u64,
-    /// What `textures` belongs to; see `ModelPreviewData::textures_id`.
-    pub(in crate::app::model_preview) textures_id: u64,
-    pub(in crate::app::model_preview) visible_batches: Vec<usize>,
-    /// The visible collision and physics batches, left out of
-    /// `visible_batches`: they draw see-through with solid edges, over the
-    /// model, whatever the render mode.
-    pub(in crate::app::model_preview) overlay_batches: Vec<usize>,
-    /// `visible_batches` with the parts only a shield draws.
-    pub(in crate::app::model_preview) shield_batches: Vec<usize>,
-    /// The parts the Material Editor's hovered material covers, which draw
-    /// lit over the finished picture.
-    pub(in crate::app::model_preview) highlight: Vec<usize>,
-    pub(in crate::app::model_preview) camera: ModelGpuCamera,
-    pub(in crate::app::model_preview) render_mode: ModelRenderMode,
-    pub(in crate::app::model_preview) show_backfaces: bool,
-    /// What the frame clears to.
-    pub(in crate::app::model_preview) background: [f32; 3],
-    /// Draw the world-unit ground grid on the z = 0 plane.
-    pub(in crate::app::model_preview) show_grid: bool,
-    /// `None` until the worker has resolved them, or when shading is off.
-    pub(in crate::app::model_preview) textures: Option<Arc<Vec<MaterialTextures>>>,
-    /// Skinning matrices for this frame — three vec4 rows per bone, in
-    /// `RenderModelPreview::nodes` order. `None` draws the bind pose.
-    pub(in crate::app::model_preview) bones: Option<Arc<Vec<[f32; 4]>>>,
-    /// The selected variant's change colors, for the game's passes.
-    pub(in crate::app::model_preview) change_colors: [[f32; 3]; 4],
-    /// Halo CE's: each object's state, point lights and the panel's plays.
-    pub(in crate::app::model_preview) ce: ce::frame::CeFrame,
-    /// Whether those change by themselves.
-    pub(in crate::app::model_preview) object_moves: bool,
-    /// What the game's shaders can read of the object's functions.
-    pub(in crate::app::model_preview) function_values: Option<super::functions::FunctionValues>,
-    /// What a held weapon's own functions read, by owner.
-    pub(in crate::app::model_preview) attached_values: Vec<(u8, super::functions::FunctionValues)>,
-    /// Each attached Halo 2 or Halo 3 object's own change colors, by owner.
-    pub(in crate::app::model_preview) attached_colors: Vec<(u8, [[f32; 3]; 4])>,
-    /// Which of each feature show under the chosen regions.
-    pub(in crate::app::model_preview) shown: common::features::FeatureShown,
-    /// Draw materials through the game's own passes.
-    pub(in crate::app::model_preview) game_shaders: bool,
-    pub(in crate::app::model_preview) default_lights: bool,
-    pub(in crate::app::model_preview) active_camo: bool,
-    pub(in crate::app::model_preview) bloom: bool,
-    pub(in crate::app::model_preview) self_shadow: bool,
-    pub(in crate::app::model_preview) prt: bool,
-    /// ODST's VISR toggle (`ModelPreviewState::visr`).
-    pub(in crate::app::model_preview) visr: bool,
-    pub(in crate::app::model_preview) light_follows_camera: bool,
-    /// Seconds, for what the game's shaders animate.
-    pub(in crate::app::model_preview) time: f32,
-    /// Halo 2's: a PRT model's constants.
-    pub(in crate::app::model_preview) h2: super::h2::frame::H2Frame,
 }
 
 /// Wrapped to keep a frame time precise in the `f32` the shaders take.
@@ -212,142 +156,11 @@ pub(in crate::app::model_preview) fn preview_clock(ui: &Ui) -> f32 {
     ui.input(|input| input.time % TIME_WRAP) as f32
 }
 
-impl ModelGpuFrame {
-    /// Whether the picture culls the back faces of batch `batch`: not with
-    /// Render Backfaces on, not for collision and physics (drawn both sides
-    /// over the model), and not where the material's own passes draw both
-    /// sides ([`MaterialTextures::draws_both_sides`]). Inspect picks by this,
-    /// so the back of a two-sided face names that face.
-    pub(in crate::app::model_preview) fn batch_culls_back(&self, batch: usize) -> bool {
-        if self.show_backfaces {
-            return false;
-        }
-        let Some(batch) = self.preview.batches.get(batch) else {
-            return true;
-        };
-        if matches!(batch.layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics) {
-            return false;
-        }
-        let material = usize::from(batch.material_index);
-        let group = self.preview.materials.get(material).map(|known| known.shader_group);
-        let decorators_two_sided = self.preview.decorators.as_ref().is_some_and(|set| set.two_sided);
-        !self
-            .textures
-            .as_ref()
-            .and_then(|textures| textures.get(material))
-            .is_some_and(|textures| textures.draws_both_sides(self.game_shaders, group, decorators_two_sided))
-    }
-
-    /// The outputs of the object that owns `material`.
-    pub(in crate::app::model_preview) fn outputs_of(&self, material: usize) -> [f32; 4] {
-        let object = self
-            .preview
-            .materials
-            .get(material)
-            .map_or(0, |material| material.object);
-        self.ce.outputs_of(object).unwrap_or([0.0; 4])
-    }
-
-    /// The function values of the object that owns `material`.
-    pub(in crate::app::model_preview) fn function_values_of(
-        &self,
-        material: usize,
-    ) -> Option<&super::functions::FunctionValues> {
-        let object = self
-            .preview
-            .materials
-            .get(material)
-            .map_or(0, |material| material.object);
-        self.function_values_of_object(object)
-    }
-
-    pub(in crate::app::model_preview) fn function_values_of_object(
-        &self,
-        object: u8,
-    ) -> Option<&super::functions::FunctionValues> {
-        if object == 0 {
-            return self.function_values.as_ref();
-        }
-        self.attached_values
-            .iter()
-            .find(|(owner, _)| *owner == object)
-            .map(|(_, values)| values)
-    }
-
-    /// The change colors of the object that owns `material`.
-    pub(in crate::app::model_preview) fn change_colors_of(&self, material: usize) -> [[f32; 3]; 4] {
-        let object = self
-            .preview
-            .materials
-            .get(material)
-            .map_or(0, |material| material.object);
-        self.change_colors_of_object(object)
-    }
-
-    /// The opened object's change colors by the selected variant; each
-    /// attached object has its own, as `object_set_initial_change_colors`
-    /// gives every object.
-    pub(in crate::app::model_preview) fn change_colors_of_object(
-        &self,
-        object: u8,
-    ) -> [[f32; 3]; 4] {
-        if object == 0 {
-            return self.change_colors;
-        }
-        if let Some((_, colors)) = self
-            .attached_colors
-            .iter()
-            .find(|(owner, _)| *owner == object)
-        {
-            return *colors;
-        }
-        self.ce.change_colors_of(object).unwrap_or([[1.0; 3]; 4])
-    }
-
-    /// Whether anything in the frame changes over time, so the view keeps
-    /// redrawing: an effect or simulation that runs, or a pass that animates.
-    pub(in crate::app::model_preview) fn moves(&self) -> bool {
-        // VISR's ping sweeps out while it is on.
-        if self.visr && self.preview.h3.vision.is_some() {
-            return true;
-        }
-        // What draws, lights or simulates outside the passes runs whatever
-        // the passes do.
-        if self.object_moves && has_effects(&self.preview) {
-            return true;
-        }
-        let Some(textures) = self.textures.as_ref() else {
-            return false;
-        };
-        // Halo 3 has no layers to ask: what moves it is all in `object_moves`.
-        if self.object_moves && textures.iter().any(|texture| texture.gen3.is_some()) {
-            return true;
-        }
-        self.visible_batches.iter().any(|&index| {
-            let Some(batch) = self.preview.batches.get(index) else {
-                return false;
-            };
-            textures
-                .get(batch.material_index as usize)
-                .is_some_and(|material| {
-                    Dx9Layer::ALL
-                        .iter()
-                        .filter(|layer| self.dx9_draws(**layer))
-                        .flat_map(|layer| &material.dx9_layers[*layer as usize])
-                        .any(|pass| {
-                            // The kept answer first; the outputs only when it is no.
-                            pass.moves()
-                                || pass.moves_with(&self.outputs_of(batch.material_index as usize))
-                                || (self.object_moves && pass.reads_outputs())
-                        })
-                })
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::app::model_preview::material_editor::MaterialKey;
+    use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+    use blam_sim::render::render_layers_dx9::Dx9Layer;
     use super::*;
 
     fn frame_of(state: &ModelPreviewState) -> ModelGpuFrame {
@@ -365,11 +178,11 @@ mod tests {
             &[(b"shad", "shaders\\overshield")],
         );
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
-        let overshield = crate::app::model_preview::gen3::shield_quantities::OVERSHIELD.to_owned();
+        let overshield = blam_sim::objects::damage_reach::OVERSHIELD.to_owned();
         assert!(!shader_input_names(data, 0).contains(&overshield));
-        let mut preview = (*data.preview).clone();
+        let mut preview = (*data.model).clone();
         preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);
-        data.preview = Arc::new(preview);
+        data.model = Arc::new(preview);
         assert!(shader_input_names(data, 0).contains(&overshield));
     }
 
@@ -378,8 +191,11 @@ mod tests {
     /// a single-sided one is, and with Game Shaders off every material is.
     #[test]
     fn only_a_two_sided_materials_batches_keep_their_backs() {
-        use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass};
-        use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+        use blam_sim::render_methods::render_state_dx9::Dx9Compare;
+        use blam_sim::render_methods::render_state_dx9::Dx9Cull;
+        use blam_sim::render_methods::render_state_dx9::Dx9Depth;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+        use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
         let state = ModelPreviewState::loaded_with_shaders_for_test(
             "objects\\leaves.render_model",
             &[(b"soso", "shaders\\leaf"), (b"soso", "shaders\\bark")],
@@ -388,9 +204,9 @@ mod tests {
         let depth = Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true };
         let mut both = Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth);
         both.cull = Dx9Cull::None;
-        let mut leaf = MaterialTextures::default();
+        let mut leaf = ResolvedMaterial::default();
         leaf.dx9_layers[0].push(both);
-        let mut bark = MaterialTextures::default();
+        let mut bark = ResolvedMaterial::default();
         bark.dx9_layers[0].push(Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth));
         frame.textures = Some(Arc::new(vec![leaf, bark]));
         frame.show_backfaces = false;
@@ -416,10 +232,10 @@ mod tests {
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
         let first = shader_input_names(data, 0);
         assert!(Arc::ptr_eq(&first, &shader_input_names(data, 0)), "found again for the same preview");
-        assert!(data.set_textures(vec![MaterialTextures::default()], false));
+        assert!(data.set_textures(vec![ResolvedMaterial::default()], false));
         assert!(!Arc::ptr_eq(&first, &shader_input_names(data, 0)), "kept over new textures");
         let textured = shader_input_names(data, 0);
-        data.preview = Arc::new((*data.preview).clone());
+        data.model = Arc::new((*data.model).clone());
         assert!(!Arc::ptr_eq(&textured, &shader_input_names(data, 0)), "kept over a new preview");
     }
 
@@ -435,7 +251,7 @@ mod tests {
         // As a load picks it.
         state.region_selections.insert(
             "body".to_owned(),
-            crate::app::model_preview::state::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+            blam_sim::models::render_model_markers::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
         );
         assert_eq!(frame_of(&state).visible_batches, [0, 1]);
         assert!(frame_of(&state).highlight.is_empty(), "nothing hovered");
@@ -447,7 +263,7 @@ mod tests {
         // Its region hidden, it has no part to light.
         state.region_selections.insert(
             "body".to_owned(),
-            crate::app::model_preview::state::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
+            blam_sim::models::render_model_markers::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
         );
         assert!(frame_of(&state).highlight.is_empty(), "hidden parts stay dark");
     }

@@ -8,7 +8,7 @@
 //! by writing to it and cleared by deleting it. The rows and their edits
 //! are the render method's own: the parameter blocks differ only in name
 //! (`material parameters`, and `function parameters` for the functions,
-//! which `apply_one_shader_op` resolves by the parameter's schema).
+//! which `blam_tags::render_method::editing::apply_shader_op` resolves by the parameter's schema).
 //!
 //! What the material holds is what the game reads: neither tag ships a baked
 //! postprocess (6977 of 6977 Halo 4 kit materials have an empty one), and
@@ -112,7 +112,7 @@ fn build_material_grid(
     // A Halo 5 tag names what it references by tag id, which the engine
     // reads as a placeholder when no path can be found for it here: id 0 is
     // none, any other is a tag this source can't open.
-    let unresolved = match blam_tags::halo5::unresolved_reference_id(&shader_path) {
+    let unresolved = match blam_tags::tag_files::single_tag_file_halo5::unresolved_reference_id(&shader_path) {
         Some(0) => {
             shader_path.clear();
             false
@@ -199,7 +199,7 @@ fn build_material_grid(
                 rows,
                 delete: BlockOp {
                     path: block.to_owned(),
-                    kind: BlockOpKind::Delete(own.parsed.index),
+                    kind: BlockEdit::Delete(own.parsed.index),
                 },
             }
         })

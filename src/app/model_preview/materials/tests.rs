@@ -9,10 +9,12 @@
 
 use crate::app::TagSource;
 use crate::app::{
-    model_preview::{data::RenderModelPreviewMaterial, panel::texture_resolve_note},
+    model_preview::panel::texture_resolve_note,
     export::load_referenced_tag_from_source,
 };
 use super::*;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+use blam_sim::models::models::RenderModelMaterial;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
 use std::path::PathBuf;
@@ -30,7 +32,7 @@ fn case_kit_root(case: &Case) -> Option<PathBuf> {
 /// way the preview loader does.
 /// The model's materials, or which step failed to read them. Once a kit is
 /// found, a model that does not read is a failure, not a skip.
-fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelPreviewMaterial>, String> {
+fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelMaterial>, String> {
     let tag = load_referenced_tag_from_source(source, rel, "render_model", *b"mode")
         .map_err(|error| format!("{rel}.render_model did not load: {error}"))?;
     let model = blam_tags::render_model::RenderModel::from_tag(&tag)
@@ -39,7 +41,7 @@ fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelPrevi
         model
             .materials
             .iter()
-            .map(|material| RenderModelPreviewMaterial {
+            .map(|material| RenderModelMaterial {
                 shader_path: material.render_method.clone(),
                 shader_group: material.render_method_group,
                 ..Default::default()
@@ -301,20 +303,20 @@ fn detail_tiling_comes_from_the_shaders_animator() {
 
 /// One classic shader, resolved the way the preview resolves a material.
 /// A material of the shader at `path`, of `group`, as a render model names one.
-fn material(path: &str, group: [u8; 4]) -> RenderModelPreviewMaterial {
-    RenderModelPreviewMaterial {
+fn material(path: &str, group: [u8; 4]) -> RenderModelMaterial {
+    RenderModelMaterial {
         shader_path: path.to_owned(),
         shader_group: u32::from_be_bytes(group),
         ..Default::default()
     }
 }
 
-fn resolve_classic(source: &TagSource, path: &str, group: [u8; 4]) -> MaterialTextures {
+fn resolve_classic(source: &TagSource, path: &str, group: [u8; 4]) -> ResolvedMaterial {
     resolve_classic_in(source, None, path, group)
 }
 
 /// [`resolve_classic`], in a kit whose root the kit names as `kit_root`.
-fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str, group: [u8; 4]) -> MaterialTextures {
+fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str, group: [u8; 4]) -> ResolvedMaterial {
     resolve_model_textures(
         source, kit_root,
         &[material(path, group)],
@@ -338,7 +340,7 @@ fn halo_ce_game_shaders_say_when_the_kits_shader_source_is_missing() {
         let source = kit_source_at(root, GameId::HaloCe);
         resolve_classic(&source, r"vehicles\scorpion\shaders\tread_left", *b"soso")
     };
-    let animated = |textures: &MaterialTextures| {
+    let animated = |textures: &ResolvedMaterial| {
         textures
             .dx9_layers
             .iter()
@@ -369,7 +371,7 @@ fn halo_ce_game_shaders_say_when_the_kits_shader_source_is_missing() {
     let (summary, detail) = crate::app::model_preview::panel::game_shaders_note(
         None,
         std::slice::from_ref(&missing),
-        &[RenderModelPreviewMaterial {
+        &[RenderModelMaterial {
             shader_path: r"vehicles\scorpion\shaders\tread_left".to_owned(),
             ..Default::default()
         }],
@@ -401,7 +403,7 @@ fn halo_ce_game_shaders_read_the_shader_source_from_the_kits_root() {
     let beside = resolve_classic(&source, tread, *b"soso");
     std::fs::remove_dir_all(&elsewhere).unwrap();
     assert_eq!(named.game_shaders_error, None, "found in the kit's root");
-    let error = beside.game_shaders_error.expect("not beside its tags folder");
+    let error = beside.description.game_shaders_error.expect("not beside its tags folder");
     assert!(error.contains(&elsewhere.join("monaco").join("shaders").join("fx").display().to_string()), "{error}");
 }
 
@@ -484,10 +486,10 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
     };
     let path = r"characters\grunt\shaders\grunt torso";
     let resolve = |permutation| {
-        let material = RenderModelPreviewMaterial {
+        let material = RenderModelMaterial {
             shader_path: path.to_owned(),
             shader_group: u32::from_be_bytes(*b"soso"),
-            ce: crate::app::model_preview::ce::CeMaterialLook {
+            ce: blam_sim::render::render_method_resolve_halo1::CeMaterialLook {
                 overlay: false,
                 permutation,
             },
@@ -502,13 +504,13 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
     let tag = load_referenced_tag_from_source(&source, &base, "bitmap", *b"bitm").unwrap();
     let count = blam_tags::bitmap::Bitmap::new(&tag).unwrap().len();
     assert!(count > 1, "{base} holds {count}");
-    let slot = |textures: &MaterialTextures| {
+    let slot = |textures: &ResolvedMaterial| {
         textures
             .get(TextureSlot::Base)
             .map(|image| image.rgba.clone())
             .unwrap()
     };
-    let pass = |textures: &MaterialTextures| match textures.dx9_layers[Dx9Layer::Lightmap as usize]
+    let pass = |textures: &ResolvedMaterial| match textures.dx9_layers[Dx9Layer::Lightmap as usize]
         [0]
     .textures[0]
         .bound_image()
@@ -587,14 +589,14 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
 /// Passes draw a material with no slots only while Game Shaders are on.
 #[test]
 fn a_material_of_passes_alone_is_bare_only_without_game_shaders() {
-    let materials = [RenderModelPreviewMaterial {
+    let materials = [RenderModelMaterial {
         shader_path: "shaders/emblem".to_owned(),
         ..Default::default()
     }];
-    let textures = [MaterialTextures {
+    let textures = [ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
         bare_without_passes: Some("no maps".to_owned()),
         ..Default::default()
-    }];
+    })];
     assert_eq!(texture_resolve_note(&textures, &materials, &[], true), None);
     let (summary, detail) = texture_resolve_note(&textures, &materials, &[], false).unwrap();
     assert!(
@@ -607,7 +609,7 @@ fn a_material_of_passes_alone_is_bare_only_without_game_shaders() {
 /// A material that drew untextured says why, instead of just looking flat.
 #[test]
 fn untextured_materials_say_why() {
-    let material = |path: &str| RenderModelPreviewMaterial {
+    let material = |path: &str| RenderModelMaterial {
         shader_path: path.to_owned(),
         ..Default::default()
     };
@@ -617,15 +619,15 @@ fn untextured_materials_say_why() {
         material("shaders/c"),
     ];
     let textures = [
-        MaterialTextures {
+        ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
             error: Some("shader tag not found".to_owned()),
             ..Default::default()
-        },
-        MaterialTextures {
+        }),
+        ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
             used_shader_parameters_only: true,
             ..Default::default()
-        },
-        MaterialTextures::default(),
+        }),
+        ResolvedMaterial::default(),
     ];
     let (summary, detail) = texture_resolve_note(&textures, &materials, &[], true).unwrap();
     assert_eq!(
@@ -788,16 +790,16 @@ fn kit_an_arrays_layers_are_whole_chains_apart() {
 fn game_shaders_say_what_they_left_out() {
     use crate::app::model_preview::panel::game_shaders_note;
     let materials = [
-        RenderModelPreviewMaterial {
+        RenderModelMaterial {
             shader_path: "shaders/a".to_owned(),
             ..Default::default()
         },
-        RenderModelPreviewMaterial {
+        RenderModelMaterial {
             shader_path: "shaders/b".to_owned(),
             ..Default::default()
         },
     ];
-    let translated = [MaterialTextures::default(), MaterialTextures::default()];
+    let translated = [ResolvedMaterial::default(), ResolvedMaterial::default()];
     assert_eq!(game_shaders_note(None, &translated, &materials), None);
     assert_eq!(
         game_shaders_note(
@@ -809,11 +811,11 @@ fn game_shaders_say_what_they_left_out() {
         "a context alone is not something left out"
     );
     let textures = [
-        MaterialTextures::default(),
-        MaterialTextures {
+        ResolvedMaterial::default(),
+        ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
             game_shaders_error: Some("no definition".to_owned()),
             ..Default::default()
-        },
+        }),
     ];
     let renderer = Some((
         vec!["the scene target was not made: incomplete".to_owned()],
@@ -829,11 +831,11 @@ fn game_shaders_say_what_they_left_out() {
          Context: OpenGL 3.3"
     );    // A material that lost one of its pass layers is named too, with why.
     let dropped = [
-        MaterialTextures {
+        ResolvedMaterial::from(blam_sim::render_methods::material_resolve::textures::MaterialTextures {
             passes_dropped: Some("its transparent passes were left out: a.psh".to_owned()),
             ..Default::default()
-        },
-        MaterialTextures::default(),
+        }),
+        ResolvedMaterial::default(),
     ];
     let (_, detail) = game_shaders_note(None, &dropped, &materials).unwrap();
     assert!(
@@ -845,7 +847,7 @@ fn game_shaders_say_what_they_left_out() {
 /// A resolved material, as a hash of everything it holds: written out as
 /// `Debug` straight into the hasher, maps and all, so a large map costs no
 /// string.
-fn fingerprint(texture: &MaterialTextures) -> u64 {
+fn fingerprint(texture: &ResolvedMaterial) -> u64 {
     use std::fmt::Write as _;
     use std::hash::Hasher as _;
     struct Hashing(std::collections::hash_map::DefaultHasher);
@@ -857,7 +859,7 @@ fn fingerprint(texture: &MaterialTextures) -> u64 {
     }
     let mut hashing = Hashing(Default::default());
     // Its own passes are bookkeeping; what draws is the rest.
-    let drawn = MaterialTextures { own_dx9_layers: Default::default(), ..texture.clone() };
+    let drawn = ResolvedMaterial { own_dx9_layers: Default::default(), ..texture.clone() };
     write!(hashing, "{drawn:?}").unwrap();
     hashing.0.finish()
 }
@@ -882,7 +884,7 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
         let Some(source) = kit_source(game) else { continue };
         let Some(root) = kit_root(game) else { continue };
         let data = crate::app::model_preview::harness::kit::kit_preview(&root, game, path, extension, *group);
-        let materials = &data.preview.materials;
+        let materials = &data.model.materials;
         let whole = resolve_model_textures(&source, None, materials, true);
         let mut caches = resolve_caches(&source);
         for index in (0..whole.len()).filter(|&index| !materials[index].shader_path.is_empty()).take(limit) {

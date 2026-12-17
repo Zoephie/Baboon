@@ -4,8 +4,7 @@
 //! `simple_lights` the static pass reads. Cheap lights draw in screen space.
 //!
 //! Moved to `blam_sim::objects::object_lights_reach`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-pub use blam_sim::objects::object_lights_reach::*;
-#[cfg(test)]
 mod own_tests;

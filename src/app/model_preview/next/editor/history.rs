@@ -13,7 +13,7 @@
 use std::collections::VecDeque;
 
 use super::selection::Selection;
-use super::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 
 /// The two deques.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -83,7 +83,8 @@ impl NavigationHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::editor::subjects::{ObjectType, SubjectSource};
+    use blam_sim::objects::object_placement::ObjectType;
+    use blam_sim::scenario::scenario_subjects::SubjectSource;
 
     fn one(i: u32) -> Selection {
         Selection::single(SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: i })

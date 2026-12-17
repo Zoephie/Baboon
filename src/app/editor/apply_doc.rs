@@ -247,7 +247,7 @@ mod tests {
         let add = DeferredOps {
             block_ops: vec![BlockOp {
                 path: "regions".to_owned(),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             }],
             ..DeferredOps::default()
         };
@@ -267,7 +267,7 @@ mod tests {
         let add = || DeferredOps {
             block_ops: vec![BlockOp {
                 path: "regions".to_owned(),
-                kind: BlockOpKind::Add,
+                kind: BlockEdit::Add,
             }],
             ..DeferredOps::default()
         };
@@ -281,7 +281,7 @@ mod tests {
                 opened_at,
                 tag_key: KEY.to_owned(),
                 path: "regions".to_owned(),
-                kind: BlockOpKind::Delete(0),
+                kind: BlockEdit::Delete(0),
                 message: String::new(),
                 confirm_label: "Delete".to_owned(),
             });

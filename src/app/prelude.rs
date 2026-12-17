@@ -18,7 +18,6 @@ pub(in crate::app) use std::sync::{
     mpsc::{self, Receiver, Sender},
 };
 
-pub(in crate::app) use blam_tags::bitmap::decode::decode_to_rgba8;
 pub(in crate::app) use blam_tags::paths::{
     contained_path, derive_tags_root, group_tag_to_extension, resolve_tag_path, tag_ref_path,
     UnsafePath,
@@ -32,7 +31,7 @@ pub(in crate::app) use blam_tags::render_method::{
 pub(in crate::app) use blam_tags::{
     AssFile, Bitmap, BlobFunction, ColorGraphType, CurvePointMode, CurveSegmentType, Endian,
     FoundationMasterType as EngineMasterType, FunctionEncoding, FunctionCurve, FunctionFlags,
-    FunctionType, H2Function, JmsFile, RenderModel, SchemaEnum, StringIdData,
+    FunctionType, H2Function, JmsFile, SchemaEnum, StringIdData,
     TagBlock, TagField, TagFieldData, TagFieldType, TagFile, TagFunction, TagFunctionEditor,
     TagReferenceData, TagResource, TagResourceKind, TagStruct, format_group_tag,
     parse_group_tag,
@@ -53,8 +52,8 @@ pub(in crate::app) use crate::core::game::{GameFacts, GameId, game_for_launch_fl
 pub(in crate::app) use crate::core::format::{TagNameIndex, format_value, group_label};
 pub(in crate::app) use crate::core::process::background_command;
 pub(in crate::app) use crate::core::source::{
-    DependencyRef, EkFolderAlias, EntryIndexRefresh, KitLayout, LoadedSourceData,
-    NewContainerTemplate, ReverseDependencyIndex, TagEntry, TagEntryLocation,
+    TagDependency, EkFolderAlias, EntryIndexRefresh, KitLayout, LoadedSourceData,
+    NewContainerTemplate, TagDependencies, TagEntry, TagEntryLocation,
     TagSource, TagTree, TagTreeNode, load_editing_kit_layout, load_folder,
     load_folder_node_entries, load_iostore_container, load_iostore_container_set,
     load_monolithic_blob_index, load_single_file, loose_file_entry, read_entry, read_entry_stamped,
@@ -64,7 +63,7 @@ pub(in crate::app) use crate::core::source::{
 pub(in crate::app) use crate::core::document::journal::*;
 pub(in crate::app) use crate::core::document::ops::*;
 pub(in crate::app) use crate::core::document::TagDocument;
-pub(in crate::app) use crate::core::document::disk::{DiskCheck, DiskStamp};
+pub(in crate::app) use blam_tags::tag_files::tag_files_sync::{TagFileCheck, TagFileStamp};
 #[cfg(test)]
 pub(in crate::app) use crate::core::document::Dirty;
 pub(in crate::app) use crate::core::keywords::*;

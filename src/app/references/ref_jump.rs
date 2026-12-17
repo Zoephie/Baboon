@@ -353,7 +353,7 @@ impl Baboon {
         let ext = group_extension(&kit.names, group_tag).unwrap_or("");
         // Tolerate a path that already carries its extension (e.g. a shader
         // bitmap ref), so we don't double-append.
-        let rel = strip_extension_ci(rel_path, ext).to_owned();
+        let rel = strip_extension_ignore_ascii_case(rel_path, ext).to_owned();
         let abs = blam_tags::paths::resolve_tag_path(&root, &rel, ext);
         if !abs.exists() {
             return Err(format!(
@@ -455,10 +455,10 @@ mod tests {
     #[test]
     fn a_carried_extension_is_stripped_in_any_case() {
         for rel in [r"a\b.bitmap", r"a\b.BITMAP", r"a\b.Bitmap", r"a\b"] {
-            assert_eq!(strip_extension_ci(rel, "bitmap"), r"a\b", "{rel}");
+            assert_eq!(strip_extension_ignore_ascii_case(rel, "bitmap"), r"a\b", "{rel}");
         }
-        assert_eq!(strip_extension_ci(r"a\bbitmap", "bitmap"), r"a\bbitmap");
-        assert_eq!(strip_extension_ci("map", "bitmap"), "map");
+        assert_eq!(strip_extension_ignore_ascii_case(r"a\bbitmap", "bitmap"), r"a\bbitmap");
+        assert_eq!(strip_extension_ignore_ascii_case("map", "bitmap"), "map");
     }
 
     fn scratch_root(name: &str) -> PathBuf {

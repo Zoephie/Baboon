@@ -9,16 +9,17 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blam_sim::tag_files::TagProvider as _;
 use blam_tags::TagFile;
 use eframe::egui;
 
 use super::lighting::{leaf, note, subject_rows};
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::editor::selection::EditorTabState;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::overlay::lights;
-use crate::app::model_preview::next::overlay::sound::{self, AcousticKind, SoundData, SoundSceneryMarker};
+use blam_sim::sound::sound_acoustics_definitions::AcousticKind;
+use blam_sim::sound::sound_scenery::{SoundData, SoundSceneryMarker};
+use crate::app::model_preview::next::overlay::sound;
 use crate::app::model_preview::next::overlay::{self, CARD_SOUND, count_line, element_list, element_text};
 use crate::app::ui_kit::button_icons::ButtonIcon;
 

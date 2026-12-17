@@ -1,43 +1,25 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::read_sprite_shader;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
-#[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::{
-    ParticleCorner, SpriteShader, lightmap_tint, particle_exposure,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::random::{high24_over_2_24, lcg_step};
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::strips::load::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::strips::field::*;
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::effects::effects::EffectOnsets;
+use blam_sim::effects::effects::EffectTimes;
+use blam_sim::effects::particles::SpriteShader;
+use blam_tags::math::real_math::dot;
+use blam_sim::effects::strips::load::*;
+use blam_sim::effects::strips::field::*;
 
-use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
-use crate::app::{TagSource, export::load_referenced_tag_from_source};
-use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
-use super::contrail::RunningContrail;
-use super::geometry::*;
-use super::*;
+use blam_sim::render::render_exposure::stops_alt_exposure;
+use blam_sim::render::render_exposure::stops_exposure;
+use blam_tags::tag_file_backends::TagSource;
+use crate::app::export::load_referenced_tag_from_source;
+use blam_sim::render::render_exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use blam_tags::render_method::AlphaBlendMode;
+use blam_sim::effects::strips::contrail::RunningContrail;
+use blam_sim::effects::strips::geometry::*;
 use crate::app::model_preview::harness::kit::kit_source;
-use crate::app::model_preview::particles::{ParticleDraw, SimFrame};
-use crate::core::game::GameId;
+use blam_sim::effects::particles::ParticleDraw;
+use blam_sim::effects::particles::SimFrame;
+use blam_tags::game::GameId;
 use std::sync::Arc;
 
 #[test]
@@ -254,7 +236,7 @@ fn carried_strip() -> Arc<Gen3StripAt> {
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
-        follow: crate::app::model_preview::common::view::PartFollow::Turned,
+        follow: blam_sim::render::render_view::PartFollow::Turned,
         carried: true,
         end: None,
         only_under: None,
@@ -276,7 +258,8 @@ fn carried_strip() -> Arc<Gen3StripAt> {
 /// marker, is not. Control: with both at markers nothing moves.
 #[test]
 fn a_beams_far_end_is_placed_by_its_own_location() {
-    use crate::app::model_preview::common::view::{PartFollow, PlacementTurn};
+    use blam_sim::render::render_view::PartFollow;
+    use blam_sim::render::render_view::PlacementTurn;
     let turn = PlacementTurn::of(&[0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 10.0, 20.0, 30.0]);
     let at_marker = Gen3StripAt { carried: false, end: Some((0, [1.0, 0.0, 0.0], PartFollow::Turned)), ..(*carried_strip()).clone() };
     assert!(at_marker.placed_by(&turn).is_none(), "the control: both ends turn with the object");
@@ -411,7 +394,7 @@ fn a_reach_beam_fades_its_sides_seen_edge_on() {
 /// `particle_exposure`'s rule, at the stops: Halo 3's at its own.
 #[test]
 fn a_reach_strip_is_exposed_by_its_blend_and_the_stops() {
-    let blended = |blend: Gen3Blend, reach: bool| {
+    let blended = |blend: AlphaBlendMode, reach: bool| {
         let mut shader = SpriteShader::blank();
         shader.blend = blend;
         StripLook {
@@ -421,17 +404,17 @@ fn a_reach_strip_is_exposed_by_its_blend_and_the_stops() {
         }
     };
     let red = |look: &StripLook, stops: f32| exposed(look, [1.0, 0.0, 0.0], 1.0, 1.0, stops)[0];
-    let additive = blended(Gen3Blend::Additive, true);
+    let additive = blended(AlphaBlendMode::Additive, true);
     assert_eq!(red(&additive, 0.0), stops_alt_exposure(0.0)[1]);
     assert_eq!(red(&additive, 1.0), stops_alt_exposure(1.0)[1]);
     assert_ne!(red(&additive, 1.0), red(&additive, 0.0));
     assert_eq!(
-        red(&blended(Gen3Blend::AlphaBlend, true), 1.0),
+        red(&blended(AlphaBlendMode::AlphaBlend, true), 1.0),
         stops_exposure(1.0)[0]
     );
-    assert_eq!(red(&blended(Gen3Blend::Multiply, true), 1.0), 1.0);
+    assert_eq!(red(&blended(AlphaBlendMode::Multiply, true), 1.0), 1.0);
     assert_eq!(
-        red(&blended(Gen3Blend::Additive, false), 1.0),
+        red(&blended(AlphaBlendMode::Additive, false), 1.0),
         FIXED_EXPOSURE,
         "Halo 3's ignore the stops"
     );
@@ -516,7 +499,7 @@ fn looks_of(
         .into_iter()
         .map(|element| {
             read_strip_look(
-                &crate::app::model_preview::load::TagReader::new(source),
+                &crate::app::model_preview::load::reader::TagReader::new(source),
                 element,
                 beam,
             )
@@ -540,7 +523,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         *b"beam",
         "beams",
     );
-    use crate::app::model_preview::particles::ParticleAlbedo;
+    use blam_sim::effects::particles::ParticleAlbedo;
     assert_eq!(beams[1].shader.albedo, ParticleAlbedo::Palette2dPlasma);
     assert_eq!(beams[2].shader.albedo, ParticleAlbedo::PalettePlasma);
     for plasma in &beams[1..3] {
@@ -627,7 +610,7 @@ fn profiles_age_out() {
 /// still lands, on the object's origin, as a start's does.
 #[test]
 fn a_beam_ends_at_the_marker_under_its_starts_permutation() {
-    use crate::app::model_preview::data::RenderModelPreviewMarker;
+    use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
     let marker = |name: &str, x: f32, under: Option<(&str, &str)>| RenderModelPreviewMarker {
         name: name.to_owned(),
         node_index: 0,
@@ -649,7 +632,7 @@ fn a_beam_ends_at_the_marker_under_its_starts_permutation() {
     assert!(beam_end(&[], &marker("muzzle", 0.0, None)).is_none());
 
     // `root` answers on a model with no `root` marker, through `part_markers`.
-    let roots = crate::app::model_preview::effects::part_markers(&ends, "root", false);
+    let roots = blam_sim::effects::effects::part_markers(&ends, "root", false);
     let end = beam_end(&roots, &marker("muzzle", 0.0, None)).expect("root always lands");
     assert_eq!(end.position, [0.0; 3]);
 }

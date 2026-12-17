@@ -50,17 +50,17 @@ use blam_tags::{TagBlock, TagField, TagFieldData, TagStruct, TagStructDefinition
 use eframe::egui;
 
 use super::{CardCx, CardDef, CardId, GameSet, LogLevel, REGISTRY, ToolbarMenu, palettes};
-use crate::app::model_preview::next::camera::free::STAND_OFF_DISTANCE;
+use blam_sim::camera::flying_camera::STAND_OFF_DISTANCE;
 use crate::app::model_preview::next::editor::catalog::{self, CatalogRow, ElementPath, NodeKind};
 use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::selection::{ClickModifier, EditorTabState, Selection};
-use crate::app::model_preview::next::editor::subjects::{SubjectRef, SubjectSource};
-use crate::app::model_preview::next::scene::VisibleSet;
+use blam_sim::scenario::scenario_subjects::{SubjectRef, SubjectSource};
+use blam_render::render::render_visibility::VisibleSet;
 use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
 use crate::app::ui_kit::style::text_dark;
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind, PendingFieldEdit};
+use crate::core::document::ops::{BlockOp, BlockEdit, PendingFieldEdit};
 
 /// The card, as the sidebar's registry lists it.
 pub const CARD: CardDef = CardDef {
@@ -812,7 +812,7 @@ pub fn folder_add_ops(root: TagStruct<'_>, name: &str, parent: Option<usize>) ->
     // it there (`GrowAndSet` appends only up to `len`).
     let grow = |field: &str, input: String| BlockOp {
         path: FOLDERS_BLOCK.to_owned(),
-        kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: field.to_owned(), input, fill: None },
+        kind: BlockEdit::GrowAndSet { len: len + 1, index: len, field: field.to_owned(), input, fill: None },
     };
     Ok(DeferredOps { block_ops: vec![grow("name", name.to_owned()), grow("parent folder", parent_input)], ..DeferredOps::default() })
 }
@@ -967,7 +967,7 @@ pub fn folder_delete_ops(root: TagStruct<'_>, index: usize, mode: FolderDelete) 
             for child in folders.iter().filter(|child| child.parent == Some(index)) {
                 ops.pending.push(PendingFieldEdit { path: format!("{FOLDERS_BLOCK}[{}]/parent folder", child.index), input: parent.clone() });
             }
-            ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockOpKind::Delete(index) });
+            ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockEdit::Delete(index) });
         }
         FolderDelete::DeleteContents => {
             let tree = folder_and_below(&folders, index);
@@ -979,10 +979,10 @@ pub fn folder_delete_ops(root: TagStruct<'_>, index: usize, mode: FolderDelete) 
             // then each block from its highest index down.
             doomed.sort_by(|a, b| b.0.matches('[').count().cmp(&a.0.matches('[').count()).then_with(|| b.0.cmp(&a.0)).then_with(|| b.1.cmp(&a.1)));
             for (block_path, i) in doomed {
-                ops.block_ops.push(BlockOp { path: block_path, kind: BlockOpKind::Delete(i) });
+                ops.block_ops.push(BlockOp { path: block_path, kind: BlockEdit::Delete(i) });
             }
             for folder in tree.into_iter().rev() {
-                ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockOpKind::Delete(folder) });
+                ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockEdit::Delete(folder) });
             }
         }
     }
@@ -1255,7 +1255,8 @@ fn draw_instance_actions(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameI
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::editor::subjects::{ElementIndex, SubjectBlockId};
+    use blam_sim::scenario::scenario_subjects::ElementIndex;
+    use blam_sim::scenario::scenario_subjects::SubjectBlockId;
     use crate::app::model_preview::next::host::panel::LevelViewInner;
     use crate::app::model_preview::next::host::sidebar::PanelRequests;
     use blam_tags::TagFile;
@@ -1336,8 +1337,6 @@ mod tests {
     #[test]
     fn kit_counts_equal_the_engine_subject_tables() {
         use blam_sim::scenario::scenario_subjects::read_subjects;
-        use blam_sim::tag_files::TagProvider as _;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let levels = [
             (GameId::HaloCe, "levels\\a10\\a10"),
             (GameId::Halo2, "scenarios\\solo\\07a_highcharity\\07a_highcharity"),
@@ -1348,7 +1347,7 @@ mod tests {
         ];
         for (game, path) in levels {
             let Some(tags) = crate::app::model_preview::harness::kit::kit_root(game) else { continue };
-            let mut provider = SourceProvider::loose(&tags, game, &definitions_root());
+            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
             let tag = match provider.read_tag("scenario", path) {
                 Ok(tag) => tag,
                 Err(error) => {

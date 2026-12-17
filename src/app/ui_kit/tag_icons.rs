@@ -270,7 +270,7 @@ fn look_up_tag_icon(group_tag: u32, game: GameId) -> TagIcon {
 /// group that inherits `render_method` (Halo 3 on: terrain, glass, screen,
 /// ...) or Halo CE's `shader` (environment, model, the transparent types).
 /// By ancestry, so a subclass a game adds gets the icon without being listed.
-fn is_shader_group(groups: &crate::app::help::GroupHierarchy, group_tag: u32, name: &str) -> bool {
+fn is_shader_group(groups: &crate::app::help::TagGroupTable, group_tag: u32, name: &str) -> bool {
     (group_tag == u32::from_be_bytes(*b"shad") && name == "shader")
         || groups.is_a(group_tag, u32::from_be_bytes(*b"rm  "))
         || groups.is_a(group_tag, u32::from_be_bytes(*b"shdr"))

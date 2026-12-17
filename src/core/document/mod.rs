@@ -3,9 +3,6 @@
 //! how they apply; and how typed text becomes a field value.
 
 pub(crate) mod apply;
-pub(crate) mod disk;
-#[cfg(test)]
-pub(crate) mod h2_test_support;
 pub(crate) mod journal;
 pub(crate) mod ops;
 pub(crate) mod value;
@@ -14,7 +11,7 @@ use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use disk::DiskStamp;
+use blam_tags::tag_files::tag_files_sync::TagFileStamp;
 use journal::{EditJournal, StepState};
 
 /// Whether a document diverges from its last save, and how many times it has
@@ -98,7 +95,7 @@ pub(crate) struct TagDocument {
     /// was then. `None` when there is no such file, or it is not known (a
     /// container tag, a new tag, a reimported bitmap): those are not checked
     /// for changes on disk.
-    pub(crate) disk: Option<DiskStamp>,
+    pub(crate) disk: Option<TagFileStamp>,
 }
 
 /// Where the journal stood when a document last matched its file.

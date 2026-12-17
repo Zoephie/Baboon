@@ -102,7 +102,7 @@ struct LoadedKit {
     names: TagNameIndex,
     entries: Vec<TagEntry>,
     tree: TagTree,
-    index: crate::core::source::ReverseDependencyIndex,
+    index: crate::core::source::TagDependencies,
 }
 
 fn load_kit(rows: &mut Rows, label: &str, root: &std::path::Path, game: GameId) -> LoadedKit {
@@ -404,7 +404,7 @@ fn io_timings_no_kit() {
     })
     .unwrap();
     assert_eq!(state.rows.len(), 1000);
-    let deletes: Vec<BlockOpKind> = (0..1000).step_by(2).rev().map(BlockOpKind::Delete).collect();
+    let deletes: Vec<BlockEdit> = (0..1000).step_by(2).rev().map(BlockEdit::Delete).collect();
     let staged = rows.time("BlockTableState::stage_all, delete 500 of 1,000 (PR142-C2-blocks-08)", label, "synthetic H3 scenario scenery", |_| None, || {
         state.stage_all(deletes, &names)
     });

@@ -18,7 +18,7 @@ pub use gestures::{Gestures, ScrollMeaning};
 use super::state::with_tab_state;
 use crate::app::model_preview::next::camera::bookmarks::Bookmarks;
 use crate::app::model_preview::next::editor::selection::ClickModifier;
-use crate::app::model_preview::next::scene::bounds::Aabb;
+use blam_tags::math::real_math::Aabb;
 use crate::app::model_preview::next::host::toolbar::ToolMode;
 use bindings::{SPEED_MAX, SPEED_MIN, WHEEL_SPEED_STEP};
 
@@ -238,6 +238,9 @@ pub struct ViewportState {
     /// The egui frame whose input was last read (a discarded pass that
     /// runs again must not fly twice).
     pub last_frame: Option<u64>,
+    /// The camera is flying: it flew on a frame since which one of the
+    /// movement keys has stayed held (the pointer may have left the view).
+    pub flying: bool,
     /// The level view's horizontal field of view in degrees, set in the
     /// Camera card; `None` is the game's own default
     /// (`camera::game_fov::default_horizontal_fov_degrees`).
@@ -250,8 +253,9 @@ pub struct ViewportState {
 /// (`camera::game_fov::game_vertical_fov`). Without a game, the free
 /// camera's own.
 pub fn level_fov_y(game: Option<crate::core::game::GameId>, fov_degrees: Option<f32>, size: [u32; 2]) -> f32 {
-    use crate::app::model_preview::next::camera::game_fov::{default_horizontal_fov_degrees, game_vertical_fov};
-    let Some(game) = game else { return crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y };
+    use blam_sim::render::render_cameras::default_horizontal_fov_degrees;
+    use blam_sim::render::render_cameras::game_vertical_fov;
+    let Some(game) = game else { return blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y };
     let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
     game_vertical_fov(game, fov_degrees.unwrap_or_else(|| default_horizontal_fov_degrees(game)), aspect)
 }
@@ -262,16 +266,16 @@ pub fn with_viewport_state<R>(ctx: &egui::Context, tab_key: &str, f: impl FnOnce
     with_tab_state::<ViewportState, R>(ctx, tab_key, f)
 }
 
-/// The frame on which a viewport last flew with Ctrl held, for
-/// [`claims_shortcut`].
+/// The frame on which a viewport was last flying, for [`claims_shortcut`].
 #[derive(Clone, Copy, Debug, Default)]
 struct FlyingClaim(u64);
 
 fn flying_claim_id() -> egui::Id {
-    egui::Id::unique("scenario-viewport-flying-with-ctrl")
+    egui::Id::unique("scenario-viewport-flying")
 }
 
-/// Record that a viewport is flying with Ctrl held this frame.
+/// Record that a viewport is flying this frame (a movement key it flew with
+/// is still held).
 pub(super) fn claim_flight(ctx: &egui::Context) {
     // Read before the memory lock (a context call inside it deadlocks).
     let frame = ctx.cumulative_frame_nr();
@@ -280,12 +284,15 @@ pub(super) fn claim_flight(ctx: &egui::Context) {
 
 /// Whether the app's shortcut for `key` must stand down while `modifiers`
 /// (the modifiers held now, not the shortcut's pattern) are down, because a
-/// scenario viewport is flying with Ctrl held (Sapien's ×10
-/// boost): on Windows and Linux Ctrl+W closes the tab and Ctrl+S saves, and
-/// a key repeat of W while Ctrl boosts would close the tab. Only the
+/// scenario viewport is flying (Ctrl is Sapien's ×10 boost): on Windows and
+/// Linux Ctrl+W closes the tab and Ctrl+S saves, and a key repeat of the W
+/// being flown with, once Ctrl is down, would close the tab. Only the
 /// movement keys, only with Ctrl as the command, only while the viewport
-/// flew on the previous frame. The app's shortcut table consults it (a lead
-/// line in `shell/actions.rs`).
+/// was flying on the previous frame: from the frame it flew (boosted or
+/// not) until every movement key is let go, the pointer on the view or
+/// not. Ctrl+W from rest still closes. The app's shortcut table, which runs
+/// before the view each frame, consults it (a lead line in
+/// `shell/actions.rs`).
 pub fn claims_shortcut(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
     if !modifiers.ctrl || modifiers.mac_cmd || !bindings::MOVE_KEYS.contains(&key) {
         return false;
@@ -308,7 +315,7 @@ mod tests {
         let h4 = level_fov_y(Some(GameId::Halo4), None, [1920, 1080]).to_degrees();
         assert!((h4 - 49.10).abs() < 0.05, "{h4}");
         assert!(level_fov_y(Some(GameId::Halo4), Some(90.0), [1920, 1080]).to_degrees() > h4);
-        assert_eq!(level_fov_y(None, None, [1920, 1080]), crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y, "control");
+        assert_eq!(level_fov_y(None, None, [1920, 1080]), blam_sim::camera::flying_camera::FLYING_CAMERA_FOV_Y, "control");
     }
 
     #[test]

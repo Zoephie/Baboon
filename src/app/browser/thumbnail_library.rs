@@ -242,12 +242,8 @@ pub(in crate::app) fn drop_modified_thumbnails(thumbnails: &Mutex<ThumbnailCache
     dropped
 }
 
-/// A bitmap decoded small enough to draw in a grid cell.
-pub(in crate::app) struct ThumbnailImage {
-    pub(in crate::app) rgba: Vec<u8>,
-    pub(in crate::app) width: usize,
-    pub(in crate::app) height: usize,
-}
+/// A decoded thumbnail: the engine's.
+pub(in crate::app) use blam_tags::bitmap::level::ThumbnailImage;
 
 /// How many `cell`-wide thumbnails fit across `usable` points.
 ///

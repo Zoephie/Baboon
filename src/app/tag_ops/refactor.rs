@@ -606,7 +606,7 @@ pub(in crate::app) struct RefactorSnapshot<'a> {
     /// Shared with the source it was taken from, not copied; a worker that
     /// changes it takes its own copy then (see [`merge_refactored_entries`]).
     pub(in crate::app) all_entries: Arc<Vec<TagEntry>>,
-    pub(in crate::app) reverse_dependencies: Option<ReverseDependencyIndex>,
+    pub(in crate::app) reverse_dependencies: Option<TagDependencies>,
 }
 
 /// Which folder a folder refactor moves or copies, and where to.
@@ -755,10 +755,10 @@ pub(in crate::app) fn prepare_refactor_index(
     source: &TagSource,
     names: &TagNameIndex,
     previous_entries: &[TagEntry],
-    existing: Option<ReverseDependencyIndex>,
+    existing: Option<TagDependencies>,
     report: FolderJobProgress<'_>,
     cancelled: &(impl Fn() -> bool + Sync),
-) -> Result<(Vec<TagEntry>, ReverseDependencyIndex, RefactorIndexChanges), String> {
+) -> Result<(Vec<TagEntry>, TagDependencies, RefactorIndexChanges), String> {
     let FolderJobProgress { tx, kind, label } = report;
     let (Some(root), game) = (source.loose_root(), source.game()) else {
         return Err("Moving, copying and deleting tags needs a loose tags folder".into());
@@ -908,7 +908,7 @@ pub(in crate::app) fn persist_refactor_indexes(
     root: &Path,
     game: Option<GameId>,
     entries: &[TagEntry],
-    index: Option<&ReverseDependencyIndex>,
+    index: Option<&TagDependencies>,
     changes: &RefactorIndexChanges,
     tx: &Sender<WorkerMessage>,
 ) {
@@ -1126,7 +1126,7 @@ struct CopyFinish<'a> {
     new_entries: Vec<TagEntry>,
     /// The kit's entries and reverse-dependency index as the job started.
     existing_entries: Arc<Vec<TagEntry>>,
-    existing_index: Option<ReverseDependencyIndex>,
+    existing_index: Option<TagDependencies>,
     /// What was copied where, ahead of the counts in the terminal.
     lines: Vec<String>,
 }
@@ -1616,7 +1616,7 @@ pub(in crate::app) fn affected_move_rewrite_entries(
     old_entries: &[TagEntry],
     new_entries: &[TagEntry],
     rewrites: &HashMap<(u32, String), String>,
-    reverse_dependencies: Option<&ReverseDependencyIndex>,
+    reverse_dependencies: Option<&TagDependencies>,
 ) -> Vec<TagEntry> {
     let old_keys = old_entries
         .iter()
@@ -1764,7 +1764,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
 }
 
 pub(in crate::app) fn refresh_reverse_dependency_index_after_refactor(
-    index: &mut ReverseDependencyIndex,
+    index: &mut TagDependencies,
     source: &TagSource,
     moved: bool,
     old_entries: &[TagEntry],
@@ -2391,7 +2391,7 @@ mod tests {
             .unwrap();
         }
         let entries = kit.entries();
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         for entry in &entries {
             index.set_tag_dependencies(entry.key.clone(), Vec::new());
         }
@@ -3949,17 +3949,17 @@ mod tests {
             (shader, "objects\\characters\\jackal\\jackal".to_owned()),
             "zoeph_test\\jackal\\jackal".to_owned(),
         );
-        let mut reverse = ReverseDependencyIndex::default();
+        let mut reverse = TagDependencies::default();
         reverse.set_tag_dependencies(
             outside_model.key.clone(),
-            vec![DependencyRef {
+            vec![TagDependency {
                 group_tag: shader,
                 rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
             }],
         );
         reverse.set_tag_dependencies(
             old_shader.key,
-            vec![DependencyRef {
+            vec![TagDependency {
                 group_tag: shader,
                 rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
             }],

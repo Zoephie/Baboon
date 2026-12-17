@@ -23,10 +23,10 @@ use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
 use crate::app::editor::fields::{BoxPart, draw_foundation_card, draw_resettable_card};
-use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, weapon_dropdown};
-use crate::app::model_preview::weapons::WeaponOption;
+use blam_sim::units::units::WeaponOption;
 use crate::app::model_preview::state::ModelPreviewBackground;
 use crate::app::model_preview::{ModelPreviewSectionPart, SectionKind, draw_model_preview_section_with_header_wrap};
 use crate::app::TagSource;
@@ -792,7 +792,7 @@ fn build(
     let mut shaders: HashMap<String, Option<Arc<super::read_h2::H2Shading>>> = HashMap::new();
     let mut inputs = BTreeSet::new();
     let mut shader_reads_of = Vec::new();
-    let mut sources = Gen3Sources::new(source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), source);
     let no_render = super::read::Render::default();
     for (collection_index, collection) in hud.collections.iter().enumerate() {
         for (widget_index, widget) in collection.widgets.iter().enumerate() {
@@ -809,7 +809,7 @@ fn build(
                     // last bullet of an empty meter (blue 4 of 255) fell under
                     // the shader's cut and lit.
                     if kind != HudKind::Chud {
-                        image.bitmap.1 = crate::app::model_preview::common::image::ImageTexels::Linear;
+                        image.bitmap.1 = blam_sim::bitmaps::bitmap_images::ImageTexels::Linear;
                     }
                     // CE places a sprite by its whole rectangle, the sheet's
                     // padding included, as it does a bitmap by its whole
@@ -833,7 +833,7 @@ fn build(
             if let Some(file) = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render))
                 && !passes.contains_key(file)
             {
-                passes.insert(file.to_owned(), sources.chud_pass(file).and_then(super::pass::HudPass::of_linked).map(Arc::new));
+                passes.insert(file.to_owned(), super::pass::chud_pass(&mut sources, file).and_then(super::pass::HudPass::of_linked).map(Arc::new));
             }
             if let Some(path) = &widget.base.h2_shader {
                 let shading = shaders
@@ -1012,7 +1012,7 @@ fn list_weapons(ctx: &egui::Context, state: &mut HudPreviewState, source: &TagSo
                     listed
                         .into_iter()
                         .map(|weapon| {
-                            let dual = weapon.dual();
+                            let dual = weapon.dual || weapon.only_dual;
                             ListedWeapon { option: weapon.option, dual }
                         })
                         .collect(),

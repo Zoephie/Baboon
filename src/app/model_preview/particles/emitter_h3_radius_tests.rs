@@ -1,96 +1,13 @@
 //! Tests of `crate::app::model_preview::particles::emitter` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::ViewFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::effects::EffectOnsets;
-#[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectTimes, OpenEffect, for_each_attached_effect, part_runs_by,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::Gen3Bitmap;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::exposure::{probe_of_lighting, stops_alt_exposure, stops_exposure};
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
-#[allow(unused_imports)]
-use crate::app::model_preview::materials::TextureImage;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::image::Sampler;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
-#[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::rules::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::property::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::seeds::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::shader::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::look::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::emitter::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::movement::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::system::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::sim::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::vertices::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::live::*;
-#[allow(unused_imports)]
+use blam_sim::tag_files::tag_fields::elements;
+use blam_sim::effects::particles::emitter::*;
 use crate::app::model_preview::load::TagReader;
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::look::{ParticleLook, unallocated_properties, used_states_of};
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::movement::{
-    ParticleCollider, ParticleFlock, ParticlePhysics, ParticleTurbulence, read_collider,
-    read_flock, read_turbulence,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::property::{ParticleProperty, ParticleState};
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::rules::{
-    ParticleController, ParticleUpdate, flagged_controllers, movement_parameter,
-    particle_update,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::seeds::{ALLOCATED_STATES, SeedAllocator};
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::sim::later_axis_scale;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::random::Random;
-#[allow(unused_imports)]
-use blam_tags::TagStruct;
 
-#[allow(unused_imports)]
-use crate::app::model_preview::particles::emitter::*;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
-use crate::app::model_preview::particles::system::read_system_parts;
+use blam_sim::effects::particles::system::read_system_parts;
 use crate::core::game::GameId;
 
 /// H3-FXCULL, with `BLAM_TEST_H3EK`: riverworld's man cannon (the

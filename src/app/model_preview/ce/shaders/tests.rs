@@ -1,12 +1,30 @@
-use super::glass::decal_bias;
-use crate::core::source::TagSource;
-use super::*;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
+use blam_render::render_methods::render_method_submit_dx9::PASS_GLSL_VERSION;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::math::periodic_functions_halo1::periodic_evaluate;
+use blam_sim::render::pass_animation_dx9::PassAnimation;
+use blam_sim::render::pass_animation_halo1::CeMapAnimation;
+use blam_sim::render::pass_animation_halo1::CeMeter;
+use blam_sim::render::pass_animation_halo1::CeModelAnimation;
+use blam_sim::render::pass_animation_halo1::CePlasma;
+use blam_sim::render::pass_animation_halo1::CePlasmaNoise;
+use blam_sim::render::pass_animation_halo1::TextureWave;
+use blam_sim::render::render_blend_halo1::FramebufferBlend;
+use blam_sim::render::render_globals_dx9::DX9_TEXTURE_ROWS;
+use blam_render::render_methods::render_method_submit_halo1::glass::decal_bias;
+use blam_tags::tag_file_backends::TagSource;
+use blam_render::render_methods::render_method_submit_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
+use blam_tags::bitmap::SamplerKind;
+use blam_sim::render::pass_animation_halo1::read_map_animation;
+use blam_render::harness::glslang::assert_links_under_glslang;
+use blam_render::harness::glslang::glslang_missing;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
-use crate::core::game::GameId;
-use crate::app::model_preview::ce::options::{CeOption, FadeMode, PeriodicFunction};
-use super::options::ChicagoFunction;
+use blam_tags::game::GameId;
+use blam_sim::tag_files::tag_options_halo1::CeOption;
+use blam_sim::tag_files::tag_options_halo1::FadeMode;
+use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
+use blam_sim::render_methods::render_method_options_halo1::ChicagoFunction;
 use std::sync::Arc;
 
 /// With `BLAM_TEST_HCEEK`: every `ShaderModel` the game can ask for links
@@ -44,7 +62,7 @@ fn camo_without_globals_says_why() {
     std::fs::create_dir_all(&tags).unwrap();
     let source = TagSource::LooseFolder {
         root: tags,
-        game: Some(crate::core::game::GameId::HaloCe),
+        game: Some(blam_tags::game::GameId::HaloCe),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let Err(error) = read_ce_camo_settings(&crate::app::model_preview::load::TagReader::new(&source)) else {
@@ -322,52 +340,6 @@ fn only_a_decal_shader_takes_the_depth_bias() {
     // A bias pulls toward the viewer, by what a 24 bit buffer can hold.
     const { assert!(MODEL_DECAL_DEPTH_BIAS < TRANSPARENT_DECAL_DEPTH_BIAS) };
     const { assert!(TRANSPARENT_DECAL_DEPTH_BIAS < 0.0) };
-}
-
-#[test]
-fn a_numeric_pass_shows_its_digit_of_its_place() {
-    use crate::app::model_preview::dx9::passes::PassVisibility as _;
-    let digit = |digit, place| CeNumeric {
-        map: String::new(),
-        count: 10,
-        limit: 60,
-        digit,
-        place,
-        timer: false,
-    };
-    let digit_at = |value| digit(value, 1);
-    // Half of 60 is 30, read off the first output for ten images.
-    let outputs = [0.5, 0.0, 0.0, 0.0];
-    assert!(digit(0, 0).shows(&outputs));
-    assert!(digit(3, 1).shows(&outputs));
-    assert!(!digit(3, 0).shows(&outputs));
-    assert!(digit(0, 2).shows(&outputs));
-    // Eight images read the fourth output instead.
-    let octal = CeNumeric {
-        count: 8,
-        ..digit(1, 0)
-    };
-    assert!(octal.shows(&[0.0, 0.0, 0.0, 1.0 / 60.0]));
-    assert!(!octal.shows(&[1.0 / 60.0, 0.0, 0.0, 0.0]));
-    // A countdown ignores the object, and with no script stays at zero.
-    let timer = |digit| CeNumeric {
-        timer: true,
-        ..digit_at(digit)
-    };
-    assert!(timer(0).shows(&outputs));
-    assert!(!timer(3).shows(&outputs));
-    // The limit is a byte to 255: half of it rounds to 128.
-    let wide = |value, place| CeNumeric {
-        limit: 255,
-        ..digit(value, place)
-    };
-    assert!(wide(8, 0).shows(&outputs) && wide(2, 1).shows(&outputs) && wide(1, 2).shows(&outputs));
-    // One read as signed, 255 as -1, counts nothing rather than panicking.
-    let signed = CeNumeric {
-        limit: -1,
-        ..digit(0, 0)
-    };
-    assert!(signed.shows(&outputs) && signed.shows(&[1.0, 0.0, 0.0, 0.0]));
 }
 
 #[test]

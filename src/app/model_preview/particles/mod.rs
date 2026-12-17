@@ -5,8 +5,9 @@
 //!
 //! Moved to `blam_sim::effects::particles`.
 
-#[allow(unused_imports)]
-pub use blam_sim::effects::particles::*;
+#[cfg(test)]
+use blam_sim::effects::particles::*;
+
 pub(in crate::app::model_preview) mod cheap;
 #[cfg(test)]
 mod tests;

@@ -641,7 +641,7 @@ impl Kit {
     /// Set one tag's references in the loaded reference index, or with `None`
     /// drop the tag from it. Every change made during a session goes through
     /// here, so a rebuild running at the time can be told about it.
-    pub(in crate::app) fn set_tag_references(&mut self, key: &str, references: Option<Vec<DependencyRef>>) {
+    pub(in crate::app) fn set_tag_references(&mut self, key: &str, references: Option<Vec<TagDependency>>) {
         if let Some(index) = self
             .source
             .as_mut()
@@ -794,7 +794,7 @@ pub(in crate::app) struct IndexJobs {
     /// `None` for a tag that is gone. The build read those tags before the
     /// change, so its result is patched with these before it replaces the
     /// index, rather than reverting them. See [`Kit::set_tag_references`].
-    pub(in crate::app) references_changed_during_build: HashMap<String, Option<Vec<DependencyRef>>>,
+    pub(in crate::app) references_changed_during_build: HashMap<String, Option<Vec<TagDependency>>>,
     /// The generation a full scan failed at. The panes that need the full
     /// index ask for it every frame while it is missing, so without this a
     /// failed scan restarted at once, forever, and its error was overwritten

@@ -30,7 +30,7 @@ pub(in crate::app::model_preview) fn pose_for_shot(
     let decoded = decode_held_animation(source, entry, index, &layers).unwrap();
     let at = std::env::var("H2_SHOT_FRAME").map_or(0, |frame| frame.parse().unwrap());
     let frame = data
-        .preview
+        .model
         .nodes
         .iter()
         .map(|node| {
@@ -57,6 +57,6 @@ pub(in crate::app::model_preview) fn pose_for_shot(
         .collect();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
         solvers,
-        ..PreviewAnimationPose::new(index, vec![frame], &data.preview.nodes)
+        ..PreviewAnimationPose::new(index, vec![frame], &data.model.nodes)
     }));
 }

@@ -1,51 +1,14 @@
 //! Tests of `crate::app::model_preview::antennas` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::markers_named;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::TagFile;
-#[allow(unused_imports)]
-use blam_tags::bitmap::BitmapDefinition;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, object_block};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::image::{Image, Sampler};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, length as vector_length, rotate_about_axis_first};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
-#[allow(unused_imports)]
-use crate::app::model_preview::materials::decode_image;
-#[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::argb;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::UNSET;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::quads::AntennaQuad;
-#[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
-#[allow(unused_imports)]
-use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
-#[allow(unused_imports)]
-use crate::app::model_preview::antennas::spring::AntennaSpring;
-#[allow(unused_imports)]
-use crate::app::model_preview::antennas::spring::posed_marker;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::objects::antennas::spring::AntennaSpring;
 
 use crate::app::export::load_referenced_tag_from_source;
-#[allow(unused_imports)]
-use crate::app::model_preview::antennas::*;
-use crate::app::model_preview::common::math::length;
+use blam_sim::objects::antennas::*;
+use blam_tags::math::real_math::length;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 
@@ -106,7 +69,7 @@ fn a_halo_3_antenna_rests_along_its_marker_with_links_as_the_curve_spaces_them()
 
 #[test]
 fn a_spring_antenna_keeps_the_view_drawing_and_a_stiff_one_does_not() {
-    use crate::app::model_preview::common::features::Feature;
+    use blam_sim::models::model_features::Feature;
     let springy = reach_antenna([None, None]);
     assert!(springy.moves());
     let stiff = Antenna { spring: None, ..springy };
@@ -143,7 +106,7 @@ fn reach_antenna(widths: [Option<f32>; 2]) -> Antenna {
         }),
         only_under: None,
         gen3_bitmap: None,
-        image: Arc::new(Image::Flat(crate::app::materials::TextureImage {
+        image: Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
             rgba: std::sync::Arc::new(Vec::new().into()),
             width: 0,
             height: 0,
@@ -285,7 +248,7 @@ fn kit_reach_takes_half_a_pixel_off_an_antenna_sprite() {
     let reach = antenna_sprite(
         &bitmap,
         0,
-        crate::app::model_preview::reach::antennas::REACH_ANTENNA_TRIM,
+        blam_sim::objects::antennas::antenna_reach::REACH_ANTENNA_TRIM,
     )
     .unwrap();
     assert_eq!(reach.width, 128.0);

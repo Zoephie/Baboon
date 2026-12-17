@@ -8,7 +8,7 @@
 use super::*;
 use super::port_window::PortFrom;
 use crate::core::tag_key::path_within;
-use blam_tags::classic::{ClassicEngine, ClassicHeader};
+use blam_tags::tag_files::tag_files_dx9::{ClassicEngine, ClassicHeader};
 
 /// What a source path turned out to be, measured on a worker.
 ///

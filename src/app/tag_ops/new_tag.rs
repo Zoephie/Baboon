@@ -7,7 +7,7 @@ use crate::app::documents::saving::register_saved_copy_in_loaded_source;
 use crate::app::mods::campaign_entry_project_parts;
 use crate::app::documents::saving::new_tag_output_path_from_dialog;
 use crate::app::documents::saving::load_new_tag_groups;
-use crate::core::new_tag_defaults::apply_new_tag_defaults;
+use blam_tags_definitions::new_procs::apply_new_procs;
 
 impl Baboon {
     pub(in crate::app) fn open_new_tag_dialog(&mut self) {
@@ -130,7 +130,7 @@ impl Baboon {
         };
         let tag = match created {
             Ok(mut tag) => {
-                apply_new_tag_defaults(&mut tag, dialog.game);
+                apply_new_procs(&mut tag, dialog.game);
                 if CONVERSION_PROFILES.contains(&dialog.game.as_str())
                     && let Err(error) = apply_editing_kit_mcc_header(&mut tag, dialog.game.as_str())
                 {
@@ -459,7 +459,7 @@ impl Baboon {
         }
         let references = self.model.kits[kit].parsed_tags.get(key).map(|document| {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(document.tag().root(), &mut refs);
+            refs.extend(crate::core::source::TagDependencies::of_tag(document.tag().root()));
             refs
         });
         self.model.kits[kit].set_tag_references(key, None);
@@ -503,7 +503,7 @@ impl Baboon {
         // both directions, and to the tag tree's children view.
         let dependencies = {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(tag.root(), &mut refs);
+            refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
             refs
         };
         self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
@@ -528,7 +528,7 @@ impl Baboon {
         // references, and deleting it left the copy dangling.
         let dependencies = {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(tag.root(), &mut refs);
+            refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
             refs
         };
         self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
@@ -1529,7 +1529,7 @@ pub(in crate::app) mod tests {
     /// saying it had no writer for the classic header.
     #[test]
     fn a_classic_kit_gets_a_classic_tag() {
-        use blam_tags::classic::ClassicEngine;
+        use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
         for (game, group, engine) in [
             (GameId::HaloCe, "scenery", ClassicEngine::HaloCe),
             (GameId::Halo2, "weapon", ClassicEngine::Halo2V4),

@@ -36,7 +36,7 @@ pub(in crate::app::editor::shader) fn shader_parameter_delete_op_from_field_path
     let index = parent[open + 1..close].parse::<usize>().ok()?;
     Some(BlockOp {
         path: parent[..open].to_owned(),
-        kind: BlockOpKind::Delete(index),
+        kind: BlockEdit::Delete(index),
     })
 }
 

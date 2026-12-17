@@ -26,18 +26,20 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::egui_wgpu;
 
-use super::egui::ViewportResources;
-use super::object_draws::build_object_draws;
+use blam_render::render::views::render_view::ViewportResources;
+use blam_render::render::views::render_object_view_draws::build_object_draws;
 use super::object_view::{ObjectViewReport, PreviewSource, last_view, model_view_notes, report, set_preview_source};
 use super::state::install_on;
-use crate::app::model_preview::data::{ModelPreviewData, RenderModelPreview, model_preview_data};
+use crate::app::model_preview::data::{ModelPreviewData, model_preview_data};
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::frame::build_frame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
 use crate::app::model_preview::panel::say_preview_source;
-use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
-use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
-use crate::app::model_preview::next::harness::device;
+use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::GpuTexture;
+use blam_render::harness::device;
 use crate::app::model_preview::state::{ModelPreviewState, ModelRenderMode};
 use crate::app::model_preview::viewport::draw_model_viewport;
 use crate::core::game::GameId;
@@ -266,7 +268,7 @@ fn reads_the_kit(game: GameId) -> bool {
 /// The empty tag of the control: a preview of `game` with no part, its
 /// (empty) materials resolved for Game Shaders.
 fn empty_tag(game: GameId) -> ModelPreviewData {
-    let mut data = model_preview_data("file:empty.model".to_owned(), "empty".to_owned(), RenderModelPreview { game: Some(game), ..Default::default() }, Vec::new());
+    let mut data = model_preview_data("file:empty.model".to_owned(), "empty".to_owned(), LoadedRenderModel { game: Some(game), ..Default::default() }, Vec::new());
     data.set_textures(Vec::new(), true);
     data
 }
@@ -280,7 +282,7 @@ fn print_pose_cost(game: GameId, source: &TagSource, data: &ModelPreviewData, st
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport_size());
     let size = [rect.width() as u32, rect.height() as u32];
     let frame = build_frame(data, state, rect, 0.0, [0.1, 0.1, 0.1], &[]);
-    let Ok((draws, _)) = build_object_draws(Some(source), &frame, &[]) else {
+    let Ok((draws, _)) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(source), &frame, &[]) else {
         eprintln!("NOTE {game:?}: pose cost not measured: the draws did not build");
         return;
     };
@@ -290,7 +292,7 @@ fn print_pose_cost(game: GameId, source: &TagSource, data: &ModelPreviewData, st
         let mut frame = build_frame(data, state, rect, at as f32 / 60.0, [0.1, 0.1, 0.1], &[]);
         if frame.bones.is_none() {
             let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-            frame.bones = Some(Arc::new(data.preview.nodes.iter().flat_map(|_| identity).collect()));
+            frame.bones = Some(Arc::new(data.model.nodes.iter().flat_map(|_| identity).collect()));
         }
         frames.push(frame);
     }
@@ -308,7 +310,7 @@ fn print_pose_cost(game: GameId, source: &TagSource, data: &ModelPreviewData, st
         built.as_secs_f64() * 1e3,
         baked.as_secs_f64() * 1e3,
         draws.len(),
-        data.preview.nodes.len()
+        data.model.nodes.len()
     );
 }
 

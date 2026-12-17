@@ -35,7 +35,8 @@ use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::overlay::ai::{CUES, OBJECTIVE_FIRING_POINTS, ObjectiveHighlight, PERFORMANCES, field_text};
+use blam_sim::scenario::scenario_ai_shapes::field_text;
+use crate::app::model_preview::next::overlay::ai::{CUES, OBJECTIVE_FIRING_POINTS, ObjectiveHighlight, PERFORMANCES};
 use crate::app::model_preview::next::overlay::{self, CARD_AI_OBJECTIVES, OverlayKind, count_line, with_overlay_state};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
 use crate::app::ui_kit::style::subtle_dark;
@@ -513,8 +514,6 @@ mod tests {
     /// Kit levels: the grid's rows over every objective equal the tasks (counts printed).
     #[test]
     fn kit_grids_list_every_task() {
-        use crate::app::model_preview::next::level::provider::SourceProvider;
-        use blam_sim::tag_files::TagProvider as _;
         for (game, path) in [
             (GameId::Halo3, "levels\\solo\\040_voi\\040_voi"),
             (GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100"),
@@ -525,7 +524,7 @@ mod tests {
                 println!("{game:?}: no kit, skipped");
                 continue;
             }
-            let mut provider = SourceProvider::loose(&tags, game, &definitions_root());
+            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
             let tag = match provider.read_tag("scenario", path) {
                 Ok(tag) => tag,
                 Err(error) => {

@@ -1,12 +1,14 @@
 //! A pose made world: muted nodes, world and bind matrices, skinning rows, weapon IK and the armature.
 
-use crate::app::model_preview::{
-    common::model_glsl::MAX_PREVIEW_BONES, data::{ModelPreviewData, RenderModelPreviewNode},
-    state::ModelPreviewState,
-};
-use super::playback::{PreviewAnimationEntry, sampled_frames};
-use super::pose::blend_transforms;
-use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion, RealVector3d};
+use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::sampled_frames;
+use blam_sim::animations::animation_pose::blend_transforms;
+use blam_tags::math::matrix_math::Matrix4;
+use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 
 /// Which nodes a variant's `muted nodes` hold: each named node and its whole
 /// subtree (`model_postprocess_muted_nodes`, X360 0x82D96890, through
@@ -29,7 +31,7 @@ pub(in crate::app::model_preview) fn muted_nodes(
 
 /// The selected variant's [`muted_nodes`]; none with no variant selected.
 fn variant_muted_nodes(data: &ModelPreviewData, state: &ModelPreviewState) -> Vec<bool> {
-    let nodes = &data.preview.nodes;
+    let nodes = &data.model.nodes;
     state
         .selected_variant
         .and_then(|index| data.variants.get(index))
@@ -84,7 +86,7 @@ pub(in crate::app::model_preview) fn animation_skinning_rows(
 ) -> Option<Vec<[f32; 4]>> {
     let matrices = posed_node_matrices(data, state)?;
     let mut rows: Vec<[f32; 4]> = Vec::with_capacity(matrices.len() * 3);
-    for (matrix, node) in matrices.iter().zip(&data.preview.nodes) {
+    for (matrix, node) in matrices.iter().zip(&data.model.nodes) {
         let skin = *matrix * inverse_bind_matrix(node);
         rows.push(skin.m[0]);
         rows.push(skin.m[1]);
@@ -100,8 +102,8 @@ pub(in crate::app::model_preview) fn posed_node_matrices(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
 ) -> Option<Vec<Matrix4>> {
-    let nodes = &data.preview.nodes;
-    if nodes.is_empty() || nodes.len() > MAX_PREVIEW_BONES {
+    let nodes = &data.model.nodes;
+    if nodes.is_empty() || nodes.len() > SKINNING_NODE_LIMIT {
         return None;
     }
     let posed = state.pose.is_posed() && state.pose.is_for(nodes);
@@ -122,8 +124,8 @@ pub(in crate::app::model_preview) fn pose_beneath(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
 ) -> Vec<Matrix4> {
-    let nodes = &data.preview.nodes;
-    if nodes.is_empty() || nodes.len() > MAX_PREVIEW_BONES {
+    let nodes = &data.model.nodes;
+    if nodes.is_empty() || nodes.len() > SKINNING_NODE_LIMIT {
         return Vec::new();
     }
     animated_node_matrices(data, state).unwrap_or_else(|| bind_node_matrices(nodes))
@@ -140,7 +142,7 @@ fn bind_node_matrices(nodes: &[RenderModelPreviewNode]) -> Vec<Matrix4> {
 /// game's IK (`biped_postprocess_node_matrices`, X360 0x84B1A738: the
 /// weapon's, the IK set, then the chains). `None` with no animation playing.
 fn animated_node_matrices(data: &ModelPreviewData, state: &ModelPreviewState) -> Option<Vec<Matrix4>> {
-    let nodes = &data.preview.nodes;
+    let nodes = &data.model.nodes;
     let playback = &state.animation;
     let pose = (!playback.stopped)
         .then_some(playback.pose.as_ref())
@@ -161,7 +163,7 @@ fn animated_node_matrices(data: &ModelPreviewData, state: &ModelPreviewState) ->
     let inverse_binds: Vec<Matrix4> = nodes.iter().map(inverse_bind_matrix).collect();
     apply_weapon_ik(data, state, &mut matrices, &inverse_binds);
     for solver in &pose.solvers {
-        solver.solve(&data.preview.gen3.ik_markers, nodes, &inverse_binds, &mut matrices, frames);
+        solver.solve(&data.model.gen3.ik_markers, nodes, &inverse_binds, &mut matrices, frames);
     }
     Some(matrices)
 }
@@ -172,7 +174,7 @@ pub(super) fn held_layers(
     index: usize,
     data: &ModelPreviewData,
     state: &ModelPreviewState,
-) -> Vec<crate::app::model_preview::weapons::PoseLayer> {
+) -> Vec<blam_sim::units::unit_animation::PoseLayer> {
     let (Some(weapons), Some(clip)) = (data.weapons.as_ref(), clips.get(index)) else {
         return Vec::new();
     };
@@ -219,7 +221,7 @@ fn apply_weapon_ik(
     let Some(clip) = clip else {
         return;
     };
-    for point in &data.preview.weapon_ik {
+    for point in &data.model.weapon_ik {
         let runs = match &data.weapons {
             Some(weapons) => weapons.ik_runs_through(clip, &point.scope),
             None => point.runs_through(clip),
@@ -249,8 +251,8 @@ pub(in crate::app::model_preview) fn armature_node_matrices(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
 ) -> Vec<Matrix4> {
-    let nodes = &data.preview.nodes;
-    if nodes.is_empty() || nodes.len() > MAX_PREVIEW_BONES {
+    let nodes = &data.model.nodes;
+    if nodes.is_empty() || nodes.len() > SKINNING_NODE_LIMIT {
         return Vec::new();
     }
     posed_node_matrices(data, state).unwrap_or_else(|| bind_node_matrices(nodes))
@@ -295,7 +297,7 @@ pub(in crate::app::model_preview) fn skin_point(
         let Some(matrix) = node_rows(rows, (index + 0.5) as usize) else {
             continue;
         };
-        let placed = crate::app::model_preview::common::math::transform_point(matrix, position);
+        let placed = blam_tags::math::matrix_math::rows_transform_point(matrix, position);
         for axis in 0..3 {
             result[axis] += weight * placed[axis];
         }

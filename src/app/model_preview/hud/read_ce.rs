@@ -159,7 +159,7 @@ pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDe
 /// The game globals' `hud digits definition`, the `hud_number` every CE
 /// number is written with, and its path.
 pub(crate) fn hud_digits(reader: &TagReader) -> Option<(String, Arc<TagFile>)> {
-    use crate::app::model_preview::common::fields::{elements, ref_path};
+    use blam_sim::tag_files::tag_fields::{elements, ref_path};
     let globals = reader.load(r"globals\globals", "globals", *b"matg").ok()?;
     let path = elements(globals.root(), "interface bitmaps")
         .into_iter()

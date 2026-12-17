@@ -39,47 +39,32 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use blam_sim::objects::object_placement::ObjectType;
-use blam_sim::render::render_objects_static_lighting::euler_basis;
 use blam_sim::scenario::scenario_edit::{
-    EditTag, NewPlacement, PlacementPaths, PlacementTransform, TagRole, UniqueIdContext, editor_unique_id, new_placement_element, next_unique_id,
-    placement_paths, read_placements_document, role_of, subject_paths,
+    EditTag, IdAlloc, MassTransform, NewPlacement, PlacementTransform, TagRole, TransformEdit, copy_fixups, mass_point, mass_rotation,
+    new_placement_element, point_text, read_placements_document, role_of, scenario_placement_paths as paths_of, subject_paths, transform_edits,
 };
 use blam_sim::scenario::scenario_structure_objects_halo2::euler_of_quaternion;
-use blam_sim::scenario::scenario_subjects::{
-    ElementIndex, NameField, Orientation, SubjectBlock, SubjectBlockId, SubjectOrientation, read_subjects, row, rows_for,
-};
+use blam_sim::scenario::scenario_subjects::{ElementIndex, NameField, SubjectBlock, SubjectBlockId, SubjectOrientation, read_subjects, row, rows_for};
 use blam_tags::game::GameId;
-use blam_tags::math::{RealEulerAngles3d, RealPoint3d, RealQuaternion, RealVector3d};
-use blam_tags::{TagBlockElement, TagFieldData, TagFieldType, TagFile};
+use blam_tags::math::{RealEulerAngles3d, RealPoint3d, RealQuaternion};
+use blam_tags::{TagBlockElement, TagFieldData, TagFile};
 use eframe::egui;
 
 use super::clipboard::{self, ClipSource, ScenarioClipboard, block_path};
 use super::selection::{EditorTabState, Selection};
-use super::subjects::{SubjectRef, SubjectSource};
+use blam_sim::scenario::scenario_subjects::{SubjectRef, SubjectSource};
 use crate::app::model_preview::next::host::input::bindings::Chord;
 use crate::app::model_preview::next::host::sidebar::{CardCx, LogLevel};
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::level::load::LoadedLevel;
+use blam_render::main::main_game::LoadedLevel;
 use crate::app::editor::ElsewhereStep;
 use crate::app::editor::shader::OpenTags;
 use crate::core::document::LayoutStamp;
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind, PendingFieldEdit};
+use crate::core::document::ops::{BlockOp, BlockEdit, PendingFieldEdit};
 
 // ---------------------------------------------------------------------------
 // Actions
-
-/// One subject's new transform; `None` leaves that part as it is.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TransformEdit {
-    pub subject: SubjectRef,
-    pub position: Option<RealPoint3d>,
-    /// In the engine's reading of orientations (the subject table's); it is
-    /// written in the row's own storage, see [`orientation_edits`].
-    pub orientation: Option<SubjectOrientation>,
-    /// Placements only (Halo 2 on).
-    pub scale: Option<f32>,
-}
 
 /// Sapien's Rename Selected Objects (dialog 292: base name, prefix, suffix,
 /// numbered with a base number and step, remove the first N characters;
@@ -114,18 +99,6 @@ impl RenameScheme {
         }
         out
     }
-}
-
-/// Sapien's Transform objects (dialogs 20026–20028, ODST / Reach / Halo 4;
-/// undo labels "Mass Transform / Rotate / Reflect", `halo4.md` §2). The
-/// rotation's pivot and the reflection plane's meaning are not in the
-/// census: the rotation turns about the axis through the world origin, the
-/// reflection mirrors in the plane through `point` with `normal`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MassTransform {
-    Translate { offset: [f32; 3] },
-    Rotate { axis: [f32; 3], degrees: f32 },
-    Mirror { point: [f32; 3], normal: [f32; 3] },
 }
 
 /// The AI blocks that move with a mass transform (dialogs 20029–20031,
@@ -437,10 +410,6 @@ fn block_len(tag: &TagFile, path: &str) -> Option<usize> {
     tag.root().field_path(path)?.as_block().map(|b| b.len())
 }
 
-fn field_type_at(tag: &TagFile, path: &str) -> Option<TagFieldType> {
-    tag.root().field_path(path).map(|f| f.field_type())
-}
-
 fn value_at(tag: &TagFile, path: &str) -> Option<TagFieldData> {
     tag.root().field_path(path)?.value()
 }
@@ -469,31 +438,6 @@ fn text_value(value: &TagFieldData) -> Option<String> {
         TagFieldData::StringId(s) | TagFieldData::OldStringId(s) => Some(s.string.clone()),
         _ => None,
     }
-}
-
-/// A real as the field parser reads it back exactly: Rust's shortest
-/// round-trip form.
-fn real_text(v: f32) -> String {
-    format!("{v}")
-}
-
-/// An angle (radians) in the unit the field parser expects
-/// (`core::format::angles_in_degrees`, degrees by default).
-fn angle_text(radians: f32) -> String {
-    if crate::core::format::angles_in_degrees() { real_text(radians.to_degrees()) } else { real_text(radians) }
-}
-
-fn point_text(p: RealPoint3d) -> String {
-    format!("{}, {}, {}", real_text(p.x), real_text(p.y), real_text(p.z))
-}
-
-fn vector_text(v: RealVector3d) -> String {
-    format!("{}, {}, {}", real_text(v.i), real_text(v.j), real_text(v.k))
-}
-
-fn euler_text(e: RealEulerAngles3d, components: usize) -> String {
-    let parts = [e.yaw, e.pitch, e.roll];
-    parts[..components].iter().map(|&a| angle_text(a)).collect::<Vec<_>>().join(", ")
 }
 
 /// The element's own `subject` with `own` as its index in its block.
@@ -548,9 +492,9 @@ fn build_transforms(env: &EditEnv<'_>, label: &'static str, edits: &[TransformEd
             None => (env.tag, TagRole::Scenario),
             Some((doc, role)) => (env.merged_docs[doc].tag, role),
         };
-        let pending = match transform_edits(tag, env.game, role, edit) {
+        let pending = match transform_edits(tag, env.game, role, edit, crate::core::format::angles_in_degrees()) {
             Ok(pending) if pending.is_empty() => continue,
-            Ok(pending) => pending,
+            Ok(pending) => pending.into_iter().map(|(path, input)| PendingFieldEdit { path, input }).collect::<Vec<_>>(),
             Err(why) => {
                 skipped.push(format!("{}: {why}", edit.subject.label()));
                 continue;
@@ -607,142 +551,6 @@ fn transform_target(env: &EditEnv<'_>, subject: &SubjectRef) -> Result<Option<(u
     }
 }
 
-/// One subject's field edits in `tag`, a tag of `role` (the scenario, or
-/// the resource tag holding it).
-fn transform_edits(tag: &TagFile, game: GameId, role: TagRole, edit: &TransformEdit) -> Result<Vec<PendingFieldEdit>, String> {
-    let (Some(block), Some(index)) = (edit.subject.block_id(), edit.subject.element_index()) else {
-        return Err("not an element".to_owned());
-    };
-    let paths = subject_paths(game, block, role).ok_or("its block has no row in this game")?;
-    let row = paths.row;
-    let mut out = Vec::new();
-    if let Some(p) = edit.position {
-        let field = row.position.ok_or_else(|| format!("{} keep their position in their shape", row.label))?;
-        out.push(PendingFieldEdit { path: paths.field_path(&index, field), input: point_text(p) });
-    }
-    if let Some(o) = &edit.orientation {
-        orientation_edits_at(tag, row, &|field| paths.field_path(&index, field), o, &mut out)?;
-    }
-    if let Some(scale) = edit.scale {
-        let SubjectRef::Placement { kind, block_index, .. } = edit.subject else {
-            return Err("only objects have a scale".to_owned());
-        };
-        let paths = placement_paths(tag.root().definition(), game, kind, role).map_err(|e| e.to_string())?;
-        let field = paths.scale.ok_or("objects of this game have no scale")?;
-        out.push(PendingFieldEdit { path: paths.field_path(block_index, field), input: real_text(scale) });
-    }
-    Ok(out)
-}
-
-/// [`orientation_edits`] with the element's field paths from `path_of` (a
-/// resource tag names its blocks its own way).
-fn orientation_edits_at(tag: &TagFile, row: &SubjectBlock, path_of: &dyn Fn(&str) -> String, o: &SubjectOrientation, out: &mut Vec<PendingFieldEdit>) -> Result<(), String> {
-    let mismatch = |stored: &str| format!("{} store {stored}, not {}", row.label, orientation_name(o));
-    match row.orientation {
-        Orientation::Yaw(field) | Orientation::Euler2d(field) | Orientation::Euler3d(field) => {
-            let e = as_euler(o).ok_or_else(|| mismatch("euler angles"))?;
-            let path = path_of(field);
-            let input = match field_type_at(tag, &path) {
-                Some(TagFieldType::Angle) => angle_text(e.yaw),
-                Some(TagFieldType::RealEulerAngles2d) => euler_text(e, 2),
-                Some(TagFieldType::RealEulerAngles3d) => euler_text(e, 3),
-                other => return Err(format!("{path} is not a facing ({other:?})")),
-            };
-            out.push(PendingFieldEdit { path, input });
-        }
-        Orientation::YawPitch { yaw, pitch } => {
-            let e = as_euler(o).ok_or_else(|| mismatch("a yaw and a pitch"))?;
-            out.push(PendingFieldEdit { path: path_of(yaw), input: angle_text(e.yaw) });
-            out.push(PendingFieldEdit { path: path_of(pitch), input: angle_text(e.pitch) });
-        }
-        Orientation::Quaternion(field) => {
-            let SubjectOrientation::Quaternion(q) = o else { return Err(mismatch("a quaternion")) };
-            let input = format!("{}, {}, {}, {}", real_text(q.i), real_text(q.j), real_text(q.k), real_text(q.w));
-            out.push(PendingFieldEdit { path: path_of(field), input });
-        }
-        Orientation::Forward(field) => {
-            let (forward, _) = as_basis(o).ok_or_else(|| mismatch("a forward vector"))?;
-            out.push(PendingFieldEdit { path: path_of(field), input: vector_text(forward) });
-        }
-        Orientation::ForwardUp { forward, up } => {
-            let (f, u) = as_basis(o).ok_or_else(|| mismatch("a forward and an up vector"))?;
-            let u = u.ok_or_else(|| mismatch("a forward and an up vector"))?;
-            out.push(PendingFieldEdit { path: path_of(forward), input: vector_text(f) });
-            out.push(PendingFieldEdit { path: path_of(up), input: vector_text(u) });
-        }
-        Orientation::DecalYawPitch { yaw, pitch } => {
-            let SubjectOrientation::DecalYawPitch { yaw: y, pitch: p } = *o else { return Err(mismatch("a raw decal yaw and pitch")) };
-            out.push(PendingFieldEdit { path: path_of(yaw), input: y.to_string() });
-            out.push(PendingFieldEdit { path: path_of(pitch), input: p.to_string() });
-        }
-        Orientation::None | Orientation::Halo1TriggerVolume => return Err(format!("{} store no orientation of their own", row.label)),
-    }
-    Ok(())
-}
-
-fn orientation_name(o: &SubjectOrientation) -> &'static str {
-    match o {
-        SubjectOrientation::None => "no orientation",
-        SubjectOrientation::Euler(_) => "euler angles",
-        SubjectOrientation::Quaternion(_) => "a quaternion",
-        SubjectOrientation::Basis { .. } => "a forward/up basis",
-        SubjectOrientation::DecalYawPitch { .. } => "a raw decal yaw and pitch",
-    }
-}
-
-fn as_euler(o: &SubjectOrientation) -> Option<RealEulerAngles3d> {
-    match *o {
-        SubjectOrientation::Euler(e) => Some(e),
-        SubjectOrientation::Basis { forward, up: Some(up) } => Some(euler_of_basis(basis_rows(forward.to_array(), up.to_array()))),
-        _ => None,
-    }
-}
-
-fn as_basis(o: &SubjectOrientation) -> Option<(RealVector3d, Option<RealVector3d>)> {
-    match *o {
-        SubjectOrientation::Basis { forward, up } => Some((forward, up)),
-        SubjectOrientation::Euler(e) => {
-            let [f, _, u] = euler_basis(e);
-            Some((vector(f), Some(vector(u))))
-        }
-        _ => None,
-    }
-}
-
-fn vector(v: [f32; 3]) -> RealVector3d {
-    RealVector3d { i: v[0], j: v[1], k: v[2] }
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
-    let len = dot(v, v).sqrt();
-    (len > 1e-6).then(|| v.map(|c| c / len))
-}
-
-/// `euler_basis`' rows (forward, left, up) from a forward and an up: left
-/// is `up × forward`, as the engine's zero rotation has it.
-pub fn basis_rows(forward: [f32; 3], up: [f32; 3]) -> [[f32; 3]; 3] {
-    [forward, cross(up, forward), up]
-}
-
-/// The yaw, pitch and roll whose `euler_basis` is `rows` (the inverse of
-/// H3 G 0x1800A1540's matrix: row 2 col 0 is −sin pitch, rows 0/1 col 0 are
-/// cos yaw·cos pitch and −sin yaw·cos pitch, row 2 cols 1/2 are −cos
-/// pitch·sin roll and cos pitch·cos roll).
-pub fn euler_of_basis(rows: [[f32; 3]; 3]) -> RealEulerAngles3d {
-    let pitch = (-rows[2][0]).clamp(-1.0, 1.0).asin();
-    let yaw = (-rows[1][0]).atan2(rows[0][0]);
-    let roll = (-rows[2][1]).atan2(rows[2][2]);
-    RealEulerAngles3d { yaw, pitch, roll }
-}
-
 // --- Create, delete, duplicate ------------------------------------------------
 
 /// A create (P3-A's recipe): the id from the scenario's object salt, the
@@ -754,13 +562,13 @@ pub fn euler_of_basis(rows: [[f32; 3]; 3]) -> RealEulerAngles3d {
 fn build_create(env: &EditEnv<'_>, kind: ObjectType, palette_index: u16, position: RealPoint3d, rotation: RealEulerAngles3d, origin_bsp: Option<u8>) -> Result<EditBatch, String> {
     let paths = paths_of(env.tag, env.game, kind)?;
     let len = block_len(env.tag, paths.block).ok_or_else(|| format!("{} does not resolve in this tag", paths.block))?;
-    let mut ids = IdAlloc::new(env);
+    let mut ids = IdAlloc::new(env.scenario_path);
     let unique_id = ids.next(env.tag, env.game, kind)?;
     let new = NewPlacement { kind, palette_index, transform: PlacementTransform { position, rotation, scale: None }, unique_id, origin_bsp };
     let element = new_placement_element(env.tag, env.game, TagRole::Scenario, &new).map_err(|e| e.to_string())?;
     let mut ops = DeferredOps::default();
-    ops.pending.extend(ids.salt_edits());
-    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(vec![element]) } });
+    ops.pending.extend(ids.salt_edits().into_iter().map(|(path, input)| PendingFieldEdit { path, input }));
+    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockEdit::Paste { at: len, elements: Arc::from(vec![element]) } });
     let created = SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index: len as u32 };
     Ok(EditBatch { label: "Create object", message: format!("Created {}", created.label()), ops, after: SelectionAfter::Select(vec![created]), skipped: Vec::new(), elsewhere: Vec::new() })
 }
@@ -773,7 +581,7 @@ fn build_delete(env: &EditEnv<'_>, label: &'static str, subjects: &[SubjectRef])
     for (path, mut list) in by_block(env.game, &here) {
         list.sort_by_key(|s| std::cmp::Reverse(s.index().unwrap_or(0)));
         for subject in list {
-            ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Delete(subject.index().unwrap_or(0) as usize) });
+            ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Delete(subject.index().unwrap_or(0) as usize) });
             order.push(subject);
         }
     }
@@ -781,79 +589,12 @@ fn build_delete(env: &EditEnv<'_>, label: &'static str, subjects: &[SubjectRef])
     Ok(EditBatch { label, message, ops, after: SelectionAfter::Deleted(order), skipped, elsewhere: Vec::new() })
 }
 
-/// P3-A's placement paths for `kind`, resolved in the scenario's own layout.
-fn paths_of(tag: &TagFile, game: GameId, kind: ObjectType) -> Result<PlacementPaths, String> {
-    placement_paths(tag.root().definition(), game, kind, TagRole::Scenario).map_err(|e| e.to_string())
-}
-
-/// Hands out the unique ids new placements get, by Sapien's rule (P3-A's
-/// `next_unique_id`: the scenario's `object_salts[type]/salt`, then +1), and
-/// the salt writes that go with them. Several ids of one type in a batch take
-/// successive salts (`editor_unique_id`), and each salt is written once, at
-/// the value after the last one used.
-struct IdAlloc<'a> {
-    ctx: UniqueIdContext<'a>,
-    /// Per salt used: its positional path, the type index, the next salt.
-    salts: Vec<(String, u32, i32)>,
-}
-
-impl<'a> IdAlloc<'a> {
-    fn new(env: &EditEnv<'a>) -> Self {
-        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        IdAlloc { ctx: UniqueIdContext { time, layer_tag_path: env.scenario_path }, salts: Vec::new() }
-    }
-
-    /// The next id for a new `kind`; `None` in Halo CE (no object ids).
-    fn next(&mut self, tag: &TagFile, game: GameId, kind: ObjectType) -> Result<Option<i32>, String> {
-        let Some(probe) = next_unique_id(tag.root(), game, kind, &self.ctx).map_err(|e| e.to_string())? else { return Ok(None) };
-        if let Some(entry) = self.salts.iter_mut().find(|e| e.0 == probe.salt.positional_path) {
-            let id = editor_unique_id(game, entry.2, entry.1, &self.ctx).map_err(|e| e.to_string())?;
-            entry.2 += 1;
-            return Ok(Some(id));
-        }
-        // `object_salts[N]/salt`: N is the type index the id was made with.
-        let type_index = probe
-            .salt
-            .path
-            .split_once('[')
-            .and_then(|(_, rest)| rest.split_once(']'))
-            .and_then(|(n, _)| n.parse().ok())
-            .ok_or_else(|| format!("{}: no type index", probe.salt.path))?;
-        self.salts.push((probe.salt.positional_path, type_index, probe.salt.value));
-        Ok(Some(probe.unique_id))
-    }
-
-    /// The salt writes (field edits on the scenario).
-    fn salt_edits(&self) -> Vec<PendingFieldEdit> {
-        self.salts.iter().map(|(path, _, next)| PendingFieldEdit { path: path.clone(), input: next.to_string() }).collect()
-    }
-}
-
-/// The values a copy of `subject`'s block changes once appended: a new
-/// unique id for a placement, and its object name cleared (`NONE`) unless
-/// `keep_name` (a name index names one object).
-fn copy_fixups(env: &EditEnv<'_>, block: SubjectBlockId, ids: &mut IdAlloc<'_>, keep_name: bool) -> Result<Vec<(String, String)>, String> {
-    let mut out = Vec::new();
-    if let SubjectBlockId::Object(kind) = block
-        && let Some(field) = paths_of(env.tag, env.game, kind)?.unique_id
-        && let Some(id) = ids.next(env.tag, env.game, kind)?
-    {
-        out.push((field.to_owned(), id.to_string()));
-    }
-    if !keep_name
-        && let Some(NameField::ObjectName(field)) = row(env.game, block).and_then(|r| r.name)
-    {
-        out.push((field.to_owned(), "NONE".to_owned()));
-    }
-    Ok(out)
-}
-
 /// `GrowAndSet` ops that set `fields` of element `index` of a block that
 /// already holds `len` elements (nothing grows: the op only orders the set
 /// after the copy that made the element).
 fn set_after(ops: &mut DeferredOps, path: &str, len: usize, index: usize, fields: Vec<(String, String)>) {
     for (field, input) in fields {
-        ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockOpKind::GrowAndSet { len, index, field, input, fill: None } });
+        ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockEdit::GrowAndSet { len, index, field, input, fill: None } });
     }
 }
 
@@ -870,19 +611,19 @@ fn build_duplicate(env: &EditEnv<'_>, subjects: &[SubjectRef]) -> Result<EditBat
     nothing_left(&here, &skipped)?;
     let mut ops = DeferredOps::default();
     let mut created = Vec::new();
-    let mut ids = IdAlloc::new(env);
+    let mut ids = IdAlloc::new(env.scenario_path);
     for (path, list) in by_block(env.game, &here) {
         let len = block_len(env.tag, &path).unwrap_or(0);
         let elements: Vec<TagBlockElement> = list.iter().filter_map(|s| snapshot(env.tag, &path, s.index().unwrap_or(0) as usize)).collect();
         let n = elements.len();
-        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Duplicates { at: len, elements: Arc::from(elements) } });
+        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Duplicates { at: len, elements: Arc::from(elements) } });
         for (k, subject) in list.iter().take(n).enumerate() {
             let Some(block) = subject.block_id() else { continue };
-            set_after(&mut ops, &path, len + n, len + k, copy_fixups(env, block, &mut ids, false)?);
+            set_after(&mut ops, &path, len + n, len + k, copy_fixups(env.tag, env.game, block, &mut ids, false)?);
             created.push(at_index(subject, (len + k) as u32));
         }
     }
-    ops.pending.extend(ids.salt_edits());
+    ops.pending.extend(ids.salt_edits().into_iter().map(|(path, input)| PendingFieldEdit { path, input }));
     Ok(EditBatch { label: "Duplicate", message: format!("Duplicated {}", created.len()), ops, after: SelectionAfter::Select(created), skipped, elsewhere: Vec::new() })
 }
 
@@ -905,7 +646,7 @@ fn build_paste(env: &EditEnv<'_>, at: Option<RealPoint3d>) -> Result<EditBatch, 
     let mut skipped = Vec::new();
     // Each block's accepted entries and their fix-ups, in clipboard order.
     let mut groups: Vec<PasteGroup> = Vec::new();
-    let mut ids = IdAlloc::new(env);
+    let mut ids = IdAlloc::new(env.scenario_path);
     for entry in &clip.entries {
         let Some(row) = row(env.game, entry.block) else { continue };
         let Some(path) = block_path(env.game, entry.block, &entry.index).filter(|p| block_len(env.tag, p).is_some()) else {
@@ -913,7 +654,7 @@ fn build_paste(env: &EditEnv<'_>, at: Option<RealPoint3d>) -> Result<EditBatch, 
             continue;
         };
         let keep_name = same_document && entry.name_index.is_some_and(|n| n >= 0 && !name_in_use(env.tag, env.game, n));
-        let mut fixups = copy_fixups(env, entry.block, &mut ids, keep_name)?;
+        let mut fixups = copy_fixups(env.tag, env.game, entry.block, &mut ids, keep_name)?;
         if let (Some(offset), Some(field), Some(p)) = (offset, row.position, entry.position) {
             fixups.push((field.to_owned(), point_text(RealPoint3d { x: p.x + offset[0], y: p.y + offset[1], z: p.z + offset[2] })));
         }
@@ -940,7 +681,7 @@ fn build_paste(env: &EditEnv<'_>, at: Option<RealPoint3d>) -> Result<EditBatch, 
         let len = block_len(env.tag, &path).unwrap_or(0);
         let n = list.len();
         let (elements, fixups): (Vec<TagBlockElement>, Vec<Vec<(String, String)>>) = list.into_iter().unzip();
-        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(elements) } });
+        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Paste { at: len, elements: Arc::from(elements) } });
         for (k, fields) in fixups.into_iter().enumerate() {
             set_after(&mut ops, &path, len + n, len + k, fields);
             created.push(at_index(&template, (len + k) as u32));
@@ -949,7 +690,7 @@ fn build_paste(env: &EditEnv<'_>, at: Option<RealPoint3d>) -> Result<EditBatch, 
     if created.is_empty() {
         return Err(if skipped.is_empty() { "the clipboard is empty".to_owned() } else { skipped.join("; ") });
     }
-    ops.pending.extend(ids.salt_edits());
+    ops.pending.extend(ids.salt_edits().into_iter().map(|(path, input)| PendingFieldEdit { path, input }));
     Ok(EditBatch { label: "Paste", message: format!("Pasted {}", created.len()), ops, after: SelectionAfter::Select(created), skipped, elsewhere: Vec::new() })
 }
 
@@ -1040,7 +781,7 @@ fn build_rename(env: &EditEnv<'_>, targets: &[SubjectRef], scheme: &RenameScheme
                 }
                 let at = names_len + added;
                 added += 1;
-                ops.block_ops.push(BlockOp { path: names.to_owned(), kind: BlockOpKind::GrowAndSet { len: at + 1, index: at, field: "name".to_owned(), input: new_name, fill: None } });
+                ops.block_ops.push(BlockOp { path: names.to_owned(), kind: BlockEdit::GrowAndSet { len: at + 1, index: at, field: "name".to_owned(), input: new_name, fill: None } });
                 let (Some(block), Some(own)) = (subject.block_id(), subject.index()) else { continue };
                 let (Some(path), Some(Some(NameField::ObjectName(field)))) =
                     (subject.element_index().and_then(|i| block_path(env.game, block, &i)), row(env.game, block).map(|r| r.name))
@@ -1077,7 +818,7 @@ fn build_drop_at_markers(env: &EditEnv<'_>, kind: ObjectType, palette_index: u16
     }
     // Each element is built with its own id (successive salts of its type);
     // the salt is written once, past the last.
-    let mut ids = IdAlloc::new(env);
+    let mut ids = IdAlloc::new(env.scenario_path);
     let mut elements = Vec::with_capacity(spots.len());
     for spot in &spots {
         let new = NewPlacement {
@@ -1091,66 +832,10 @@ fn build_drop_at_markers(env: &EditEnv<'_>, kind: ObjectType, palette_index: u16
     }
     let n = elements.len();
     let mut ops = DeferredOps::default();
-    ops.pending.extend(ids.salt_edits());
-    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(elements) } });
+    ops.pending.extend(ids.salt_edits().into_iter().map(|(path, input)| PendingFieldEdit { path, input }));
+    ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockEdit::Paste { at: len, elements: Arc::from(elements) } });
     let created: Vec<SubjectRef> = (0..n).map(|k| SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index: (len + k) as u32 }).collect();
     Ok(EditBatch { label: "Drop objects", message: format!("Dropped {n} objects at markers"), ops, after: SelectionAfter::Select(created), skipped: Vec::new(), elsewhere: Vec::new() })
-}
-
-/// A rotation matrix (rows) turning `angle` radians about unit `axis`.
-fn axis_rotation(axis: [f32; 3], angle: f32) -> [[f32; 3]; 3] {
-    let [x, y, z] = axis;
-    let (s, c) = angle.sin_cos();
-    let t = 1.0 - c;
-    [
-        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
-        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
-        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
-    ]
-}
-
-fn apply(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
-    [dot(m[0], v), dot(m[1], v), dot(m[2], v)]
-}
-
-/// Where `op` takes a point, and the new rows of a basis (`None`: a
-/// translate leaves orientations).
-pub fn mass_point(op: MassTransform, p: [f32; 3]) -> [f32; 3] {
-    match op {
-        MassTransform::Translate { offset } => [p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]],
-        MassTransform::Rotate { axis, degrees } => match normalized(axis) {
-            Some(axis) => apply(&axis_rotation(axis, degrees.to_radians()), p),
-            None => p,
-        },
-        MassTransform::Mirror { point, normal } => match normalized(normal) {
-            Some(n) => {
-                let d = dot([p[0] - point[0], p[1] - point[1], p[2] - point[2]], n);
-                [p[0] - 2.0 * d * n[0], p[1] - 2.0 * d * n[1], p[2] - 2.0 * d * n[2]]
-            }
-            None => p,
-        },
-    }
-}
-
-/// The orientation `op` gives an object turned by `e`: its forward and up
-/// turned (or mirrored) and left rebuilt as `up × forward`, so a mirrored
-/// object keeps a proper rotation. `None` for a translate.
-pub fn mass_rotation(op: MassTransform, e: RealEulerAngles3d) -> Option<RealEulerAngles3d> {
-    let [f, _, u] = euler_basis(e);
-    let turn = |v: [f32; 3]| -> [f32; 3] {
-        match op {
-            MassTransform::Translate { .. } => v,
-            MassTransform::Rotate { axis, degrees } => normalized(axis).map_or(v, |axis| apply(&axis_rotation(axis, degrees.to_radians()), v)),
-            MassTransform::Mirror { normal, .. } => normalized(normal).map_or(v, |n| {
-                let d = dot(v, n);
-                [v[0] - 2.0 * d * n[0], v[1] - 2.0 * d * n[1], v[2] - 2.0 * d * n[2]]
-            }),
-        }
-    };
-    match op {
-        MassTransform::Translate { .. } => None,
-        _ => Some(euler_of_basis(basis_rows(turn(f), turn(u)))),
-    }
 }
 
 /// Whether an AI element at `index` of `row` lies in a picked zone, point
@@ -1223,7 +908,7 @@ fn build_duplicate_between_bsps(env: &EditEnv<'_>, from: u8, to: u8) -> Result<E
         let len = block_len(env.tag, &path).unwrap_or(0);
         let elements: Vec<TagBlockElement> = list.iter().filter_map(|s| snapshot(env.tag, &path, s.index().unwrap_or(0) as usize)).collect();
         let n = elements.len();
-        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockOpKind::Duplicates { at: len, elements: Arc::from(elements) } });
+        ops.block_ops.push(BlockOp { path: path.clone(), kind: BlockEdit::Duplicates { at: len, elements: Arc::from(elements) } });
         for (k, subject) in list.iter().take(n).enumerate() {
             let SubjectRef::Placement { kind, block_index, .. } = *subject else { continue };
             let paths = paths_of(env.tag, env.game, kind)?;
@@ -1349,35 +1034,31 @@ impl EditCommand {
 pub struct EditBinding {
     pub command: EditCommand,
     pub chord: Chord,
-    /// What Sapien binds, for the help overlay.
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub sapien: &'static str,
 }
 
 const fn chord(key: egui::Key, command: bool, alt: bool, shift: bool) -> Chord {
     Chord { key, command, alt, shift: Some(shift) }
 }
 
-/// The edit shortcuts the viewport answers while it has the keyboard
+/// The edit shortcuts the viewport answers while it has the keyboard, each
+/// with what Sapien binds
 /// (plan §2.5; Sapien's Ctrl is Cmd on macOS, Ctrl elsewhere). Cut, Copy and
 /// Paste also arrive as egui's clipboard events ([`read_shortcuts`]).
 /// None collides with the camera bindings (`input::bindings::KEY_BINDINGS`).
 pub const EDIT_BINDINGS: &[EditBinding] = &[
-    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Delete, false, false, false), sapien: "Delete (all)" },
-    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Backspace, false, false, false), sapien: "Delete (all); a Mac laptop has no Delete key" },
-    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::Delete, false, false, true), sapien: "Shift+Del cut (CE hierarchy)" },
-    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::X, true, false, false), sapien: "Ctrl+X (CE, R, H4)" },
-    EditBinding { command: EditCommand::Copy, chord: chord(egui::Key::C, true, false, false), sapien: "Ctrl+C (CE, R, H4)" },
-    EditBinding { command: EditCommand::Paste, chord: chord(egui::Key::V, true, false, false), sapien: "Ctrl+V (CE, R, H4)" },
-    EditBinding { command: EditCommand::Duplicate, chord: chord(egui::Key::D, true, false, true), sapien: "Duplicate (OD+ menu); owner: Cmd/Ctrl+Shift+D" },
-    EditBinding { command: EditCommand::Open(DialogKind::DropAtMarkers), chord: chord(egui::Key::D, true, false, false), sapien: "Ctrl+D drop objects (CE, H2)" },
-    EditBinding { command: EditCommand::CopyTransform, chord: chord(egui::Key::K, true, false, false), sapien: "Ctrl+K (H2+)" },
-    EditBinding { command: EditCommand::ApplyTransform, chord: chord(egui::Key::L, true, false, false), sapien: "Ctrl+L (H2+)" },
-    EditBinding { command: EditCommand::ResetZ, chord: chord(egui::Key::Z, true, true, false), sapien: "Ctrl+Alt+Z (H2+)" },
-    EditBinding { command: EditCommand::ResetZAgain, chord: chord(egui::Key::End, false, false, false), sapien: "– (Baboon: End drops to ground)" },
-    EditBinding { command: EditCommand::SnapToNormal, chord: chord(egui::Key::N, false, false, false), sapien: "N (CE)" },
+    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Delete, false, false, false) }, // Sapien: "Delete (all)"
+    EditBinding { command: EditCommand::Delete, chord: chord(egui::Key::Backspace, false, false, false) }, // Sapien: "Delete (all); a Mac laptop has no Delete key"
+    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::Delete, false, false, true) }, // Sapien: "Shift+Del cut (CE hierarchy)"
+    EditBinding { command: EditCommand::Cut, chord: chord(egui::Key::X, true, false, false) }, // Sapien: "Ctrl+X (CE, R, H4)"
+    EditBinding { command: EditCommand::Copy, chord: chord(egui::Key::C, true, false, false) }, // Sapien: "Ctrl+C (CE, R, H4)"
+    EditBinding { command: EditCommand::Paste, chord: chord(egui::Key::V, true, false, false) }, // Sapien: "Ctrl+V (CE, R, H4)"
+    EditBinding { command: EditCommand::Duplicate, chord: chord(egui::Key::D, true, false, true) }, // Sapien: "Duplicate (OD+ menu); owner: Cmd/Ctrl+Shift+D"
+    EditBinding { command: EditCommand::Open(DialogKind::DropAtMarkers), chord: chord(egui::Key::D, true, false, false) }, // Sapien: "Ctrl+D drop objects (CE, H2)"
+    EditBinding { command: EditCommand::CopyTransform, chord: chord(egui::Key::K, true, false, false) }, // Sapien: "Ctrl+K (H2+)"
+    EditBinding { command: EditCommand::ApplyTransform, chord: chord(egui::Key::L, true, false, false) }, // Sapien: "Ctrl+L (H2+)"
+    EditBinding { command: EditCommand::ResetZ, chord: chord(egui::Key::Z, true, true, false) }, // Sapien: "Ctrl+Alt+Z (H2+)"
+    EditBinding { command: EditCommand::ResetZAgain, chord: chord(egui::Key::End, false, false, false) }, // Sapien: "– (Baboon: End drops to ground)"
+    EditBinding { command: EditCommand::SnapToNormal, chord: chord(egui::Key::N, false, false, false) }, // Sapien: "N (CE)"
 ];
 
 /// The edit command a press runs in `game`, if any.
@@ -1969,7 +1650,7 @@ mod tests {
         let tag = six_scenery();
         let batch = build(&env(&tag, &[]), &EditAction::Delete(vec![scenery(2), scenery(5)])).unwrap();
         let deletes: Vec<usize> = batch.ops.block_ops.iter().map(|op| match op.kind {
-            BlockOpKind::Delete(i) => i,
+            BlockEdit::Delete(i) => i,
             _ => panic!("only deletes"),
         }).collect();
         assert_eq!(deletes, [5, 2], "highest first");
@@ -1979,8 +1660,8 @@ mod tests {
         // Control: lowest first takes the wrong one.
         let mut wrong = TagDocument::clean(tag);
         let mut ops = DeferredOps::default();
-        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockOpKind::Delete(2) });
-        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockOpKind::Delete(5) });
+        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockEdit::Delete(2) });
+        ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockEdit::Delete(5) });
         apply(&mut wrong, EditBatch { label: "x", message: String::new(), ops, after: SelectionAfter::Keep, skipped: Vec::new(), elsewhere: Vec::new() });
         assert_ne!(xs(wrong.tag()), [0.0, 1.0, 3.0, 4.0]);
     }
@@ -2112,31 +1793,6 @@ mod tests {
         assert_eq!(x_of(doc.tag(), 3), 3.0, "position kept");
     }
 
-    /// The basis inverse undoes the engine's basis; control: swapping yaw
-    /// and roll does not.
-    #[test]
-    fn the_basis_inverse_matches_the_engines_basis() {
-        for (yaw, pitch, roll) in [(0.3, -0.7, 1.1), (-2.0, 0.4, 0.0), (1.0, 1.2, -2.5)] {
-            let e = RealEulerAngles3d { yaw, pitch, roll };
-            let back = euler_of_basis(euler_basis(e));
-            let (a, b) = (euler_basis(e), euler_basis(back));
-            for r in 0..3 {
-                for c in 0..3 {
-                    assert!((a[r][c] - b[r][c]).abs() < 1e-5, "{e:?} → {back:?}");
-                }
-            }
-            let swapped = euler_basis(RealEulerAngles3d { yaw: roll, pitch, roll: yaw });
-            assert!((0..3).any(|r| (0..3).any(|c| (a[r][c] - swapped[r][c]).abs() > 1e-3)));
-        }
-        // A quarter turn about z moves +x to +y and turns the yaw by 90°.
-        let op = MassTransform::Rotate { axis: [0.0, 0.0, 1.0], degrees: 90.0 };
-        let p = mass_point(op, [1.0, 0.0, 0.0]);
-        assert!(p[0].abs() < 1e-5 && (p[1] - 1.0).abs() < 1e-5, "{p:?}");
-        let turned = mass_rotation(op, RealEulerAngles3d { yaw: 0.0, pitch: 0.0, roll: 0.0 }).unwrap();
-        assert!((euler_basis(turned)[0][1] - 1.0).abs() < 1e-5, "forward is +y: {turned:?}");
-        assert!(mass_rotation(MassTransform::Translate { offset: [1.0, 0.0, 0.0] }, turned).is_none());
-    }
-
     /// A mass translate moves every object; control: one limited to a BSP
     /// no object is in moves none and says so.
     #[test]
@@ -2226,17 +1882,16 @@ mod tests {
         use super::*;
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario::Placement;
-        use blam_sim::scenario::scenario_edit::{edit_tag_of, read_placement_transform};
+        use blam_sim::scenario::scenario_edit::{edit_tag_of, placement_paths, read_placement_transform};
         use blam_sim::scenario::scenario_zone_state::Level;
-        use blam_sim::tag_files::TagProvider;
+        use blam_sim::tag_files::BackendTags;
 
-        use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+        use blam_render::render::render_picking_placements::PlacementIndex;
         use crate::app::model_preview::next::editor::sync::{LiveSync, SyncResponse};
-        use crate::app::model_preview::next::effects::scenery::placement_transform_of;
+        use blam_sim::effects::effect_scenery::placement_transform_of;
         use crate::app::model_preview::next::host::gizmo;
-        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::object_patch::PlacementPose;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use blam_render::main::main_game::{LevelRequest, load_level};
+        use blam_render::render::render_scene_patch::PlacementPose;
         use crate::core::document::journal::StepState;
 
         const RESOURCE_KEY: &str = "file:resource";
@@ -2288,12 +1943,12 @@ mod tests {
                 }
             }
 
-            fn provider(&self, tags: &std::path::Path, game: GameId, definitions: &std::path::Path, scenario: &str) -> Box<dyn TagProvider> {
-                let mut provider = SourceProvider::loose(tags, game, definitions).with_document("scenario", scenario, self.scenario.tag().clone());
+            fn provider(&self, tags: &std::path::Path, game: GameId, definitions: &std::path::Path, scenario: &str) -> BackendTags {
+                let mut provider = crate::core::source::store::loose_tags(tags, game, definitions).with_document("scenario", scenario, self.scenario.tag().clone());
                 for (group, path, tag) in load_documents(&self.merged()) {
                     provider = provider.with_document(&group, &path, tag);
                 }
-                Box::new(provider)
+                provider
             }
         }
 
@@ -2306,10 +1961,10 @@ mod tests {
             }
             let definitions = locate_definitions_root();
             let read = |group: &str, path: &str| {
-                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+                crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -2554,10 +2209,10 @@ mod tests {
             }
             let definitions = locate_definitions_root();
             let read = |group: &str, path: &str| {
-                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+                crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -2791,10 +2446,10 @@ mod tests {
             }
             let definitions = locate_definitions_root();
             let read = |group: &str, path: &str| {
-                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+                crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
             };
             let original = read("scenario", scenario);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -2857,7 +2512,7 @@ mod tests {
                     let applied = apply_deferred_ops(docs.target(), ops, label, Some(game));
                     assert!(applied.outcomes.iter().all(|o| o.result.is_ok()), "{scenario}: {:?}", applied.status);
                     let started = std::time::Instant::now();
-                    let mut builder = crate::app::model_preview::next::level::object_patch::object_builder(&loaded);
+                    let mut builder = blam_render::render::render_scene_patch::object_builder(&loaded);
                     let provider = || Some(docs.provider(&tags, game, &definitions, scenario));
                     let response = live.sync(&loaded, docs.stamp(), &creation, provider, builder.as_deref_mut());
                     let mut timings = vec![("builder made", started.elapsed().saturating_sub(live.timings.iter().map(|(_, t)| *t).sum()))];
@@ -2867,7 +2522,7 @@ mod tests {
                     let patched = live.index(&loaded);
                     let gone = drew
                         && live.patch(&loaded).is_some_and(|patch| {
-                            patched.instances_of(&subject).iter().all(|&i| patch.scene.instances.get(i as usize).is_none_or(|x| x.tags == crate::app::model_preview::next::scene::DrawableTags(0)))
+                            patched.instances_of(&subject).iter().all(|&i| patch.scene.instances.get(i as usize).is_none_or(|x| x.tags == blam_render::render::render_instance::DrawableTags(0)))
                         });
                     let (loaded_tests, _) = bsp_tests(level, placement, before.position, placement.rotation, placement.scale);
                     let rotation = after.rotation.unwrap_or(placement.rotation);
@@ -2886,7 +2541,7 @@ mod tests {
         /// ground; a turn or scale that carries its bounding centre there
         /// when its origin is not in a leaf) takes it away, as Sapien's
         /// re-creation of every edited object deletes it
-        /// (`sync::creation_change`): its instances all retire.
+        /// (`scenario_edit_sync::creation_change`): its instances all retire.
         /// Before: 57 moves reloaded ("no longer created") and every scale
         /// ("no single-object builder for halo3_mcc yet"). Control: a zone
         /// set change still reloads.
@@ -2941,7 +2596,7 @@ mod tests {
 
             // Control: a zone set change reloads.
             let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags,
                 kit_root: None,
                 game: GameId::Halo3,
@@ -2954,7 +2609,7 @@ mod tests {
             let mut document = loaded.level.scenario.clone();
             assert!(!document.zone_sets.is_empty(), "riverworld has zone sets");
             document.zone_sets.clear();
-            let plan = crate::app::model_preview::next::editor::sync::plan_sync(&loaded.level, &document, &CreationOptions::default());
+            let plan = blam_sim::scenario::scenario_edit_sync::plan_sync(&loaded.level, &document, &CreationOptions::default());
             assert_eq!(plan.reload.as_deref(), Some("the scenario's zone sets changed"), "control: a zone set change reloads");
         }
     }

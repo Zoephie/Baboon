@@ -557,7 +557,7 @@ impl Baboon {
         let written = LooseWritten {
             stamp: doc.content_stamp(),
             dependencies: dependencies_of(doc.tag()),
-            disk: DiskStamp::of_written(&save.output).ok(),
+            disk: TagFileStamp::of_written(&save.output).ok(),
         };
         let output = save.output.clone();
         self.finish_loose_save(active, key, save, written);
@@ -585,7 +585,7 @@ impl Baboon {
                     .map(|()| LooseWritten {
                         stamp,
                         dependencies: dependencies_of(&tag),
-                        disk: DiskStamp::of_written(&output).ok(),
+                        disk: TagFileStamp::of_written(&output).ok(),
                     })
                     .map_err(|error| error.to_string());
                 // Dropped here, not with the message: the document's next
@@ -666,7 +666,7 @@ impl Baboon {
         // catches what the focus check could not see, such as a change made
         // while Baboon kept the focus.
         let on_disk = doc.disk.map(|stamp| stamp.check(&output));
-        if let Some(DiskCheck::Changed(now)) = on_disk {
+        if let Some(TagFileCheck::Changed(now)) = on_disk {
             let name = tag_file_name(&entry);
             let kit = &mut self.model.kits[self.model.active];
             kit.disk.notices.insert(key.to_owned(), DiskNotice::Changed(now));
@@ -685,7 +685,7 @@ impl Baboon {
         }
         // A tag whose file was deleted is saved back where it was, folder
         // and all.
-        let restoring = matches!(on_disk, Some(DiskCheck::Missing))
+        let restoring = matches!(on_disk, Some(TagFileCheck::Missing))
             || self.model.kits[self.model.active].disk.missing_entry(key).is_some();
         if restoring
             && let Some(folder) = output.parent()
@@ -765,7 +765,7 @@ impl Baboon {
     ///
     /// For kit `kit`: a save finished on a worker may no longer have it in
     /// front.
-    fn record_saved_tag_in_kit_indexes(&mut self, kit: usize, entry: &TagEntry, dependencies: Vec<DependencyRef>) {
+    fn record_saved_tag_in_kit_indexes(&mut self, kit: usize, entry: &TagEntry, dependencies: Vec<TagDependency>) {
         let Some(source) = self.model.kits[kit].source.as_mut() else {
             return;
         };
@@ -886,7 +886,7 @@ impl Baboon {
                     .map(|()| LooseWritten {
                         stamp,
                         dependencies: dependencies_of(&tag),
-                        disk: DiskStamp::of_written(&output).ok(),
+                        disk: TagFileStamp::of_written(&output).ok(),
                     })
                     .map_err(|error| error.to_string());
                 // Dropped here, not with the message: the document's next
@@ -1038,14 +1038,14 @@ pub(in crate::app) struct LooseSave {
 /// wrote, what they reference, and the file as written.
 pub(in crate::app) struct LooseWritten {
     stamp: crate::core::document::ContentStamp,
-    dependencies: Vec<DependencyRef>,
-    disk: Option<DiskStamp>,
+    dependencies: Vec<TagDependency>,
+    disk: Option<TagFileStamp>,
 }
 
 /// The references `tag` holds, for the reference index.
-fn dependencies_of(tag: &TagFile) -> Vec<DependencyRef> {
+fn dependencies_of(tag: &TagFile) -> Vec<TagDependency> {
     let mut refs = Vec::new();
-    collect_tag_dependency_refs(tag.root(), &mut refs);
+    refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
     refs
 }
 
@@ -1269,7 +1269,7 @@ mod tests {
 
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
-            reverse_dependencies: Some(std::sync::Arc::new(ReverseDependencyIndex::default())),
+            reverse_dependencies: Some(std::sync::Arc::new(TagDependencies::default())),
             ..loose_source(&root, Some(game), names.clone(), entries)
         });
         crate::core::document::apply::apply_field_edit(&mut tag, "render model", "mode:objects/crate")
@@ -1324,7 +1324,7 @@ mod tests {
         // A build starts, and reads the tag as it is: pointing at nothing.
         let stamp = app.model.kit_stamp();
         app.model.kits[0].index_jobs.building_references = true;
-        let mut read_before_the_save = ReverseDependencyIndex::default();
+        let mut read_before_the_save = TagDependencies::default();
         read_before_the_save.set_tag_dependencies(entry.key.clone(), Vec::new());
 
         // Then the tag is edited and saved while the build is still running.

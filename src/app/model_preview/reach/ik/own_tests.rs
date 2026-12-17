@@ -1,25 +1,11 @@
 //! Tests of `crate::app::model_preview::reach::ik` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::animation::{AnimationGroup, ExtendedChannel, decode_extended_block};
-#[allow(unused_imports)]
-use blam_tags::{Skeleton, TagFile};
-#[allow(unused_imports)]
-use crate::app::model_preview::animation::ik::solve::{
-    IkHolder, IkMarker, PoseSolver, transform_point, two_bone_ik, unscaled,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
-#[allow(unused_imports)]
-use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion};
-#[allow(unused_imports)]
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_tags::TagFile;
+use blam_sim::animations::animation_ik::solve::IkHolder;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 
-#[allow(unused_imports)]
-use crate::app::model_preview::reach::ik::*;
+use blam_sim::animations::ik_chains_reach::*;
 
 /// The skeleton's index finds the effector when the posed nodes keep the
 /// skeleton's order; when they do not, the name still does (WP17b-13).

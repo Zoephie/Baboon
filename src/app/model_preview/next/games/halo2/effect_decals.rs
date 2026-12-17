@@ -1,125 +1,11 @@
-//! Halo 2 effects' decals in a level (H2-FX-AUDIT): the decals the started
-//! effects' `decal` parts make on the level clock (`effect_generate_part`
-//! MCC halo2_mcc_tool `0x7CEB90` → `decal_new` `0x7D54C0`; the part's
-//! reading and rolls in `h2::effect_decals`, the placement in blam-sim's
-//! `halo2_effect_decal_new`), drawn as the scenario's decals are
-//! ([`super::decals`]), each from when it is made.
-//!
-//! - **Which.** The `decal` parts of the effects each created object's own
-//!   attachments run at rest (`runs_at_rest`), while the effect's A scale
-//!   (its attachment's function at rest) is on; each pass of the part's
-//!   event makes one per marker, in time order across the level (the
-//!   overlap rejection reads what was made before).
-//! - **How long.** MCC does not fade or age a decal: `sub_7D8580` stores the
-//!   `lifetime` and `decay time` rolls in the datum (`+40`, `+44`) and no
-//!   reader of the decal array (`0x7D3F60` … `0x7DA800`, the
-//!   `rasterizer_dx11_decals.cpp` draw `0xB2D1F0`) takes them; the draw
-//!   reads the datum's colour (`+48`) and triangles alone. A decal stands
-//!   until the array (`decals`, 0x400 datums, `0x7DA090`) or the vertex
-//!   cache (`decal vertex cache`, an LRU, `0xB2D72E`) needs its room.
-//!   `[deviation]` here a decal stands until [`MOST_DECALS`] newer ones have
-//!   been made (the oldest gives way; the game's cache gives up the least
-//!   recently drawn), and passes are made for the first
-//!   [`EFFECT_DECAL_HORIZON`] seconds of the level clock, at most
-//!   [`MOST_DECALS`] per part.
-//! - **Drawing.** [`super::decals::H2DecalMaterial::with_window`]: the
-//!   decal's vertex stage puts it out of the clip volume before it is made
-//!   and after it gives way.
-
-use std::collections::HashMap;
-
-use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::structures::structure_runtime_decals_halo2::{
-    DecalRandom, Halo2DecalDefinition, Halo2DecalMesh, Halo2DecalRecent, Halo2EffectDecalRequest, halo2_effect_decal_new,
-};
-use blam_sim::tag_files::TagRef;
-
-use crate::app::model_preview::common::view::posed_on;
-use crate::app::model_preview::h2::effect_decals::H2EffectDecal;
-use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
-
-/// The decal array's datums (`decals_initialize` `0x7DA090`: `0x400`).
-pub const MOST_DECALS: usize = 0x400;
-
-/// How far along the level clock passes are made (module doc).
-pub const EFFECT_DECAL_HORIZON: f32 = 3600.0;
-
-/// The seed of the decals' own stream (the game's global stream stand-in).
-const DECAL_STREAM_SEED: u32 = 0x0DEC_A15E;
-
-/// One effect decal: its mesh and when it stands.
-#[derive(Debug, Clone)]
-pub struct H2LevelEffectDecal {
-    pub mesh: Halo2DecalMesh,
-    /// Level clock seconds it is made at, and gives way at (infinite: never).
-    pub born: f32,
-    pub dies: f32,
-}
-
-/// One object's decal part as the level places it.
-pub(in crate::app::model_preview) struct H2DecalPartAt<'a> {
-    pub part: &'a H2EffectDecal,
-    /// The object's placement and rest-pose rows.
-    pub transform: [f32; 12],
-    pub rows: Option<&'a [[f32; 4]]>,
-    /// The effect's A and B scales at rest.
-    pub scale: [f32; 2],
-}
-
-/// When each of `borns` (sorted) gives way: when the [`MOST_DECALS`]th
-/// newer one is made.
-pub fn effect_decal_windows(borns: &[f32]) -> Vec<f32> {
-    (0..borns.len()).map(|i| borns.get(i + MOST_DECALS).copied().unwrap_or(f32::INFINITY)).collect()
-}
-
-/// Every decal `parts` make over the horizon (module doc), with the decal
-/// tags `definitions` holds.
-pub(in crate::app::model_preview) fn place_effect_decals(level: &Level, definitions: &HashMap<String, Halo2DecalDefinition>, parts: &[H2DecalPartAt<'_>]) -> Vec<H2LevelEffectDecal> {
-    // Every pass, in time order.
-    let mut passes: Vec<(f32, usize, u32)> = Vec::new();
-    for (at, part) in parts.iter().enumerate() {
-        for (pass, born) in part.part.onsets(EFFECT_DECAL_HORIZON, MOST_DECALS).into_iter().enumerate() {
-            passes.push((born, at, pass as u32));
-        }
-    }
-    passes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut random = DecalRandom::from_seed(DECAL_STREAM_SEED);
-    let mut recent = Halo2DecalRecent::default();
-    let mut made: Vec<(f32, Halo2DecalMesh)> = Vec::new();
-    for (born, at, pass) in passes {
-        let H2DecalPartAt { part, transform, rows, scale } = &parts[at];
-        let (position, forward) = posed_on(part.node, part.position, part.forward, *rows);
-        let origin = transform_point(transform, position);
-        let forward = normalize(transform_vector(transform, forward));
-        let Some(roll) = part.roll(pass, *scale, forward) else { continue };
-        let request = Halo2EffectDecalRequest {
-            definition: TagRef { group: "decal".to_owned(), path: part.decal.clone() },
-            origin,
-            velocity: roll.velocity,
-            radius_modifier: roll.radius_modifier,
-            time: born,
-        };
-        made.extend(halo2_effect_decal_new(level, definitions, &request, &mut random, &mut recent).into_iter().map(|mesh| (born, mesh)));
-    }
-    let borns: Vec<f32> = made.iter().map(|(born, _)| *born).collect();
-    made.into_iter().zip(effect_decal_windows(&borns)).map(|((born, mesh), dies)| H2LevelEffectDecal { mesh, born, dies }).collect()
-}
+//! Halo 2 effects' decals in a level (H2-FX-AUDIT) are the engine's
+//! (`structures::structure_runtime_decals_halo2::{place_effect_decals,
+//! H2LevelEffectDecal, MOST_DECALS, EFFECT_DECAL_HORIZON}`), drawn as the
+//! scenario's decals are (`blam_render::effects::decals_halo2`); this keeps the kit test.
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// A decal gives way when the 1,024th newer one is made; fewer than that
-    /// leave every one standing (the control).
-    #[test]
-    fn halo2_effect_decals_give_way_to_the_newest_thousand() {
-        let borns: Vec<f32> = (0..MOST_DECALS + 3).map(|i| i as f32).collect();
-        let dies = effect_decal_windows(&borns);
-        assert_eq!(dies[0], MOST_DECALS as f32);
-        assert_eq!(dies[2], (MOST_DECALS + 2) as f32);
-        assert!(dies[3].is_infinite());
-        assert!(effect_decal_windows(&borns[..10]).iter().all(|d| d.is_infinite()));
-    }
+    use blam_sim::structures::structure_runtime_decals_halo2::{DecalRandom, Halo2DecalRecent, Halo2EffectDecalRequest, halo2_effect_decal_new};
 
     /// `decal_new` for an effect's part on Halo 2 MCC's elongation (03a's
     /// kit scenario places no decal): a cast from a
@@ -132,7 +18,6 @@ mod tests {
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_sim::structures::structure_runtime_decals_halo2::{halo2_decal_definitions_load, structure_bsp_build_runtime_decals_halo2};
         use blam_tags::game::GameId;
-        use crate::app::model_preview::next::level::provider::SourceProvider;
         let scenario = "scenarios\\multi\\elongation\\elongation";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -141,10 +26,10 @@ mod tests {
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
-        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("elongation loads");
+        let provider = crate::core::source::store::loose_tags(&tags, GameId::Halo2, &definitions_root);
+        let level = level_load(&provider, scenario, None, &CreationOptions::default()).expect("elongation loads");
         let mut warnings = Vec::new();
-        let definitions = halo2_decal_definitions_load(&mut provider, &level, &mut warnings);
+        let definitions = halo2_decal_definitions_load(&provider, &level, &mut warnings);
         let bsp = level.bsps.first().expect("a BSP").index;
         let decals = structure_bsp_build_runtime_decals_halo2(&level, bsp);
         // What the scenario places and where it resolves, for a failure to

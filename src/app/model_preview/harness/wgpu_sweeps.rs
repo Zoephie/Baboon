@@ -10,12 +10,14 @@
 //! sampler limit come from its wgpu reflection.
 
 use super::kit::{kit_root, kit_source_at, tags_under};
-use crate::app::model_preview::gen3::shaders::{Gen3Sources, VERTEX_RIGID, VERTEX_SKINNED, read_h3_definition};
-use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource};
+use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
+use blam_sim::render_methods::render_method_types::read_gen3_definition as read_h3_definition;
+use blam_shade::shader_compiler::shader_compiler_gen3::{VERTEX_RIGID, VERTEX_SKINNED};
+use blam_shade::shader_compiler::material_shader_halo4::{H4_DEFINES, H4ShaderSource};
 use crate::core::game::GameId;
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, reflect, translate};
-use crate::core::hlsl::parse::Program;
-use crate::core::hlsl::wgpu_tests::{block_disagreement, interface_mismatch, naga_check};
+use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, reflect, translate};
+use blam_shade::hlsl::parse::Program;
+use blam_shade::hlsl::naga_check::{block_disagreement, interface_mismatch, naga_check};
 use std::collections::BTreeMap;
 
 /// What a sweep found, with the first example of each failure kept.
@@ -91,11 +93,11 @@ impl Tally {
         };
         // The vertex stage as linked: an output its pixel stage reads wider
         // is widened (`emit::widened_varyings`).
-        let linked_vertex = crate::core::shader_interface::WgpuInterface { varyings: crate::core::hlsl::emit::widened_varyings(vertex, pixel), ..vertex.clone() };
+        let linked_vertex = blam_shade::interface::WgpuInterface { varyings: blam_shade::hlsl::emit::widened_varyings(vertex, pixel), ..vertex.clone() };
         // The pixel stage as linked: an input its vertex stage never writes
         // reads 0 (`emit::unwritten_inputs`).
-        let unwritten = crate::core::hlsl::emit::unwritten_inputs(vertex, pixel);
-        let linked_pixel = crate::core::shader_interface::WgpuInterface {
+        let unwritten = blam_shade::hlsl::emit::unwritten_inputs(vertex, pixel);
+        let linked_pixel = blam_shade::interface::WgpuInterface {
             varyings: pixel.varyings.iter().filter(|input| !unwritten.contains(&input.semantic)).cloned().collect(),
             ..pixel.clone()
         };
@@ -110,7 +112,7 @@ impl Tally {
 }
 
 /// Each texture of a sampler-limited stage under one state id.
-fn one_state(textures: &[(String, crate::core::hlsl::parse::TextureKind)]) -> Vec<(&str, u32)> {
+fn one_state(textures: &[(String, blam_shade::hlsl::parse::TextureKind)]) -> Vec<(&str, u32)> {
     textures.iter().map(|(name, _)| (name.as_str(), 0)).collect()
 }
 
@@ -123,7 +125,7 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
     let root = kit_root(game)?;
     let source = kit_source_at(&root, game);
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     let mut tally = Tally::default();
     for family in tags_under(&root, &root.join("shaders"), "render_method_definition") {
         let Some(definition) = read_h3_definition(&reader, &family) else {
@@ -139,7 +141,7 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
         // list their own and are drawn natively), and the entry points each
         // template compiles (its `entry points` element with a pass).
         let Ok(rmdf) = reader.load(&family, "render_method_definition", *b"rmdf") else { continue };
-        let listed: Vec<String> = crate::app::model_preview::common::fields::elements(rmdf.root(), "vertex_types")
+        let listed: Vec<String> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "vertex_types")
             .into_iter()
             .filter_map(|element| element.read_enum_option("vertex type"))
             .collect();
@@ -154,7 +156,7 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
                 .map(|(index, _)| index)
                 .collect()
         };
-        let indices: Vec<(String, usize)> = crate::app::model_preview::common::fields::elements(rmdf.root(), "entry_points")
+        let indices: Vec<(String, usize)> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "entry_points")
             .into_iter()
             .filter_map(|entry| Some((entry.read_enum_option("entry point")?, usize::try_from(entry.read_int_any("entry point")?).ok()?)))
             .collect();
@@ -352,14 +354,14 @@ fn wgpu_every_swept_pass_validates_in_naga() {
 /// shared vertex stage writes no COLOR0, has exactly COLOR0 unwritten.
 #[test]
 fn reach_zero_fill_touches_only_truly_unwritten_inputs() {
-    use crate::core::hlsl::emit::unwritten_inputs;
+    use blam_shade::hlsl::emit::unwritten_inputs;
     let Some(root) = kit_root(GameId::HaloReach) else {
         eprintln!("no Reach kit, skipped");
         return;
     };
     let source = kit_source_at(&root, GameId::HaloReach);
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     let unwritten = |sources: &mut Gen3Sources, family: &str, template: &str, entry: &str, vertex_type: usize| -> Vec<String> {
         let definition = read_h3_definition(&reader, family).expect("the definition reads");
         let options: Vec<usize> = template.split('_').filter_map(|digit| digit.parse().ok()).collect();
@@ -448,7 +450,7 @@ fn sweep_template_routing(game: GameId, limit: usize) -> Option<(usize, BTreeMap
     let root = kit_root(game)?;
     let source = kit_source_at(&root, game);
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     let mut notes: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut note = |key: String, example: String| {
         notes.entry(key).or_insert_with(|| (0, example)).0 += 1;
@@ -460,7 +462,7 @@ fn sweep_template_routing(game: GameId, limit: usize) -> Option<(usize, BTreeMap
         };
         // The engine's entry point index of each entry the definition lists.
         let Ok(rmdf) = reader.load(&family, "render_method_definition", *b"rmdf") else { continue };
-        let indices: Vec<(String, usize)> = crate::app::model_preview::common::fields::elements(rmdf.root(), "entry_points")
+        let indices: Vec<(String, usize)> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "entry_points")
             .into_iter()
             .filter_map(|entry| Some((entry.read_enum_option("entry point")?, usize::try_from(entry.read_int_any("entry point")?).ok()?)))
             .collect();
@@ -495,7 +497,7 @@ fn sweep_template_routing(game: GameId, limit: usize) -> Option<(usize, BTreeMap
                 let (pixel_textures, pixel_values) = user_names(&pixel);
                 textures.extend(pixel_textures);
                 values.extend(pixel_values);
-                let routed = |range: blam_tags::render_method::TagBlockIndex, table: &[String]| -> Vec<String> {
+                let routed = |range: blam_tags::render_method::TagBlockRange, table: &[String]| -> Vec<String> {
                     rmt2.routing_info.get(range.range()).unwrap_or_default().iter().filter_map(|routing| table.get(routing.source_index as usize).cloned()).collect()
                 };
                 let routed_textures: std::collections::BTreeSet<String> = routed(pass.bitmaps, &rmt2.textures).into_iter().collect();

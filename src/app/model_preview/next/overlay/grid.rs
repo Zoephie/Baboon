@@ -16,7 +16,7 @@ use eframe::egui;
 use super::{CARD_MEASURE, OverlayCx, OverlayKey, OverlayKind, OverlayOut};
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::stages::overlay::OverlayLines;
+use blam_render::render::render_debug::OverlayLines;
 
 pub const GRID: OverlayKey = OverlayKey("grid");
 
@@ -99,7 +99,7 @@ pub fn grid_lines(at: [f32; 3], spacing: f32) -> OverlayLines {
 
 /// One piece, unless it is invisible at both ends.
 fn push(lines: &mut OverlayLines, a: [f32; 3], b: [f32; 3], ca: [u8; 4], cb: [u8; 4]) {
-    use crate::app::model_preview::next::stages::overlay::OverlayVertex;
+    use blam_render::render::render_debug::OverlayVertex;
     if ca[3] == 0 && cb[3] == 0 {
         return;
     }

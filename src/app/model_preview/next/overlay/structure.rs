@@ -3,7 +3,7 @@
 //! view. View only; the cluster paint edits are P4-B's.
 //!
 //! - **Cluster palette colourings** ([`ClusterPaletteTable`],
-//!   [`colouring_scene`]): each cluster's entry in one of the game's
+//!   `colouring_scene`): each cluster's entry in one of the game's
 //!   cluster palettes (`DebugColour::Palette`), read by field name:
 //!   - Halo CE and Halo 2 from each active BSP's sbsp `clusters` block (the
 //!     indices are into the sbsp's own palettes; Halo 2's atmospheric fog
@@ -16,12 +16,12 @@
 //!
 //!   The colouring is the plain cluster colouring drawn over a copy of the
 //!   scene whose structure instances carry their entry's key in place of
-//!   their cluster ([`PALETTE_KEY_BSP`]), so clusters with one entry share
+//!   their cluster (`PALETTE_KEY_BSP`), so clusters with one entry share
 //!   one colour; an unpainted (NONE) cluster is drawn grey, the cluster
 //!   shader's colour for "no cluster".
 //! - **PVS from a cluster** (Sapien's `pvs!`, `halo3.md` §6: "marks the
 //!   clusters visible from the chosen cluster through the zone set's PVS
-//!   bits"): [`pvs_set`] is the engine's stored row
+//!   bits"): `pvs_set` is the engine's stored row
 //!   (`PortalGraph::pvs_row`: Halo CE / Halo 2 the BSP's `cluster data`,
 //!   Halo 3 on the zone set's rows). Drawn as boxes (the overlay) and as
 //!   the `DebugColour::Pvs` colouring.
@@ -45,396 +45,38 @@
 //! Everything a card or the panel keeps per tab is in egui memory by the
 //! tab's key (`host::state::with_tab_state`), each cache keyed by the level
 //! it was made for.
+//!
+//! The palette table, PVS set, cluster lookup and collision planes are
+//! blam-sim's; the colourings and line builders are blam-render's
+//! (`render::render_debug_structure`); here are the kinds, settings and caches.
+
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use blam_sim::physics::collisions::LeafLocator as _;
-use blam_sim::scenario::scenario::ScenarioClusterData;
-use blam_sim::scenario::scenario_constants::BspIndex;
-use blam_sim::scenario::scenario_pathfinding_view::{LevelPathfinding, read_level_pathfinding};
-use blam_sim::scenario::scenario_zone_state::{Level, LoadedBsp};
+use blam_render::main::main_game::LoadedLevel;
+use blam_render::render::render_debug_commands::OverlayOut;
+use blam_render::render::render_debug_structure::{
+    DebugColour, PathfindingDraw, collision_out, colouring_for, markers_out, pathfinding_out, planes_out, portals_out, pvs_out, shader_cluster_colour, unpainted_out,
+};
+use blam_render::render::render_scene::Scene;
+use blam_sim::physics::collision_bsp::CollisionPlane;
+use blam_sim::scenario::scenario_pathfinding_view::read_level_pathfinding;
+use blam_sim::scenario::scenario_pvs::PvsSource;
+use blam_sim::structures::structure_cluster_palettes::{ClusterPaletteKind, ClusterPaletteTable};
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
-use blam_sim::structures::structure_cluster_palettes::{ClusterBounds, ClusterDataSource, cluster_palettes_build};
-use blam_sim::tag_files::TagProvider;
-use blam_tags::TagStruct;
+use blam_sim::structures::structures::cluster_at;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::game::GameId;
 use eframe::egui;
 
-use super::{BuildFn, CARD_CLUSTERS, LabelRole, MARKER_HALF, OverlayCx, OverlayKey, OverlayKind, OverlayOut, glyph_arrow, with_overlay_state};
+use super::{BuildFn, CARD_CLUSTERS, OverlayCx, OverlayKey, OverlayKind, with_overlay_state};
 use crate::app::model_preview::next::editor::selection::Selection;
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::host::sidebar::GameSet;
 use crate::app::model_preview::next::host::state::with_tab_state;
-use crate::app::model_preview::next::level::debug_frame::{ClusterPaletteKind, DebugColour};
-use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::scene::bounds::Aabb;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene};
 
-// ---------------------------------------------------------------------------
-// Cluster palettes
-
-/// The palettes a row holds, one slot per [`ClusterPaletteKind`].
-pub const PALETTE_SLOTS: usize = ClusterPaletteKind::ALL.len();
-
-/// One cluster's palette entries, by [`ClusterPaletteKind::slot`]; `None` is
-/// NONE (unpainted) or a palette the game does not have.
-pub type ClusterPaletteRow = [Option<u32>; PALETTE_SLOTS];
-
-/// One active BSP's rows.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct BspPaletteRows {
-    pub bsp: BspIndex,
-    /// Halo 3 on: the scenario's cluster data was stale for this BSP, so
-    /// clusters took the element of the nearest centroid (tool's rule).
-    pub stale: bool,
-    /// Per cluster, in the BSP's order.
-    pub clusters: Vec<ClusterPaletteRow>,
-}
-
-/// Every active cluster's palette entries, and the entries' names.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ClusterPaletteTable {
-    pub game: Option<GameId>,
-    pub bsps: Vec<BspPaletteRows>,
-    /// Per palette slot: the entries' names, in palette order, where read
-    /// (an entry past the list is shown by its index).
-    pub names: [Vec<String>; PALETTE_SLOTS],
-    /// What could not be read, for the card and the log.
-    pub notes: Vec<String>,
-    /// Whether the table was read with a tag provider (Halo CE and Halo 2
-    /// need one for their sbsp palettes; without, only the engine model's
-    /// weather is known).
-    pub with_provider: bool,
-}
-
-/// How many clusters take each entry of one palette, and how many take
-/// none.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PaletteCounts {
-    pub entries: BTreeMap<u32, usize>,
-    pub unpainted: usize,
-}
-
-impl ClusterPaletteTable {
-    /// The entry of `kind` that cluster `c` takes.
-    pub fn entry(&self, c: ClusterReference, kind: ClusterPaletteKind) -> Option<u32> {
-        self.row(c).and_then(|row| row[kind.slot()])
-    }
-
-    /// Cluster `c`'s row.
-    pub fn row(&self, c: ClusterReference) -> Option<&ClusterPaletteRow> {
-        self.bsps.iter().find(|b| b.bsp == c.bsp)?.clusters.get(usize::from(c.cluster))
-    }
-
-    /// Every cluster and its row.
-    pub fn clusters(&self) -> impl Iterator<Item = (ClusterReference, &ClusterPaletteRow)> + '_ {
-        self.bsps
-            .iter()
-            .flat_map(|b| b.clusters.iter().enumerate().map(move |(c, row)| (ClusterReference { bsp: b.bsp, cluster: c as u16 }, row)))
-    }
-
-    /// How many clusters take each entry of `kind`.
-    pub fn counts(&self, kind: ClusterPaletteKind) -> PaletteCounts {
-        let mut out = PaletteCounts::default();
-        for (_, row) in self.clusters() {
-            match row[kind.slot()] {
-                Some(e) => *out.entries.entry(e).or_default() += 1,
-                None => out.unpainted += 1,
-            }
-        }
-        out
-    }
-
-    /// The clusters that take no entry of `kind`.
-    pub fn unpainted(&self, kind: ClusterPaletteKind) -> Vec<ClusterReference> {
-        self.clusters().filter(|(_, row)| row[kind.slot()].is_none()).map(|(c, _)| c).collect()
-    }
-
-    /// Entry `index` of `kind` as the card names it.
-    pub fn entry_name(&self, kind: ClusterPaletteKind, index: u32) -> String {
-        match self.names[kind.slot()].get(index as usize).filter(|n| !n.is_empty()) {
-            Some(name) => format!("{index}: {name}"),
-            None => format!("{index}"),
-        }
-    }
-
-    /// The table of `level`'s active BSPs. `provider` reads the Halo CE and
-    /// Halo 2 sbsps (and Halo 2's scenario, for its atmospheric fog names);
-    /// without one those games fall back to the engine model's per-cluster
-    /// weather. Halo 3 on read only the level.
-    pub fn read(level: &Level, mut provider: Option<&mut dyn TagProvider>) -> ClusterPaletteTable {
-        let game = level.scenario.game;
-        let mut table = ClusterPaletteTable { game: Some(game), with_provider: provider.is_some(), ..Default::default() };
-        match game {
-            GameId::HaloCe | GameId::Halo2 => {
-                for b in &level.bsps {
-                    let reference = level.scenario.bsps.get(usize::from(b.index)).and_then(|s| s.structure.as_ref());
-                    let read = match (provider.as_deref_mut(), reference) {
-                        (Some(p), Some(r)) => match p.read_tag(&r.group, &r.path) {
-                            Ok(tag) => Some(read_sbsp_palettes(game, tag.root())),
-                            Err(error) => {
-                                table.notes.push(format!("BSP {}: {} would not read: {error}", b.index, r.path));
-                                None
-                            }
-                        },
-                        _ => None,
-                    };
-                    match read {
-                        Some((clusters, names)) => {
-                            for (slot, list) in names.into_iter().enumerate() {
-                                if table.names[slot].is_empty() {
-                                    table.names[slot] = list;
-                                }
-                            }
-                            table.bsps.push(BspPaletteRows { bsp: b.index, stale: false, clusters });
-                        }
-                        None => table.bsps.push(BspPaletteRows { bsp: b.index, stale: false, clusters: model_rows(b) }),
-                    }
-                }
-                if table.with_provider && game == GameId::Halo2 {
-                    let path = level.scenario.path.clone();
-                    if let Some(p) = provider
-                        && let Ok(tag) = p.read_tag("scenario", &path)
-                    {
-                        table.names[ClusterPaletteKind::AtmosphericFog.slot()] = palette_names(tag.root(), "atmospheric fog palette");
-                    }
-                } else if !table.with_provider {
-                    table.notes.push("Read without the kit's tags: only each cluster's weather (and Halo 2's atmospheric fog) is known.".to_owned());
-                }
-            }
-            _ => {
-                for b in &level.bsps {
-                    let data = level.scenario.cluster_data.get(usize::from(b.index));
-                    let (stale, clusters) = cluster_data_rows(data, b);
-                    table.bsps.push(BspPaletteRows { bsp: b.index, stale, clusters });
-                }
-                let file = |r: &blam_sim::tag_files::TagRef| r.path.rsplit('\\').next().unwrap_or(&r.path).to_owned();
-                table.names[ClusterPaletteKind::Weather.slot()] = level.scenario.weather_palette.iter().map(file).collect();
-                table.names[ClusterPaletteKind::Atmosphere.slot()] = level.scenario.atmosphere_palette.iter().map(file).collect();
-                table.names[ClusterPaletteKind::CameraFx.slot()] = level.scenario.camera_fx_palette.iter().map(file).collect();
-                // Acoustics names: not on the engine model ([U] until a reader
-                // keeps the acoustics palette); entries show by index.
-            }
-        }
-        table
-    }
-}
-
-/// A NONE-able index as read: negative is NONE.
-fn index_of(v: Option<i128>) -> Option<u32> {
-    v.and_then(|v| u32::try_from(v).ok())
-}
-
-/// The names of `block`'s elements (`name`), in order.
-fn palette_names(root: TagStruct<'_>, block: &str) -> Vec<String> {
-    let Some(block) = root.field(block).and_then(|f| f.as_block()) else { return Vec::new() };
-    block.iter().map(|e| e.read_string("name").unwrap_or_default()).collect()
-}
-
-/// The sbsp's per-cluster palette fields (Halo CE: `fog`, `background
-/// sound`, `sound environment`, `weather`; Halo 2: `background sound`,
-/// `sound environment`, `weather`, `scenario atmospheric fog index`), and
-/// the sbsp palettes' names.
-pub fn read_sbsp_palettes(game: GameId, root: TagStruct<'_>) -> (Vec<ClusterPaletteRow>, [Vec<String>; PALETTE_SLOTS]) {
-    use ClusterPaletteKind::*;
-    let fields: &[(ClusterPaletteKind, &str)] = match game {
-        GameId::HaloCe => &[(Fog, "fog"), (BackgroundSound, "background sound"), (SoundEnvironment, "sound environment"), (Weather, "weather")],
-        GameId::Halo2 => &[
-            (BackgroundSound, "background sound"),
-            (SoundEnvironment, "sound environment"),
-            (Weather, "weather"),
-            (AtmosphericFog, "scenario atmospheric fog index"),
-        ],
-        _ => &[],
-    };
-    let rows = root
-        .field("clusters")
-        .and_then(|f| f.as_block())
-        .map(|clusters| {
-            clusters
-                .iter()
-                .map(|cluster| {
-                    let mut row: ClusterPaletteRow = [None; PALETTE_SLOTS];
-                    for &(kind, field) in fields {
-                        row[kind.slot()] = index_of(cluster.read_int_any(field));
-                    }
-                    row
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut names: [Vec<String>; PALETTE_SLOTS] = Default::default();
-    let palettes: &[(ClusterPaletteKind, &str)] = match game {
-        GameId::HaloCe => &[
-            (Fog, "fog palette"),
-            (BackgroundSound, "background sound palette"),
-            (SoundEnvironment, "sound environment palette"),
-            (Weather, "weather palette"),
-        ],
-        GameId::Halo2 => &[(BackgroundSound, "background sound palette"), (SoundEnvironment, "sound environment palette"), (Weather, "weather palette")],
-        _ => &[],
-    };
-    for &(kind, block) in palettes {
-        names[kind.slot()] = palette_names(root, block);
-    }
-    (rows, names)
-}
-
-/// Without the sbsp: the engine model's per-cluster weather (Halo CE and
-/// Halo 2 read it from the sbsp's `weather`) and Halo 2's atmospheric fog.
-fn model_rows(b: &LoadedBsp) -> Vec<ClusterPaletteRow> {
-    b.structure
-        .clusters
-        .iter()
-        .map(|c| {
-            let mut row: ClusterPaletteRow = [None; PALETTE_SLOTS];
-            row[ClusterPaletteKind::Weather.slot()] = c.weather.and_then(|w| u32::try_from(w).ok());
-            if b.structure.game == GameId::Halo2 {
-                // The model's `atmosphere` is Halo 2's `scenario atmospheric fog index`.
-                row[ClusterPaletteKind::AtmosphericFog.slot()] = c.atmosphere.and_then(|a| u32::try_from(a).ok());
-            }
-            row
-        })
-        .collect()
-}
-
-/// Halo 3 on: each cluster's element of the scenario's cluster data, by
-/// tool's rule (`cluster_palettes_build`), with all six per-cluster blocks
-/// (the engine's `cluster_palettes` adapter carries three). With no element
-/// for the BSP, the sbsp's stored atmosphere, camera fx and weather (as
-/// tool leaves them).
-fn cluster_data_rows(data: Option<&ScenarioClusterData>, b: &LoadedBsp) -> (bool, Vec<ClusterPaletteRow>) {
-    use ClusterPaletteKind::*;
-    let bounds: Vec<ClusterBounds> = b
-        .structure
-        .clusters
-        .iter()
-        .map(|c| ClusterBounds { x: (c.bounds[0].lower, c.bounds[0].upper), y: (c.bounds[1].lower, c.bounds[1].upper), z: (c.bounds[2].lower, c.bounds[2].upper) })
-        .collect();
-    let widen = |v: &[Option<u16>]| v.iter().map(|i| i.map(u32::from)).collect::<Vec<_>>();
-    let source = data.filter(|d| !d.centroids.is_empty()).map(|d| ClusterDataSource {
-        bsp_checksum: d.bsp_checksum,
-        centroids: d.centroids.clone(),
-        acoustics: widen(&d.acoustics),
-        background_sounds: widen(&d.background_sounds),
-        sound_environments: widen(&d.sound_environments),
-        weather: widen(&d.weather),
-        atmospheric: widen(&d.atmosphere),
-        camera_fx: widen(&d.camera_fx),
-    });
-    match cluster_palettes_build(source.as_ref(), b.structure.import_checksum as i32, &bounds) {
-        Some(built) => {
-            let rows = built
-                .clusters
-                .iter()
-                .map(|e| {
-                    let mut row: ClusterPaletteRow = [None; PALETTE_SLOTS];
-                    row[Acoustics.slot()] = e.acoustics;
-                    row[BackgroundSound.slot()] = e.background_sound;
-                    row[SoundEnvironment.slot()] = e.sound_environment;
-                    row[Weather.slot()] = e.weather;
-                    row[Atmosphere.slot()] = e.atmosphere.map(u32::from);
-                    row[CameraFx.slot()] = e.camera_fx.map(u32::from);
-                    row
-                })
-                .collect();
-            (built.stale, rows)
-        }
-        None => {
-            let stored = |v: Option<i16>| v.and_then(|i| u32::try_from(i).ok());
-            let rows = b
-                .structure
-                .clusters
-                .iter()
-                .map(|c| {
-                    let mut row: ClusterPaletteRow = [None; PALETTE_SLOTS];
-                    row[Weather.slot()] = stored(c.weather);
-                    // Stored as bytes: 0xFF is NONE.
-                    row[Atmosphere.slot()] = stored(c.atmosphere).filter(|&a| a != 0xFF);
-                    row[CameraFx.slot()] = stored(c.camera_fx).filter(|&a| a != 0xFF);
-                    row
-                })
-                .collect();
-            (false, rows)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The remapped colouring scene
-
-/// The BSP byte a palette colouring writes into a structure instance's
-/// cluster, its cluster word the entry: no real BSP has it (a scenario has
-/// at most 32 BSPs here), so a palette key never takes a real cluster's
-/// colour by accident.
-pub const PALETTE_KEY_BSP: u8 = 0xFE;
-/// The BSP byte of the PVS colouring's two keys: cluster 0 the chosen
-/// cluster, 1 the clusters its row holds.
-pub const PVS_KEY_BSP: u8 = 0xFD;
-
-/// The instances a colouring recolours: the level's own geometry.
-const STRUCTURE_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE);
-
-/// `scene` with every structure instance's cluster replaced by `key` of its
-/// cluster (`None` draws the cluster shader's grey), and every other
-/// instance's cleared (grey): the plain cluster colouring then colours by
-/// the key. Meshes and materials are shared, as `scene_at` shares them.
-pub fn colouring_scene(scene: &Scene, key: impl Fn(ClusterReference) -> Option<(u8, u16)>) -> Scene {
-    let instances = scene
-        .instances
-        .iter()
-        .map(|i| {
-            let mut i = i.clone();
-            i.cluster = match i.cluster {
-                Some((bsp, cluster)) if i.tags.intersects(STRUCTURE_TAGS) => key(ClusterReference { bsp, cluster }),
-                _ => None,
-            };
-            i
-        })
-        .collect();
-    Scene {
-        meshes: scene.meshes.clone(),
-        instances,
-        objects: scene.objects.clone(),
-        materials: scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
-        constants: scene.constants.clone(),
-        bounds: scene.bounds,
-        moving: Default::default(),
-    }
-}
-
-/// The palette colouring's key of a cluster: its entry of `kind` under
-/// [`PALETTE_KEY_BSP`], `None` when unpainted.
-pub fn palette_key(table: &ClusterPaletteTable, kind: ClusterPaletteKind, c: ClusterReference) -> Option<(u8, u16)> {
-    table.entry(c, kind).map(|e| (PALETTE_KEY_BSP, e.min(u32::from(u16::MAX)) as u16))
-}
-
-/// The PVS colouring's key of a cluster: the chosen cluster, one in its
-/// set, or `None` (grey).
-pub fn pvs_key(from: ClusterReference, set: &HashSet<ClusterReference>, c: ClusterReference) -> Option<(u8, u16)> {
-    if c == from {
-        Some((PVS_KEY_BSP, 0))
-    } else if set.contains(&c) {
-        Some((PVS_KEY_BSP, 1))
-    } else {
-        None
-    }
-}
-
-/// The cluster shader's colour for a record's cluster word (`plain.rs`
-/// `id_color`, the same hash), as linear RGB 0–1: for the card's swatches.
-pub fn shader_cluster_colour(key: Option<(u8, u16)>) -> [f32; 3] {
-    let Some((bsp, cluster)) = key else { return [0.5; 3] };
-    let id = u32::from(bsp) << 16 | u32::from(cluster);
-    let mut x = id.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-    x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
-    x ^= x >> 22;
-    let c = |shift: u32| f32::from(((x >> shift) & 255) as u8) / 255.0 * 0.75 + 0.25;
-    [c(0), c(8), c(16)]
-}
 
 /// [`shader_cluster_colour`] as an egui colour (sRGB encoded).
 pub fn swatch(key: Option<(u8, u16)>) -> egui::Color32 {
@@ -443,92 +85,7 @@ pub fn swatch(key: Option<(u8, u16)>) -> egui::Color32 {
 }
 
 // ---------------------------------------------------------------------------
-// PVS
-
-/// The clusters `from`'s stored PVS row holds (doors open): the engine's
-/// bits. `None` when the level stores no PVS for it.
-pub fn pvs_set(level: &Level, from: ClusterReference) -> Option<Vec<ClusterReference>> {
-    level.portals.pvs_row(from)
-}
-
-/// Where the PVS debug takes its cluster from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PvsSource {
-    /// The cluster the camera stands in (the walk's start).
-    #[default]
-    Camera,
-    /// The first cluster in the selection (a structure click selects one).
-    Selection,
-    /// A cluster the card names.
-    Fixed(ClusterReference),
-}
-
-impl PvsSource {
-    /// The cluster it names now.
-    pub fn resolve(self, camera: Option<ClusterReference>, selection: &Selection) -> Option<ClusterReference> {
-        match self {
-            PvsSource::Camera => camera,
-            PvsSource::Selection => selection.subjects().iter().find_map(|s| match *s {
-                SubjectRef::Cluster { bsp, cluster } => Some(ClusterReference { bsp, cluster }),
-                _ => None,
-            }),
-            PvsSource::Fixed(c) => Some(c),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Pathfinding (P2-F's reader)
-
-/// What the pathfinding debug draws, from P2-F's reader
-/// (`blam_sim::scenario::scenario_pathfinding_view::read_level_pathfinding`)
-/// in world lines ([`PathfindingDraw::from_level`]), kept per tab
-/// ([`set_pathfinding`], [`load_pathfinding`]).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PathfindingDraw {
-    /// Sector outlines (closed), world space, and whether the sector is
-    /// walkable.
-    pub sectors: Vec<(Vec<[f32; 3]>, bool)>,
-    /// Links flagged ledge or threshold (the plain links are the outlines).
-    pub special_links: Vec<[[f32; 3]; 2]>,
-    /// Sectors whose outline walk broke (P2-F's `PathSector::broken`).
-    pub broken: usize,
-    /// Halo 4: the navmesh is Havok-serialized and not decoded (P2-F [U]):
-    /// nothing is drawn; the count of meshes it holds, for the card.
-    pub undecoded_navmeshes: usize,
-}
-
-impl PathfindingDraw {
-
-    /// The level's pathfinding as lines: each BSP's sector outlines (the
-    /// engine's link walk) and its ledge / threshold links.
-    pub fn from_level(level: &LevelPathfinding) -> PathfindingDraw {
-        let mut out = PathfindingDraw::default();
-        for (_, view) in &level.bsps {
-            for (s, sector) in view.sectors.iter().enumerate() {
-                if sector.broken {
-                    out.broken += 1;
-                    continue;
-                }
-                let outline: Vec<[f32; 3]> = view.sector_outline(s).into_iter().map(point).collect();
-                if outline.len() >= 2 {
-                    out.sectors.push((outline, sector.walkable));
-                }
-            }
-            for (l, link) in view.links.iter().enumerate() {
-                if (link.ledge || link.threshold)
-                    && let Some((a, b)) = view.link_segment(l)
-                {
-                    out.special_links.push([point(a), point(b)]);
-                }
-            }
-        }
-        if let Some(navmesh) = &level.navmesh {
-            out.undecoded_navmeshes = navmesh.bsp_meshes.len() + navmesh.mobile_meshes.len();
-        }
-        out
-    }
-}
+// Pathfinding (P2-F's reader; the lines are `blam_render::render::render_debug_structure::PathfindingDraw`)
 
 /// The tab's pathfinding data and the level it was read for (`draw` is
 /// `None` after a read that failed: not tried again for that level).
@@ -557,7 +114,7 @@ pub fn pathfinding_wanted(ctx: &egui::Context, tab_key: &str, level: u64) -> boo
 
 /// Read `loaded`'s pathfinding through `provider` (every BSP tag, or Halo
 /// 4's pfnd tag) and keep it for the tab.
-pub fn load_pathfinding(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: &mut dyn TagProvider) {
+pub fn load_pathfinding(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: &BackendTags) {
     let slot = match read_level_pathfinding(provider, &loaded.level.scenario.path) {
         Ok(level) => {
             let note = (!level.missing.is_empty()).then(|| level.missing.iter().map(|(path, why)| format!("{path}: {why}")).collect::<Vec<_>>().join("; "));
@@ -572,7 +129,7 @@ pub fn load_pathfinding(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel
 /// reads that need the kit's tags, each once per level: the Halo CE /
 /// Halo 2 palette table (their sbsps) and, while its overlay is on, the
 /// pathfinding. `provider` is made only when one of them is due.
-pub fn prime(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: impl FnOnce() -> Option<Box<dyn TagProvider>>) {
+pub fn prime(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: impl FnOnce() -> Option<BackendTags>) {
     let game = loaded.level.scenario.game;
     let palettes_due = matches!(game, GameId::HaloCe | GameId::Halo2)
         && with_tab_state::<PaletteTableCache, _>(ctx, tab_key, |c| c.level != Some(loaded.id) || c.table.as_ref().is_none_or(|t| !t.with_provider));
@@ -580,45 +137,12 @@ pub fn prime(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider:
     if !palettes_due && !path_due {
         return;
     }
-    let Some(mut provider) = provider() else { return };
+    let Some(provider) = provider() else { return };
     if palettes_due {
-        palette_table(ctx, tab_key, loaded, Some(provider.as_mut()));
+        palette_table(ctx, tab_key, loaded, Some(&provider));
     }
     if path_due {
-        load_pathfinding(ctx, tab_key, loaded, provider.as_mut());
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Collision planes (Baboon's own store)
-
-/// One collision plane: a square of `half_extent` about `point`, facing
-/// `normal` (unit). Sapien's own record (`editor_collision_plane_block`,
-/// kept in a prefs file) is [U]; this is Baboon's.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CollisionPlane {
-    pub name: String,
-    pub point: [f32; 3],
-    pub normal: [f32; 3],
-    pub half_extent: f32,
-}
-
-impl CollisionPlane {
-    /// A level plane (facing up) about `point`.
-    pub fn level_at(name: String, point: [f32; 3]) -> CollisionPlane {
-        CollisionPlane { name, point, normal: [0.0, 0.0, 1.0], half_extent: 2.0 }
-    }
-
-    /// The square's four corners, in order around it.
-    pub fn corners(&self) -> [[f32; 3]; 4] {
-        let n = normalised(self.normal).unwrap_or([0.0, 0.0, 1.0]);
-        // Any vector not along the normal gives the square's axes.
-        let helper = if n[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
-        let u = normalised(cross(helper, n)).unwrap_or([1.0, 0.0, 0.0]);
-        let v = cross(n, u);
-        let h = self.half_extent;
-        let at = |a: f32, b: f32| std::array::from_fn(|i| self.point[i] + u[i] * a * h + v[i] * b * h);
-        [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]
+        load_pathfinding(ctx, tab_key, loaded, &provider);
     }
 }
 
@@ -663,11 +187,6 @@ pub fn with_settings<R>(ctx: &egui::Context, tab_key: &str, f: impl FnOnce(&mut 
     with_tab_state::<StructureSettings, _>(ctx, tab_key, f)
 }
 
-/// The cluster holding `p` among the level's active BSPs (the camera's,
-/// for the PVS debug).
-pub fn cluster_at(level: &Level, p: [f32; 3]) -> Option<ClusterReference> {
-    level.collision.cluster_at(level.active, blam_tags::math::RealPoint3d { x: p[0], y: p[1], z: p[2] })
-}
 
 // ---------------------------------------------------------------------------
 // The kinds (P2-A's contract, notes-p2-a.md §1)
@@ -703,31 +222,6 @@ pub const KINDS: &[OverlayKind] = &[
     // `pth!` (H2 on; Halo CE's pathfinding surfaces are opaque bytes).
     structure_kind(PATHFINDING, "Pathfinding", GameSet::H2_ON, build_pathfinding),
 ];
-
-pub const PORTAL_COLOUR: [u8; 4] = [64, 200, 255, 255];
-pub const DOOR_PORTAL_COLOUR: [u8; 4] = [255, 128, 32, 255];
-pub const UNPAINTED_COLOUR: [u8; 4] = [255, 48, 48, 255];
-pub const PVS_FROM_COLOUR: [u8; 4] = [255, 230, 32, 255];
-pub const PVS_SET_COLOUR: [u8; 4] = [64, 255, 96, 200];
-pub const MARKER_COLOUR: [u8; 4] = [255, 64, 255, 255];
-pub const COLLISION_COLOUR: [u8; 4] = [160, 160, 160, 160];
-pub const COLLISION_PLANE_COLOUR: [u8; 4] = [255, 160, 220, 255];
-pub const PATHFINDING_COLOUR: [u8; 4] = [80, 255, 200, 220];
-pub const PATHFINDING_BLOCKED_COLOUR: [u8; 4] = [255, 96, 96, 220];
-pub const PATHFINDING_LINK_COLOUR: [u8; 4] = [255, 255, 255, 220];
-
-fn point(p: blam_tags::math::RealPoint3d) -> [f32; 3] {
-    [p.x, p.y, p.z]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn normalised(v: [f32; 3]) -> Option<[f32; 3]> {
-    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    (l > 1e-6).then(|| [v[0] / l, v[1] / l, v[2] / l])
-}
 
 /// The kinds' own built output, per tab: by kind, the stamp it was built
 /// for and the output.
@@ -781,7 +275,7 @@ fn build_unpainted(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 fn build_pvs(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     let source = settings(cx.ctx, cx.tab_key).pvs_source;
     let camera = cluster_at(&cx.loaded.level, cx.view.position);
-    let Some(from) = source.resolve(camera, cx.selection) else { return };
+    let Some(from) = source.resolve(camera, cx.selection.subjects()) else { return };
     let built = cached(cx, PVS, stamp_of(cx.loaded.id, |h| from.hash(h)), Vec::new(), || pvs_out(&cx.loaded.level, &cx.loaded.scene.scene, from));
     out.extend((*built).clone());
 }
@@ -806,151 +300,6 @@ fn build_pathfinding(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     out.extend((*built).clone());
 }
 
-/// Each cluster's world box: the union of its structure instances' boxes
-/// (every game draws its clusters as instances carrying their cluster);
-/// a cluster with none takes its sbsp `bounds` when they hold a volume.
-pub fn cluster_boxes(level: &Level, scene: &Scene) -> HashMap<ClusterReference, Aabb> {
-    let mut out: HashMap<ClusterReference, Aabb> = HashMap::new();
-    for instance in &scene.instances {
-        let (Some((bsp, cluster)), true) = (instance.cluster, instance.tags.intersects(DrawableTags::STRUCTURE)) else { continue };
-        let Some(mesh) = scene.meshes.get(instance.mesh.0 as usize) else { continue };
-        let world = mesh.desc.bounds.transformed(&instance.transform);
-        let entry = out.entry(ClusterReference { bsp, cluster }).or_insert(Aabb::EMPTY);
-        *entry = entry.union(world);
-    }
-    for b in &level.bsps {
-        for (c, info) in b.structure.clusters.iter().enumerate() {
-            let key = ClusterReference { bsp: b.index, cluster: c as u16 };
-            let stored = Aabb { min: std::array::from_fn(|i| info.bounds[i].lower), max: std::array::from_fn(|i| info.bounds[i].upper) };
-            let volume = (0..3).all(|i| stored.max[i] > stored.min[i] && stored.max[i] < 1e18);
-            if volume && out.get(&key).is_none_or(Aabb::is_empty) {
-                out.insert(key, stored);
-            }
-        }
-    }
-    out
-}
-
-/// Every portal of the active BSPs: its outline (door portals in their
-/// own colour) and, when `transparency` (0–10) is above 0, a fan from its
-/// centroid at that opacity, the lines' stand-in for Sapien's filled
-/// plane.
-pub fn portals_out(level: &Level, transparency: u8) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    let fill = (u32::from(transparency.min(10)) * 255 / 10) as u8;
-    for b in &level.portals.bsps {
-        for portal in &b.portals {
-            let colour = if portal.flags.door { DOOR_PORTAL_COLOUR } else { PORTAL_COLOUR };
-            let vertices: Vec<[f32; 3]> = portal.vertices.iter().copied().map(point).collect();
-            for (i, &v) in vertices.iter().enumerate() {
-                out.lines.line(v, vertices[(i + 1) % vertices.len()], colour);
-            }
-            if fill > 0 && vertices.len() >= 3 {
-                let centre = point(portal.centroid);
-                for &v in &vertices {
-                    out.lines.line(centre, v, [colour[0], colour[1], colour[2], fill]);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Boxes round the clusters that take no entry of `kind`.
-pub fn unpainted_out(level: &Level, scene: &Scene, table: &ClusterPaletteTable, kind: ClusterPaletteKind) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    let boxes = cluster_boxes(level, scene);
-    for c in table.unpainted(kind) {
-        if let Some(b) = boxes.get(&c) {
-            out.lines.aabb(b, UNPAINTED_COLOUR);
-        }
-    }
-    out
-}
-
-/// The PVS from `from`: its set's boxes, the chosen cluster's own box and
-/// its label. Nothing where the level stores no PVS.
-pub fn pvs_out(level: &Level, scene: &Scene, from: ClusterReference) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    let Some(set) = pvs_set(level, from) else { return out };
-    let boxes = cluster_boxes(level, scene);
-    for c in set.iter().filter(|&&c| c != from) {
-        if let Some(b) = boxes.get(c) {
-            out.lines.aabb(b, PVS_SET_COLOUR);
-        }
-    }
-    if let Some(b) = boxes.get(&from) {
-        out.lines.aabb(b, PVS_FROM_COLOUR);
-        let subject = Some(SubjectRef::Cluster { bsp: from.bsp, cluster: from.cluster });
-        out.label(b.center(), format!("PVS from cluster {}:{} ({} visible)", from.bsp, from.cluster, set.len()), PVS_FROM_COLOUR, LabelRole::Name, subject);
-    }
-    out
-}
-
-/// The active BSPs' structure markers: a cross, the facing (the rotation
-/// applied to +x) and the name.
-pub fn markers_out(level: &Level) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    for b in &level.bsps {
-        for marker in &b.structure.markers {
-            let p = point(marker.position);
-            out.lines.cross(p, MARKER_HALF * 2.0, MARKER_COLOUR);
-            let q = marker.rotation;
-            let (i, j, k, w) = (q.i, q.j, q.k, q.w);
-            let forward = [1.0 - 2.0 * (j * j + k * k), 2.0 * (i * j + w * k), 2.0 * (i * k - w * j)];
-            glyph_arrow(&mut out.lines, p, forward, 0.5, MARKER_COLOUR);
-            out.label(p, marker.name.clone(), MARKER_COLOUR, LabelRole::Name, None);
-        }
-    }
-    out
-}
-
-/// Every collision edge of the active BSPs' structure collision (the
-/// instanced geometry's own collision is not drawn).
-pub fn collision_out(level: &Level) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    for b in &level.collision.bsps {
-        let bsp = &b.structure;
-        for edge in &bsp.edges {
-            let (Some(&a), Some(&z)) = (bsp.vertices.get(edge.start_vertex as usize), bsp.vertices.get(edge.end_vertex as usize)) else { continue };
-            out.lines.line(point(a), point(z), COLLISION_COLOUR);
-        }
-    }
-    out
-}
-
-/// The collision planes: each square, a diagonal, its normal and name.
-pub fn planes_out(planes: &[CollisionPlane]) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    for plane in planes {
-        let c = plane.corners();
-        for i in 0..4 {
-            out.lines.line(c[i], c[(i + 1) % 4], COLLISION_PLANE_COLOUR);
-        }
-        out.lines.line(c[0], c[2], COLLISION_PLANE_COLOUR);
-        let n = normalised(plane.normal).unwrap_or([0.0, 0.0, 1.0]);
-        glyph_arrow(&mut out.lines, plane.point, n, plane.half_extent * 0.5, COLLISION_PLANE_COLOUR);
-        out.label(plane.point, plane.name.clone(), COLLISION_PLANE_COLOUR, LabelRole::Name, None);
-    }
-    out
-}
-
-/// The pathfinding lines: sector outlines (walkable or not) and the
-/// ledge / threshold links.
-pub fn pathfinding_out(draw: &PathfindingDraw) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    for (sector, walkable) in &draw.sectors {
-        let colour = if *walkable { PATHFINDING_COLOUR } else { PATHFINDING_BLOCKED_COLOUR };
-        for (i, &v) in sector.iter().enumerate() {
-            out.lines.line(v, sector[(i + 1) % sector.len()], colour);
-        }
-    }
-    for &[a, b] in &draw.special_links {
-        out.lines.line(a, b, PATHFINDING_LINK_COLOUR);
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------
 // Per-tab caches (the panel and the card)
 
@@ -964,7 +313,7 @@ struct PaletteTableCache {
 /// The palette table of `loaded`, read once per level (again when a
 /// provider comes for a table read without one). [`prime`] calls it with
 /// the kit's provider; cards and kinds call it with `None`.
-pub fn palette_table(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: Option<&mut dyn TagProvider>) -> Arc<ClusterPaletteTable> {
+pub fn palette_table(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, provider: Option<&BackendTags>) -> Arc<ClusterPaletteTable> {
     let held = with_tab_state::<PaletteTableCache, _>(ctx, tab_key, |c| c.table.clone().filter(|_| c.level == Some(loaded.id)));
     if let Some(table) = held
         && (table.with_provider || provider.is_none())
@@ -1003,7 +352,7 @@ pub fn colouring_scene_for(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLe
     }
     let table = palette_table(ctx, tab_key, loaded, None);
     let pvs_from = match colour {
-        DebugColour::Pvs => Some(settings(ctx, tab_key).pvs_source.resolve(cluster_at(&loaded.level, camera), selection)?),
+        DebugColour::Pvs => Some(settings(ctx, tab_key).pvs_source.resolve(cluster_at(&loaded.level, camera), selection.subjects())?),
         _ => None,
     };
     let key = ColouringKey { level: loaded.id, colour, pvs_from, table: super::lights::Pinned::of(&table) };
@@ -1015,155 +364,14 @@ pub fn colouring_scene_for(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLe
     Some(made)
 }
 
-/// The remapped scene of `colour` (no cache): the palette colouring by
-/// `table`, the PVS colouring from `pvs_from`.
-pub fn colouring_for(level: &Level, scene: &Scene, colour: DebugColour, table: &ClusterPaletteTable, pvs_from: Option<ClusterReference>) -> Option<Scene> {
-    match colour {
-        DebugColour::Palette(kind) => Some(colouring_scene(scene, |c| palette_key(table, kind, c))),
-        DebugColour::Pvs => {
-            let from = pvs_from?;
-            let set: HashSet<ClusterReference> = pvs_set(level, from).unwrap_or_default().into_iter().collect();
-            Some(colouring_scene(scene, |c| pvs_key(from, &set, c)))
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::scene::{Instance, MeshId, PickId};
+    use std::collections::HashSet;
 
-    fn row(entries: &[(ClusterPaletteKind, u32)]) -> ClusterPaletteRow {
-        let mut r: ClusterPaletteRow = [None; PALETTE_SLOTS];
-        for &(k, e) in entries {
-            r[k.slot()] = Some(e);
-        }
-        r
-    }
-
-    /// One structure instance per cluster of BSP 0, plus an object
-    /// instance in cluster 0.
-    fn scene(clusters: u16) -> Scene {
-        let mut scene = Scene::default();
-        let template = |cluster: Option<(u8, u16)>, tags: DrawableTags| Instance {
-            mesh: MeshId(0),
-            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-            lighting: Default::default(),
-            cubemap: None,
-            fade: Default::default(),
-            cluster,
-            tags,
-            pick: PickId::default(),
-        };
-        for c in 0..clusters {
-            scene.instances.push(template(Some((0, c)), DrawableTags::STRUCTURE));
-        }
-        scene.instances.push(template(Some((0, 0)), DrawableTags::OBJECT));
-        scene
-    }
-
-    fn table() -> ClusterPaletteTable {
-        use ClusterPaletteKind::*;
-        ClusterPaletteTable {
-            game: Some(GameId::Halo3),
-            bsps: vec![BspPaletteRows {
-                bsp: 0,
-                stale: false,
-                // Clusters 0 and 2 share weather entry 1; cluster 1 takes 4;
-                // cluster 3 is unpainted.
-                clusters: vec![row(&[(Weather, 1), (Atmosphere, 0)]), row(&[(Weather, 4)]), row(&[(Weather, 1)]), row(&[])],
-            }],
-            ..Default::default()
-        }
-    }
-
-    /// The palette colouring gives clusters with equal entries equal
-    /// colours, different entries differ (the control), and an unpainted
-    /// cluster and every non-structure instance draw the shader's grey.
-    #[test]
-    fn palette_colouring_follows_entries() {
-        let t = table();
-        let s = colouring_scene(&scene(4), |c| palette_key(&t, ClusterPaletteKind::Weather, c));
-        let colour = |i: usize| shader_cluster_colour(s.instances[i].cluster);
-        assert_eq!(s.instances[0].cluster, s.instances[2].cluster, "clusters 0 and 2 take weather 1");
-        assert_eq!(colour(0), colour(2));
-        assert_ne!(s.instances[0].cluster, s.instances[1].cluster, "control: entries 1 and 4 must differ");
-        assert_ne!(colour(0), colour(1));
-        assert_eq!(s.instances[3].cluster, None, "unpainted cluster 3");
-        assert_eq!(colour(3), [0.5; 3]);
-        assert_eq!(s.instances[4].cluster, None, "the object is not recoloured");
-        // Another palette: clusters 0 and 2 no longer agree.
-        let a = colouring_scene(&scene(4), |c| palette_key(&t, ClusterPaletteKind::Atmosphere, c));
-        assert_ne!(a.instances[0].cluster, a.instances[2].cluster);
-        // A key never collides with a real cluster's id.
-        assert!(s.instances.iter().filter_map(|i| i.cluster).all(|(bsp, _)| bsp == PALETTE_KEY_BSP));
-    }
-
-    #[test]
-    fn counts_and_unpainted() {
-        let t = table();
-        let counts = t.counts(ClusterPaletteKind::Weather);
-        assert_eq!(counts.entries.get(&1), Some(&2));
-        assert_eq!(counts.entries.get(&4), Some(&1));
-        assert_eq!(counts.unpainted, 1);
-        assert_eq!(t.unpainted(ClusterPaletteKind::Weather), vec![ClusterReference { bsp: 0, cluster: 3 }]);
-        assert_eq!(t.unpainted(ClusterPaletteKind::Atmosphere).len(), 3);
-        assert_eq!(t.entry_name(ClusterPaletteKind::Weather, 4), "4");
-    }
-
-    #[test]
-    fn pvs_keys_mark_the_cluster_and_its_set() {
-        let from = ClusterReference { bsp: 0, cluster: 1 };
-        let set: HashSet<_> = [from, ClusterReference { bsp: 0, cluster: 2 }].into_iter().collect();
-        let s = colouring_scene(&scene(4), |c| pvs_key(from, &set, c));
-        assert_eq!(s.instances[1].cluster, Some((PVS_KEY_BSP, 0)));
-        assert_eq!(s.instances[2].cluster, Some((PVS_KEY_BSP, 1)));
-        assert_eq!(s.instances[0].cluster, None, "control: cluster 0 is not in the set");
-    }
-
-    /// The swatch hash is the shader's (`plain.rs` `id_color`): grey for no
-    /// cluster, in range and distinct for two keys.
-    #[test]
-    fn swatch_hash_matches_the_shader_shape() {
-        assert_eq!(shader_cluster_colour(None), [0.5; 3]);
-        let a = shader_cluster_colour(Some((PALETTE_KEY_BSP, 1)));
-        let b = shader_cluster_colour(Some((PALETTE_KEY_BSP, 4)));
-        assert!(a.iter().chain(&b).all(|&c| (0.25..=1.0).contains(&c)));
-        assert_ne!(a, b);
-        // The copy follows the shader: its constants and grey are the WGSL's.
-        let wgsl = crate::app::model_preview::next::stages::plain::PLAIN_WGSL;
-        for constant in ["747796405u", "2891336453u", "277803737u", "(x >> 22u) ^ x", "0.75 + 0.25", "vec3<f32>(0.5, 0.5, 0.5)"] {
-            assert!(wgsl.contains(constant), "plain.rs id_color no longer has {constant}: update shader_cluster_colour");
-        }
-    }
-
-    #[test]
-    fn colouring_choices_per_game() {
-        let ce = DebugColour::choices(Some(GameId::HaloCe));
-        assert!(ce.contains(&DebugColour::Palette(ClusterPaletteKind::Fog)));
-        assert!(!ce.contains(&DebugColour::Palette(ClusterPaletteKind::Acoustics)), "control: CE has no acoustics palette");
-        let h4 = DebugColour::choices(Some(GameId::Halo4));
-        assert!(!h4.contains(&DebugColour::Palette(ClusterPaletteKind::Weather)), "Halo 4's Sapien paints no weather");
-        assert!(h4.contains(&DebugColour::Pvs));
-        assert!(DebugColour::Palette(ClusterPaletteKind::Weather).remaps_clusters() && !DebugColour::Cluster.remaps_clusters());
-        for kind in ClusterPaletteKind::ALL {
-            assert_eq!(ClusterPaletteKind::from_key(kind.key()), Some(kind));
-            assert_eq!(ClusterPaletteKind::ALL[kind.slot()], kind);
-        }
-    }
-
-    #[test]
-    fn collision_plane_corners_lie_in_the_plane() {
-        let p = CollisionPlane { name: "a".into(), point: [1.0, 2.0, 3.0], normal: [0.0, 1.0, 1.0], half_extent: 2.0 };
-        let n = normalised(p.normal).unwrap();
-        for c in p.corners() {
-            let d: f32 = (0..3).map(|i| (c[i] - p.point[i]) * n[i]).sum();
-            assert!(d.abs() < 1e-5, "{c:?} off the plane by {d}");
-            let r: f32 = (0..3).map(|i| (c[i] - p.point[i]).powi(2)).sum::<f32>().sqrt();
-            assert!((r - 2.0 * 2f32.sqrt()).abs() < 1e-4, "a corner sits at the half diagonal");
-        }
-    }
+    use blam_render::render::render_debug_structure::{STRUCTURE_TAGS, cluster_boxes, colouring_scene, palette_key};
+    use blam_sim::scenario::scenario_pvs::pvs_set;
+    use blam_sim::scenario::scenario_zone_state::Level;
 
     #[test]
     fn kinds_are_unique_on_the_clusters_card_and_cost_no_rebuild_on_hover() {
@@ -1179,23 +387,11 @@ mod tests {
         assert_eq!(chosen.palette_for(GameId::Halo4), Some(ClusterPaletteKind::Acoustics), "a palette the game lacks falls back");
     }
 
-    #[test]
-    fn planes_and_pathfinding_draw_their_lines() {
-        let planes = [CollisionPlane::level_at("floor".into(), [0.0, 0.0, 1.0])];
-        let out = planes_out(&planes);
-        assert!(out.lines.len() >= 5 && out.labels.len() == 1);
-        assert!(planes_out(&[]).is_empty(), "control: no plane, no lines");
-        let draw = PathfindingDraw { sectors: vec![(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], true)], special_links: vec![[[0.0; 3], [0.0, 0.0, 1.0]]], ..Default::default() };
-        assert_eq!(pathfinding_out(&draw).lines.len(), 4);
-        assert!(pathfinding_out(&PathfindingDraw::default()).is_empty());
-    }
-
     /// The gate levels: the palette table and the PVS from the engine's
     /// stored bits, against the stored data read independently.
     mod kits {
         use super::*;
-        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use blam_render::main::main_game::{LevelRequest, load_level};
 
         fn load(game: GameId, var: &str, scenario: &str) -> Option<(Arc<LoadedLevel>, std::path::PathBuf)> {
             let tags = crate::core::test_kits::kit_tags(game);
@@ -1204,7 +400,7 @@ mod tests {
                 crate::core::test_kits::skip_missing(var, &file);
                 return None;
             }
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -1253,8 +449,8 @@ mod tests {
 
             // Palettes: with the kit's provider (Halo CE / Halo 2 read their
             // sbsps), one row per cluster of each active BSP.
-            let mut provider = SourceProvider::loose(&tags, game, &crate::core::bundled::locate_definitions_root());
-            let table = ClusterPaletteTable::read(level, Some(&mut provider as &mut dyn TagProvider));
+            let mut provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
+            let table = ClusterPaletteTable::read(level, Some(&mut provider as &BackendTags));
             assert!(table.notes.is_empty(), "{scenario}: {:?}", table.notes);
             for b in &level.bsps {
                 let rows = table.bsps.iter().find(|r| r.bsp == b.index).expect("a row set per active BSP");
@@ -1328,7 +524,7 @@ mod tests {
 
             // Through P2-A's frame entry: each kind on alone draws, and all
             // off draws nothing (the control).
-            use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+            use blam_render::render::render_picking_placements::PlacementIndex;
             use crate::app::model_preview::next::overlay::{OverlayState, build};
             let ctx = egui::Context::default();
             let index = PlacementIndex::build(level, &loaded.scene);
@@ -1349,7 +545,6 @@ mod tests {
                     document: None,
                     index: &index,
                     selection: &selection,
-                    hover: None,
                     hidden_nodes: &hidden,
                     state,
                     view: &view,
@@ -1367,13 +562,13 @@ mod tests {
 
             // Pathfinding (H2 to Reach): P2-F's reader, drawn.
             if matches!(game, GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach) {
-                let mut provider = SourceProvider::loose(&tags, game, &crate::core::bundled::locate_definitions_root());
-                let read = read_level_pathfinding(&mut provider, &level.scenario.path).expect("the pathfinding reads");
+                let provider = crate::core::source::store::loose_tags(&tags, game, &crate::core::bundled::locate_definitions_root());
+                let read = read_level_pathfinding(&provider, &level.scenario.path).expect("the pathfinding reads");
                 let draw = PathfindingDraw::from_level(&read);
                 println!("{scenario}: pathfinding {} sectors ({} broken), {} ledge/threshold links, missing {:?}", draw.sectors.len(), draw.broken, draw.special_links.len(), read.missing);
                 // A level with AI has sectors; one without (guardian, P2-F's
                 // `a_level_without_ai_reads_no_pathfinding`) reads none.
-                let has_ai = !blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&mut provider, &level.scenario.path).expect("the AI shapes read").is_empty();
+                let has_ai = !blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&provider, &level.scenario.path).expect("the AI shapes read").is_empty();
                 assert_eq!(!draw.sectors.is_empty(), has_ai, "{scenario}: pathfinding sectors exactly when the level has AI");
                 assert_eq!(!pathfinding_out(&draw).lines.is_empty(), has_ai);
             }

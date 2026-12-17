@@ -1,49 +1,15 @@
 //! Tests of `crate::app::model_preview::gen3::effects::flares` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagFunction, TagStruct};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
-#[allow(unused_imports)]
-use crate::app::model_preview::effects::{
-    EffectTimes, for_each_attached_part, part_frame, part_markers,
-    read_part_placement,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::flares::{
-    CoronaRotation, FlareColorCurve, FlareSprite, OcclusionOffset, bitmap_aspect, block_function,
-    corona_rotation, occlusion_inner_scale,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use blam_tags::tag_function::transition_function_evaluate;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
-#[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{SMALLEST, dot, unit_by_reciprocal};
-#[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
+use blam_sim::render::render_view::PartFollow;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_sim::effects::lens_flares::CoronaRotation;
+use blam_sim::effects::lens_flares::OcclusionOffset;
+use blam_sim::models::render_model_markers::RenderModelPreviewMarker;
 
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::effects::flares::*;
+use blam_sim::effects::lens_flares_gen3::*;
 
 /// WP16a-30: Halo 3 hangs a `root` (or unnamed) flare once on node 0,
 /// even beside a marker named `root`; Reach takes the marker.
@@ -116,10 +82,10 @@ fn a_reach_flare_occludes_against_its_inner_share_only_once_it_is_large() {
 #[test]
 fn reach_flares_read_their_curves_and_halo_3s_their_bounds() {
     use crate::app::model_preview::harness::kit::kit_source;
-    if let Some(reach) = kit_source(crate::core::game::GameId::HaloReach) {
+    if let Some(reach) = kit_source(blam_tags::game::GameId::HaloReach) {
         let path = "objects\\props\\human\\unsc\\light_fixture_telescoping\\fx\\wide_flare";
         let flare = read_h3_flare(
-            &crate::app::model_preview::load::TagReader::new(&reach),
+            &crate::app::model_preview::load::reader::TagReader::new(&reach),
             path,
         )
         .unwrap();
@@ -130,10 +96,10 @@ fn reach_flares_read_their_curves_and_halo_3s_their_bounds() {
             flare.inner
         );
     }
-    if let Some(halo3) = kit_source(crate::core::game::GameId::Halo3) {
+    if let Some(halo3) = kit_source(blam_tags::game::GameId::Halo3) {
         let path = "objects\\vehicles\\warthog\\fx\\running\\headlights";
         let flare = read_h3_flare(
-            &crate::app::model_preview::load::TagReader::new(&halo3),
+            &crate::app::model_preview::load::reader::TagReader::new(&halo3),
             path,
         )
         .unwrap();
@@ -147,7 +113,7 @@ fn reach_flares_read_their_curves_and_halo_3s_their_bounds() {
         // field is an enum there (the sentinel constructor's eye).
         let curved = "objects\\characters\\sentinel_constructor\\fx\\eyelight";
         let flare = read_h3_flare(
-            &crate::app::model_preview::load::TagReader::new(&halo3),
+            &crate::app::model_preview::load::reader::TagReader::new(&halo3),
             curved,
         )
         .unwrap();
@@ -162,7 +128,7 @@ fn reach_flares_read_their_curves_and_halo_3s_their_bounds() {
 /// the viewer.
 #[test]
 fn flares_read_their_occlusion_offset_direction() {
-    use crate::core::game::GameId;
+    use blam_tags::game::GameId;
     let kits = [
         (
             GameId::Halo3,
@@ -192,7 +158,7 @@ fn flares_read_their_occlusion_offset_direction() {
         };
         for (path, direction) in paths.into_iter().zip(directions) {
             let flare = read_h3_flare(
-                &crate::app::model_preview::load::TagReader::new(&source),
+                &crate::app::model_preview::load::reader::TagReader::new(&source),
                 path,
             )
             .unwrap_or_else(|| panic!("{path}"));
@@ -204,8 +170,9 @@ fn flares_read_their_occlusion_offset_direction() {
 /// A Halo 3 flare at 10 units ahead of the eye, scaled by distance,
 /// radius 0.5 whatever its scale.
 fn distant_flare(far_fade: [f32; 2]) -> Gen3FlareAt {
-    use crate::app::model_preview::common::image::{Image, ImageTexels};
-    use crate::app::model_preview::materials::TextureImage;
+    use blam_sim::bitmaps::bitmap_images::Image;
+    use blam_sim::bitmaps::bitmap_images::ImageTexels;
+    use blam_sim::bitmaps::bitmap_texels::TextureImage;
     let image = Arc::new(Image::Flat(TextureImage {
         rgba: Arc::new(vec![0; 4].into()),
         width: 1,

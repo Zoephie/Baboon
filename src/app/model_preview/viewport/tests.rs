@@ -3,10 +3,13 @@
 //! panel draws it.
 
 use crate::app::model_preview::pose::GizmoMode;
-use crate::app::model_preview::{
-    data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewNode, model_preview_data},
-    state::ModelPreviewState, common::camera::PreviewCamera, animation::armature_node_positions,
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+use crate::app::model_preview::data::model_preview_data;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
+use crate::app::model_preview::animation::armature_node_positions;
 use super::draw_model_viewport;
 use eframe::egui;
 use eframe::egui::Vec2;
@@ -56,7 +59,7 @@ fn skeleton(worlds: &[[f32; 3]], parents: &[i16], rotation: impl Fn(usize) -> [f
             }
         })
         .collect();
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         nodes,
         bounds_min: [-1.0; 3],
         bounds_max: [1.0; 3],
@@ -265,7 +268,7 @@ fn a_drag_round_the_gizmos_z_ring_turns_the_joint_about_z() {
     state.pose.on = true;
     state.pose.gizmo = GizmoMode::Rotate;
     state.pitch = 1.2;
-    state.pose.follow(&harness.data.preview.nodes);
+    state.pose.follow(&harness.data.model.nodes);
     state.pose.selected = Some(1);
     harness.settle(&mut state);
     let (rect, camera) = (harness.rect, harness.camera(&state));
@@ -298,7 +301,7 @@ fn a_drag_outward_on_the_scale_circle_grows_the_joint() {
     let mut state = ModelPreviewState::default();
     state.pose.on = true;
     state.pose.gizmo = GizmoMode::Scale;
-    state.pose.follow(&harness.data.preview.nodes);
+    state.pose.follow(&harness.data.model.nodes);
     state.pose.selected = Some(1);
     harness.settle(&mut state);
     let (rect, camera) = (harness.rect, harness.camera(&state));

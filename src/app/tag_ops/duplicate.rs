@@ -1100,7 +1100,7 @@ impl Baboon {
         // the index, so a reference build running now carries the copy into
         // the index it installs instead of dropping it.
         let mut dependencies = Vec::new();
-        collect_tag_dependency_refs(result.tag.root(), &mut dependencies);
+        dependencies.extend(crate::core::source::TagDependencies::of_tag(result.tag.root()));
         self.model.kits[kit_index].set_tag_references(&key, Some(dependencies));
         // Stashed straight away, so the copy is in the next Export Mod whether
         // or not anyone edits it. The document stays clean: the bytes are

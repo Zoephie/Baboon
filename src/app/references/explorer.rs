@@ -382,7 +382,7 @@ impl Model {
         // query's cost (25 ms on H3EK's 57,418 tags for 19 references).
         let mut wanted: HashMap<String, Option<&TagEntry>> = deps
             .iter()
-            .map(|dep| (crate::core::source::dependency_key(dep.group_tag, &dep.rel_path), None))
+            .map(|dep| (crate::core::source::tag_dependency_key(dep.group_tag, &dep.rel_path), None))
             .collect();
         let groups: HashSet<u32> = deps.iter().map(|dep| dep.group_tag).collect();
         for entry in source.full_entry_set() {
@@ -390,14 +390,14 @@ impl Model {
                 continue;
             }
             let rel = dependency_entry_reference_path(entry, self.names());
-            if let Some(slot @ None) = wanted.get_mut(&crate::core::source::dependency_key(entry.group_tag, &rel)) {
+            if let Some(slot @ None) = wanted.get_mut(&crate::core::source::tag_dependency_key(entry.group_tag, &rel)) {
                 *slot = Some(entry);
             }
         }
         let mut children: Vec<TagEntry> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         for dep in deps {
-            match wanted.get(&crate::core::source::dependency_key(dep.group_tag, &dep.rel_path)).copied().flatten() {
+            match wanted.get(&crate::core::source::tag_dependency_key(dep.group_tag, &dep.rel_path)).copied().flatten() {
                 Some(entry) => children.push(entry.clone()),
                 None => missing.push(format_reference_path(
                     self.names(),
@@ -507,14 +507,14 @@ mod tests {
     /// not dropped: a reference browser is where broken links are looked for.
     #[test]
     fn a_reference_to_a_missing_tag_is_listed_as_missing() {
-        use crate::core::source::{DependencyRef, ReverseDependencyIndex};
+        use crate::core::source::{TagDependency, TagDependencies};
         let fixture = LooseKit::new("explorer-missing", "halo3_mcc");
         fixture.write_mcc("a", "model", |_| {});
         let key = fixture.key("a.model");
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(
             key.clone(),
-            vec![DependencyRef { group_tag: u32::from_be_bytes(*b"mode"), rel_path: "objects\\gone".to_owned() }],
+            vec![TagDependency { group_tag: u32::from_be_bytes(*b"mode"), rel_path: "objects\\gone".to_owned() }],
         );
         let mut source = fixture.source();
         source.reverse_dependencies = Some(std::sync::Arc::new(index));
@@ -531,19 +531,19 @@ mod tests {
     /// tag is still listed as missing beside it.
     #[test]
     fn children_resolve_by_group_and_path_only() {
-        use crate::core::source::{DependencyRef, ReverseDependencyIndex};
+        use crate::core::source::{TagDependency, TagDependencies};
         let fixture = LooseKit::new("explorer-children", "halo3_mcc");
         fixture.write_mcc("a", "model", |_| {});
         fixture.write_mcc("b", "model", |_| {});
         fixture.write_mcc("b", "bitmap", |_| {});
         let key = fixture.key("a.model");
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(
             key.clone(),
             vec![
                 // A `.model` is the `hlmt` group (`mode` is a render model).
-                DependencyRef { group_tag: u32::from_be_bytes(*b"hlmt"), rel_path: "B".to_owned() },
-                DependencyRef { group_tag: u32::from_be_bytes(*b"jmad"), rel_path: "b".to_owned() },
+                TagDependency { group_tag: u32::from_be_bytes(*b"hlmt"), rel_path: "B".to_owned() },
+                TagDependency { group_tag: u32::from_be_bytes(*b"jmad"), rel_path: "b".to_owned() },
             ],
         );
         let mut source = fixture.source();

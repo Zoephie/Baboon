@@ -2795,11 +2795,11 @@ mod tests {
     /// manual rebuild after any change the refresh noticed.
     #[test]
     fn a_refresh_patches_the_reference_index_instead_of_dropping_it() {
-        let target = DependencyRef {
+        let target = TagDependency {
             group_tag: u32::from_be_bytes(*b"bitm"),
             rel_path: "shared\\texture".to_owned(),
         };
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies("file:kept".to_owned(), vec![target.clone()]);
         index.set_tag_dependencies("file:gone".to_owned(), vec![target.clone()]);
         let root = std::env::temp_dir();

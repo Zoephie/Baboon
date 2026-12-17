@@ -8,12 +8,13 @@
 //! bottom row first as the wgpu snapshot mattes them (GL's tests read half
 //! floats); the snapshot's image is top row first.
 
-use crate::app::model_preview::frame::ModelGpuFrame;
+use blam_render::render::render::ModelGpuFrame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
-use crate::app::model_preview::next::gpu::Gpu;
-use crate::app::model_preview::next::harness::device;
-use crate::app::model_preview::next::effects::held_bloom::{HeldBloom, WHOLE as WHOLE_WINDOW};
+use blam_render::rasterizer::Gpu;
+use blam_render::harness::device;
+use blam_render::main::screenshot_bloom::HeldBloom;
+use blam_render::main::screenshot_bloom::WHOLE as WHOLE_WINDOW;
 use crate::app::model_preview::next::harness::object_shot::ObjectRig;
 use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotRequest};
 use crate::core::game::GameId;
@@ -635,7 +636,7 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
             // Where the differences are: on the tiles' seams, or anywhere.
             // The margin is the snapshot's own at 2× (32 points, an eighth of
             // the limit at most).
-            let tiles = crate::app::model_preview::next::host::snapshot::snapshot_tiles(size, 1024, 64).unwrap();
+            let tiles = blam_render::main::screenshot::snapshot_tiles(size, 1024, 64).unwrap();
             let on_seam = |x: i32, y: i32| {
                 tiles.iter().any(|tile| {
                     let [kx, ky, kw, kh] = tile.kept;

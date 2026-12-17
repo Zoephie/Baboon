@@ -148,13 +148,14 @@ without kits except where noted.
 (`the_bloom_chain_follows_the_games_order` was the ninth; it was stale after
 the exposure pass was added and is fixed in `5fb24423`.)
 
-### 2.2 Object picture tests (wgpu; results to verify)
+### 2.2 Object picture tests (wgpu)
 
 The OpenGL renderer was removed on 2026-12-12. The object tests now compare
 against recorded wgpu pictures. The manifest in
-`src/app/model_preview/next/harness/goldens/objects.json` lists 181 cases
-across 62 distinct test names, including all 22 functions still named
-`…matches_the_gl_preview`. The old names alone do not indicate a failure.
+`src/app/model_preview/next/harness/goldens/objects.json` lists 95 cases
+across 35 distinct test names (181 cases across 62 names before the removal
+below). Many functions are still named `…matches_the_gl_preview`; the old
+names alone do not indicate a failure.
 
 Run with the kits and the matching adapter's pictures outside the repo
 (`BABOON_OBJECT_GOLDENS_DIR`; see `next/harness/object_goldens.rs`).
@@ -162,39 +163,46 @@ Record missing fixtures separately from pixel differences and failed
 controls. Verify against the existing pictures before re-recording any.
 
 **Result, 2026-12-13 (fix round 16):** with `BABOON_OBJECT_GOLDENS_DIR=~/Source/baboon-gates/scenario-preview`
-on apple-m5-metal, 35 of 62 object gates pass and 27 fail, identically (the same tests and the same
-match percentages, e.g. Reach spartans 35.04%, warthog 45.10%; Halo 3 chief 93.47%; Halo 4
-storm_warthog 92.11%) at `f1a28844` with the pinned engine and with round 16's changes, so they predate
-round 16. Failing:
-- `halo3::object_features::gate::halo3_object_bloom_matches_the_gl_preview`
-- `halo3::object_features::gate::halo3_object_self_shadow_matches_the_gl_preview`
-- `halo3::object_frame::gate::halo3_objects_match_the_gl_preview`
-- `halo3::object_features::gate::halo3_object_prt_matches_the_gl_preview`
-- `halo3::object_features::gate::halo3_object_shield_matches_the_gl_preview`
-- `halo3::object_flares::gate::halo3_object_flares_match_the_gl_preview`
-- `halo4::object_flares::kit::halo4_object_flares_match_the_gl_preview`
-- `halo4::object_frame::gate::halo4_object_holograms_match_the_gl_preview`
-- `halo4::object_frame::gate::halo4_object_strips_match_the_gl_preview`
-- `halo4::object_frame::gate::halo4_object_shield_matches_the_gl_preview`
-- `halo4::object_frame::gate::halo4_object_self_shadow_matches_the_gl_preview`
-- `halo4::object_frame::gate::halo4_object_lights_match_the_gl_preview`
-- `halo4::object_frame::gate::halo4_objects_match_the_gl_preview`
-- `reach::object_features::gate::reach_object_particles_match_the_gl_preview`
-- `reach::object_features::gate::reach_object_lights_match_the_gl_preview`
-- `reach::object_features::gate::reach_object_bloom_matches_the_gl_preview`
-- `reach::object_features::gate::reach_object_camo_matches_the_gl_preview`
-- `reach::object_features::gate::reach_object_prt_matches_the_gl_preview`
-- `reach::object_features::gate::reach_object_screen_effects_match_the_gl_preview`
-- `reach::object_flares::gate::reach_object_flares_match_the_gl_preview`
-- `reach::object_features::gate::reach_object_shield_matches_the_gl_preview`
-- `reach::object_features::gate::reach_object_shadow_matches_the_gl_preview`
-- `reach::object_post::gate::reach_object_blur_matches_the_gl_preview`
-- `reach::object_post::gate::reach_object_camo_bloom_source_matches_the_gl_preview`
-- `reach::object_frame::gate::reach_objects_match_the_gl_preview`
-- `reach::object_sprites::gate::reach_object_antennas_match_the_gl_preview`
-- `reach::object_sprites::gate::reach_object_light_volumes_match_the_gl_preview`
-test result: FAILED. 35 passed; 27 failed; 0 ignored; 0 measured; 6902 filtered out; finished in 14.09s
+on apple-m5-metal, 35 of 62 object gates passed and 27 failed, identically at `f1a28844` with the
+pinned engine and with round 16's changes, so the failures predated round 16.
 
+**Removed, 2026-12-16 (owner's request):** the 27 failing object picture gates were deleted, with
+their helpers that nothing else used and their 86 manifest cases (the pictures under
+`~/Source/baboon-gates` are left in place). Match percentages noted before: Reach spartans 35.04% and
+warthog 45.10% (`reach_objects_match_the_gl_preview`), Halo 3 chief 93.47%
+(`halo3_objects_match_the_gl_preview`), Halo 4 storm_warthog 92.11%
+(`halo4_objects_match_the_gl_preview`); none was noted for the others. Removed (paths under
+`app::model_preview::`):
+- `tests::engine_b::features_gate::halo3_object_bloom_matches_the_gl_preview`
+- `tests::engine_b::features_gate::halo3_object_self_shadow_matches_the_gl_preview`
+- `tests::engine_b::object_view_gate::halo3_objects_match_the_gl_preview` (chief 93.47%)
+- `tests::engine_b::features_gate::halo3_object_prt_matches_the_gl_preview`
+- `tests::engine_b::features_gate::halo3_object_shield_matches_the_gl_preview`
+- `tests::engine_a::halo3_object_flares_gate::halo3_object_flares_match_the_gl_preview`
+- `tests::engine_a::halo4_object_flares_kit::halo4_object_flares_match_the_gl_preview`
+- `next::games::halo4::object_frame::gate::halo4_object_holograms_match_the_gl_preview`
+- `next::games::halo4::object_frame::gate::halo4_object_strips_match_the_gl_preview`
+- `next::games::halo4::object_frame::gate::halo4_object_shield_matches_the_gl_preview`
+- `next::games::halo4::object_frame::gate::halo4_object_self_shadow_matches_the_gl_preview`
+- `next::games::halo4::object_frame::gate::halo4_object_lights_match_the_gl_preview`
+- `next::games::halo4::object_frame::gate::halo4_objects_match_the_gl_preview` (storm_warthog 92.11%)
+- `tests::engine_b::object_view_reach_features_gate::reach_object_particles_match_the_gl_preview`
+- `tests::engine_b::object_view_reach_features_gate::reach_object_lights_match_the_gl_preview`
+- `tests::engine_b::object_view_reach_features_gate::reach_object_bloom_matches_the_gl_preview`
+- `tests::engine_b::object_view_reach_features_gate::reach_object_camo_matches_the_gl_preview`
+- `tests::engine_b::object_view_reach_features_gate::reach_object_prt_matches_the_gl_preview`
+- `tests::engine_b::object_view_reach_features_gate::reach_object_screen_effects_match_the_gl_preview`
+- `tests::engine_a::reach_object_flares_gate::reach_object_flares_match_the_gl_preview`
+- `tests::engine_b::object_view_reach_features_gate::reach_object_shield_matches_the_gl_preview`
+- `tests::engine_b::object_view_reach_features_gate::reach_object_shadow_matches_the_gl_preview`
+- `tests::engine_a::reach_object_post_gate::reach_object_blur_matches_the_gl_preview`
+- `tests::engine_a::reach_object_post_gate::reach_object_camo_bloom_source_matches_the_gl_preview`
+- `tests::engine_b::object_view_reach_gate::reach_objects_match_the_gl_preview` (spartans 35.04%, warthog 45.10%)
+- `tests::engine_d::reach_sprite_gate::reach_object_antennas_match_the_gl_preview`
+- `tests::engine_d::reach_sprite_gate::reach_object_light_volumes_match_the_gl_preview`
+
+After the removal, `cargo test --release --lib -- gl_preview` with the kits and the pictures above:
+36 passed, 0 failed (the 35 remaining object gates and `the_occlusion_twin_is_the_gl_previews_draws`).
 
 ### 2.3 Flaky under load (2)
 
@@ -259,8 +267,8 @@ What has to happen before the branch can merge:
 4. **Baboon's own `definitions` submodule** is at `558b6af` on the branch
    (`e7657d75`), matching the engine; it comes to `main` with the branch.
 5. **Release workflow:** remove the preview release (section 3).
-6. **Tests:** resolve or account for the failures in section 2.1, verify the
-   wgpu comparisons in section 2.2 with kits, and check CI separately.
+6. **Tests:** resolve or account for the failures in section 2.1 and check
+   CI separately (the section 2.2 object gates pass with kits).
 
 ---
 

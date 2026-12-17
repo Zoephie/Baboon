@@ -3,8 +3,9 @@
 //! something for it. A strip of tabs picks which part shows.
 
 use crate::app::editor::fields::{BoxPart, draw_resettable_card};
+use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::{
-    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection, SetupTab},
+    data::ModelPreviewData, state::{ModelPreviewState, SetupTab},
     selection::{compute_variant_selection, default_permutation, is_model_physics_overlay_region, reset_model_preview_selection},
     frame,
 };
@@ -55,13 +56,13 @@ impl Sections {
 /// What the object has for each section, with its effects' and functions'
 /// names read: Game Shaders' alone (off, the load reads none).
 fn sections(data: &ModelPreviewData, state: &ModelPreviewState, materials: bool, events: bool, sliders: bool) -> Sections {
-    let own = crate::app::model_preview::load::rules(data.preview.game).object_controls;
+    let own = crate::app::model_preview::panel::games::game_panel(data.model.game).object_controls;
     let shared_weapons = data.weapons.as_ref().is_some_and(|weapons| weapons.can_hold());
     let shaders = state.game_shaders;
     Sections {
         bsps: !data.scenario_bsps.is_empty(),
-        decorators: data.preview.decorators.is_some(),
-        permutations: data.preview.decorators.is_none() && has_permutations(data),
+        decorators: data.model.decorators.is_some(),
+        permutations: data.model.decorators.is_none() && has_permutations(data),
         materials: materials && names_materials(data),
         weapons: shared_weapons || (own.weapons.has)(data),
         effects: shaders && (events || (own.effects.has)(data)),
@@ -101,7 +102,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     shown: Option<SetupTab>,
     variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
 ) -> Vec<RailTab<SetupTab>> {
-    let own = crate::app::model_preview::load::rules(data.preview.game).object_controls;
+    let own = crate::app::model_preview::panel::games::game_panel(data.model.game).object_controls;
     let shader_inputs = frame::shader_input_names(data, 0);
     let (events, sliders) = match data.object_functions.as_ref().filter(|_| state.game_shaders) {
         Some(functions) => crate::app::model_preview::functions::function_names(functions, &shader_inputs),
@@ -242,7 +243,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
 
 /// Whether the model names any shader.
 fn names_materials(data: &ModelPreviewData) -> bool {
-    data.preview.materials.iter().any(|material| !material.shader_path.trim().is_empty())
+    data.model.materials.iter().any(|material| !material.shader_path.trim().is_empty())
 }
 
 /// The Materials card: room for the Material Editor, which the tag pane
@@ -317,7 +318,7 @@ pub(in crate::app::model_preview) fn setup_section(
 
 /// Whether any region shows in the Permutations section.
 fn has_permutations(data: &ModelPreviewData) -> bool {
-    data.preview
+    data.model
         .regions
         .iter()
         .any(|region| !is_model_physics_overlay_region(data, region))
@@ -329,7 +330,7 @@ pub(in crate::app::model_preview) fn permutations_changed(
     state: &ModelPreviewState,
 ) -> bool {
     let wanted = compute_variant_selection(data, state.selected_variant);
-    data.preview
+    data.model
         .regions
         .iter()
         .filter(|region| !is_model_physics_overlay_region(data, region))

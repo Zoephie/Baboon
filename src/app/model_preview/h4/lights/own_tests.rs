@@ -1,39 +1,13 @@
 //! Tests of `crate::app::model_preview::h4::lights` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::common::time::TICKS_PER_SECOND;
-#[allow(unused_imports)]
 use std::f32::consts::PI;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagFunction, TagStruct};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::has_flag;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::{NamedFunction, tag_function_at};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::object_value;
-#[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::{
-    AttachedLightReaders, ObjectAttachment, Placement, read_attached_lights,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
+use blam_tags::TagFunction;
+use blam_sim::math::function_definitions::NamedFunction;
+use blam_sim::objects::object_functions::FunctionValues;
 
-#[allow(unused_imports)]
-use crate::app::model_preview::h4::lights::*;
+use blam_sim::objects::object_lights_halo4::*;
 
 /// `EffectsSubmitCheapAttachment`'s camera fade: no distances, whole;
 /// a near fade distance of 2 dark at 2 and whole from 4; a far fade from
@@ -97,6 +71,7 @@ fn attached(tag: H4LightTag) -> H4Light {
         change_color: None,
         lone_weapon: false,
         tag: Arc::new(tag),
+        tick_rate: blam_sim::game::game_rules::MCC_TICK_RATE,
     }
 }
 

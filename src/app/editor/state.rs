@@ -400,7 +400,7 @@ impl BlockClipboard {
     ) -> crate::app::editor::fields::PasteGate {
         use crate::app::editor::fields::PasteGate;
         if self.group_tag != group_tag
-            || !blam_tags::field_path::strip_indices_eq(&self.block_path, path, true)
+            || !blam_tags::tag_files::tag_field_locator::strip_indices_eq(&self.block_path, path, true)
         {
             PasteGate::Empty
         } else if self.game != game {
@@ -442,7 +442,7 @@ pub(in crate::app) struct BlockConfirm {
     pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
     pub(in crate::app) tag_key: String,
     pub(in crate::app) path: String,
-    pub(in crate::app) kind: BlockOpKind,
+    pub(in crate::app) kind: BlockEdit,
     pub(in crate::app) message: String,
     /// Label for the confirm button (e.g. "Delete", "Replace").
     pub(in crate::app) confirm_label: String,
@@ -455,7 +455,7 @@ impl BlockConfirm {
     pub(in crate::app) fn unstamped(
         tag_key: &str,
         path: &str,
-        kind: BlockOpKind,
+        kind: BlockEdit,
         message: String,
         confirm_label: &str,
     ) -> Self {
@@ -907,7 +907,7 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// The definitions' block-index targets. `None` draws block-index fields
     /// as plain numbers: in a secondary view, or when they failed to load, in
     /// which case whoever built the context has also locked the structure.
-    pub(in crate::app) index_targets: Option<Arc<blam_tags::index_targets::IndexTargets>>,
+    pub(in crate::app) index_targets: Option<Arc<blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets>>,
     /// Expert mode: fields the definitions mark read-only can be edited too.
     pub(in crate::app) expert_mode: bool,
     pub(in crate::app) show_block_sizes: bool,
@@ -1402,7 +1402,7 @@ impl<'a> FieldEditContext<'a> {
 /// per string-id row.
 #[derive(Default)]
 pub(in crate::app) struct DefinitionLookups<'a> {
-    hierarchy: std::cell::RefCell<Option<(DefinitionsKey<'a>, std::sync::Arc<GroupHierarchy>)>>,
+    hierarchy: std::cell::RefCell<Option<(DefinitionsKey<'a>, std::sync::Arc<TagGroupTable>)>>,
     element_labels: std::cell::RefCell<
         Option<(DefinitionsKey<'a>, Option<std::sync::Arc<blam_tags::element_label::ElementLabels>>)>,
     >,
@@ -1417,7 +1417,7 @@ type DefinitionsKey<'a> = (Option<&'a Path>, Option<GameId>);
 impl<'a> FieldEditContext<'a> {
     /// The game's group hierarchy (see [`crate::core::group_hierarchy::group_hierarchy`]),
     /// resolved once for this context's definitions folder and game.
-    pub(in crate::app) fn group_hierarchy(&self) -> std::sync::Arc<GroupHierarchy> {
+    pub(in crate::app) fn group_hierarchy(&self) -> std::sync::Arc<TagGroupTable> {
         let key = (self.definitions_root, self.game);
         let mut cached = self.lookups.hierarchy.borrow_mut();
         match &*cached {

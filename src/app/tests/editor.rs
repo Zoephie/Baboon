@@ -94,7 +94,7 @@ fn ce_collision_material_type_dropdown_stays_open() {
     let source = kit.source();
     let mut tag = read_entry(&source.source, &source.entries[0]).unwrap();
     crate::core::document::apply::apply_block_ops(&mut tag, vec![BlockOp {
-        path: "materials".to_owned(), kind: BlockOpKind::Add,
+        path: "materials".to_owned(), kind: BlockEdit::Add,
     }], &mut Default::default());
     assert_eq!(tag.root().field("materials").unwrap().as_block().unwrap().len(), 1);
     tag.write(&path).unwrap();

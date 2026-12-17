@@ -1,31 +1,11 @@
-//! Halo 2's load rules.
+//! Halo 2's load rules: the engine's load and simulation rules
+//! (`game_rules_halo2::{HALO2_LOAD_RULES, HALO2_SIM_RULES}`).
 
-use crate::app::model_preview::load::SimRules;
 use crate::app::model_preview::load::GameRules;
-use crate::app::model_preview::particles::{OwnParticleSystem, ParticleRules};
+use blam_sim::game::game_rules_halo2::{HALO2_LOAD_RULES, HALO2_SIM_RULES};
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
-    unit_weapons: true,
-    sim: SimRules {
-        particles: ParticleRules {
-            own_system: Some(OwnParticleSystem {
-                read: super::particles::read_h2_system_parts,
-                baked_lod: super::particles::h2_baked_lod_of,
-            }),
-            // H2-FX-AUDIT: an event's delay is rolled as it starts (`sub_7D1C00`,
-            // MCC halo2_mcc_tool, when its bounds differ) and its duration as it
-            // enters it (`sub_7D28C0`), and `skip fraction` passes an event over
-            // while it exceeds a draw (`sub_7CF840`), each pass. Halo 2 draws
-            // them from the game's shared random streams (`sub_7CFAE0`: the
-            // global one under the effect's flag 4, else the local one), which a
-            // still cannot know, so the effect's own stream stands in
-            // (`effects::rolls`): the same draws in the same order, not the
-            // game's values.
-            rolls_event_times: true,
-            ..ParticleRules::DEFAULT
-        },
-        ..SimRules::DEFAULT
-    },
-    textures: true,
+    load: HALO2_LOAD_RULES,
+    sim: HALO2_SIM_RULES,
     ..GameRules::DEFAULT
 };

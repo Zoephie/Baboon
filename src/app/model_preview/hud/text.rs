@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use super::read::{HudDefinition, HudGlobals, TextFormat, WidgetKind};
 use super::scene::WidgetImage;
-use crate::app::model_preview::common::image::{Image, ImageTexels};
+use blam_sim::bitmaps::bitmap_images::{Image, ImageTexels};
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::materials::TextureImage;
+use blam_sim::bitmaps::bitmap_texels::TextureImage;
 use crate::core::font_package::{FontInfo, FontPackage, Glyph};
 
 /// What stands in for a string the game fills in as it plays, which the
@@ -88,11 +88,11 @@ impl HudText {
             }
         }
         // Halo CE writes its numbers in the game globals' digit sprites.
-        if reader.source.game() == Some(crate::core::game::GameId::HaloCe) {
+        if reader.source().game() == Some(crate::core::game::GameId::HaloCe) {
             let fonts = ce_digits(reader).map(|font| (0, font)).into_iter().collect();
             return Self { fonts, messages };
         }
-        if reader.source.game() == Some(crate::core::game::GameId::Halo2) {
+        if reader.source().game() == Some(crate::core::game::GameId::Halo2) {
             let fonts = reader.kit_root().map_or_else(HashMap::new, |root| {
                 wanted
                     .into_iter()
@@ -207,7 +207,7 @@ const CE_DIGITS: [char; 15] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
 /// digits definition` (a `hud_number`), each set `screen digit width`
 /// after the last, nudged by its `x offset` and `y offset`.
 fn ce_digits(reader: &TagReader) -> Option<HudFont> {
-    use crate::app::model_preview::common::fields::ref_path;
+    use blam_sim::tag_files::tag_fields::ref_path;
     let (path, digits) = super::read_ce::hud_digits(reader)?;
     let root = digits.root();
     let bitmap_path = ref_path(root, "digits bitmap")?;
@@ -216,7 +216,7 @@ fn ce_digits(reader: &TagReader) -> Option<HudFont> {
     let texels = if super::read::has_flag(bitmap.root(), "flags", "hud scale 0.5") { 2 } else { 1 };
     let definition = blam_tags::bitmap::BitmapDefinition::from_tag(&bitmap);
     let sprites = &definition.sequences.first()?.sprites;
-    let (image, _, _) = crate::app::model_preview::gen3::materials::read_hud_bitmap(reader, &bitmap_path, 0)?;
+    let (image, _, _) = super::scene::read_hud_bitmap(reader, &bitmap_path, 0)?;
     let Image::Flat(image) = image.as_ref() else { return None };
     let int = |name: &str| root.read_int_any(name).and_then(|value| i32::try_from(value).ok()).unwrap_or(0);
     let advance = int("screen digit width") * texels;

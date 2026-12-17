@@ -1,64 +1,25 @@
-//! Tests of `crate::app::model_preview::ce::shaders::water` that read through the preview (its kits and reader).
+//! Tests of `blam_render::render_methods::render_method_submit_halo1::water` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::load::TagReader;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{argb, has_flag, has_flag_in_any};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
-#[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::PassAnimation;
-#[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::{
-    Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
-    Dx9DrawTexture, Dx9TextureSource, PASS_GLSL_VERSION,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::blend::FramebufferBlend;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
-#[allow(unused_imports)]
-use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
-#[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::base::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::periodic::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::animation::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::model::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::transparent::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::numeric::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::water::water_ripple_registers;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::camo::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::animation::nonzero;
-#[allow(unused_imports)]
-use blam_tags::TagStruct;
+use blam_sim::bitmaps::bitmap_images::Image;
+use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::Dx9VertexStage;
+use blam_tags::bitmap::SamplerKind;
+use blam_render::render_methods::render_method_submit_halo1::base::*;
+use blam_render::render_methods::render_method_submit_halo1::transparent::*;
 
-use crate::app::model_preview::ce::shaders::water::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::shaders::water::*;
+use blam_sim::render::render_water_halo1::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::dx9::passes::Dx9Address;
+use blam_sim::render_methods::render_state_dx9::Dx9Address;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
-use crate::core::game::GameId;
+use blam_tags::game::GameId;
 use std::sync::Arc;
 
 const B30_WATER: &str = "levels\\b30\\shaders\\water";
 
 /// A `width` × `height` white map, as a ripple map's size is all the pass reads of it.
 fn map(width: usize, height: usize) -> Arc<Image> {
-    Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+    Arc::new(Image::Flat(blam_sim::bitmaps::bitmap_texels::TextureImage {
         rgba: Arc::new(vec![255; width * height * 4].into()),
         width,
         height,
@@ -194,12 +155,14 @@ fn the_reflection_reads_the_bump_in_place_of_s0() {
 /// its pixel stage links with the `Bumped` object stage and naga takes it.
 #[test]
 fn the_rippled_reflection_links_for_wgpu() {
-    use crate::app::model_preview::next::games::halo_ce::stages::{PIXEL_VARYINGS, link, object_vertex_stage};
-    use crate::core::hlsl::emit::Stage;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::PIXEL_VARYINGS;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::link_halo1 as link;
+    use blam_render::rasterizer::rasterizer_shader_definitions_halo1::object_vertex_stage;
+    use blam_shade::hlsl::emit::Stage;
+    use blam_shade::hlsl::naga_check::naga_check;
     let Some(passes) = b30_water_passes() else { return };
     let reflection = &passes[1];
-    let (pixel, interface) = crate::core::shader_translate::wgpu_pixel_stage(&reflection.fragment, &PIXEL_VARYINGS).expect("a wgpu pixel stage");
+    let (pixel, interface) = blam_shade::translate::wgpu_pixel_stage(&reflection.fragment, &PIXEL_VARYINGS).expect("a wgpu pixel stage");
     let vertex = object_vertex_stage(Dx9VertexStage::Bumped).expect("the bumped stage");
     let linked = link(&vertex, &pixel, &interface).expect("the pass links");
     for name in ["c2", "c7", "u_view_size"] {

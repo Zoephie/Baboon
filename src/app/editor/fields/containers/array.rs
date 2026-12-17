@@ -84,7 +84,7 @@ pub(in crate::app) fn draw_foundation_array(
         && let Some(elements) = edit.block_clipboard.map(|clip| clip.elements.clone()) {
             edit.ops.block_ops.push(BlockOp {
                 path: path_prefix.to_owned(),
-                kind: BlockOpKind::ReplaceElement { at: sel, elements },
+                kind: BlockEdit::ReplaceElement { at: sel, elements },
             });
             set_block_selected_index(ui, edit, path_prefix, sel);
         }

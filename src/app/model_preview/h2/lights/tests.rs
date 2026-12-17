@@ -1,55 +1,20 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::common::color::rgb_colors_interpolate;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{
-    elements, has_flag, has_flag_in_any,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::tag_function_at;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
-#[allow(unused_imports)]
-use crate::app::model_preview::dx9::passes::{Dx9Layer, Dx9Light};
-#[allow(unused_imports)]
-use crate::app::model_preview::effects::{for_each_attached_part, part_markers};
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::object_input;
-#[allow(unused_imports)]
-use crate::app::model_preview::materials::decode_image;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::color::RgbInterpolation;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::flares::FlareSprite;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::flares::OcclusionOffset;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::random::lcg_step;
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::effect_part::{H2EffectLight, H2EffectPart};
-#[allow(unused_imports)]
-use crate::core::shader_translate::SamplerKind;
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::place::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::flares::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::light::*;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+use blam_sim::render::render_lights_dx9::Dx9Light;
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_tags::math::color_math::RgbInterpolation;
+use blam_sim::effects::lens_flares::FlareSprite;
+use blam_sim::effects::lens_flares::OcclusionOffset;
+use blam_tags::math::real_math::dot;
+use blam_sim::effects::effect_parts_halo2::H2EffectLight;
+use blam_sim::objects::lights_halo2::place::*;
+use blam_sim::objects::lights_halo2::flares::*;
+use blam_sim::objects::lights_halo2::light::*;
 
-use crate::app::model_preview::effects::EffectTimes;
-use super::*;
+use blam_sim::effects::effects::EffectTimes;
 use std::sync::Arc;
-use crate::app::model_preview::common::flares::CoronaRotation;
+use blam_sim::effects::lens_flares::CoronaRotation;
 
 /// What every kind of attachment reads for its `scale by`: full with no
 /// name, the object's value, and with none an idle object's input.
@@ -558,7 +523,7 @@ fn a_corona_turns_by_its_named_rotation_function() {
     };
     let to_light = [5.0, -2.0, 0.0];
     let forward = [-1.0, 0.0, 0.0];
-    let turn = |function| super::flares::corona_rotation(function, 1.0, to_light, forward, &view);
+    let turn = |function| blam_sim::objects::lights_halo2::flares::corona_rotation(function, 1.0, to_light, forward, &view);
     assert_eq!(turn(CoronaRotation::None), 0.0);
     assert_ne!(turn(CoronaRotation::Translation), 0.0);
 }
@@ -569,7 +534,7 @@ fn a_corona_turns_by_its_named_rotation_function() {
 /// light stays lit (the control).
 #[test]
 fn halo2_effect_lights_follow_the_level_clock() {
-    use crate::app::model_preview::next::games::halo2::dynamic_lights::H2LevelEffectLight;
+    use blam_sim::objects::lights_halo2::H2LevelEffectLight;
     let effect = H2EffectLight::new(Arc::new(EffectTimes::read_nothing()), 0, false);
     let lasting = H2Light {
         effect_duration: 0.5,
@@ -578,7 +543,7 @@ fn halo2_effect_lights_follow_the_level_clock() {
     let mut made = point(lasting.clone());
     made.effect = Some(effect);
     assert!(made.effect_made() && !point(light()).effect_made());
-    let moved = crate::app::model_preview::next::scene::bounds::scale_translation(1.0, [10.0, 0.0, 0.0]);
+    let moved = blam_tags::math::matrix_math::scale_translation(1.0, [10.0, 0.0, 0.0]);
     let level = |point: H2PointLight| H2LevelEffectLight {
         point,
         values: Some(Arc::new(values(1.0))),

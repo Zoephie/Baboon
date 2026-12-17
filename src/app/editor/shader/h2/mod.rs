@@ -31,7 +31,7 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
     source: Option<&TagSource>,
     templates: &mut H2TemplateCache,
 ) -> Option<ShaderEditorModel> {
-    if tag.classic_engine()? != blam_tags::classic::ClassicEngine::Halo2V4 {
+    if tag.classic_engine()? != blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4 {
         return None;
     }
     if !is_h2ek_shader_family_group(entry.group_tag) {

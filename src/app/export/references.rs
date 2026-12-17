@@ -3,7 +3,7 @@
 //! normalization, and file output belong to the export that asks for it.
 
 use super::*;
-use crate::core::source::{DependencyRef, ReverseDependencyIndex, dependency_key};
+use crate::core::source::{TagDependency, TagDependencies, tag_dependency_key};
 use std::collections::HashSet;
 
 /// Marks a tag whose own references were already listed further up the file.
@@ -22,11 +22,11 @@ const INDENT: &str = "  ";
 
 /// One tag's outbound references, recursively, as an indented tree.
 ///
-/// `by_dependency_key` resolves a [`DependencyRef`] to the entry it names; the
+/// `by_dependency_key` resolves a [`TagDependency`] to the entry it names; the
 /// caller builds it once over the whole entry set, because doing it per node
 /// turns the walk quadratic on a kit with a hundred thousand tags.
 pub(in crate::app) fn tag_reference_tree_text(
-    index: &ReverseDependencyIndex,
+    index: &TagDependencies,
     by_dependency_key: &HashMap<String, &TagEntry>,
     root: &TagEntry,
 ) -> String {
@@ -62,7 +62,7 @@ pub(in crate::app) fn tag_reference_tree_text(
 /// One walk of the reference tree: what it resolves through, the tags it
 /// has expanded, how deep it has reached, and the text so far.
 struct ReferenceWalk<'a> {
-    index: &'a ReverseDependencyIndex,
+    index: &'a TagDependencies,
     by_dependency_key: &'a HashMap<String, &'a TagEntry>,
     visited: HashSet<String>,
     deepest: usize,
@@ -90,7 +90,7 @@ impl ReferenceWalk<'_> {
             // A marked or missing line is still a line the reader sees at
             // this depth, so it counts toward the reported depth like any
             // other.
-            let Some(entry) = by_dependency_key.get(&dependency_key(dep.group_tag, &dep.rel_path))
+            let Some(entry) = by_dependency_key.get(&tag_dependency_key(dep.group_tag, &dep.rel_path))
             else {
                 self.line(depth, &missing_label(dep), Some(MISSING_MARKER));
                 continue;
@@ -118,7 +118,7 @@ impl ReferenceWalk<'_> {
 
 /// A dependency with no loaded tag behind it, named the way the index recorded
 /// it: the group is all that is left to identify it by.
-fn missing_label(dep: &DependencyRef) -> String {
+fn missing_label(dep: &TagDependency) -> String {
     match group_tag_to_extension(dep.group_tag) {
         Some(extension) => format!("{}.{extension}", dep.rel_path),
         None => dep.rel_path.clone(),
@@ -147,8 +147,8 @@ mod tests {
         }
     }
 
-    fn dep(path: &str, group: [u8; 4]) -> DependencyRef {
-        DependencyRef {
+    fn dep(path: &str, group: [u8; 4]) -> TagDependency {
+        TagDependency {
             group_tag: u32::from_be_bytes(group),
             rel_path: path.to_owned(),
         }
@@ -159,7 +159,7 @@ mod tests {
     fn lookup(entries: &[TagEntry]) -> HashMap<String, &TagEntry> {
         entries
             .iter()
-            .map(|entry| (dependency_key(entry.group_tag, trim_group(&entry.display_path)), entry))
+            .map(|entry| (tag_dependency_key(entry.group_tag, trim_group(&entry.display_path)), entry))
             .collect()
     }
 
@@ -182,7 +182,7 @@ mod tests {
             entry("shaders/wall", *b"shad"),
             entry("bitmaps/wall", *b"bitm"),
         ];
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(
             "file:shaders/wall".to_owned(),
             [dep("bitmaps/wall", *b"bitm")],
@@ -214,7 +214,7 @@ mod tests {
             entry("shaders/b", *b"shad"),
             entry("bitmaps/shared", *b"bitm"),
         ];
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(
             "file:objects/crate".to_owned(),
             [dep("shaders/a", *b"shad"), dep("shaders/b", *b"shad")],
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn a_dependency_with_no_loaded_tag_is_named_and_marked_missing() {
         let entries = vec![entry("objects/crate", *b"mode")];
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies(
             "file:objects/crate".to_owned(),
             [dep("shaders/gone", *b"shad")],
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn a_tag_that_references_nothing_still_reports_itself() {
         let entries = vec![entry("bitmaps/lone", *b"bitm")];
-        let index = ReverseDependencyIndex::default();
+        let index = TagDependencies::default();
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
 
@@ -280,7 +280,7 @@ mod tests {
             entry("shaders/a", *b"shad"),
             entry("bitmaps/b", *b"bitm"),
         ];
-        let mut index = ReverseDependencyIndex::default();
+        let mut index = TagDependencies::default();
         index.set_tag_dependencies("file:objects/crate".to_owned(), [dep("shaders/a", *b"shad")]);
         index.set_tag_dependencies("file:shaders/a".to_owned(), [dep("bitmaps/b", *b"bitm")]);
 

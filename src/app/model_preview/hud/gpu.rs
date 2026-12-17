@@ -19,11 +19,12 @@ use eframe::epaint::PaintCallbackInfo;
 use super::layout::{curvature_basis, safe_area};
 use super::pass::{BITMAPS_PASS, HUD_BLOCK_BYTES, HudPass, HudVertex};
 use super::scene::{Blend, HudQuad, HudScene, Look, quad_mesh};
-use crate::app::model_preview::common::image::{Image, ImageTexels};
-use crate::app::model_preview::gen3::materials::Gen3Bitmap;
-use crate::app::model_preview::next::gpu::{Gpu, with_error_scope};
+use blam_sim::bitmaps::bitmap_images::{Image, ImageTexels};
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
+use blam_render::rasterizer::rasterizer::Gpu;
+use blam_render::rasterizer::rasterizer_errors::with_error_scope;
 use crate::app::model_preview::next::host::state::Host;
-use crate::core::shader_interface::{TextureKind, UniformBlock, ValueType};
+use blam_shade::interface::{TextureKind, UniformBlock, ValueType};
 
 /// The field of view, in radians, of the sphere Halo 3's shaders are given
 /// to draw a widget flat.
@@ -237,7 +238,8 @@ impl HudResources {
         let (decoded, texels, mips) = bitmap;
         let fresh = self.textures.get(key).is_none_or(|known| !Arc::ptr_eq(&known.image, decoded));
         if fresh {
-            let view = upload_image(&self.gpu, decoded, *texels, mips.as_deref());
+            let view = upload_stored(&self.gpu, decoded, *texels)
+                .or_else(|| upload_image(&self.gpu, decoded, *texels, mips.as_deref()));
             self.textures.insert(key.clone(), HudTexture { image: Arc::clone(decoded), view });
         }
         self.textures.get(key)?.view.clone()
@@ -795,6 +797,27 @@ fn half(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
 }
 
 /// A widget's bitmap as a texture: its stored mips, or a chain made here.
+/// A game bitmap's own blocks at their whole size, with the levels it
+/// stores, uploaded as stored and read as `texels` say: the decode the CPU
+/// keeps is capped for models, and a HUD draws its bitmaps near their size
+/// on a whole screen (Reach's compass strip is 3072 wide). `None` for an
+/// image with no stored blocks (text the HUD lays out itself, a recoloured
+/// decode).
+fn upload_stored(gpu: &Gpu, image: &Image, texels: ImageTexels) -> Option<wgpu::TextureView> {
+    use blam_render::cache::texture_cache::OwnedTexture;
+    use blam_render::rasterizer::rasterizer_textures::{TextureUpload, upload_raw, upload_texture};
+    let (_, source) = blam_render::render_methods::render_method_submit::stored_blocks_texture(image, texels, false)?;
+    let made = match source.load().ok()? {
+        OwnedTexture::Bitmap { format, kind, width, height, mips, srgb, order, bytes } => {
+            upload_texture(gpu, &TextureUpload { format, kind, width, height, mips, srgb, order, bytes: &bytes })
+        }
+        OwnedTexture::Raw { format, kind, width, height, mips, order, bytes } => {
+            upload_raw(gpu, format, kind, width, height, mips, order, &bytes)
+        }
+    };
+    made.ok().map(|texture| texture.view)
+}
+
 fn upload_image(gpu: &Gpu, image: &Image, texels: ImageTexels, mips: Option<&[Image]>) -> Option<wgpu::TextureView> {
     let Image::Flat(base) = image else {
         return None;

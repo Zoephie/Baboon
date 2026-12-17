@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::harness::kit::{kit_preview, kit_root, sweep};
 use crate::app::model_preview::load::TagReader;
-use super::placement::LATTICE;
+use blam_sim::structures::detail_object_tool_handler_halo1::LATTICE;
 use crate::core::game::GameId;
 
 /// With `BLAM_TEST_HCEEK`: the grass field reads its types and plate, stands
@@ -21,7 +21,7 @@ fn a_halo_ce_collection_stands_its_sprites_on_the_lattice() {
         *b"dobc",
     );
     let set = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .expect("the collection it was drawn from");
@@ -37,7 +37,7 @@ fn a_halo_ce_collection_stands_its_sprites_on_the_lattice() {
             collection.plate.sequences[collection.types[instance.type_index].sequence].len();
         assert!(instance.frame < sprites.max(1));
     }
-    assert!(!data.preview.batches.is_empty());
+    assert!(!data.model.batches.is_empty());
     let placed: usize = (0..set.types.len()).map(|index| set.placed(index)).sum();
     assert_eq!(placed, collection.instances.len());
     assert_eq!(set.placed_total(), collection.instances.len());
@@ -56,9 +56,9 @@ fn every_halo_ce_collection_reads() {
             let tag = reader
                 .load(reference, "detail_object_collection", *b"dobc")
                 .map_err(|error| error.to_string())?;
-            let mut collection = super::read_halo_ce_collection(&tag, Some(&reader))?;
-            collection.instances = super::scatter_halo_ce(&collection, Default::default());
-            let built = super::bake_halo_ce(&collection, Default::default());
+            let mut collection = blam_sim::structures::detail_object_definitions_halo1::read_halo_ce_collection(&tag, Some(&reader))?;
+            collection.instances = blam_sim::structures::detail_object_tool_handler_halo1::scatter_halo_ce(&collection, Default::default());
+            let built = blam_sim::structures::structure_detail_objects_halo1::bake_halo_ce(&collection, Default::default());
             if !collection.instances.is_empty() && built.batches.is_empty() {
                 return Err("stood instances but built no batch".to_owned());
             }
@@ -72,8 +72,8 @@ fn every_halo_ce_collection_reads() {
 /// i64 can count; laying it out still stands what was asked for.
 #[test]
 fn a_patch_past_what_an_i64_counts_still_lays_out() {
-    let collection = super::HaloCeCollection {
-        types: vec![super::DetailType::default()],
+    let collection = blam_sim::structures::detail_object_definitions_halo1::HaloCeCollection {
+        types: vec![blam_sim::structures::detail_object_definitions_halo1::DetailType::default()],
         ..Default::default()
     };
     let layout = crate::app::model_preview::decorators::Layout {
@@ -81,6 +81,6 @@ fn a_patch_past_what_an_i64_counts_still_lays_out() {
         count: 3,
         ..Default::default()
     };
-    let instances = super::scatter_halo_ce(&collection, layout);
+    let instances = blam_sim::structures::detail_object_tool_handler_halo1::scatter_halo_ce(&collection, layout);
     assert_eq!(instances.len(), 3);
 }

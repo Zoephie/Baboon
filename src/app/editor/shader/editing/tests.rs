@@ -908,7 +908,7 @@ fn unused_shader_parameter_label_is_red() {
     row.is_overridden = true;
     let delete = BlockOp {
         path: "parameters".to_owned(),
-        kind: BlockOpKind::Delete(0),
+        kind: BlockEdit::Delete(0),
     };
     let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         with_test_shader_grid(true, |edit| {
@@ -949,7 +949,7 @@ fn shader_function_row_keeps_right_and_vertical_padding() {
     Baboon::configure_context(&ctx);
     let mut row = pending_h2_scalar_row();
     row.is_overridden = true;
-    let delete = BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Delete(0) };
+    let delete = BlockOp { path: "parameters".to_owned(), kind: BlockEdit::Delete(0) };
     let output = crate::app::run_ui_test(&ctx, egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 400.0))),
         ..Default::default()
@@ -1547,7 +1547,7 @@ fn reset_op_deletes_sparse_parameter_for_scalar_override() {
     });
     let reset = reset_op_for_row(&row).expect("scalar override is clearable");
     assert_eq!(reset.path, "parameters");
-    assert!(matches!(reset.kind, BlockOpKind::Delete(0)));
+    assert!(matches!(reset.kind, BlockEdit::Delete(0)));
     // inherited rows do not produce a clear op.
     row.is_overridden = false;
     assert!(reset_op_for_row(&row).is_none());
@@ -1585,7 +1585,7 @@ fn a_value_edit_without_a_field_or_a_create_target_writes_nothing() {
 #[test]
 fn the_reference_fill_follows_the_rows_type() {
     use blam_tags::TagFieldData;
-    assert!(super::super::classic_rows::classic_shader_value_type(&TagFieldData::TagReference(blam_tags::fields::TagReferenceData { group_tag_and_name: None })).is_reference());
+    assert!(super::super::classic_rows::classic_shader_value_type(&TagFieldData::TagReference(blam_tags::tag_files::tag_fields::TagReferenceData { group_tag_and_name: None })).is_reference());
     assert!(!super::super::classic_rows::classic_shader_value_type(&TagFieldData::Real(1.0)).is_reference());
     assert!(RowType::reference("bitmap").is_reference());
     assert!(!RowType::plain("real").is_reference());

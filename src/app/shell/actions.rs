@@ -63,9 +63,9 @@ pub(in crate::app) const SHORTCUTS: &[AppShortcutKey] = &[
 /// never saw the key.
 pub(in crate::app) fn pressed_shortcuts(ctx: &egui::Context) -> Vec<AppAction> {
     let typing = ctx.egui_wants_keyboard_input();
-    // A scenario viewport flying with Ctrl held (Sapien's ×10 boost) keeps
-    // Ctrl+W/S/A/D/E/R/Q/F: on Windows and Linux they would close the tab or
-    // save it.
+    // A scenario viewport flying (Ctrl is Sapien's ×10 boost) keeps
+    // Ctrl+W/S/A/D/E/R/Q/F until its movement keys are let go: on Windows
+    // and Linux they would close the tab or save it.
     let held = ctx.input(|input| input.modifiers);
     SHORTCUTS
         .iter()

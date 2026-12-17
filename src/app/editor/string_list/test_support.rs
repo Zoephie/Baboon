@@ -163,7 +163,7 @@ impl Panel {
             *wrap_text = edit.string_list.wrap_text;
             selected = ui.data(|data| data.get_temp::<StringListView>(edit.widget_id("string list view"))).unwrap().selected;
             orders.extend(edit.ops.block_ops.drain(..).filter_map(|op| match op.kind {
-                crate::core::document::ops::BlockOpKind::Reorder { order } => Some(order),
+                crate::core::document::ops::BlockEdit::Reorder { order } => Some(order),
                 _ => None,
             }));
             assert!(edit.ops.string_list_ops.iter().all(|op| op.game == Some(game)), "each op names its game");

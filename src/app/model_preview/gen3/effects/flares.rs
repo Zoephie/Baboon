@@ -4,8 +4,7 @@
 //! occlusion offset and rotation function readers.
 //!
 //! Moved to `blam_sim::effects::lens_flares_gen3`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-pub use blam_sim::effects::lens_flares_gen3::*;
-#[cfg(test)]
 mod own_tests;

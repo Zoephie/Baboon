@@ -15,7 +15,7 @@
 //! default pose. The search goes by the slot's clip, whatever it is called:
 //! live unarmed elites and grunts find `combat:unarmed:any`'s `idle`,
 //! whose clip is not named `combat:unarmed:idle` (G-H2e,
-//! `unarmed_elites_and_grunts_pose`). Markers follow the pose through `objects::posed_markers`
+//! `unarmed_elites_and_grunts_pose`). Markers follow the pose through `object_rest_pose_halo2::posed_markers`
 //! (G-H2d). A vehicle (no base clip on its search) lays its overlays at
 //! rest over its default pose (G-H2f, [`vehicle_rest_skinning`]:
 //! `vehicles.cpp` S `0xA3AB30`'s six by name and ratio, each `vehicle
@@ -28,37 +28,28 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use blam_sim::objects::object_rest_pose_halo2::{Halo2RestClip, Halo2RestPose};
+use blam_sim::objects::object_rest_pose_halo2::{
+    GroundRay, Halo2RestClip, Halo2RestPose, SEAT_ACCELERATION_AT_REST, SEAT_ACCELERATION_OVERLAYS, VEHICLE_OVERLAYS_AT_REST, halo2_suspensions,
+    rest_clip_index, suspension_byte_ratio, suspension_bytes,
+};
 use blam_tags::TagFile;
 
-use crate::app::model_preview::animation::{
-    DecodedAnimationPose, PreviewAnimationEntry, PreviewAnimationPose, PreviewNodeTransform, RestOverlay, animation_skinning_rows, decode_held_animation, decode_overlays_at_rest,
-    list_model_animations, skin_point,
-};
-use crate::app::model_preview::common::fields::{elements, holder_of};
-use crate::app::model_preview::data::RenderModelPreviewMarker;
-use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
-use crate::app::model_preview::common::math::rotate_by_rows;
-use crate::app::model_preview::common::time::TICKS_PER_SECOND;
-use crate::app::model_preview::data::{ModelPreviewData, RenderModelPreviewVertex};
+use blam_sim::animations::animation_pose::DecodedAnimationPose;
+use blam_sim::animations::animation_pose::PreviewAnimationPose;
+use blam_sim::animations::animation_pose::PreviewNodeTransform;
+use crate::app::model_preview::animation::RestOverlay;
+use crate::app::model_preview::animation::animation_skinning_rows;
+use crate::app::model_preview::animation::decode_held_animation;
+use crate::app::model_preview::animation::decode_overlays_at_rest;
+use crate::app::model_preview::animation::list_model_animations;
+use crate::app::model_preview::animation::skin_point;
+use blam_sim::tag_files::tag_fields::holder_of;
+use blam_tags::math::matrix_math::rotate_by_rows;
+use blam_sim::game::game_time::AUTHORED_TICK_RATE;
+use crate::app::model_preview::data::{ModelPreviewData};
+use blam_sim::models::models::RenderModelVertex;
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::core::source::{TagEntry, TagSource};
-
-/// The clip of `clips` the rest pose names: a named clip by its name (what
-/// follows a `%` aside), a unit's action by the graph's search over `graph`
-/// (the unit's `UnitWeapons`). Only a playable clip.
-pub(in crate::app::model_preview) fn rest_clip_index(clips: &[PreviewAnimationEntry], graph: Option<&crate::app::model_preview::weapons::UnitWeapons>, rest: &Halo2RestPose) -> Option<usize> {
-    let base = |entry: &PreviewAnimationEntry| entry.name.split('%').next().unwrap_or_default().to_owned();
-    let name = match &rest.clip {
-        Halo2RestClip::Named(name) => (*name).to_owned(),
-        Halo2RestClip::UnitAction { mode, class, kind, action } => {
-            let names: Vec<&str> = clips.iter().map(|entry| entry.name.as_str()).collect();
-            let found = graph?.find_clip(&names, mode, class, kind, action)?;
-            found.split('%').next().unwrap_or_default().to_owned()
-        }
-    };
-    clips.iter().position(|entry| entry.playable && base(entry) == name)
-}
 
 /// What [`rest_skinning`] found: the skinning rows and the clip it sampled.
 pub(in crate::app::model_preview) struct RestSkinning {
@@ -77,7 +68,7 @@ pub(in crate::app::model_preview) fn rest_skinning(source: &TagSource, entry: &T
     let graph = match &rest.clip {
         Halo2RestClip::UnitAction { .. } => {
             let reader = crate::app::model_preview::load::TagReader::new(source);
-            Some(crate::app::model_preview::weapons::unit_weapons(&reader, tag, None))
+            Some(blam_sim::units::units::unit_weapons(&reader, tag, None))
         }
         Halo2RestClip::Named(_) => None,
     };
@@ -99,7 +90,7 @@ fn sample_decoded(
     name: &str,
     frame_of: impl FnOnce(usize) -> f32,
 ) -> Result<(Vec<[f32; 4]>, f32), String> {
-    let nodes = &data.preview.nodes;
+    let nodes = &data.model.nodes;
     let by_name: HashMap<&str, usize> = decoded.skeleton_names.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect();
     let sources: Vec<Option<usize>> = nodes.iter().map(|node| by_name.get(node.name.as_str()).copied()).collect();
     let frames: Vec<Vec<PreviewNodeTransform>> = decoded
@@ -127,147 +118,9 @@ fn sample_decoded(
     playback.playing = false;
     playback.looped = false;
     playback.interpolate = true;
-    playback.time = frame / TICKS_PER_SECOND;
+    playback.time = frame / AUTHORED_TICK_RATE;
     let rows = animation_skinning_rows(data, state).ok_or("the skeleton is not drawn posed")?;
     Ok((rows, frame))
-}
-
-/// A Halo 2 vehicle's overlays at rest and the ratio each plays at, in the
-/// order `vehicles.cpp` S `0xA3AB30` lays them (each at weight 1; the six
-/// are looked up once per graph by `animation_manager_get_overlay` S
-/// `0x747120` under the channel's mode, class and type). Their names are
-/// the string ids it asks for, read from Sapien's string table:
-/// `steering` (0x08000078) at the vehicle's steering (+932, zeroed by
-/// `vehicle_new` S `0xA3B520`): 0; `roll` (0x04000079) at `0.5 +` the
-/// angular velocity about the forward axis `/ 2·max` (+660): 0.5 at rest;
-/// `throttle` (0x0800007A) at `0.5 +` the throttle (+924) `/ 2·max`: 0.5;
-/// `velocity` (0x0800007B) at `0.5 +` the forward speed `/ 2·max`: 0.5;
-/// `ground_speed` (0x0C00007D) at its speed (+936) over the definition's
-/// maximum (+684): 0; and 0x110000D5 at +940 over the same maximum: 0
-/// (`ground_speed_rear` `[inferred: the id's 17 characters and the kit
-/// warthog graph's overlays; the id is not in the string table read]`).
-pub const VEHICLE_OVERLAYS_AT_REST: [(&str, f32); 6] =
-    [("steering", 0.0), ("roll", 0.5), ("throttle", 0.5), ("velocity", 0.5), ("ground_speed", 0.0), ("ground_speed_rear", 0.0)];
-
-/// The unit's seat acceleration overlays S `0xA3AB30` lays last (looked
-/// up by `sub_7467B0` with ids 0x0E000044, 0x0E000045, 0x0B000046, read
-/// from the string table), each at `clamp(0.5·a + 0.5)` of the unit's
-/// smoothed seat acceleration (+656..+664, `units.cpp` S `0x9EE010`: the
-/// zero vector for a unit at rest): 0.5 each.
-pub const SEAT_ACCELERATION_OVERLAYS: [&str; 3] = ["acc_front_back", "acc_left_right", "acc_up_down"];
-/// The ratio [`SEAT_ACCELERATION_OVERLAYS`] play at for a unit at rest.
-pub const SEAT_ACCELERATION_AT_REST: f32 = 0.5;
-
-/// One entry of a graph's `vehicle suspension` block (at most 8,
-/// `MAXIMUM_NUMBER_OF_SUSPENSION_ANIMATIONS`): its overlay (the graph's own
-/// clip; none for one in another graph), the marker its ground ray starts
-/// at, and the ray's depths (the undestroyed set).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Halo2Suspension {
-    pub clip: Option<String>,
-    pub marker: String,
-    pub mass_point_offset: f32,
-    pub full_extension: f32,
-    pub full_compression: f32,
-}
-
-/// The `vehicle suspension` entries of `graph` (in order, at most 8).
-pub(in crate::app::model_preview) fn halo2_suspensions(graph: &TagFile) -> Vec<Halo2Suspension> {
-    let names: Vec<String> = holder_of(graph.root(), "animations")
-        .map(|holder| elements(holder, "animations"))
-        .unwrap_or_default()
-        .iter()
-        .map(|animation| animation.read_string_id("name").unwrap_or_default())
-        .collect();
-    let Some(holder) = holder_of(graph.root(), "vehicle suspension") else { return Vec::new() };
-    elements(holder, "vehicle suspension")
-        .into_iter()
-        .take(8)
-        .map(|entry| {
-            let clip = entry.descend("animation").and_then(|reference| {
-                // Only the graph's own: what `graph index` names lies in another.
-                if reference.read_int_any("graph index").is_some_and(|graph| graph >= 0) {
-                    return None;
-                }
-                names.get(usize::try_from(reference.read_block_index("animation")).ok()?).cloned()
-            });
-            Halo2Suspension {
-                clip,
-                marker: entry.read_string_id("marker name").unwrap_or_default(),
-                mass_point_offset: entry.read_real("mass point offset").unwrap_or(0.0),
-                full_extension: entry.read_real("full extension ground_depth").unwrap_or(0.0),
-                full_compression: entry.read_real("full compression ground_depth").unwrap_or(0.0),
-            }
-        })
-        .collect()
-}
-
-/// What a suspension's ground ray found: where along it it hit (`t` in
-/// `[0, 1]`), and, with no hit, whether its start is inside the structure.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GroundRay {
-    pub hit: Option<f32>,
-    pub start_in_solid: bool,
-}
-
-/// A suspension's ratio from its ground ray (`vehicles.cpp` S `0xA369A0`):
-/// a hit at depth `t · full extension` reads `1 − (depth − compression) /
-/// (extension − compression)`, clamped to `[0, 1]` (1 fully compressed);
-/// no hit reads 1 when the ray starts inside the structure
-/// (`collision_test_point` S `0x5CCED0`), else 0 (fully extended). Equal
-/// depths read 0 `[guard: the game divides by their difference]`.
-pub fn suspension_ratio(ray: GroundRay, full_extension: f32, full_compression: f32) -> f32 {
-    match ray.hit {
-        Some(t) => {
-            let span = full_extension - full_compression;
-            if span.abs() <= f32::EPSILON {
-                return 0.0;
-            }
-            let ratio = 1.0 - (t * full_extension - full_compression) / span;
-            if ratio >= 0.0 { ratio.min(1.0) } else { 0.0 }
-        }
-        None if ray.start_in_solid => 1.0,
-        None => 0.0,
-    }
-}
-
-/// The byte a suspension ratio is kept in (+992; `real_to_byte` S
-/// `0x586960` over `[0, 1]`: the largest byte not past it), and the ratio
-/// S `0xA3AB30` reads back (255 is 1).
-pub fn suspension_byte(ratio: f32) -> u8 {
-    (ratio.clamp(0.0, 1.0) * 255.0) as u8
-}
-
-/// [`suspension_byte`] read back as S `0xA3AB30` reads it.
-pub fn suspension_byte_ratio(byte: u8) -> f32 {
-    if byte == u8::MAX { 1.0 } else { f32::from(byte) / 255.0 }
-}
-
-/// Each suspension's byte for a vehicle placed by `transform` (model to
-/// world): its ray from the first marker of its name (`markers`, the
-/// default pose, model space) moved along the vehicle's up by the mass
-/// point offset, down the full extension (`vehicles.cpp` S `0xA369A0`),
-/// cast by `ground` (world start, world vector). A suspension whose marker
-/// the model lacks keeps `vehicle_new`'s 0.
-pub(in crate::app::model_preview) fn suspension_bytes(
-    suspensions: &[Halo2Suspension],
-    markers: &[RenderModelPreviewMarker],
-    transform: &[f32; 12],
-    ground: &mut dyn FnMut([f32; 3], [f32; 3]) -> GroundRay,
-) -> Vec<u8> {
-    let up = normalize(transform_vector(transform, [0.0, 0.0, 1.0]));
-    suspensions
-        .iter()
-        .map(|suspension| {
-            let Some(marker) = markers.iter().find(|marker| !suspension.marker.is_empty() && marker.name.eq_ignore_ascii_case(&suspension.marker)) else {
-                return 0;
-            };
-            let at = transform_point(transform, marker.position);
-            let start = std::array::from_fn(|k| at[k] + up[k] * suspension.mass_point_offset);
-            let vector = up.map(|v| -v * suspension.full_extension);
-            suspension_byte(suspension_ratio(ground(start, vector), suspension.full_extension, suspension.full_compression))
-        })
-        .collect()
 }
 
 /// The graph a unit or vehicle definition `tag` animates by (its
@@ -310,7 +163,7 @@ pub(in crate::app::model_preview) fn vehicle_rest_skinning(
     let clips = list_model_animations(source, entry)?;
     let names: Vec<&str> = clips.iter().map(|entry| entry.name.as_str()).collect();
     let reader = crate::app::model_preview::load::TagReader::new(source);
-    let weapons = crate::app::model_preview::weapons::unit_weapons(&reader, tag, None);
+    let weapons = blam_sim::units::units::unit_weapons(&reader, tag, None);
     let index_of = |clip: &str| {
         let clip = clip.split('%').next().unwrap_or_default();
         clips.iter().position(|entry| entry.playable && entry.name.split('%').next().unwrap_or_default() == clip)
@@ -323,7 +176,7 @@ pub(in crate::app::model_preview) fn vehicle_rest_skinning(
     }
     if let Some(graph) = object_graph(source, tag) {
         let suspensions = halo2_suspensions(&graph);
-        let bytes = suspension_bytes(&suspensions, &data.preview.markers, transform, ground);
+        let bytes = suspension_bytes(&suspensions, &data.model.markers, transform, ground);
         for (suspension, byte) in suspensions.iter().zip(bytes) {
             if let Some(clip) = &suspension.clip {
                 layers.push((clip.clone(), suspension_byte_ratio(byte)));
@@ -384,10 +237,10 @@ fn skin_direction(direction: [f32; 3], indices: [f32; 4], weights: [f32; 4], row
 
 /// `vertices` placed by `rows` (positions by [`skin_point`], the normal and
 /// tangent frame turned with them), and their bounds.
-pub(in crate::app::model_preview) fn skin_vertices(vertices: &[RenderModelPreviewVertex], rows: &[[f32; 4]]) -> (Vec<RenderModelPreviewVertex>, [f32; 3], [f32; 3]) {
+pub(in crate::app::model_preview) fn skin_vertices(vertices: &[RenderModelVertex], rows: &[[f32; 4]]) -> (Vec<RenderModelVertex>, [f32; 3], [f32; 3]) {
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
-    let out: Vec<RenderModelPreviewVertex> = vertices
+    let out: Vec<RenderModelVertex> = vertices
         .iter()
         .map(|v| {
             let position = skin_point(v.position, v.node_indices, v.node_weights, Some(rows));
@@ -395,7 +248,7 @@ pub(in crate::app::model_preview) fn skin_vertices(vertices: &[RenderModelPrevie
                 min[axis] = min[axis].min(position[axis]);
                 max[axis] = max[axis].max(position[axis]);
             }
-            RenderModelPreviewVertex {
+            RenderModelVertex {
                 position,
                 normal: skin_direction(v.normal, v.node_indices, v.node_weights, rows),
                 tangent: skin_direction(v.tangent, v.node_indices, v.node_weights, rows),
@@ -415,27 +268,8 @@ mod tests {
     use super::*;
     use blam_sim::objects::object_rest_pose_halo2::Halo2RestFrame;
 
-    fn entry(name: &str, playable: bool) -> PreviewAnimationEntry {
-        PreviewAnimationEntry { name: name.to_owned(), frame_count: 10, kind: "JMM", playable }
-    }
-
-    #[test]
-    fn named_clips_match_their_whole_name_and_must_play() {
-        let clips = [entry("device:position_old", true), entry("device:position", false), entry("device:position%1", true)];
-        let rest = Halo2RestPose { clip: Halo2RestClip::Named("device:position"), frame: Halo2RestFrame::Ratio(1.0) };
-        assert_eq!(rest_clip_index(&clips, None, &rest), Some(2), "the playable one, `%` aside");
-        let idle = Halo2RestPose { clip: Halo2RestClip::Named("idle"), frame: Halo2RestFrame::First };
-        assert_eq!(rest_clip_index(&clips, None, &idle), None, "no idle: the default pose");
-        // A unit's action with no graph finds nothing.
-        let unit = Halo2RestPose {
-            clip: Halo2RestClip::UnitAction { mode: "combat".into(), class: "unarmed".into(), kind: "any".into(), action: "idle" },
-            frame: Halo2RestFrame::First,
-        };
-        assert_eq!(rest_clip_index(&[entry("combat:unarmed:idle", true)], None, &unit), None);
-    }
-
-    fn vertex(position: [f32; 3], node: f32) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(position: [f32; 3], node: f32) -> RenderModelVertex {
+        RenderModelVertex {
             position,
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.0; 2],
@@ -514,10 +348,10 @@ mod tests {
             reset_model_preview_selection(&mut state, &data, default_variant_index(&data));
             let rest = halo2_rest_pose(ObjectType::Biped, false, None, None).expect("a unit rests");
             let skinning = rest_skinning(&source, &entry, &tag, &data, &mut state, &rest).unwrap_or_else(|why| panic!("{path}: keeps its default pose: {why}"));
-            let (posed, _, _) = skin_vertices(&data.preview.vertices, &skinning.rows);
+            let (posed, _, _) = skin_vertices(&data.model.vertices, &skinning.rows);
             let moved = posed
                 .iter()
-                .zip(&data.preview.vertices)
+                .zip(&data.model.vertices)
                 .filter(|(a, b)| (0..3).any(|axis| (a.position[axis] - b.position[axis]).abs() > 1e-3))
                 .count();
             println!("{path}: {} rests in {} at frame {}; {moved} of {} vertices leave the default pose", rest.key(), skinning.clip, skinning.frame, posed.len());
@@ -530,68 +364,6 @@ mod tests {
             checked += 1;
         }
         println!("{checked} of 2 units checked");
-    }
-
-    /// A suspension's ratio (S `0xA369A0`): a hit at the full compression
-    /// depth reads 1, at the full extension 0, halfway between 0.5; past
-    /// either end it clamps; no hit reads 0, or 1 from inside the
-    /// structure. Its byte is the largest not past it and reads back the
-    /// same; 255 is 1. The control (must disagree): a hit halfway does not
-    /// read as no hit.
-    #[test]
-    fn suspension_rays_read_as_the_game() {
-        let hit = |t: f32| GroundRay { hit: Some(t), start_in_solid: false };
-        // Extension 1, compression 0.2: depth t.
-        assert!((suspension_ratio(hit(0.2), 1.0, 0.2) - 1.0).abs() < 1e-6);
-        assert!(suspension_ratio(hit(1.0), 1.0, 0.2).abs() < 1e-6);
-        assert!((suspension_ratio(hit(0.6), 1.0, 0.2) - 0.5).abs() < 1e-6);
-        assert_eq!(suspension_ratio(hit(0.0), 1.0, 0.2), 1.0);
-        assert_eq!(suspension_ratio(GroundRay { hit: None, start_in_solid: false }, 1.0, 0.2), 0.0);
-        assert_eq!(suspension_ratio(GroundRay { hit: None, start_in_solid: true }, 1.0, 0.2), 1.0);
-        assert_eq!(suspension_ratio(hit(0.5), 0.3, 0.3), 0.0, "equal depths");
-        assert_eq!(suspension_byte(0.5), 127);
-        assert_eq!(suspension_byte(1.0), 255);
-        assert_eq!(suspension_byte_ratio(255), 1.0);
-        assert_eq!(suspension_byte_ratio(0), 0.0);
-        assert!(suspension_byte_ratio(suspension_byte(0.5)) <= 0.5);
-        assert_ne!(suspension_ratio(hit(0.6), 1.0, 0.2), suspension_ratio(GroundRay { hit: None, start_in_solid: false }, 1.0, 0.2));
-    }
-
-    /// Each suspension's ray starts at its marker, placed by the vehicle,
-    /// moved up by the mass point offset, and goes down the full extension
-    /// along the vehicle's up; a missing marker keeps 0. The control: a
-    /// ground the ray does not reach reads 0.
-    #[test]
-    fn suspension_rays_start_at_their_markers() {
-        let marker = RenderModelPreviewMarker {
-            name: "lf_wheel".to_owned(),
-            node_index: 0,
-            position: [1.0, 2.0, 0.0],
-            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            scale: 1.0,
-            only_under: None,
-        };
-        let suspension = |name: &str| Halo2Suspension {
-            clip: Some("suspension:left:front".to_owned()),
-            marker: name.to_owned(),
-            mass_point_offset: 0.5,
-            full_extension: 1.0,
-            full_compression: 0.0,
-        };
-        // Moved to (10, 0, 5), not turned.
-        let transform = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 5.0];
-        let mut seen = Vec::new();
-        // Ground at z = 5: the ray from z 5.5 down 1 meets it halfway.
-        let mut ground = |start: [f32; 3], vector: [f32; 3]| {
-            seen.push((start, vector));
-            let t = (start[2] - 5.0) / -vector[2];
-            GroundRay { hit: (0.0..=1.0).contains(&t).then_some(t), start_in_solid: false }
-        };
-        let bytes = suspension_bytes(&[suspension("LF_WHEEL"), suspension("no_marker")], std::slice::from_ref(&marker), &transform, &mut ground);
-        assert_eq!(seen, vec![([11.0, 2.0, 5.5], [0.0, 0.0, -1.0])]);
-        assert_eq!(bytes, vec![suspension_byte(0.5), 0]);
-        let mut far = |_: [f32; 3], _: [f32; 3]| GroundRay { hit: None, start_in_solid: false };
-        assert_eq!(suspension_bytes(&[suspension("lf_wheel")], &[marker], &transform, &mut far), vec![0]);
     }
 
     /// A Halo 2 vehicle at rest (G-H2f): no base clip on its search, so its
@@ -638,14 +410,14 @@ mod tests {
         let suspensions = object_graph(&source, &tag).map(|graph| halo2_suspensions(&graph)).unwrap_or_default();
         println!("{path}: {} suspensions: {suspensions:?}", suspensions.len());
         let mut no_ground = |_: [f32; 3], _: [f32; 3]| GroundRay { hit: None, start_in_solid: false };
-        let skinning = vehicle_rest_skinning(&source, &entry, &tag, &data, &mut state, &rest, &crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, &mut no_ground)
+        let skinning = vehicle_rest_skinning(&source, &entry, &tag, &data, &mut state, &rest, &blam_tags::math::matrix_math::IDENTITY_TRANSFORM, &mut no_ground)
             .unwrap_or_else(|why| panic!("{path}: keeps its default pose: {why}"));
         let moved = |rows: &[[f32; 4]]| {
-            let (posed, _, _) = skin_vertices(&data.preview.vertices, rows);
-            posed.iter().zip(&data.preview.vertices).filter(|(a, b)| (0..3).any(|axis| (a.position[axis] - b.position[axis]).abs() > 1e-3)).count()
+            let (posed, _, _) = skin_vertices(&data.model.vertices, rows);
+            posed.iter().zip(&data.model.vertices).filter(|(a, b)| (0..3).any(|axis| (a.position[axis] - b.position[axis]).abs() > 1e-3)).count()
         };
         let laid = moved(&skinning.rows);
-        println!("{path}: lays {}; {laid} of {} vertices leave the default pose", skinning.clip, data.preview.vertices.len());
+        println!("{path}: lays {}; {laid} of {} vertices leave the default pose", skinning.clip, data.model.vertices.len());
         assert!(skinning.clip.contains("steering"), "{path}: no steering overlay laid: {}", skinning.clip);
         assert!(laid > 0, "{path}: the overlays at rest move nothing");
         let (bare, _) = overlay_skinning(&source, &entry, &data, &mut state, &[], 0, "none").unwrap_or_else(|why| panic!("{path}: {why}"));

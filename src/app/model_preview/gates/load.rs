@@ -145,16 +145,38 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
 /// A line per field of the preview, and for each game's group of fields a line
 /// per field in it, named `preview.group.field`, as though the group's fields
 /// were the preview's own (as they were before they were grouped).
-fn preview_lines(out: &mut String, preview: &crate::app::model_preview::data::RenderModelPreview) {
+fn preview_lines(out: &mut String, preview: &blam_sim::models::models::LoadedRenderModel) {
     const GROUPS: [&str; 6] = ["h2", "gen3", "h3", "reach", "h4", "ce"];
     field_lines_grouped(out, "preview", preview, &GROUPS);
+}
+
+/// `preview`'s lines with the compiled passes the load keeps beside the
+/// model (`data.passes`) written where they were the model's own fields, as
+/// the baselines name them: Reach's `light_passes` after its `cheap_lights`,
+/// Halo 4's `light_passes` after its `cheap_lights` and `flare_pass` after
+/// its `flares`. Each is hashed as a field line is: its `Debug` text with
+/// the comma that ended it among the group's fields.
+fn pass_lines(out: &mut String, preview: &str, passes: &blam_render::render_methods::render_method_submit::ObjectPasses) {
+    for row in preview.lines() {
+        out.push_str(row);
+        out.push('\n');
+        let name = row.split(' ').next().unwrap_or("");
+        match name {
+            "preview.reach.cheap_lights" => line(out, "preview.reach.light_passes", &format!("{},", debug_text(&passes.reach_light_passes))),
+            "preview.h4.cheap_lights" => line(out, "preview.h4.light_passes", &format!("{},", debug_text(&passes.h4_light_passes))),
+            "preview.h4.flares" => line(out, "preview.h4.flare_pass", &format!("{},", debug_text(&passes.h4_flare_pass))),
+            _ => {}
+        }
+    }
 }
 
 /// What a load produced, without the ids that count loads.
 fn load_snapshot(data: &ModelPreviewData) -> String {
     let mut out = String::new();
     line(&mut out, "render_model_path", &data.render_model_path);
-    preview_lines(&mut out, &data.preview);
+    let mut preview = String::new();
+    preview_lines(&mut preview, &data.model);
+    pass_lines(&mut out, &preview, &data.passes);
     for variant in &data.variants {
         let mut regions: Vec<_> = variant.regions.iter().collect();
         regions.sort();
@@ -263,7 +285,7 @@ const FLAG_ONLY_SET: &[LoadGate] = &[(
 /// without an error, which the option gate's own table cannot see.
 #[test]
 fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
-    use crate::app::model_preview::common::fields::name_reads;
+    use blam_sim::tag_files::tag_fields::name_reads;
     let mut resolved = std::collections::BTreeSet::new();
     let mut unresolved = std::collections::BTreeMap::new();
     let mut loaded = 0;

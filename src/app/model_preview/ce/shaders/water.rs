@@ -38,9 +38,8 @@
 //! kit's levels have one water shader each). Ripple maps are bound as bitmap 0 of
 //! `ripple maps` (every kit water's ripples use index 0).
 //!
-//! Moved to `blam_sim::effects::halo1::shader_water`.
+//! Moved to `blam_sim::render::render_water_halo1`.
+//!
+//! Test host only: the code is in the engine; these tests move beside it.
 
-#[allow(unused_imports)]
-pub use blam_sim::effects::halo1::shader_water::*;
-#[cfg(test)]
 mod own_tests;

@@ -1,15 +1,9 @@
 //! Tests of `crate::app::model_preview::reach::shadow` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use blam_tags::TagFile;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{has_flag, object_block};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
+use blam_tags::math::real_math::dot;
 
-#[allow(unused_imports)]
-use crate::app::model_preview::reach::shadow::*;
+use blam_sim::render::render_lightmap_shadows_reach::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 
@@ -109,12 +103,4 @@ fn the_kits_spartan_casts_and_its_rifle_does_not() {
         ),
         None
     );
-}
-
-#[test]
-fn bipeds_and_vehicles_cast_by_default() {
-    assert!(casts("default", *b"bipd") && casts("default", *b"vehi"));
-    assert!(!casts("default", *b"weap") && !casts("default", *b"scen"));
-    assert!(casts("always", *b"weap") && !casts("always", *b"eqip"));
-    assert!(!casts("never", *b"bipd") && !casts("blur", *b"bipd"));
 }

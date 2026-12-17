@@ -4,9 +4,9 @@
 use crate::app::editor::fields::BoxPart;
 use crate::app::ui_kit::style::subtle_dark;
 use crate::app::model_preview::decorators::{DecoratorSet, Layout};
-use crate::app::model_preview::{
-    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection},
-};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
 use super::functions::setup_section;
 use super::rows::{CardRows, name_cell, name_column_width, row_font};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
@@ -45,7 +45,7 @@ pub(in crate::app::model_preview) fn draw_decorator_cards(
     data: &ModelPreviewData,
     state: &mut ModelPreviewState,
 ) {
-    let Some(set) = data.preview.decorators.as_deref() else {
+    let Some(set) = data.model.decorators.as_deref() else {
         return;
     };
     let hidden = set.types.iter().enumerate().any(|(index, _)| {

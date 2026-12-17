@@ -21,7 +21,7 @@ fn a_halo_3_set_lays_its_types_on_the_ground() {
     );
     assert!(data.notes.is_empty(), "{:?}", data.notes);
     let set = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .expect("the set it was drawn from");
@@ -41,8 +41,8 @@ fn a_halo_3_set_lays_its_types_on_the_ground() {
         assert!(within(placement.position[2], kind.hover));
     }
     // A batch per type, its region the type's.
-    assert_eq!(data.preview.regions.len(), 4);
-    assert!(!data.preview.batches.is_empty() && data.preview.batches.len() <= 4);
+    assert_eq!(data.model.regions.len(), 4);
+    assert!(!data.model.batches.is_empty() && data.model.batches.len() <= 4);
 }
 
 /// With `BLAM_TEST_H3EK`: a new layout lays the patch out again in place:
@@ -69,11 +69,11 @@ fn a_new_layout_lays_the_patch_out_again_in_place() {
         ..Default::default()
     };
     super::relayout(&mut data, layout);
-    let set = data.preview.decorators.as_ref().unwrap();
+    let set = data.model.decorators.as_ref().unwrap();
     assert_eq!((set.layout, set.placements.len()), (layout, 40));
     assert_ne!(data.mesh_id, mesh);
     assert_eq!(data.textures_id, textures);
-    assert_eq!(data.preview.game, Some(GameId::Halo3));
+    assert_eq!(data.model.game, Some(GameId::Halo3));
 }
 
 /// With `BLAM_TEST_H3EK`: every kit set reads without a panic and knows its
@@ -156,7 +156,7 @@ fn strips_disagree(
         let Some(geometry) = blam_tags::render_model::extract_decorator_subparts(&tag) else {
             continue;
         };
-        let placements: Vec<String> = crate::app::model_preview::common::fields::elements(tag.root(), "instance placements")
+        let placements: Vec<String> = blam_sim::tag_files::tag_fields::elements(tag.root(), "instance placements")
             .iter()
             .map(|element| element.read_string_id("name").unwrap_or_default())
             .collect();
@@ -233,7 +233,7 @@ fn halo_4_levels_read_as_the_tag_has_them() {
     let set = super::read_decorator_set(&tag, Some(&reader), &mut notes).unwrap();
     assert_eq!(set.level_count(), 4, "{notes:?}");
     let detail = set.detail.as_ref().expect("Halo 4's levels");
-    assert_eq!(detail.rule, super::lod::LodRule::Halo4);
+    assert_eq!(detail.rule, blam_sim::decorators::decorator_lod_reach::LodRule::Halo4);
     let ranges: Vec<[f32; 2]> = detail.slots.iter().map(|slot| [slot.start, slot.end]).collect();
     assert_eq!(ranges, [[4.0, 5.0], [8.0, 9.0], [12.0, 13.0], [15.0, 16.0]]);
     assert!(detail.decimation.on);
@@ -256,7 +256,7 @@ fn a_halo_2_anniversary_set_opens_through_its_level_slots() {
         let relative = path.strip_prefix(root).unwrap().with_extension("");
         let reference = relative.to_string_lossy().replace('/', "\\");
         let tag = reader.load(&reference, "decorator_set", *b"dctr").unwrap();
-        let names_a_model = super::read::LEVEL_FIELDS.iter().any(|slot| {
+        let names_a_model = blam_sim::decorators::decorator_tag_definitions::read::LEVEL_FIELDS.iter().any(|slot| {
             tag.root()
                 .read_tag_ref_path(slot)
                 .is_some_and(|path| !path.trim().is_empty())
@@ -313,7 +313,7 @@ fn reach_types_that_align_at_random_tumble() {
     let lowest_up = |set: &super::DecoratorSet| {
         set.placements
             .iter()
-            .map(|placement| super::layout::rotate(placement.rotation, [0.0, 0.0, 1.0])[2])
+            .map(|placement| blam_sim::decorators::decorator_placement_reach::rotate(placement.rotation, [0.0, 0.0, 1.0])[2])
             .fold(1.0_f32, f32::min)
     };
     let mut rocks = read("levels\\multi\\dlc\\shared\\decorators\\dlc_dark_rocks\\dlc_dark_rocks");
@@ -339,9 +339,9 @@ fn reach_types_that_align_at_random_tumble() {
 /// the unsigned index its bits hold rather than 0.
 #[test]
 fn a_negative_short_start_or_count_reads_as_its_unsigned_bits() {
-    assert_eq!(super::read::unsigned_short(12), 12);
-    assert_eq!(super::read::unsigned_short(-32_768), 32_768);
-    assert_eq!(super::read::unsigned_short(-1), 65_535);
+    assert_eq!(blam_sim::decorators::decorator_tag_definitions::read::unsigned_short(12), 12);
+    assert_eq!(blam_sim::decorators::decorator_tag_definitions::read::unsigned_short(-32_768), 32_768);
+    assert_eq!(blam_sim::decorators::decorator_tag_definitions::read::unsigned_short(-1), 65_535);
 }
 
 /// A batch's region names its type by index and mesh; one that names a

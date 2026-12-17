@@ -8,7 +8,7 @@ use crate::app::ui_kit::wheel::{combo_scroll_next_i64, dropdown_wheel_step};
 #[cfg(test)]
 pub(in crate::app) fn block_index_target_labels(
     root: Option<TagStruct<'_>>,
-    target: &BlockIndexTarget,
+    target: &IndexTarget,
     names: &TagNameIndex,
 ) -> Vec<String> {
     let block = root
@@ -32,8 +32,8 @@ pub(in crate::app) fn block_index_target_options(
     field: &TagField<'_>,
     root: Option<TagStruct<'_>>,
     struct_path: &str,
-    targets: &blam_tags::index_targets::IndexTargets,
-) -> Option<BlockIndexTarget> {
+    targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
+) -> Option<IndexTarget> {
     let definition = field.definition();
     if definition.block_index_target().is_none()
         && definition.block_flags_target().is_none()
@@ -63,7 +63,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
     current: i64,
-    target: &BlockIndexTarget,
+    target: &IndexTarget,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
@@ -167,7 +167,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
         };
         #[cfg(test)]
         ui.data_mut(|data| data.insert_temp(egui::Id::unique((
-            "block_index_jump_test", edit.tag_key, blam_tags::field_path::strip_ordinals(path),
+            "block_index_jump_test", edit.tag_key, blam_tags::tag_files::tag_field_locator::strip_ordinals(path),
         )), go_to.rect));
         if go_to.clicked() {
             // The pane treats its scoped navigation request as a reason to

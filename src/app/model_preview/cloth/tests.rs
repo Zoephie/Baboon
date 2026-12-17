@@ -1,33 +1,12 @@
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag, object_block};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
-#[allow(unused_imports)]
-use crate::app::model_preview::effects::marker_name;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, dot, minus, unit_or_unchanged};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::random::lcg_step;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::rules::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::wind::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::links::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::read::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::geometry::*;
-#[allow(unused_imports)]
-use crate::app::model_preview::cloth::sim::*;
+use blam_sim::objects::object_markers::MarkerFrame;
+use blam_tags::math::real_math::cross;
+use blam_tags::math::real_math::distance;
+use blam_tags::math::real_math::dot;
+use blam_tags::math::real_math::unit_or_unchanged;
 
 use super::*;
-use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use blam_sim::game::game_rules::MCC_TICK_RATE;
 
 #[test]
 fn a_grid_hangs_down_from_its_first_row() {
@@ -146,8 +125,7 @@ fn hung() -> (ClothAt, RunningCloth, Vec<[f32; 3]>) {
 }
 
 /// `cloth_update` runs a cloth at most once a tick, so a faster frame
-/// rate adds no steps, and Halo 3 ticks twice as often as Halo 2 and
-/// Reach.
+/// rate adds no steps; every game ticks at MCC's 60.
 #[test]
 fn cloth_steps_by_its_games_ticks_whatever_the_frame_rate() {
     let ticks_over_a_second = |game: ClothGame, frames: usize| {
@@ -169,13 +147,13 @@ fn cloth_steps_by_its_games_ticks_whatever_the_frame_rate() {
     );
     assert_eq!(
         ticks_over_a_second(ClothGame::Halo2, 60),
-        30.0,
-        "Halo 2 ticks at 30"
+        MCC_TICK_RATE,
+        "Halo 2 ticks at MCC's 60"
     );
     assert_eq!(
         ticks_over_a_second(ClothGame::Reach, 60),
-        TICKS_PER_SECOND,
-        "Reach at its own rate"
+        MCC_TICK_RATE,
+        "Reach at MCC's rate"
     );
 }
 
@@ -565,7 +543,7 @@ fn a_reach_sheet_starts_at_its_objects_bounding_sphere() {
 fn the_reach_wind_stays_between_its_least_and_most() {
     let mut wind = FrameWind::default();
     for frame in 1..5000 {
-        let push = wind.step(frame, frame as f32 * TICKS_PER_SECOND);
+        let push = wind.step(frame, frame as f32 * MCC_TICK_RATE);
         let strength = dot(push, push).sqrt();
         assert!(
             (FRAME_WIND_LEAST - 1e-5..=FRAME_WIND_MOST + 1e-5).contains(&strength),
@@ -631,17 +609,17 @@ fn sheet_from_tag(size: [i16; 2], markers: usize) -> ClothAt {
         }
     }
     let markers: Vec<_> = (0..markers)
-        .map(|at| crate::app::model_preview::data::RenderModelPreviewMarker {
+        .map(|at| blam_sim::models::render_model_markers::RenderModelPreviewMarker {
             name: "attach".to_owned(),
             position: [0.0, 0.0, at as f32],
             scale: 1.0,
             ..Default::default()
         })
         .collect();
-    let frame = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+    let frame = |marker: &blam_sim::models::render_model_markers::RenderModelPreviewMarker| {
         (MarkerFrame { position: marker.position, ..MarkerFrame::ORIGIN }, 0)
     };
-    let (cloth, ..) = super::read::read_cloth_tag(tag.root(), &markers, &frame, ClothGame::Halo3, [0.0; 3])
+    let (cloth, ..) = blam_sim::objects::cloth::read::read_cloth_tag(tag.root(), &markers, &frame, ClothGame::Halo3, [0.0; 3])
         .expect("the sheet reads");
     cloth
 }

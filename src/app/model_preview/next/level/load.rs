@@ -1,103 +1,20 @@
 //! The level load job, on a worker. Owned by B-4 (stage 2).
 //!
-//! A load reads the scenario's level through [`SourceProvider`] with
-//! `blam_sim::scenario::scenario_zone_state::level_load` (Sapien's initial
-//! selection, or the zone set or BSP picked), builds its scene (a Halo 3
-//! level's with its game frame: materials resolved and their passes
-//! translated here, never on the UI thread), and sends both back. The panel polls the job each frame; the worker asks for a
+//! The load itself is the engine's (`blam_render::main::main_game`); this
+//! hands it Baboon's tag store (each tag file the load reads is read and
+//! parsed once, TAG-LOAD step 2) with the editor's open copies, and runs it
+//! on a worker. The panel polls the job each frame; the worker asks for a
 //! repaint when it is done, so nothing polls an idle panel.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
+use blam_render::main::main_game::{LevelLoadResult, LevelRequest, load_level_through};
 use blam_sim::objects::object_placement::CreationOptions;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
-use blam_sim::scenario::scenario_level_assembly::{AssemblyOptions, Halo3LevelAssembly, halo3_level_assembly_with_objects};
-use blam_sim::scenario::scenario_zone_state::{Level, LevelError, level_load};
 use blam_tags::TagFile;
-use blam_tags::game::GameId;
 use eframe::egui;
-
-use super::provider::SourceProvider;
-use super::scene_build::{LevelScene, build_level_scene_with, build_odst_level_scene};
-use blam_sim::scenario::scenario_level_assembly_odst::{
-    OdstLevelAssembly, odst_level_assembly_with,
-};
-use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
-
-/// What to load.
-#[derive(Clone)]
-pub struct LevelRequest {
-    /// The kit's tags folder.
-    pub tags_root: PathBuf,
-    /// The kit's root folder as the kit names it (`KitLayout::root`). None:
-    /// the tags folder's parent, as a kit is laid out by default.
-    pub kit_root: Option<PathBuf>,
-    pub game: GameId,
-    pub definitions_root: PathBuf,
-    /// The scenario's tag path, `\`-separated, without its extension.
-    pub scenario: String,
-    /// The editor's copy of the scenario, unsaved edits and all.
-    pub document: Option<TagFile>,
-    /// `None`: Sapien's initial selection.
-    pub selection: Option<BspSelection>,
-}
-
-/// A loaded level and its scene.
-pub struct LoadedLevel {
-    /// Unique per load: the GPU keeps the level's buffers by it.
-    pub id: u64,
-    pub level: Level,
-    /// A Halo 3 level's assembly (E-H): palettes, atmosphere, camera fx, and
-    /// what the placement and layer builders read.
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub assembly: Option<Halo3LevelAssembly>,
-    pub scene: Arc<LevelScene>,
-    pub selection: Option<BspSelection>,
-    pub elapsed: Duration,
-    /// Tags read, in order.
-    #[allow(dead_code)]
-    pub reads: Vec<String>,
-    /// An ODST level's own: its vision mode and VISR classes (O-E).
-    pub odst: Option<OdstLoaded>,
-    /// Wall time per load step (engine load, assembly, scene and its
-    /// dressing's own steps), in order.
-    #[allow(dead_code)]
-    pub steps: Vec<(&'static str, Duration)>,
-    /// The scenario's first player starting location: where it stands and
-    /// the yaw it faces (radians), if it has one.
-    pub spawn: Option<([f32; 3], f32)>,
-    /// The editor's subject table (P1-E) as the engine merges the level:
-    /// the overlays' markers and the P2 cards' lists. `None` when it would
-    /// not read (a warning says why).
-    pub subjects: Option<Arc<blam_sim::scenario::scenario_subjects::SubjectTable>>,
-    /// The AI layout's shapes (P2-F) as the engine merges the level: zones, areas, hints, patrols.
-    pub ai_shapes: Option<Arc<blam_sim::scenario::scenario_ai_shapes::AiShapes>>,
-    /// The kit it was read from: a single-object rebuild (P3-C/P3-F) reads
-    /// the edited object's tags from it.
-    pub source: LevelSource,
-    /// What the load's parsed-program memo did (LOAD-PERF C).
-    pub(in crate::app::model_preview) memo: crate::app::model_preview::common::program_memo::MemoStats,
-}
-
-/// What an ODST load keeps beyond Halo 3's assembly.
-pub struct OdstLoaded {
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub vision_mode: Option<blam_sim::scenario::scenario_level_assembly_odst::VisionModeInUse>,
-    #[allow(dead_code)]
-    pub visr_classes: Vec<blam_sim::scenario::scenario_level_assembly_odst::VisrClass>,
-    pub warnings: Vec<String>,
-}
-
-/// What a load sends back.
-pub type LevelLoadResult = Result<Arc<LoadedLevel>, String>;
 
 /// A load in flight. Dropped (its tab closed, or another load replaced
 /// it), the load stops at its next step and its result is dropped on the
@@ -114,9 +31,6 @@ impl Drop for LevelJob {
     }
 }
 
-/// What a load stopped by its job's drop answers.
-pub const LOAD_CANCELLED: &str = "the level load was cancelled";
-
 impl LevelJob {
     /// The load's result, once it has come.
     pub fn poll(&self) -> Option<LevelLoadResult> {
@@ -129,7 +43,6 @@ impl LevelJob {
     }
 }
 
-static NEXT_LEVEL_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Whether a level load's materials bind from their parameters with no
 /// translation (LOAD-PERF E3, GL removal P4): on, unless
@@ -139,210 +52,25 @@ fn level_reflection_only() -> bool {
     std::env::var("BABOON_LEVEL_REFLECTION").map_or(true, |v| v.trim() != "0")
 }
 
-/// Why a level didn't load, for the panel.
-pub fn describe_level_error(error: &LevelError) -> String {
-    format!("{error:?}")
-}
-
-/// Load `request` now, on this thread. A level opens as the game has it
-/// with no scripts running: what its scenario places, nothing a script
-/// would create (the owner's decision, 2026-12-10).
-#[cfg(test)]
-pub fn load_level(request: LevelRequest) -> LevelLoadResult {
-    load_level_with(request, &CreationOptions::default())
-}
-
-/// [`load_level`] with the engine's creation options (the game-mode
-/// filter, not-automatically-created objects: `overlay::creation_options`).
-#[cfg(test)]
-pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> LevelLoadResult {
-    load_level_cancellable(request, creation, &std::sync::atomic::AtomicBool::new(false))
-}
-
-/// [`load_level_with`], stopping with [`LOAD_CANCELLED`] at the next step
-/// after `cancel` is set (each step itself runs to its end).
-#[cfg(test)]
-pub fn load_level_cancellable(request: LevelRequest, creation: &CreationOptions, cancel: &std::sync::atomic::AtomicBool) -> LevelLoadResult {
-    load_level_cancellable_with(request, creation, cancel, Vec::new())
-}
-
-/// [`load_level_cancellable`] with the editor's copies of other tags,
-/// `(group, path, tag)` (the scenario's open resource tags, unsaved edits
-/// and all), read instead of their files.
+/// Load `request` now, on this thread, through the tag store, with the
+/// editor's copies of other tags, `(group, path, tag)` (the scenario's open
+/// resource tags, unsaved edits and all), read instead of their files.
+/// Stops with `LOAD_CANCELLED` at the next step after `cancel` is set.
 pub fn load_level_cancellable_with(request: LevelRequest, creation: &CreationOptions, cancel: &std::sync::atomic::AtomicBool, documents: Vec<(String, String, TagFile)>) -> LevelLoadResult {
-    // Every HLSL program the load parses is kept for the load's other
-    // readers (LOAD-PERF C), and its materials learn their values and
-    // textures from the wgpu translation alone (LOAD-PERF E).
-    // Each tag file the load reads is read and parsed once (TAG-LOAD step 2:
-    // the tag store, pinned for the load).
-    let (loaded, memo) = crate::core::source::store::scope(|| {
-        crate::app::model_preview::common::program_memo::with_level_memo(level_reflection_only(), || load_level_memoized(request, creation, cancel, documents))
-    });
-    loaded.map(|mut loaded| {
-        if let Some(level) = Arc::get_mut(&mut loaded) {
-            level.memo = memo;
+    crate::core::source::store::scope(|| {
+        let mut provider = crate::core::source::store::loose_tags(&request.tags_root, request.game, &request.definitions_root);
+        for (group, path, tag) in documents {
+            provider = provider.with_document(&group, &path, tag);
         }
-        loaded
+        load_level_through(request, creation, cancel, provider, level_reflection_only())
     })
 }
 
-fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel: &std::sync::atomic::AtomicBool, documents: Vec<(String, String, TagFile)>) -> LevelLoadResult {
-    let stopped = || -> Result<(), String> {
-        if cancel.load(Ordering::Relaxed) { Err(LOAD_CANCELLED.to_owned()) } else { Ok(()) }
-    };
-    stopped()?;
-    let started = Instant::now();
-    let LevelRequest { tags_root, kit_root, game, definitions_root, scenario, document, selection } = request;
-    let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
-    for (group, path, tag) in documents {
-        provider = provider.with_document(&group, &path, tag);
-    }
-    if let Some(document) = document {
-        provider = provider.with_document("scenario", &scenario, document);
-    }
-    let mut timings = super::scene_build::Timings::start();
-    let mut level = level_load(&mut provider, &scenario, selection, creation)
-        .map_err(|error| describe_level_error(&error))?;
-    timings.step("engine level_load");
-    stopped()?;
-    // The subject table as the engine merges the level (P1-E), for the
-    // overlays and the P2 cards.
-    let subjects = match blam_sim::scenario::scenario_subjects::read_subjects_merged(&mut provider, &scenario) {
-        Ok(table) => Some(Arc::new(table)),
-        Err(error) => {
-            level.warnings.push(format!("the scenario's markers did not read: {error:?}"));
-            None
-        }
-    };
-    timings.step("subject table");
-    let ai_shapes = match blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&mut provider, &scenario) {
-        Ok(shapes) => Some(Arc::new(shapes)),
-        Err(error) => {
-            level.warnings.push(format!("the scenario's AI layout did not read: {error:?}"));
-            None
-        }
-    };
-    timings.step("AI shapes");
-    stopped()?;
-    // The game frame's assembly (every builder: object lighting, decals,
-    // decorators), materials and layers are read and translated here, on
-    // the worker.
-    let source = LevelSource { tags_root, game, definitions_root, kit_root };
-    let (assembly, mut scene, odst) = if level.scenario.game == GameId::Halo3Odst {
-        // ODST (O-E): ODST's assembly over what the scenario places.
-        let warnings = Vec::new();
-        let odst = odst_level_assembly_with(&level, &mut provider, &AssemblyOptions::default());
-        timings.step("odst level assembly (engine)");
-        let scene = build_odst_level_scene(&level, &source, &odst);
-        timings.step("scene build and dressing");
-        let OdstLevelAssembly { assembly, vision_mode, visr_classes } = odst;
-        (Some(assembly), scene, Some(OdstLoaded { vision_mode, visr_classes, warnings }))
-    } else if level.scenario.game == GameId::HaloReach {
-        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&level, &mut provider);
-        timings.step("reach level assembly (engine)");
-        let scene = super::reach_compose::build_reach_level_scene(&level, &source, &assembly);
-        timings.step("scene build and dressing");
-        (None, scene, None)
-    } else if crate::app::model_preview::next::games::halo4::is_halo4_engine(level.scenario.game) {
-        let scene = super::halo4_compose::build_halo4_level_scene(&level, &source);
-        timings.step("scene build and dressing");
-        (None, scene, None)
-    } else if level.scenario.game == GameId::Halo2 {
-        let assembly = blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly(&level, &mut provider);
-        timings.step("halo2 level assembly (engine)");
-        let scene = super::halo2_compose::build_halo2_level_scene(&level, &source, &assembly);
-        timings.step("scene build and dressing");
-        (None, scene, None)
-    } else if level.scenario.game == GameId::HaloCe {
-        let assembly = blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly(&level, &mut provider);
-        timings.step("halo1 level assembly (engine)");
-        let scene = super::ce_compose::build_halo1_level_scene(&level, &source, assembly);
-        timings.step("scene build and dressing");
-        level.warnings.extend(scene.ce.as_ref().and_then(|ce| super::ce_compose::plain_warning(&ce.notes)));
-        (None, scene, None)
-    } else {
-        // The object lighting rays meet the placed objects (OBJLIGHT); the
-        // scene's effects reuse the same placement from the assembly.
-        let assembly = (level.scenario.game == GameId::Halo3).then(|| {
-            let objects = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(&level, &source.tag_source(), source.game);
-            halo3_level_assembly_with_objects(&level, &mut provider, &AssemblyOptions::default(), Some(Arc::new(objects)))
-        });
-        timings.step("halo3 level assembly (engine)");
-        let scene = build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a)));
-        timings.step("scene build and dressing");
-        (assembly, scene, None)
-    };
-    stopped()?;
-    let spawn = first_player_spawn(&mut provider, &scenario);
-    scene.walk = super::debug_frame::LevelWalk::with_doors(blam_sim::visibility::visibility_doors_level::level_doors(&level, &mut provider));
-    timings.step("door state");
-    let scene = Arc::new(scene);
-    let mut steps = timings.done();
-    // The dressing's own steps, inside "scene build and dressing".
-    if let Some(halo3) = &scene.halo3 {
-        steps.extend_from_slice(&halo3.timings);
-    }
-    if let Some(reach) = &scene.reach {
-        steps.extend_from_slice(&reach.timings);
-    }
-    if let Some(halo4) = &scene.halo4 {
-        steps.extend_from_slice(&halo4.timings);
-    }
-    if let Some(halo2) = &scene.halo2 {
-        steps.extend_from_slice(&halo2.timings);
-    }
-    if let Some(ce) = &scene.ce {
-        steps.extend_from_slice(&ce.timings);
-    }
-    Ok(Arc::new(LoadedLevel {
-        id: NEXT_LEVEL_ID.fetch_add(1, Ordering::Relaxed),
-        level,
-        assembly,
-        scene,
-        selection,
-        elapsed: started.elapsed(),
-        reads: std::mem::take(&mut provider.reads),
-        odst,
-        steps,
-        spawn,
-        subjects,
-        ai_shapes,
-        source,
-        memo: Default::default(),
-    }))
-}
-
-/// The scenario's first `player starting locations` element: its position
-/// and the yaw it faces (`facing`, an euler pair from Halo 3 on, one angle
-/// in Halo CE and Halo 2), none when the block is empty or will not read.
-fn first_player_spawn(provider: &mut SourceProvider, scenario: &str) -> Option<([f32; 3], f32)> {
-    use blam_sim::tag_files::TagProvider as _;
-    let tag = provider.read_tag("scenario", scenario).ok()?;
-    let root = tag.root();
-    let start = root.field("player starting locations")?.as_block()?.iter().next()?;
-    let p = start.read_point3d("position");
-    let yaw = start.read_real("facing").unwrap_or_else(|| start.read_euler2d("facing").yaw);
-    Some(([p.x, p.y, p.z], yaw))
-}
-
-impl LoadedLevel {
-    /// Where the view starts: at the first player spawn, at a standing
-    /// eye's height and facing its way, else above and off the structure
-    /// ([`starting_camera`](super::scene_build::starting_camera)).
-    pub fn start_camera(&self) -> crate::app::model_preview::next::camera::FreeCamera {
-        let overview = super::scene_build::starting_camera(&self.scene.scene);
-        let Some((position, yaw)) = self.spawn else { return overview };
-        /// A standing biped's eye above its feet, in world units.
-        const EYE_HEIGHT: f32 = 0.62;
-        crate::app::model_preview::next::camera::FreeCamera {
-            position: super::scene_build::point3d([position[0], position[1], position[2] + EYE_HEIGHT]),
-            yaw,
-            pitch: 0.0,
-            // Walking pace, not the overview's crossing speed.
-            speed: overview.speed.min(4.0),
-            ..overview
-        }
-    }
+/// A load through the tag store, as the panel's job loads (the engine's
+/// test `load_level` reads the kit folder directly).
+#[cfg(test)]
+pub fn load_level_in_store(request: LevelRequest) -> LevelLoadResult {
+    load_level_cancellable_with(request, &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), Vec::new())
 }
 
 /// [`load_level_job_with`], reading the editor's copies of other tags
@@ -364,13 +92,17 @@ pub fn load_level_job_with_documents(ctx: &egui::Context, request: LevelRequest,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use blam_render::main::main_game::{LOAD_CANCELLED, LoadedLevel, load_level, load_level_cancellable, load_level_memoized};
+    use blam_tags::game::GameId;
+    use std::time::{Duration, Instant};
 
     /// A cancelled load stops before reading anything; the control, the
     /// same request not cancelled, goes on to read (and fails on its
     /// missing scenario with another error).
     #[test]
     fn a_cancelled_load_stops_before_it_reads() {
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: PathBuf::from("/nonexistent-kit/tags"),
             kit_root: None,
             game: GameId::Halo3,
@@ -397,7 +129,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3,
@@ -421,19 +153,19 @@ mod tests {
         // were not, once B-10 composed them: 505 of 1,022 meshes named).
         assert_eq!(scene.meshes.len(), scene.scene.meshes.len());
         assert_eq!(scene.origins.len(), scene.scene.instances.len());
-        let layer_instances = scene.origins.iter().filter(|o| matches!(o, super::super::scene_build::InstanceOrigin::Layer { .. })).count();
+        let layer_instances = scene.origins.iter().filter(|o| matches!(o, blam_render::render::render_structure::InstanceOrigin::Layer { .. })).count();
         let layer_meshes = scene.meshes.iter().filter(|m| m.layer.is_some()).count();
         println!("guardian: {layer_instances} layer instances, {layer_meshes} layer meshes");
         assert!(layer_instances > 0 && layer_meshes > 0, "guardian's layers are named");
         for (origin, instance) in scene.origins.iter().zip(&scene.scene.instances) {
-            if let super::super::scene_build::InstanceOrigin::Layer { pick, .. } = origin {
+            if let blam_render::render::render_structure::InstanceOrigin::Layer { pick, .. } = origin {
                 assert_eq!(*pick, instance.pick, "a layer origin carries its instance's pick id");
             }
         }
         assert!(scene.scene.instances.iter().any(|i| i.cluster.is_some()));
         assert!(!scene.scene.bounds.is_empty());
         // A scenario that is not there fails, rather than loading nothing.
-        let missing = LevelRequest {
+        let missing = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo3),
             kit_root: None,
             game: GameId::Halo3,
@@ -446,7 +178,7 @@ mod tests {
     }
 
     /// The LDR target of `view` in `resources`, read back unpadded.
-    fn read_ldr(gpu: &crate::app::model_preview::next::gpu::Gpu, resources: &crate::app::model_preview::next::host::egui::ViewportResources, view: u64) -> Vec<u8> {
+    fn read_ldr(gpu: &blam_render::rasterizer::rasterizer::Gpu, resources: &blam_render::render::views::render_view::ViewportResources, view: u64) -> Vec<u8> {
         let targets = resources.targets(view).expect("the view's targets");
         let [width, height] = targets.size;
         let row = width * 4;
@@ -483,28 +215,28 @@ mod tests {
     /// `loaded` drawn from `camera` through the route A callback's own
     /// prepare (the host's targets and B-2's `run_frame`), as LDR.
     fn draw(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
+        gpu: &blam_render::rasterizer::rasterizer::Gpu,
+        resources: &mut blam_render::render::views::render_view::ViewportResources,
         loaded: &Arc<LoadedLevel>,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
         all_clusters: bool,
         frame_nr: u64,
-    ) -> (Vec<u8>, crate::app::model_preview::next::level::debug_frame::VisibleLevel) {
-        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+    ) -> (Vec<u8>, blam_render::render::render_visibility::VisibleLevel) {
+        use blam_render::render::render_debug_structure::DebugColour;
         draw_as(gpu, resources, loaded, camera, all_clusters, frame_nr, DebugColour::Cluster)
     }
 
     /// [`draw`] in `colour` (`Game`: the level's game frame).
     fn draw_as(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
+        gpu: &blam_render::rasterizer::rasterizer::Gpu,
+        resources: &mut blam_render::render::views::render_view::ViewportResources,
         loaded: &Arc<LoadedLevel>,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
         all_clusters: bool,
         frame_nr: u64,
-        colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
-    ) -> (Vec<u8>, crate::app::model_preview::next::level::debug_frame::VisibleLevel) {
-        use crate::app::model_preview::next::level::debug_frame::visible_level;
+        colour: blam_render::render::render_debug_structure::DebugColour,
+    ) -> (Vec<u8>, blam_render::render::render_visibility::VisibleLevel) {
+        use blam_render::render::render_visibility::visible_level;
         let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, GATE_SIZE, all_clusters, &mut state);
         let pixels = draw_visible(gpu, resources, loaded, camera, &visible.visible, frame_nr, colour);
@@ -514,15 +246,15 @@ mod tests {
     /// `loaded` drawn from `camera` in `colour` with `visible` as the culled
     /// set (the caller's, so a control can leave things out), as LDR.
     fn draw_visible(
-        gpu: &crate::app::model_preview::next::gpu::Gpu,
-        resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
+        gpu: &blam_render::rasterizer::rasterizer::Gpu,
+        resources: &mut blam_render::render::views::render_view::ViewportResources,
         loaded: &Arc<LoadedLevel>,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
-        visible: &crate::app::model_preview::next::scene::VisibleSet,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        visible: &blam_render::render::render_visibility::VisibleSet,
         frame_nr: u64,
-        colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
+        colour: blam_render::render::render_debug_structure::DebugColour,
     ) -> Vec<u8> {
-        use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback};
+        use blam_render::render::views::render_view::{LevelFrame, ViewCallback};
         use crate::app::model_preview::next::host::viewport::OrbitCamera;
         const SIZE: [u32; 2] = GATE_SIZE;
         let call = ViewCallback {
@@ -586,20 +318,20 @@ mod tests {
     /// cluster: a picture with many colours, which a moved camera changes;
     /// the portal walk from the same point is printed beside the total.
     fn level_gate(game: GameId, scenario: &str, var: &str, pick_zone_set: Option<&str>, single_bsp: bool) {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::level::debug_frame::engine_point;
-        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::structures::cluster_partitions::engine_point;
+        use blam_render::render::render_structure::starting_camera;
         let tags = crate::core::test_kits::kit_tags(game);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
             crate::core::test_kits::skip_missing(var, &file);
             return;
         }
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
-        let request = |selection| LevelRequest {
+        let request = |selection| LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags.clone(),
             kit_root: None,
             game,
@@ -615,7 +347,7 @@ mod tests {
         {
             loaded = load_level(request(Some(BspSelection::ZoneSet(i as u16)))).expect("the zone set loads");
         }
-        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let mut resources = blam_render::render::views::render_view::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
         let camera = starting_camera(&loaded.scene.scene);
         let p = camera.position;
         let at = [p.x, p.y, p.z];
@@ -624,7 +356,7 @@ mod tests {
         // Nearer and turned a little: the level still fills part of the view.
         let f = camera.forward();
         let step = camera.speed;
-        let moved_camera = FreeCamera {
+        let moved_camera = FlyingCamera {
             yaw: camera.yaw + 0.35,
             position: engine_point([at[0] + f[0] * step, at[1] + f[1] * step, at[2] + f[2] * step]),
             ..camera
@@ -693,13 +425,15 @@ mod tests {
     #[test]
     #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn two_games_in_one_frame_draw_as_each_alone() {
-        use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::gpu::with_error_scope;
-        use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback, ViewportResources};
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_render::rasterizer::rasterizer_errors::with_error_scope;
+        use blam_render::render::views::render_view::{LevelFrame, ViewCallback, ViewportResources};
         use crate::app::model_preview::next::host::viewport::OrbitCamera;
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        use blam_render::render::render_debug_structure::DebugColour;
+use blam_render::render::render_visibility::visible_level;
+        use blam_render::render::render_structure::starting_camera;
         use crate::app::model_preview::next::overlay::occlusion;
+        use blam_render::render::render_debug_label_occlusion::ProbeRequest;
         const SIZE: [u32; 2] = [640, 360];
         let load = |game: GameId, var: &str, scenario: &str| -> Option<Arc<LoadedLevel>> {
             let tags = crate::core::test_kits::kit_tags(game);
@@ -708,7 +442,7 @@ mod tests {
                 crate::core::test_kits::skip_missing(var, &file);
                 return None;
             }
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags,
                 kit_root: None,
                 game,
@@ -719,7 +453,7 @@ mod tests {
             };
             Some(load_level(request).unwrap_or_else(|error| panic!("{scenario}: {error}")))
         };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("two games in one frame") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("two games in one frame") else { return };
         let Some(a30) = load(GameId::HaloCe, "BLAM_TEST_HCEEK", "levels\\a30\\a30") else { return };
         let Some(jungle) = load(GameId::Halo3, "BLAM_TEST_H3EK", "levels\\solo\\010_jungle\\010_jungle") else { return };
         let levels = [a30, jungle];
@@ -727,20 +461,20 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         // Each view's parts: its level's game frame from its starting
         // camera, with a label (so the label read-back runs, as in the app).
-        type Parts = (Arc<LoadedLevel>, FreeCamera, crate::app::model_preview::next::scene::VisibleSet, Option<Arc<occlusion::ProbeRequest>>, crate::app::model_preview::next::stages::FrameDesc);
+        type Parts = (Arc<LoadedLevel>, FlyingCamera, blam_render::render::render_visibility::VisibleSet, Option<Arc<ProbeRequest>>, blam_render::render::render_stages::FrameDesc);
         let parts: Vec<Parts> = levels
             .iter()
             .enumerate()
             .map(|(i, loaded)| {
-                let camera: FreeCamera = starting_camera(&loaded.scene.scene);
+                let camera: FlyingCamera = starting_camera(&loaded.scene.scene);
                 let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
                 let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut state).visible;
                 let f = camera.forward();
                 let p = camera.position;
                 let ahead = [p.x + f[0] * 3.0, p.y + f[1] * 3.0, p.z + f[2] * 3.0];
-                let frame = crate::app::model_preview::next::overlay::FrameOverlay {
-                    out: crate::app::model_preview::next::overlay::OverlayOut {
-                        labels: vec![crate::app::model_preview::next::overlay::WorldLabel { at: ahead, text: "probe".to_owned(), colour: [255; 4], role: crate::app::model_preview::next::overlay::LabelRole::Name, subject: None }],
+                let frame = blam_render::render::render_debug_commands::FrameOverlay {
+                    out: blam_render::render::render_debug_commands::OverlayOut {
+                        labels: vec![blam_render::render::render_debug_commands::WorldLabel { at: ahead, text: "probe".to_owned(), colour: [255; 4], role: blam_render::render::render_debug_commands::LabelRole::Name, subject: None }],
                         ..Default::default()
                     },
                     see_through: false,
@@ -761,8 +495,8 @@ mod tests {
         // ever arriving, and how many read-backs have landed differs frame
         // to frame), so one view drawn alone twice is two pictures: the
         // game's adaptation, not a leak between views.
-        let held: Vec<Arc<crate::app::model_preview::next::scene::Scene>> =
-            parts.iter().map(|(loaded, ..)| Arc::new(crate::app::model_preview::next::level::debug_frame::scene_at(&loaded.scene.scene, 0.0))).collect();
+        let held: Vec<Arc<blam_render::render::render_scene::Scene>> =
+            parts.iter().map(|(loaded, ..)| Arc::new(blam_render::render::render::scene_at(&loaded.scene.scene, 0.0))).collect();
         let call = |i: usize, frame_nr: u64, metered: bool| {
             let (loaded, camera, visible, label_probe, frame) = &parts[i];
             ViewCallback {
@@ -870,7 +604,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3,
@@ -891,15 +625,15 @@ mod tests {
     /// neither.
     #[test]
     fn the_program_memo_changes_no_shader() {
-        use crate::app::model_preview::next::cache::shaders::ShaderStage;
-        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
+        use blam_render::render::render_debug_structure::DebugColour;
         // The memo is what is measured: translations kept on disk would
         // answer first (TAG-LOAD step 3), so the disk cache is off here.
-        crate::app::model_preview::common::translation_cache::set_enabled(false);
+        blam_shade::translate::translation_cache::set_enabled(false);
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
-                crate::app::model_preview::common::translation_cache::set_enabled(true);
+                blam_shade::translate::translation_cache::set_enabled(true);
             }
         }
         let _restore = Restore;
@@ -914,7 +648,7 @@ mod tests {
                 crate::core::test_kits::skip_missing("the kit", &file);
                 continue;
             }
-            let request = || LevelRequest {
+            let request = || LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: tags.clone(),
                 kit_root: None,
                 game,
@@ -930,8 +664,12 @@ mod tests {
                 }
             };
             let memoized = load_level(request()).expect("loads with the memo");
-            assert!(crate::app::model_preview::common::program_memo::current().is_none());
-            let plain = load_level_memoized(request(), &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), Vec::new()).expect("loads without it");
+            assert!(blam_shade::hlsl::program_memo::current().is_none());
+            let plain = {
+                let request = request();
+                let provider = blam_sim::tag_files::BackendTags::kit_folder(request.game, &request.tags_root, &request.definitions_root);
+                load_level_memoized(request, &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), provider).expect("loads without it")
+            };
             println!("{scenario}: with the memo {:?} ({:?}), without {:?}", memoized.elapsed, memoized.memo, plain.elapsed);
             assert_eq!(plain.memo, Default::default(), "control: no memo outside a load's scope");
             assert!(memoized.memo.hits > 0, "{scenario}: the memo answered nothing");
@@ -950,7 +688,7 @@ mod tests {
     /// way, is the list again.
     #[test]
     fn the_level_keeps_each_shader_once() {
-        use crate::app::model_preview::next::cache::shaders::ShaderStage;
+        use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
         let Some(loaded) = guardian() else { return };
         let shaders = &loaded.scene.halo3.as_ref().expect("a Halo 3 level has its game frame").shaders;
         assert!(shaders.len() > 10, "{} shaders", shaders.len());
@@ -976,9 +714,10 @@ mod tests {
     /// Prints the counts and the refusals.
     #[test]
     fn guardian_builds_its_halo3_frame() {
-        use crate::app::model_preview::next::games::halo3::level_frame::{ALBEDO, STATIC_LIGHTING, TRANSPARENT};
-        use crate::app::model_preview::next::scene::{PartKind, VertexKind};
-        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        use blam_render::render::views::render_player_view::{ALBEDO, STATIC_LIGHTING, TRANSPARENT};
+        use blam_render::render::render_mesh::PartKind;
+use blam_render::render_methods::render_method_submit::VertexKind;
+        use blam_render::render::render::vertex_kind;
         let Some(loaded) = guardian() else { return };
         let scene = &loaded.scene;
         let halo3 = scene.halo3.as_ref().expect("a Halo 3 level has its game frame");
@@ -1014,7 +753,7 @@ mod tests {
         // counting them here (as this gate did once B-10 composed them) read
         // 1,424 of 1,957. They are checked below against the stages that
         // select them.
-        use super::super::scene_build::InstanceOrigin;
+        use blam_render::render::render_structure::InstanceOrigin;
         let (mut parts, mut answered, mut mismatched) = (0usize, 0usize, 0usize);
         for (instance, origin) in scene.scene.instances.iter().zip(&scene.origins) {
             if matches!(origin, InstanceOrigin::Layer { .. }) {
@@ -1039,10 +778,10 @@ mod tests {
         // Layer parts: answered by some stage of the game frame that
         // selects them (rig parts by the rig's own stages, not here), on
         // their own layout.
-        let frame = scene.frame(crate::app::model_preview::next::level::debug_frame::DebugColour::Game);
+        let frame = scene.frame(blam_render::render::render_debug_structure::DebugColour::Game);
         let (mut layer_parts, mut layer_answered, mut layer_mismatched) = (0usize, 0usize, 0usize);
         for (instance, origin) in scene.scene.instances.iter().zip(&scene.origins) {
-            if !matches!(origin, InstanceOrigin::Layer { .. }) || instance.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::RIG) {
+            if !matches!(origin, InstanceOrigin::Layer { .. }) || instance.tags.intersects(blam_render::render::render_instance::DrawableTags::RIG) {
                 continue;
             }
             let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
@@ -1068,7 +807,7 @@ mod tests {
         // The debug colourings still answer, on the same vertices.
         let first = &scene.scene.instances[0];
         let material = &scene.scene.materials[scene.scene.meshes[first.mesh.0 as usize].desc.parts[0].material.0 as usize].passes;
-        let plain = material.pass(crate::app::model_preview::next::stages::plain::CLUSTER, VertexKind::World).expect("the cluster colouring");
+        let plain = material.pass(blam_render::render::render_plain::CLUSTER, VertexKind::World).expect("the cluster colouring");
         assert_eq!(plain.layout, scene.scene.meshes[first.mesh.0 as usize].desc.layout.id());
         // A pick names the BSP's material as the plain scene numbered it.
         let picked = scene.pick_material(scene.scene.meshes[first.mesh.0 as usize].desc.parts[0].material);
@@ -1081,14 +820,14 @@ mod tests {
     /// must-disagree case: the cluster colouring of the same view).
     #[test]
     fn guardian_draws_through_the_halo3_frame() {
-        use crate::app::model_preview::next::level::debug_frame::DebugColour;
-        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_render::render::render_structure::starting_camera;
         let Some(loaded) = guardian() else { return };
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
-        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let mut resources = blam_render::render::views::render_view::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
         let camera = starting_camera(&loaded.scene.scene);
         let (game, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 1, DebugColour::Game);
         let stats = resources.last_stats().cloned().unwrap_or_default();
@@ -1126,12 +865,12 @@ mod tests {
     /// pass, on its mesh's layout).
     fn drawn_counts(
         loaded: &LoadedLevel,
-        frame: &crate::app::model_preview::next::stages::FrameDesc,
-        visible: &crate::app::model_preview::next::scene::VisibleSet,
-        camera: crate::app::model_preview::next::camera::FreeCamera,
-    ) -> super::super::halo3_compose::LayerCounts {
-        use crate::app::model_preview::next::stages::desc::TargetFormats;
-        use crate::app::model_preview::next::stages::executor::plan_frame;
+        frame: &blam_render::render::render_stages::FrameDesc,
+        visible: &blam_render::render::render_visibility::VisibleSet,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+    ) -> blam_render::render::views::render_player_view::LayerCounts {
+        use blam_render::render::render_stages::TargetFormats;
+        use blam_render::render::render::plan_frame;
         let plan = plan_frame(frame, &loaded.scene.scene, visible, &camera.view(GATE_SIZE), &TargetFormats::scene(frame));
         let mut drawn: Vec<u32> = plan
             .stages
@@ -1141,13 +880,13 @@ mod tests {
             .collect();
         drawn.sort_unstable();
         drawn.dedup();
-        super::super::halo3_compose::LayerCounts::of(&loaded.scene.scene, Some(&drawn))
+        blam_render::render::views::render_player_view::LayerCounts::of(&loaded.scene.scene, Some(&drawn))
     }
 
     /// A camera a few units from scene instance `index`, looking at it.
-    fn camera_at_instance(loaded: &LoadedLevel, index: usize) -> crate::app::model_preview::next::camera::FreeCamera {
-        use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
-        use crate::app::model_preview::next::scene::Aabb;
+    fn camera_at_instance(loaded: &LoadedLevel, index: usize) -> blam_sim::camera::flying_camera::FlyingCamera {
+        use blam_render::render::render_structure::aim_at_bounds;
+        use blam_tags::math::real_math::Aabb;
         let scene = &loaded.scene.scene;
         let instance = &scene.instances[index];
         let bounds = scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform);
@@ -1164,19 +903,21 @@ mod tests {
     /// validation error. The must-differ control: the same object view with
     /// the objects left out of the culled set changes the picture.
     fn composition_gate(scenario: &str, zone_set: Option<&str>) {
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
-        use crate::app::model_preview::next::scene::{DrawableTags, VisibleSet};
+        use blam_render::render::render_debug_structure::DebugColour;
+use blam_render::render::render_visibility::visible_level;
+        use blam_render::render::render_instance::DrawableTags;
+use blam_render::render::render_visibility::VisibleSet;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
-        let request = |selection| LevelRequest {
+        let request = |selection| LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags.clone(),
             kit_root: None,
             game: GameId::Halo3,
@@ -1192,7 +933,7 @@ mod tests {
         }
         let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level has its game frame");
         let scene = &loaded.scene.scene;
-        let total = super::super::halo3_compose::LayerCounts::of(scene, None);
+        let total = blam_render::render::views::render_player_view::LayerCounts::of(scene, None);
         println!(
             "{scenario}: layers {:?}; {} layer stages; in the scene {total:?}; objects placed {:?}; {} notes; load {:?}",
             halo3.layers,
@@ -1209,7 +950,7 @@ mod tests {
         }
         let frame = loaded.scene.frame(DebugColour::Game);
         println!("  stages: {:?}", frame.stages.iter().map(|s| s.name).collect::<Vec<_>>());
-        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let mut resources = blam_render::render::views::render_view::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
         let mut frame_nr = 1;
         let kinds: [(&str, DrawableTags); 3] = [
             ("objects", DrawableTags::OBJECT),
@@ -1309,7 +1050,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_ODSTEK", &file);
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::Halo3Odst,
@@ -1329,8 +1070,8 @@ mod tests {
     /// goes.
     #[test]
     fn sc100_draws_through_the_odst_frame() {
-        use crate::app::model_preview::next::level::debug_frame::DebugColour;
-        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        use blam_render::render::render_debug_structure::DebugColour;
+        use blam_render::render::render_structure::starting_camera;
         let Some(loaded) = odst_level("levels\\atlas\\sc100\\sc100") else { return };
         let halo3 = loaded.scene.halo3.as_ref().expect("an ODST level has its game frame");
         let odst = halo3.odst.as_ref().expect("an ODST level has its ODST part");
@@ -1354,11 +1095,11 @@ mod tests {
         assert!(odst.wrapped > 0, "the opaque structure takes ODST's fade");
         assert!(odst.visr.is_some(), "sc100's vision mode reads");
         assert!(!odst.visr_shown(), "VISR is off until asked");
-        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+        let Ok(gpu) = blam_render::rasterizer::rasterizer::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
         };
-        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let mut resources = blam_render::render::views::render_view::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
         let camera = starting_camera(&loaded.scene.scene);
         let (plain, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 1, DebugColour::Game);
         let stats = resources.last_stats().cloned().unwrap_or_default();
@@ -1386,7 +1127,7 @@ mod tests {
             .scene
             .instances
             .iter()
-            .position(|i| i.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::OBJECT))
+            .position(|i| i.tags.intersects(blam_render::render::render_instance::DrawableTags::OBJECT))
             .map_or(camera, |index| camera_at_instance(&loaded, index));
         let (plain, _) = draw_as(&gpu, &mut resources, &loaded, near, true, 2, DebugColour::Game);
         // Per-view stages (shadow casters, lights) follow the camera: the
@@ -1412,15 +1153,70 @@ mod tests {
             let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], visr).map(|image| image.save(dir.join("level_sc100_visr.png")));
         }
     }
+
+
+    /// Halo 2 instanced geometry draws through the clusters that list it
+    /// (`instanced geometry indices`, Sapien `0x671BE0`): 03a_oldmombasa's
+    /// alley door (`door_inseta08`, listed by the corridor cluster behind
+    /// the doorway) is drawn looking east down the alley, through the
+    /// doorway's portals. Before the clusters' lists were read no H2
+    /// instance had a cluster and the doorway showed black. The control:
+    /// looking west from the same spot it is not drawn.
+    #[test]
+    fn halo2_instances_draw_through_the_clusters_that_list_them() {
+        use blam_render::render::render_visibility::visible_level;
+        use blam_sim::structures::cluster_partitions::engine_point;
+        use blam_render::render::render_structure::InstanceOrigin;
+        use blam_sim::camera::flying_camera::FlyingCamera;
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        use blam_tags::game::GameId;
+        let scenario = "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+            return;
+        }
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: tags,
+            kit_root: None,
+            game: GameId::Halo2,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.into(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("03a loads");
+        let bsp = &loaded.level.bsps[0];
+        let door = bsp.structure.instances.iter().position(|i| i.name == "door_inseta08").expect("the alley door") as u16;
+        let scene = &loaded.scene.scene;
+        let original = loaded
+            .scene
+            .origins
+            .iter()
+            .position(|o| *o == InstanceOrigin::Instance { bsp: bsp.index, index: door })
+            .expect("the door is in the scene");
+        let pick = scene.instances[original].pick;
+        let drawn = |yaw: f32| {
+            let camera = FlyingCamera { position: engine_point([-592.0, -626.3, 2.6]), yaw, pitch: 0.0, ..loaded.start_camera() };
+            let mut walk = CameraClusterState::default();
+            let visible = visible_level(&loaded.level, &loaded.scene, &camera, [1280, 720], false, &mut walk);
+            visible.visible.instances.iter().any(|&(i, _)| scene.instances[i as usize].pick == pick)
+        };
+        assert!(drawn(0.0), "looking east the door is drawn");
+        assert!(!drawn(std::f32::consts::PI), "control: looking west it is not");
+    }
 }
 
 /// TAG-LOAD step 2: whole level loads through the tag store and without it.
 #[cfg(test)]
 mod tag_store_tests {
     use super::*;
+    use blam_tags::game::GameId;
+    use std::time::{Duration, Instant};
     use crate::core::source::store;
 
-    fn scene_print(scene: &crate::app::model_preview::next::scene::Scene) -> u64 {
+    fn scene_print(scene: &blam_render::render::render_scene::Scene) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         for mesh in &scene.meshes {
@@ -1441,8 +1237,8 @@ mod tag_store_tests {
     /// cache off (the control). Prints the three times and the hits.
     #[test]
     fn a_level_loads_the_same_from_the_shader_cache() {
-        use crate::app::model_preview::common::translation_cache;
-        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        use blam_shade::translate::translation_cache;
+        use blam_render::render::render_debug_structure::DebugColour;
         let folder = crate::core::test_kits::unique_temp_dir("level-shader-cache");
         translation_cache::set_folder(folder.clone());
         for (game, scenario) in [
@@ -1460,7 +1256,7 @@ mod tag_store_tests {
                 translation_cache::set_enabled(cache);
                 let (hits, misses) = translation_cache::stats();
                 let started = Instant::now();
-                let loaded = load_level(LevelRequest {
+                let loaded = load_level_in_store(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                     tags_root: tags.clone(),
                     kit_root: None,
                     game,
@@ -1512,7 +1308,7 @@ mod tag_store_tests {
     /// shared.
     #[test]
     fn a_level_loads_the_same_through_the_tag_store() {
-        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        use blam_render::render::render_debug_structure::DebugColour;
         for (game, scenario) in [
             (GameId::Halo2, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa"),
             (GameId::Halo3, "levels\\multi\\riverworld\\riverworld"),
@@ -1529,7 +1325,7 @@ mod tag_store_tests {
                 store::set_enabled(on);
                 let before = store::stats();
                 let started = Instant::now();
-                let loaded = load_level(LevelRequest {
+                let loaded = load_level_in_store(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                     tags_root: tags.clone(),
                     kit_root: None,
                     game,
@@ -1567,7 +1363,7 @@ mod tag_store_tests {
                 assert_eq!(print, first_print, "{scenario}: the same scene (store {on})");
                 if shaders != first_shaders {
                     let differing: Vec<usize> = (0..shaders.len().min(first_shaders.len())).filter(|&i| shaders[i] != first_shaders[i]).collect();
-                    let show = |stage: &crate::app::model_preview::next::cache::shaders::ShaderStage| format!("{stage:?}").chars().take(400).collect::<String>();
+                    let show = |stage: &blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage| format!("{stage:?}").chars().take(400).collect::<String>();
                     println!("{scenario}: {} vs {} shaders, {} differ at {:?}", first_shaders.len(), shaders.len(), differing.len(), &differing[..differing.len().min(10)]);
                     if let Some(&at) = differing.first() {
                         println!("first: {}\nthis: {}", show(&first_shaders[at]), show(&shaders[at]));

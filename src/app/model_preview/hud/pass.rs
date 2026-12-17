@@ -3,7 +3,7 @@
 //!
 //! - **Halo 3, ODST and Reach** draw through the kit's own HUD shaders,
 //!   translated and linked by the HLSL emitter's wgpu back end
-//!   (`Gen3Sources::chud_pass`).
+//!   ([`chud_pass`]).
 //! - **Halo 2 and CE** draw their pixel stage (Halo 2's translated
 //!   `pixel_shaders_dx9` pass, CE's small pass of our own) through
 //!   `wgpu_pixel_stage`, over [`FLAT_VERTEX`], our own stand-in for the
@@ -21,11 +21,46 @@
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
 
-use crate::app::model_preview::next::games::halo2::shaders::H2_VARYINGS;
-use crate::core::hlsl::emit::LinkedPass;
-use crate::core::hlsl::wgpu::{attribute_location, varying_location};
-use crate::core::shader_interface::{Attribute, ValueType, WgpuInterface};
-use crate::core::shader_translate::wgpu_pixel_stage;
+use blam_render::rasterizer::rasterizer_shader_definitions_halo2::H2_VARYINGS;
+use blam_shade::hlsl::emit::LinkedPass;
+use blam_shade::hlsl::wgpu_layout::{attribute_location, varying_location};
+use blam_shade::interface::{Attribute, ValueType, WgpuInterface};
+use blam_shade::translate::wgpu_pixel_stage;
+use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
+use blam_tags::render_method::dialect::RenderMethodDialect;
+
+/// One of the HUD's shaders, `file` (`chud_meter`), translated and linked
+/// for wgpu: Halo 3's `shaders\<file>`, Reach's `shaders\chud\<file>`. HUD
+/// quads are `s_chud_vertex_simple`, a 2D position and a texture
+/// coordinate; the motion sensor's carry a colour too (`fancy`).
+pub(crate) fn chud_pass(sources: &mut Gen3Sources, file: &str) -> Result<LinkedPass, String> {
+    use blam_shade::hlsl::emit::{Backend, Stage, TranslateOptions, link};
+    use blam_shade::shader_compiler::{shader_compiler_gen3::VERTEX_SKINNED, shader_define_gen3::base_defines};
+    let dialect = sources.dialect();
+    let main = match dialect {
+        RenderMethodDialect::Halo3 => format!("#include \"{file}.hlsl\"\n"),
+        RenderMethodDialect::Reach => format!("#include \"chud\\{file}.hlsl\"\n"),
+    };
+    let vertex_type = if file == "chud_sensor" { "s_chud_vertex_fancy" } else { "s_chud_vertex_simple" };
+    let defines = |stage| {
+        let mut defines = base_defines(dialect, VERTEX_SKINNED, stage);
+        for (name, value) in &mut defines {
+            match name.as_str() {
+                "vertex_type" => vertex_type.clone_into(value),
+                "deform" => "deform_chud".clone_into(value),
+                _ => {}
+            }
+        }
+        defines
+    };
+    let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
+    let vertex = sources.compile_for(wgpu, &defines(Stage::Vertex), &main, "default_vs", Stage::Vertex)?;
+    let pixel = sources.compile_for(wgpu, &defines(Stage::Pixel), &main, "default_ps", Stage::Pixel)?;
+    // A widget draws its one bitmap through every sampler: one state.
+    let states: Vec<(&str, u32)> =
+        vertex.textures.iter().chain(&pixel.textures).map(|(name, _)| (name.as_str(), 0)).collect();
+    link(&vertex, &pixel, &states)
+}
 
 /// A HUD pass, ready for a pipeline.
 pub(crate) struct HudPass {
@@ -224,8 +259,8 @@ pub(crate) static BITMAPS_PASS: LazyLock<Result<Arc<HudPass>, String>> = LazyLoc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::hlsl::emit::Stage;
-    use crate::core::hlsl::wgpu_tests::naga_check;
+    use blam_shade::hlsl::emit::Stage;
+    use blam_shade::hlsl::naga_check::naga_check;
 
     /// The HUD's own passes are GLSL naga reads, and their block is the
     /// size [`HudVertex::bytes`] writes.

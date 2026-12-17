@@ -8,7 +8,7 @@ use crate::app::shell::{WindowId, WorkerMessage};
 use crate::app::kits::{KitId, KitStamp, KitView};
 use crate::app::compare::CompareCommand;
 use crate::app::editor::{
-    build_bitmap_preview, format_tag_reference_input, geometry_import_verb_for_group_name,
+    format_tag_reference_input, geometry_import_verb_for_group_name,
     truncate_for_cell,
 };
 use crate::app::export::is_scenario_group;

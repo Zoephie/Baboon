@@ -477,7 +477,7 @@ impl ShaderEditorCategory {
         } else if let Some(path) = &self.grow_path {
             edit.ops.block_ops.push(BlockOp {
                 path: path.clone(),
-                kind: BlockOpKind::GrowAndSet {
+                kind: BlockEdit::GrowAndSet {
                     len: self.index + 1,
                     index: self.index,
                     field: "short".to_owned(),

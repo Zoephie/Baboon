@@ -1,7 +1,8 @@
 //! preview application state.
 //! It owns state types only; drawing them and acting on them belong to the feature's other modules.
 
-use crate::app::model_preview::{data::ModelPreviewData, animation::PreviewAnimationPlayback};
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
 use std::collections::HashMap;
 
 /// The Model Setup sidebar's width, in points, before it is dragged.
@@ -151,10 +152,10 @@ pub(in crate::app) struct ModelPreviewState {
     /// What the panel has set and played of an opened Halo CE object.
     pub(in crate::app) ce: super::ce::panel::CePanelState,
     /// What the panel has set of a Halo 2 or later object's functions.
-    pub(in crate::app) function_inputs: super::functions::FunctionInputs,
+    pub(in crate::app) function_inputs: blam_sim::objects::object_functions::FunctionInputs,
     /// The last play of each object's shield effects (by `geometry_id`),
     /// which runs its shield (`functions::shield`).
-    pub(in crate::app) shield_plays: std::collections::HashMap<u64, super::functions::ShieldPlay>,
+    pub(in crate::app) shield_plays: std::collections::HashMap<u64, blam_sim::objects::object_functions::ShieldPlay>,
     /// A texture-resolve job is running for the loaded model.
     pub(in crate::app) textures_pending: bool,
     /// `.model` overlays only: draw the render model itself. Off leaves just
@@ -228,7 +229,7 @@ pub(in crate::app) struct ModelPreviewState {
 /// model loads again with new settings.
 pub(in crate::app) struct ReloadingPreview {
     pub(in crate::app) data: ModelPreviewData,
-    pub(in crate::app) animation: crate::app::model_preview::animation::PreviewAnimationPlayback,
+    pub(in crate::app) animation: blam_sim::animations::animation_playback::PreviewAnimationPlayback,
 }
 
 /// A reload's page before it, held until the new model's page is complete.
@@ -380,11 +381,11 @@ impl ModelPreviewState {
         if settling.since.is_some_and(|since| now - since > MAX_SETTLE_SECONDS) {
             return true;
         }
-        let had_overlays = settling.page.data.preview.batches.iter().any(|batch| {
-            matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Collision | crate::app::model_preview::data::ModelPreviewLayer::Physics)
+        let had_overlays = settling.page.data.model.batches.iter().any(|batch| {
+            matches!(batch.layer, blam_sim::models::models::RenderModelLayer::Collision | blam_sim::models::models::RenderModelLayer::Physics)
         });
         let materials = !self.render_mode.uses_textures()
-            || data.preview.materials.is_empty()
+            || data.model.materials.is_empty()
             || data.textures_for(self.game_shaders).is_some();
         let overlays = !had_overlays || self.overlays_loaded;
         let weapons = !self.list_weapons && !self.weapons_pending;
@@ -439,7 +440,7 @@ impl ModelPreviewState {
     fn ce_marker_picks_match(&self) -> bool {
         match &self.data {
             Some(Ok(data)) => data.ce.marker_picks.as_ref().is_none_or(|loaded| {
-                super::ce::markers::picks_match(loaded, &self.region_selections)
+                blam_sim::objects::object_markers_halo1::picks_match(loaded, &self.region_selections)
             }),
             _ => true,
         }
@@ -475,8 +476,8 @@ impl ModelPreviewState {
     /// that draws the panel around it.
     pub(in crate::app) fn loaded_empty_for_test(entry_key: &str) -> Self {
         // One region, so the sidebar has its Permutations card.
-        let preview = crate::app::model_preview::data::RenderModelPreview {
-            regions: vec![crate::app::model_preview::data::RenderModelPreviewRegion {
+        let preview = blam_sim::models::models::LoadedRenderModel {
+            regions: vec![blam_sim::models::render_model_markers::RenderModelPreviewRegion {
                 name: "body".into(),
                 permutations: vec!["base".into()],
             }],
@@ -502,7 +503,7 @@ impl ModelPreviewState {
     /// picking it from the dropdown leaves it.
     pub(in crate::app) fn open_material_editor_for_test(&mut self) {
         let first = match &self.data {
-            Some(Ok(data)) => super::material_editor::editor_materials(&data.preview).first().map(|material| material.key.clone()),
+            Some(Ok(data)) => super::material_editor::editor_materials(&data.model).first().map(|material| material.key.clone()),
             _ => None,
         };
         self.material_editor = Some(super::material_editor::MaterialEditorState { selected: first, ..Default::default() });
@@ -514,21 +515,21 @@ impl ModelPreviewState {
     pub(in crate::app) fn loaded_with_shaders_for_test(entry_key: &str, shaders: &[(&[u8; 4], &str)]) -> Self {
         let mut state = Self::loaded_empty_for_test(entry_key);
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
-        let mut preview = (*data.preview).clone();
+        let mut preview = (*data.model).clone();
         for (index, (group, path)) in shaders.iter().enumerate() {
-            preview.materials.push(crate::app::model_preview::data::RenderModelPreviewMaterial {
+            preview.materials.push(blam_sim::models::models::RenderModelMaterial {
                 shader_path: (*path).to_owned(),
                 shader_group: u32::from_be_bytes(**group),
                 ..Default::default()
             });
-            preview.batches.push(crate::app::model_preview::data::RenderModelPreviewBatch {
+            preview.batches.push(blam_sim::models::models::RenderModelBatch {
                 region_name: "body".to_owned(),
                 permutation_name: "base".to_owned(),
                 material_index: index as u16,
                 ..Default::default()
             });
         }
-        data.preview = std::sync::Arc::new(preview);
+        data.model = std::sync::Arc::new(preview);
         state
     }
 }
@@ -598,18 +599,20 @@ pub(in crate::app) enum ModelRenderMode {
     TexturedWireframe,
 }
 
+impl From<ModelRenderMode> for blam_render::render::render::RenderMode {
+    fn from(mode: ModelRenderMode) -> Self {
+        use blam_render::render::render::RenderMode;
+        match mode {
+            ModelRenderMode::Solid => RenderMode::Solid,
+            ModelRenderMode::Wireframe => RenderMode::Wireframe,
+            ModelRenderMode::SolidWireframe => RenderMode::SolidWireframe,
+            ModelRenderMode::Textured => RenderMode::Textured,
+            ModelRenderMode::TexturedWireframe => RenderMode::TexturedWireframe,
+        }
+    }
+}
+
 impl ModelRenderMode {
-    pub(in crate::app) fn draws_shading(self) -> bool {
-        !matches!(self, Self::Wireframe)
-    }
-
-    pub(in crate::app) fn draws_wireframe(self) -> bool {
-        matches!(
-            self,
-            Self::Wireframe | Self::SolidWireframe | Self::TexturedWireframe
-        )
-    }
-
     pub(in crate::app) fn uses_textures(self) -> bool {
         matches!(self, Self::Textured | Self::TexturedWireframe)
     }
@@ -728,7 +731,7 @@ pub(in crate::app) enum ModelTagPanelTab {
     HudPreview,
 }
 
-pub(in crate::app) use blam_sim::models::render_model_markers::ModelRegionSelection;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
 
 #[cfg(test)]
 mod tests {
@@ -819,22 +822,23 @@ mod tests {
 
     #[test]
     fn model_render_modes_select_expected_passes() {
+        use blam_render::render::render::RenderMode;
         // Non-critical import errors are opt-in.
         assert!(!ModelPreviewState::default().show_non_critical_errors);
-        assert!(ModelRenderMode::Solid.draws_shading());
-        assert!(!ModelRenderMode::Solid.draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::Solid).draws_shading());
+        assert!(!RenderMode::from(ModelRenderMode::Solid).draws_wireframe());
         assert!(!ModelRenderMode::Solid.uses_textures());
 
-        assert!(!ModelRenderMode::Wireframe.draws_shading());
-        assert!(ModelRenderMode::Wireframe.draws_wireframe());
+        assert!(!RenderMode::from(ModelRenderMode::Wireframe).draws_shading());
+        assert!(RenderMode::from(ModelRenderMode::Wireframe).draws_wireframe());
 
-        assert!(ModelRenderMode::SolidWireframe.draws_shading());
-        assert!(ModelRenderMode::SolidWireframe.draws_wireframe());
-        assert!(ModelRenderMode::Textured.draws_shading());
-        assert!(!ModelRenderMode::Textured.draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::SolidWireframe).draws_shading());
+        assert!(RenderMode::from(ModelRenderMode::SolidWireframe).draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::Textured).draws_shading());
+        assert!(!RenderMode::from(ModelRenderMode::Textured).draws_wireframe());
         assert!(ModelRenderMode::Textured.uses_textures());
-        assert!(ModelRenderMode::TexturedWireframe.draws_shading());
-        assert!(ModelRenderMode::TexturedWireframe.draws_wireframe());
+        assert!(RenderMode::from(ModelRenderMode::TexturedWireframe).draws_shading());
+        assert!(RenderMode::from(ModelRenderMode::TexturedWireframe).draws_wireframe());
         assert!(ModelRenderMode::TexturedWireframe.uses_textures());
         assert_eq!(
             ModelPreviewState::default().render_mode,

@@ -9,14 +9,20 @@
 mod tests {
     use blam_sim::visibility::visibility_collection::CameraClusterState;
 
-    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-    use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-    use crate::app::model_preview::next::harness::shot::shoot_into;
-    use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
-    use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, scene_at};
-    use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
-    use crate::app::model_preview::next::stages::run_frame;
+    use blam_render::cache::Budget;
+    use blam_render::cache::ResourceCaches;
+    use blam_sim::camera::flying_camera::FlyingCamera;
+    use blam_render::rasterizer::Gpu;
+    use blam_render::rasterizer::SceneTargets;
+    use blam_render::harness::shot::shoot_into;
+    use blam_render::render::render_layer_filter::{LevelLayers, layered_frame, visible_level_layered};
+    use blam_render::render::render_debug_structure::DebugColour;
+    use blam_render::render::render::LevelMoment;
+    use blam_render::render::render::advance_level;
+    use blam_sim::structures::cluster_partitions::engine_point;
+    use blam_render::render::render::scene_at;
+    use blam_render::main::main_game::{LevelRequest, LoadedLevel, load_level};
+    use blam_render::render::run_frame;
     use crate::core::game::GameId;
 
     const SIZE: [u32; 2] = [1280, 720];
@@ -33,7 +39,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
             return None;
         }
-        let request = LevelRequest {
+        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tags,
             kit_root: None,
             game: GameId::HaloCe,
@@ -47,7 +53,7 @@ mod tests {
 
     /// `loaded` from `camera` at the still `time` with `layers`, drawn until
     /// every pipeline is built: the LDR picture as stored (rows bottom up).
-    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, time: f32, layers: LevelLayers) -> Vec<[u8; 4]> {
+    fn shoot(loaded: &LoadedLevel, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FlyingCamera, time: f32, layers: LevelLayers) -> Vec<[u8; 4]> {
         let mut walk = CameraClusterState::default();
         let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, SIZE, false, &mut walk, layers);
         advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));
@@ -73,7 +79,7 @@ mod tests {
     }
 
     fn luma(p: [u8; 4]) -> f32 {
-        0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])
+        blam_tags::math::color_math::luma_601([p[0], p[1], p[2]].map(f32::from))
     }
 
     /// Under the water the sea floor is fogged to one colour (the frame
@@ -177,12 +183,12 @@ mod tests {
     #[test]
     fn b30_surf_has_no_streaks() {
         let Some(loaded) = b30() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("b30_surf_has_no_streaks") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("b30_surf_has_no_streaks") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let dry_layers = LevelLayers::parse_off("transparents").expect("a layer");
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloCe), None, SIZE);
         for (position, name) in [([-76.50, 29.15, 8.71], "surf_baboon"), ([-77.76, 26.04, 9.04], "surf_sapien")] {
-            let camera = FreeCamera { position: engine_point(position), yaw: 4.4, pitch: -0.75, fov_y, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(position), yaw: 4.4, pitch: -0.75, fov_y, speed: 1.0 };
             let wet = shoot(&loaded, gpu, &mut caches, &camera, 0.0, LevelLayers::ALL_ON);
             let dry = shoot(&loaded, gpu, &mut caches, &camera, 0.0, dry_layers);
             save(name, &wet);
@@ -206,7 +212,7 @@ mod tests {
     /// one too. Control: a group with no plane keeps white.
     #[test]
     fn the_water_tint_follows_the_view_across_its_plane() {
-        use crate::app::model_preview::next::games::halo_ce::materials::CeWaterTint;
+        use blam_render::render_methods::render_method_submit_halo1::materials::CeWaterTint;
         let tint = CeWaterTint { normal: [0.0, 0.0, 1.0], perpendicular: [0.3, 0.5, 0.4], parallel: [1.0, 1.0, 1.0] };
         assert_eq!(tint.constant([0.0, 0.0, -1.0]), [0.3, 0.5, 0.4, 0.0]);
         assert_eq!(tint.constant([1.0, 0.0, 0.0]), [1.0, 1.0, 1.0, 0.0]);
@@ -233,12 +239,12 @@ mod tests {
     #[test]
     fn b30_water_ripples_without_splotches() {
         let Some(loaded) = b30() else { return };
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("b30_water_ripples_without_splotches") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("b30_water_ripples_without_splotches") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let dry_layers = LevelLayers::parse_off("transparents").expect("a layer");
         let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloCe), None, SIZE);
         for (position, name) in CAMERAS {
-            let camera = FreeCamera { position: engine_point(position), yaw: YAW, pitch: PITCH, fov_y, speed: 1.0 };
+            let camera = FlyingCamera { position: engine_point(position), yaw: YAW, pitch: PITCH, fov_y, speed: 1.0 };
             // In time order, so the level's particles only run forward.
             let wet = shoot(&loaded, gpu, &mut caches, &camera, 0.0, LevelLayers::ALL_ON);
             let dry = shoot(&loaded, gpu, &mut caches, &camera, 0.0, dry_layers);

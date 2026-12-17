@@ -6,9 +6,10 @@
 //! nothing but the background. Each test also checks the frame went to the
 //! set's own draw, not the plain look.
 
-use crate::app::model_preview::frame::{ModelGpuFrame, build_frame};
+use blam_render::render::render::ModelGpuFrame;
+use crate::app::model_preview::frame::build_frame;
 use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-use crate::app::model_preview::next::harness::device::gpu_for;
+use blam_render::harness::device::gpu_for;
 use crate::app::model_preview::next::harness::object_shot::{ObjectRig, shoot_object};
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::core::game::GameId;
@@ -131,7 +132,7 @@ fn differing_counts_changed_pixels() {
 mod behaviour {
     use super::*;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::gpu::Gpu;
+    use blam_render::rasterizer::Gpu;
     use crate::app::model_preview::next::harness::object_shot::save_png;
     use crate::core::source::TagSource;
 
@@ -270,15 +271,21 @@ mod behaviour {
     #[allow(clippy::type_complexity)]
     fn reach_block_choices(source: &TagSource, path: &str, frame: &ModelGpuFrame) -> (Vec<blam_sim::decorators::decorator_bake_reach::DecoratorLod>, Vec<(f32, f32, Option<(usize, f32, bool)>)>) {
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::next::camera::View;
-        use crate::app::model_preview::next::games::halo3::object_decorators::{direct_view, gen3_set, shown_types};
-        use crate::app::model_preview::next::games::reach::decorators::{DECORATOR_THROTTLE, reach_lod_choice, reach_lod_distance};
-        use crate::app::model_preview::next::games::reach::object_decorators::{REACH_WHOLE_END, preview_definition, read_definition, set_blocks};
+        use blam_sim::render::render_view::View;
+        use blam_render::decorators::decorators::direct_view;
+        use blam_render::decorators::decorators::gen3_set;
+        use blam_render::decorators::decorators::shown_types;
+        use blam_render::decorators::decorators_reach::DECORATOR_THROTTLE;
+        use blam_render::decorators::decorators_reach::reach_lod_choice;
+        use blam_render::decorators::decorators_reach::reach_lod_distance;
+        use blam_render::decorators::decorators_reach::REACH_WHOLE_END;
+        use blam_render::decorators::decorators_reach::preview_definition;
+        use blam_render::decorators::decorators_reach::set_blocks;
         let tag = TagReader::new(source).load(path, "decorator_set", *b"dctr").expect("the set");
-        let view = direct_view(&View::from_model_camera(&frame.camera, SHOT_SIZE));
+        let view = direct_view(&View::of_orbit(&frame.camera, SHOT_SIZE));
         let fov = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();
         let set = gen3_set(frame).expect("a gen3 set");
-        let definition = preview_definition(read_definition(&tag), set, REACH_WHOLE_END);
+        let definition = preview_definition(blam_sim::decorators::decorator_bake_reach::set_definition_from_tag(&tag), set, REACH_WHOLE_END);
         let resolved = [definition.render_model.is_some(), definition.lod_models[0].is_some(), definition.lod_models[1].is_some(), definition.lod_models[2].is_some()];
         let levels: Vec<_> = definition.postprocessed_levels(resolved).iter().map(|level| level.lod).collect();
         let blocks = set_blocks(set, &shown_types(set, frame), definition);

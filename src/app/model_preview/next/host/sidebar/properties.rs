@@ -55,12 +55,14 @@ use crate::app::editor::{
 };
 use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::selection::EditorTabState;
-use crate::app::model_preview::next::editor::subjects::{ObjectType, SubjectRef, SubjectSource};
+use blam_sim::objects::object_placement::ObjectType;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
+use blam_sim::scenario::scenario_subjects::SubjectSource;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockOpKind, FunctionDataOp, PendingFieldEdit};
+use crate::core::document::ops::{BlockOp, BlockEdit, FunctionDataOp, PendingFieldEdit};
 
 /// The card, as the sidebar's registry lists it.
 pub const CARD: CardDef = CardDef {
@@ -322,7 +324,7 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
         pending: vec![PendingFieldEdit { path: format!("{element}/name"), input: len.to_string() }],
         block_ops: vec![BlockOp {
             path: "object names".to_owned(),
-            kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: "name".to_owned(), input: text.to_owned(), fill: None },
+            kind: BlockEdit::GrowAndSet { len: len + 1, index: len, field: "name".to_owned(), input: text.to_owned(), fill: None },
         }],
         ..DeferredOps::default()
     })
@@ -330,9 +332,7 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
 
 /// What the card drew and asks for.
 pub struct PropertiesDrawn {
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub plan: PropertiesPlan,
     /// What the field rows queued, already copied to every other selected
     /// element when several are.
@@ -359,7 +359,10 @@ pub(in crate::app) fn draw_properties(
 ) -> PropertiesDrawn {
     let root = tag.root();
     let plan = plan_properties(root, targets, anchor);
-    let mut drawn = PropertiesDrawn { plan: plan.clone(), row_ops: DeferredOps::default(), fanned: false, actions: Vec::new() };
+    let mut drawn = PropertiesDrawn {
+        #[cfg(test)]
+        plan: plan.clone(),
+        row_ops: DeferredOps::default(), fanned: false, actions: Vec::new() };
     let weak = ui.visuals().weak_text_color();
     let selected = targets.len();
     if selected > 1 {
@@ -485,8 +488,7 @@ struct VariantCache(HashMap<String, Arc<Result<Vec<String>, String>>>);
 /// The variant names of the object tag `object` (group, `\` path): its
 /// model's `variants`, read from the loose kit at `tags_root`.
 pub fn model_variants(tags_root: &std::path::Path, definitions_root: &std::path::Path, game: GameId, object: (u32, &str)) -> Result<Vec<String>, String> {
-    use blam_sim::tag_files::TagProvider as _;
-    let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tags_root, game, definitions_root);
+    let provider = crate::core::source::store::loose_tags(tags_root, game, definitions_root);
     let group = blam_tags::paths::group_tag_to_extension(object.0).ok_or("the object's group has no name")?;
     let tag = provider.read_tag(group, object.1).map_err(|error| format!("{error:?}"))?;
     let (model_group, model_path) = blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0)
@@ -1046,7 +1048,7 @@ mod tests {
         assert_eq!(nested.pending[1].path, "squads[4]/cells[0]/count");
         // Block ops under the element are copied too.
         let mut ops = DeferredOps::default();
-        ops.block_ops.push(BlockOp { path: "squads[0]/cells[2]/inner".to_owned(), kind: BlockOpKind::Add });
+        ops.block_ops.push(BlockOp { path: "squads[0]/cells[2]/inner".to_owned(), kind: BlockEdit::Add });
         assert_eq!(fan_out(&ops, "squads[0]/cells[2]", &["squads[1]/cells[0]".to_owned()]).block_ops.len(), 2);
     }
 

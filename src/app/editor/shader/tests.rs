@@ -125,6 +125,7 @@ fn render_method_caches(categories: usize) -> RenderMethodCaches {
             shared_vertex_shaders_path: String::new(),
             flags: 0,
             version: 0,
+            ..Default::default()
         })),
     );
     RenderMethodCaches { rmdf, rmop, ..RenderMethodCaches::default() }
@@ -512,7 +513,7 @@ fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
     assert_eq!(grid.ops.block_ops[0].path, "render_method/options");
     assert!(matches!(
         &grid.ops.block_ops[0].kind,
-        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input, fill: None } if field == "short" && input == "1"
+        BlockEdit::GrowAndSet { len: 3, index: 2, field, input, fill: None } if field == "short" && input == "1"
     ));
     grid.apply();
     let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
@@ -542,7 +543,7 @@ fn a_reach_shader_grows_its_options_with_unset_slots() {
     assert_eq!(grid.ops.block_ops[0].path, "render_method/options");
     assert!(matches!(
         &grid.ops.block_ops[0].kind,
-        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input, fill: Some(fill) }
+        BlockEdit::GrowAndSet { len: 3, index: 2, field, input, fill: Some(fill) }
             if field == "short" && input == "0" && fill == "-1"
     ));
     grid.apply();
@@ -599,7 +600,7 @@ fn a_real_parameter_is_overridden_edited_and_reset() {
     grid.click("×", 0);
     assert_eq!(grid.ops.block_ops.len(), 1);
     assert_eq!(grid.ops.block_ops[0].path, "render_method/parameters");
-    assert!(matches!(grid.ops.block_ops[0].kind, BlockOpKind::Delete(0)));
+    assert!(matches!(grid.ops.block_ops[0].kind, BlockEdit::Delete(0)));
     grid.apply();
     assert!(grid.parameters().is_empty());
     assert_eq!(grid.count("Override Default"), 8);
@@ -1897,7 +1898,7 @@ fn a_halo_5_material_edits_in_place_in_the_grid() {
     grid.apply();
     assert_eq!(grid.doc.tag().root().read_real("sort offset"), Some(0.75), "edited in place");
     let written = grid.doc.tag().write_to_bytes().expect("written as Halo 5 bytes");
-    assert!(blam_tags::halo5::looks_like_halo5(&written));
+    assert!(blam_tags::tag_files::single_tag_file_halo5::looks_like_halo5(&written));
     let reread = crate::core::source::read_tag_from_bytes(&written, None, None, group).unwrap();
     assert_eq!(reread.root().read_real("sort offset"), Some(0.75), "and read back");
 }

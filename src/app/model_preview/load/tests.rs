@@ -1,17 +1,18 @@
 use crate::core::format::TagNameIndexExt as _;
-use crate::app::{
-    kits::KitStamp, model_preview::data::{ModelPreviewData, RenderModelPreviewRegion}, read_entry,
-    tag_path,
-};
+use crate::app::kits::KitStamp;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::read_entry;
+use crate::app::tag_path;
 use blam_tags::RenderModel;
 use super::*;
 use crate::app::editor::{
     is_model_group, is_previewable_geometry_group, is_previewable_geometry_group_for_game,
 };
-use crate::app::model_preview::data::RenderModelPreview;
+use blam_sim::models::models::LoadedRenderModel;
 use crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad;
 use crate::app::model_preview::harness::kit::kit_root;
-use crate::app::model_preview::load::build_particle_model_preview;
+use blam_sim::models::render_models::particle_model_geometry as build_particle_model_preview;
 use crate::app::model_preview::state::ModelTagPanelTab;
 use crate::app::{Baboon, LoadedSourceData, model_preview::state::ModelPreviewState, TagDocument};
 use crate::core::format::TagNameIndex;
@@ -66,13 +67,13 @@ fn bundled_names() -> crate::core::format::TagNameIndex {
 /// definition (classic tags carry no embedded `blay`).
 fn read(path: &std::path::Path, game: &str) -> TagFile {
     let bytes = std::fs::read(path).expect("read tag bytes");
-    if blam_tags::classic::ClassicHeader::parse(&bytes).is_some() {
+    if blam_tags::tag_files::tag_files_dx9::ClassicHeader::parse(&bytes).is_some() {
         let def = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("definitions")
             .join(game)
             .join("particle_model.json");
-        let layout = blam_tags::layout::TagLayout::from_json(&def).expect("load classic layout");
-        return blam_tags::classic::read_classic_tag_file(&bytes, layout).expect("decode classic");
+        let layout = blam_tags::tag_files::tag_group_layout::TagLayout::from_json(&def).expect("load classic layout");
+        return blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes, layout).expect("decode classic");
     }
     TagFile::read(path).expect("read tag")
 }
@@ -80,7 +81,7 @@ fn read(path: &std::path::Path, game: &str) -> TagFile {
 /// Mean dot(face normal, averaged vertex normal) over the preview's
 /// triangles. A correct upload lands near +1; flipped winding lands near
 /// -1, and a mis-split strip near 0.
-fn face_normal_agreement(preview: &RenderModelPreview) -> Option<f32> {
+fn face_normal_agreement(preview: &LoadedRenderModel) -> Option<f32> {
     let mut total = 0.0f64;
     let mut n = 0usize;
     for tri in preview.indices.as_chunks::<3>().0.iter() {
@@ -310,18 +311,18 @@ fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
         let tag = TagFile::read(tags.join(path)).unwrap();
         let model = RenderModel::from_tag(&tag).unwrap();
         let meshes = RenderModel::derive_render_meshes(&tag).unwrap();
-        crate::app::model_preview::gen3::prt::read_gen3_prt(&tag, &model, &meshes).unwrap()
+        blam_sim::geometry::geometry_definitions::read_gen3_prt(&tag, &model, &meshes).unwrap()
     };
     // Its meshes bake quadratic transfer, which Reach's tool no longer lights by.
     let quadratic = read(QUADRATIC);
     assert!(
         (0..quadratic.vertices.len() as u32)
-            .all(|vertex| quadratic.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::None)
+            .all(|vertex| quadratic.kind_at(vertex) == blam_sim::geometry::geometry_definitions::Gen3PrtKind::None)
     );
     let ambient = read(AMBIENT);
     assert!(
         (0..ambient.vertices.len() as u32)
-            .any(|vertex| ambient.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::Ambient)
+            .any(|vertex| ambient.kind_at(vertex) == blam_sim::geometry::geometry_definitions::Gen3PrtKind::Ambient)
     );
     // The client's clamp to 0..1 is kept, but no object in the kit has an
     // ambient value outside it (all 1,549 render models scanned), so
@@ -364,8 +365,8 @@ fn load_model_preview_derives_object_names_from_the_entry() {
     )
     .expect("preview loads without a loose-folder source — geometry is inline");
 
-    assert!(!data.preview.regions.is_empty(), "no objects were exposed");
-    for region in &data.preview.regions {
+    assert!(!data.model.regions.is_empty(), "no objects were exposed");
+    for region in &data.model.regions {
         assert!(
             region.name.starts_with("falling_leaves"),
             "object `{}` was not named from the tag stem — the stem derivation \
@@ -422,7 +423,7 @@ fn a_shipped_render_model_previews_on_its_own() {
     )
     .expect("a shipped render_model must preview");
     assert!(
-        !data.preview.batches.is_empty(),
+        !data.model.batches.is_empty(),
         "the preview came back with no draw batches"
     );
 }
@@ -481,10 +482,10 @@ fn every_shipped_particle_model_previews() {
                     &crate::app::model_preview::load::PreviewLoadSettings::default(),
                 ) {
                     Ok(data) => {
-                        if data.preview.indices.is_empty() || data.preview.regions.is_empty() {
+                        if data.model.indices.is_empty() || data.model.regions.is_empty() {
                             failures.push(format!("{display}: empty preview"));
                         }
-                        objects += data.preview.regions.len();
+                        objects += data.model.regions.len();
                     }
                     Err(e) => failures.push(format!("{display}: {e}")),
                 }
@@ -638,7 +639,7 @@ fn loads_on_a_worker(fixture: &mut Fixture) {
         .unwrap()
         .as_ref()
         .expect("preview loads");
-    assert!(!data.preview.batches.is_empty(), "no draw batches");
+    assert!(!data.model.batches.is_empty(), "no draw batches");
 }
 
 fn check(tags: &Path, game: &str, rel: &str) {
@@ -801,7 +802,7 @@ fn overlays_landing_keep_the_variant_chosen() {
         state.region_selections = crate::app::model_preview::selection::compute_variant_selection(data, chosen);
     }
     // Its first permutation is not the one a variant gives it.
-    let collision = RenderModelPreview {
+    let collision = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "collision only".to_owned(),
             permutations: vec!["~broken".to_owned(), "whole".to_owned()],
@@ -810,7 +811,7 @@ fn overlays_landing_keep_the_variant_chosen() {
     };
     let key = fixture.key.clone();
     let shown = match &fixture.state().data {
-        Some(Ok(data)) => std::sync::Arc::clone(&data.preview),
+        Some(Ok(data)) => std::sync::Arc::clone(&data.model),
         _ => panic!("the warthog loads"),
     };
     fixture.app.handle_model_overlays_built(
@@ -838,7 +839,7 @@ fn a_crashing_feature_is_noted_and_its_half_merge_undone() {
     let lights: Vec<u32> = feature(&mut notes, "its lights", || panic!("bad light tag"));
     assert!(lights.is_empty());
     assert_eq!(notes, ["its lights: the reader crashed (bad light tag)"]);
-    let mut preview = RenderModelPreview::default();
+    let mut preview = LoadedRenderModel::default();
     feature_into(
         &mut notes,
         "a held weapon",
@@ -1143,7 +1144,7 @@ fn load(
     )
 }
 
-fn assert_one_triangle(preview: &RenderModelPreview) {
+fn assert_one_triangle(preview: &LoadedRenderModel) {
     assert_eq!(preview.regions.len(), 1);
     assert_eq!(preview.regions[0].name, "body");
     assert_eq!(preview.regions[0].permutations, ["base"]);
@@ -1171,7 +1172,7 @@ fn a_gbxmodel_previews_itself() {
     );
     assert!(data.variants.is_empty());
     assert!(data.scenario_bsps.is_empty());
-    assert_one_triangle(&data.preview);
+    assert_one_triangle(&data.model);
 }
 
 /// Geometry with nothing to draw is refused rather than shown empty.
@@ -1226,7 +1227,7 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
             "objects\\thing\\thing".to_owned()
         )),
     );
-    assert_one_triangle(&data.preview);
+    assert_one_triangle(&data.model);
 
     reference(
         &mut scenery,
@@ -1311,8 +1312,8 @@ fn a_scenario_lists_its_bsps_without_loading_them() {
         data.scenario_bsps,
         [Some("levels\\test\\test_a".to_owned()), None]
     );
-    assert!(data.preview.batches.is_empty(), "nothing loads unasked");
-    assert_eq!(data.preview.bounds_min, [0.0; 3]);
+    assert!(data.model.batches.is_empty(), "nothing loads unasked");
+    assert_eq!(data.model.bounds_min, [0.0; 3]);
 
     // Choosing one needs a source to load it from.
     let settings = PreviewLoadSettings {
@@ -1430,13 +1431,13 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
         assert!(state.preview_load_id.is_none(), "the request is answered");
         let data = state.data.as_ref().unwrap().as_ref().expect("it loads");
         assert_eq!(data.render_model_path, crate::core::tag_path::relative_tag_path(Path::new(relative)));
-        assert_eq!(data.preview.vertices.len(), 3);
+        assert_eq!(data.model.vertices.len(), 3);
         let apex = if edited {
             [1.0, 4.0, 5.0]
         } else {
             [1.0, 2.0, 3.0]
         };
-        assert_eq!(data.preview.bounds_max, apex, "edited: {edited}");
+        assert_eq!(data.model.bounds_max, apex, "edited: {edited}");
 
         // Another level of detail picked: the page waits on a load of it,
         // so one must start.
@@ -1470,19 +1471,4 @@ fn loose_weapons_are_found_in_any_letter_case_as_tag_paths() {
         found,
         ["objects\\weapons\\rifle\\Rifle", "objects\\weapons\\rifle\\smg"]
     );
-}
-
-#[test]
-fn a_particle_model_stem_drops_only_its_last_extension() {
-    let entry = |display_path: &str| TagEntry {
-        key: "k".to_owned(),
-        display_path: display_path.to_owned(),
-        group_tag: u32::from_be_bytes(*b"pmdf"),
-        group_name: Some("particle_model".into()),
-        location: TagEntryLocation::LooseFile(PathBuf::from("k")),
-    };
-    let stem = |path: &str| super::render_model::preview_tag_stem(&entry(path));
-    assert_eq!(stem("fx\\spark.v2.particle_model"), "spark.v2");
-    assert_eq!(stem("fx\\spark.particle_model"), "spark");
-    assert_eq!(stem(""), "particle_model");
 }

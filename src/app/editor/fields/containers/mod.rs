@@ -532,7 +532,7 @@ pub(in crate::app) struct FieldScope<'a> {
 /// tag-reference values.
 pub(in crate::app) struct RowHints {
     pub(in crate::app) meta_override: Option<FieldDisplayMeta>,
-    pub(in crate::app) block_index: Option<BlockIndexTarget>,
+    pub(in crate::app) block_index: Option<IndexTarget>,
     pub(in crate::app) reference_value_width: f32,
 }
 
@@ -913,7 +913,7 @@ pub(super) fn struct_function<'t>(
     }
     // The older Halo 2 layout keeps the same bytes as fields of the struct itself, so the
     // struct is the write path.
-    if let Some(bytes) = crate::core::document::apply::halo2_legacy_function_bytes(tag_struct) {
+    if let Some(bytes) = blam_tags::tag_function::editing_halo2::halo2_legacy_function_bytes(tag_struct) {
         return Some((StructFunction::Halo2(bytes), struct_path.to_owned()));
     }
     let field = tag_struct

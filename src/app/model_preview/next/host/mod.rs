@@ -5,7 +5,7 @@
 //!
 //! Every other previewable tag keeps the GL preview's panel under wgpu, its
 //! picture drawn by [`object_view`] through the per-game object frames
-//! ([`object_draws`]) in place of the GL paint callback (SW-1).
+//! (`blam_render::render::views::render_object_view_draws`) in place of the GL paint callback (SW-1).
 
 pub mod egui;
 pub mod gizmo;
@@ -13,7 +13,8 @@ pub mod input;
 pub mod layers;
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod object_gate;
-pub mod object_draws;
+#[cfg(test)]
+mod object_draws;
 pub mod object_view;
 pub mod panel;
 pub mod present;

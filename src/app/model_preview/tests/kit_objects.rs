@@ -5,7 +5,7 @@ use super::*;
 use crate::app::model_preview::frame::visible_batch_indices;
 use crate::app::model_preview::selection::default_variant_index;
 use crate::app::model_preview::selection::reset_model_preview_selection;
-use crate::app::model_preview::common::attached::Attached;
+use blam_sim::objects::object_attachments::Attached;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::app::model_preview::harness::kit::{kit_preview, kit_preview_with};
 use crate::app::model_preview::load::*;
@@ -29,8 +29,8 @@ fn cyborg_holding(root: &std::path::Path, rifle: &str) -> ModelPreviewData {
 
 /// A Halo CE object's function inputs at rest: no outputs on, white change
 /// colours.
-const IDLE_INPUTS: crate::app::model_preview::ce::effects::CeObjectInputs =
-    crate::app::model_preview::ce::effects::CeObjectInputs {
+const IDLE_INPUTS: blam_sim::effects::effects_halo1::CeObjectInputs =
+    blam_sim::effects::effects_halo1::CeObjectInputs {
         outputs: [0.0; 4],
         active: [false; 4],
         change_colors: [[1.0; 3]; 4],
@@ -52,7 +52,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         "vehicle",
         *b"vehi",
     );
-    assert!(!warthog.preview.antennas.is_empty(), "{:?}", warthog.notes);
+    assert!(!warthog.model.antennas.is_empty(), "{:?}", warthog.notes);
     let lasky = kit_preview(
         &root,
         GameId::Halo4,
@@ -60,7 +60,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         "biped",
         *b"bipd",
     );
-    assert!(lasky.preview.antennas.is_empty());
+    assert!(lasky.model.antennas.is_empty());
     let flag = kit_preview(
         &root,
         GameId::Halo4,
@@ -68,7 +68,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         "weapon",
         *b"weap",
     );
-    assert!(!flag.preview.cloth.is_empty(), "{:?}", flag.notes);
+    assert!(!flag.model.cloth.is_empty(), "{:?}", flag.notes);
     let chief = kit_preview(
         &root,
         GameId::Halo4,
@@ -76,7 +76,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         "biped",
         *b"bipd",
     );
-    assert!(chief.preview.antennas.is_empty() && chief.preview.cloth.is_empty());
+    assert!(chief.model.antennas.is_empty() && chief.model.cloth.is_empty());
 }
 
 /// Whether previewing the tag at `path` comes with any change colors.
@@ -133,7 +133,7 @@ fn a_halo_3_vehicle_brings_in_its_extension_weapons_attachments() {
     // The weapon's `firing` light, attached with the primary scale
     // `illumination`; the vehicle has none of its own.
     let firing = data
-        .preview
+        .model
         .h3
         .lights
         .iter()
@@ -151,7 +151,7 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
     };
     let path = "objects\\vehicles\\human\\warthog\\warthog";
     let data = kit_preview(&root, GameId::HaloReach, path, "vehicle", *b"vehi");
-    let antennas = &data.preview.antennas;
+    let antennas = &data.model.antennas;
     assert_eq!(antennas.len(), 1);
     let antenna = &antennas[0];
     assert!(antenna.has_spring() && antenna.gen3_bitmap.is_some());
@@ -161,7 +161,7 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
     assert!(spring.physics.is_some(), "warthog_antenna_steel");
     let (marker, forward) = antenna.marker(None);
     assert!(forward[2] > 0.99, "the marker faces up: {forward:?}");
-    let mut field = crate::app::model_preview::antennas::spring::AntennaSprings::default();
+    let mut field = blam_sim::objects::antennas::spring::AntennaSprings::default();
     field.advance(antennas, None, 0.0, 0);
     let tip = field.advance(antennas, None, 20.0, 0)[0].unwrap();
     let rest: [f32; 3] = std::array::from_fn(|axis| marker[axis] + forward[axis] * spring.length);
@@ -174,7 +174,7 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
         tip[0] < rest[0],
         "toward where it leans: {tip:?} against {rest:?}, {forward:?}"
     );
-    let view = crate::app::model_preview::common::view::ViewFrame {
+    let view = blam_sim::render::render_view::ViewFrame {
         eye: [0.0, -3.0, 1.0],
         forward: [0.0, 1.0, 0.0],
         right: [1.0, 0.0, 0.0],
@@ -196,7 +196,7 @@ fn kit_reach_scorpion_brings_its_cannons_antennas() {
     };
     let path = "objects\\vehicles\\human\\scorpion\\scorpion";
     let data = kit_preview(&root, GameId::HaloReach, path, "vehicle", *b"vehi");
-    let antennas = &data.preview.antennas;
+    let antennas = &data.model.antennas;
     assert_eq!(antennas.len(), 2, "short_antenna and medium_antenna");
     assert!(antennas.iter().all(|antenna| antenna.has_spring()));
     let lengths: Vec<f32> = antennas
@@ -219,7 +219,7 @@ fn kit_h3_scorpion_brings_its_cannons_antennas() {
     };
     let path = "objects\\vehicles\\scorpion\\scorpion";
     let data = kit_preview(&root, GameId::Halo3, path, "vehicle", *b"vehi");
-    let antennas = &data.preview.antennas;
+    let antennas = &data.model.antennas;
     assert!(
         !antennas.is_empty(),
         "scorpion_antenna_short and scorpion_antenna_long, through the cannon"
@@ -235,7 +235,7 @@ fn kit_reach_marine_antenna_goes_with_its_backpack() {
     };
     let path = "objects\\characters\\marine\\marine";
     let data = kit_preview(&root, GameId::HaloReach, path, "biped", *b"bipd");
-    let antennas = &data.preview.antennas;
+    let antennas = &data.model.antennas;
     assert_eq!(antennas.len(), 1);
     let under = antennas[0]
         .only_under()
@@ -252,9 +252,9 @@ fn kit_reach_flag_hangs_from_all_ten_markers() {
     };
     let path = "objects\\weapons\\multiplayer\\flag\\flag";
     let data = kit_preview(&root, GameId::HaloReach, path, "weapon", *b"weap");
-    let cloths = &data.preview.cloth;
+    let cloths = &data.model.cloth;
     assert_eq!(cloths.len(), 1);
-    assert_eq!(cloths[0].game(), crate::app::model_preview::cloth::ClothGame::Reach);
+    assert_eq!(cloths[0].game(), blam_sim::objects::cloth::ClothGame::Reach);
     assert_eq!(
         cloths[0].pinned_vertices(),
         [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
@@ -263,9 +263,9 @@ fn kit_reach_flag_hangs_from_all_ten_markers() {
     // the sheet, listed apart from it, still shows.
     let mut state = ModelPreviewState::default();
     reset_model_preview_selection(&mut state, &data, default_variant_index(&data));
-    let visible = visible_batch_indices(&data.preview, &state);
+    let visible = visible_batch_indices(&data.model, &state);
     let sheet = data
-        .preview
+        .model
         .batches
         .iter()
         .position(|batch| batch.region_name == "flag.cloth");
@@ -284,15 +284,15 @@ fn kit_halo_3_cloth_and_antennas_stay_halo_3s() {
     };
     let path = "objects\\weapons\\multiplayer\\flag\\flag";
     let data = kit_preview(&root, GameId::Halo3, path, "weapon", *b"weap");
-    let cloths = &data.preview.cloth;
+    let cloths = &data.model.cloth;
     assert_eq!(cloths.len(), 1);
-    assert_eq!(cloths[0].game(), crate::app::model_preview::cloth::ClothGame::Halo3);
+    assert_eq!(cloths[0].game(), blam_sim::objects::cloth::ClothGame::Halo3);
     assert!(cloths[0].pinned_vertices().len() <= 6);
     let path = "objects\\vehicles\\warthog\\warthog";
     let data = kit_preview(&root, GameId::Halo3, path, "vehicle", *b"vehi");
-    assert!(!data.preview.antennas.is_empty());
+    assert!(!data.model.antennas.is_empty());
     assert!(
-        data.preview
+        data.model
             .antennas
             .iter()
             .all(|antenna| !antenna.has_spring())
@@ -310,7 +310,7 @@ fn halo_2_effects_bring_their_lens_flares_and_light_volumes() {
     let path = "objects\\weapons\\melee\\energy_blade\\energy_blade";
     let sword = kit_preview(&root, GameId::Halo2, path, "weapon", *b"weap");
     let flares = sword
-        .preview
+        .model
         .h2
         .flares
         .iter()
@@ -319,7 +319,7 @@ fn halo_2_effects_bring_their_lens_flares_and_light_volumes() {
     let path = "objects\\weapons\\support_high\\flak_cannon\\projectiles\\flak_bolt\\flak_bolt";
     let bolt = kit_preview(&root, GameId::Halo2, path, "projectile", *b"proj");
     let volumes = bolt
-        .preview
+        .model
         .h2
         .light_volumes
         .iter()
@@ -341,11 +341,11 @@ fn a_flag_restarted_late_starts_settled() {
         "weapon",
         *b"weap",
     );
-    let flags = &data.preview.ce.flags;
+    let flags = &data.model.ce.flags;
     assert!(!flags.is_empty(), "the flag weapon's flag");
-    let at_open = crate::app::model_preview::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 0.0, 0);
+    let at_open = blam_sim::objects::flags_halo1::CeFlagField::default().advance(flags, None, 0.0, 0.0, 0);
     let a_minute_in =
-        crate::app::model_preview::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 60.0, 0);
+        blam_sim::objects::flags_halo1::CeFlagField::default().advance(flags, None, 0.0, 60.0, 0);
     assert_eq!(at_open, a_minute_in);
 }
 
@@ -364,8 +364,8 @@ fn a_flag_moves_only_on_frames_a_tick_runs() {
         "weapon",
         *b"weap",
     );
-    let flags = &data.preview.ce.flags;
-    let mut field = crate::app::model_preview::ce::flags::CeFlagField::default();
+    let flags = &data.model.ce.flags;
+    let mut field = blam_sim::objects::flags_halo1::CeFlagField::default();
     let mut last = field.advance(flags, None, 0.0, 10.0, 0);
     let mut moved = Vec::new();
     for frame in 1..=12 {
@@ -396,10 +396,10 @@ fn a_halo_3_child_object_has_its_own_change_colors() {
         .iter()
         .find(|attached| attached.change_colors != [[1.0; 3]; 4]);
     let colored = colored.expect("a child with change colors");
-    let hull = crate::app::model_preview::functions::change_colors_for(&data.change_colors, "default");
+    let hull = blam_sim::objects::object_functions::change_colors_for(&data.change_colors, "default");
     assert_ne!(colored.change_colors, hull);
     let owned = data
-        .preview
+        .model
         .materials
         .iter()
         .filter(|material| material.object == colored.owner);
@@ -489,7 +489,7 @@ fn children_of_one_name_keep_their_regions_apart() {
         *b"vehi",
     );
     let mut names: Vec<&str> = data
-        .preview
+        .model
         .regions
         .iter()
         .map(|region| region.name.as_str())
@@ -510,7 +510,7 @@ fn a_lights_own_lens_flare_comes_with_it() {
         let Some(root) = kit_root(game) else { continue };
         let data = kit_preview(&root, game, path, "device_machine", *b"mach");
         let from_lights = data
-            .preview
+            .model
             .gen3
             .flares
             .iter()
@@ -529,8 +529,8 @@ fn a_halo_3_light_alone_counts_as_an_effect() {
     };
     let path = "objects\\levels\\solo\\030_outskirts\\hog_light\\hog_light";
     let data = kit_preview(&root, GameId::Halo3, path, "scenery", *b"scen");
-    assert_eq!(data.preview.h3.lights.len(), 1);
-    assert!(crate::app::model_preview::frame::has_effects(&data.preview));
+    assert_eq!(data.model.h3.lights.len(), 1);
+    assert!(crate::app::model_preview::frame::has_effects(&data.model));
 }
 
 /// A Halo CE part sorts from its centroid on the node tool's postprocess
@@ -549,10 +549,10 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
         let chief = "objects\\characters\\masterchief\\masterchief";
         let data = kit_preview(&h3, GameId::Halo3, chief, "biped", *b"bipd");
         let render: Vec<_> = data
-            .preview
+            .model
             .batches
             .iter()
-            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .filter(|batch| batch.layer == RenderModelLayer::Render)
             .collect();
         assert!(!render.is_empty());
         for batch in &render {
@@ -576,10 +576,10 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
         let warthog = "objects\\vehicles\\human\\warthog\\warthog";
         let data = kit_preview(&reach, GameId::HaloReach, warthog, "vehicle", *b"vehi");
         let render: Vec<_> = data
-            .preview
+            .model
             .batches
             .iter()
-            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .filter(|batch| batch.layer == RenderModelLayer::Render)
             .collect();
         assert!(!render.is_empty());
         assert!(
@@ -591,7 +591,7 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
         let warthog = "objects\\vehicles\\human\\storm_warthog\\storm_warthog";
         let data = kit_preview(&h4, GameId::Halo4, warthog, "vehicle", *b"vehi");
         assert!(
-            data.preview
+            data.model
                 .batches
                 .iter()
                 .all(|batch| batch.sort_position.is_none()),
@@ -603,7 +603,7 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
 fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
     let cyborg = "characters\\cyborg\\cyborg";
     let data = kit_preview(ce, GameId::HaloCe, cyborg, "biped", *b"bipd");
-    let preview = &data.preview;
+    let preview = &data.model;
     // The oracle reads the gbxmodel itself, as tool's postprocess weighs a
     // part (haloce_mcc_tool 0x4A10C0): each of the part's `uncompressed
     // vertices` once, used by a triangle or not, by its raw stored
@@ -648,9 +648,9 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
     for batch in preview
         .batches
         .iter()
-        .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+        .filter(|batch| batch.layer == RenderModelLayer::Render)
     {
-        let crate::app::model_preview::data::BatchSortPosition { point, node, farther } = batch
+        let blam_sim::models::models::BatchSortPosition { point, node, farther } = batch
             .sort_position
             .expect("every CE part knows where it sorts");
         assert_eq!(farther, 0.0, "Halo CE takes no region offset");
@@ -679,13 +679,15 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
 /// and has one, lives to be drawn.
 #[test]
 fn a_played_firing_effect_runs_once_on_the_held_weapon() {
-    use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
+    use blam_sim::effects::effects_halo1::CeAdvanceTo;
+    use blam_sim::effects::effects_halo1::CeEventPlays;
+    use blam_sim::effects::effects_halo1::CeParticleField;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
     let rifle = "weapons\\assault rifle\\assault rifle";
     let data = cyborg_holding(&root, rifle);
-    let effects = &data.preview.ce.effects;
+    let effects = &data.model.ce.effects;
     let fire = effects
         .iter()
         .position(|effect| {
@@ -758,8 +760,8 @@ fn a_preview_knows_its_game() {
             "biped",
             *b"bipd",
         );
-        assert_eq!(cyborg.preview.game, Some(GameId::HaloCe));
-        assert_eq!(cyborg.preview.generation, Some(Game::Halo1));
+        assert_eq!(cyborg.model.game, Some(GameId::HaloCe));
+        assert_eq!(cyborg.model.generation, Some(Game::Halo1));
     }
     if let Some(h2) = kit_root(GameId::Halo2) {
         let blade = kit_preview(
@@ -769,8 +771,8 @@ fn a_preview_knows_its_game() {
             "weapon",
             *b"weap",
         );
-        assert_eq!(blade.preview.game, Some(GameId::Halo2));
-        assert_eq!(blade.preview.generation, Some(Game::Halo2));
+        assert_eq!(blade.model.game, Some(GameId::Halo2));
+        assert_eq!(blade.model.generation, Some(Game::Halo2));
     }
     if let Some(reach) = kit_root(GameId::HaloReach) {
         let spartan = kit_preview(
@@ -780,8 +782,8 @@ fn a_preview_knows_its_game() {
             "biped",
             *b"bipd",
         );
-        assert_eq!(spartan.preview.game, Some(GameId::HaloReach));
-        assert_eq!(spartan.preview.generation, Some(Game::Halo3));
+        assert_eq!(spartan.model.game, Some(GameId::HaloReach));
+        assert_eq!(spartan.model.generation, Some(Game::Halo3));
     }
 }
 
@@ -791,13 +793,14 @@ fn a_preview_knows_its_game() {
 /// recovery time. Unfired, it is dark.
 #[test]
 fn firing_the_held_rifle_lights_its_muzzle_flash() {
-    use crate::app::model_preview::ce::firing::{CeWeaponShots, fired_input};
+    use blam_sim::items::weapons_halo1::CeWeaponShots;
+    use blam_sim::items::weapons_halo1::fired_input;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
     let rifle = "weapons\\assault rifle\\assault rifle";
     let data = cyborg_holding(&root, rifle);
-    let preview = &data.preview;
+    let preview = &data.model;
     let weapon = preview
         .ce
         .firing
@@ -811,8 +814,8 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
     let flash = functions
         .output_named("muzzle flash")
         .expect("the rifle's muzzle flash function");
-    let mut shots = crate::app::model_preview::ce::firing::CeShots::new();
-    let at = |shots: &crate::app::model_preview::ce::firing::CeShots, time: f32| {
+    let mut shots = blam_sim::items::weapons_halo1::CeShots::new();
+    let at = |shots: &blam_sim::items::weapons_halo1::CeShots, time: f32| {
         let fired = fired_input(&preview.ce.firing, shots, data.geometry_id, 1, time);
         let inputs = functions.with_fired(
             functions.inputs_for(&Default::default(), (data.geometry_id, 1)),
@@ -840,13 +843,15 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
 /// so it runs through once and is let go.
 #[test]
 fn a_played_event_effect_does_not_loop() {
-    use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
+    use blam_sim::effects::effects_halo1::CeAdvanceTo;
+    use blam_sim::effects::effects_halo1::CeEventPlays;
+    use blam_sim::effects::effects_halo1::CeParticleField;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
     let rifle = "weapons\\plasma rifle\\plasma rifle";
     let data = cyborg_holding(&root, rifle);
-    let effects = &data.preview.ce.effects;
+    let effects = &data.model.ce.effects;
     let overheated = effects
         .iter()
         .position(|effect| {
@@ -894,7 +899,8 @@ fn a_played_event_effect_does_not_loop() {
 /// taken by effects' systems, the steam jets make only what is left.
 #[test]
 fn particle_systems_make_only_what_the_shared_array_has_room_for() {
-    use crate::app::model_preview::ce::particle_systems::{CeParticleSystemField, MOST_SYSTEM_PARTICLES};
+    use blam_sim::effects::particle_systems_halo1::CeParticleSystemField;
+    use blam_sim::effects::particle_systems_halo1::MOST_SYSTEM_PARTICLES;
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -905,11 +911,11 @@ fn particle_systems_make_only_what_the_shared_array_has_room_for() {
         "scenery",
         *b"scen",
     );
-    let systems = &data.preview.ce.particle_systems;
+    let systems = &data.model.ce.particle_systems;
     let on = |_: u8| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
     let made = |others: usize| {
         let mut field = CeParticleSystemField::default();
-        let to = crate::app::model_preview::ce::effects::CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 };
+        let to = blam_sim::effects::effects_halo1::CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 };
         field.advance(systems, on, to, others);
         field.particle_count()
     };
@@ -932,7 +938,7 @@ fn a_reach_object_whose_screen_effect_adds_noise_reads_the_composite_noise_map()
     let globe = kit_preview(&root, GameId::HaloReach, path, "scenery", *b"scen");
     assert!(
         globe
-            .preview
+            .model
             .gen3
             .screen_effects
             .iter()
@@ -940,7 +946,7 @@ fn a_reach_object_whose_screen_effect_adds_noise_reads_the_composite_noise_map()
         "the globe's screen effect adds noise"
     );
     assert!(
-        globe.preview.reach.screen_noise.is_some(),
+        globe.model.reach.screen_noise.is_some(),
         "the composite's noise map"
     );
 }
@@ -993,7 +999,7 @@ fn without_game_shaders_an_object_reads_no_effects_or_functions() {
     ];
     let filled = |data: &ModelPreviewData| {
         let mut paths = Vec::new();
-        data.preview.each_feature(&mut |path, list| {
+        data.model.each_feature(&mut |path, list| {
             if !list.is_empty() {
                 paths.push(path);
             }
@@ -1040,15 +1046,15 @@ fn without_game_shaders_an_object_reads_no_effects_or_functions() {
             "{what}: a held object's functions"
         );
         assert!(off.ce.attached.iter().all(|held| held.functions.is_none()), "{what}");
-        assert_eq!(off.preview.vertices.len(), on.preview.vertices.len(), "{what}");
-        assert_eq!(off.preview.batches.len(), on.preview.batches.len(), "{what}");
+        assert_eq!(off.model.vertices.len(), on.model.vertices.len(), "{what}");
+        assert_eq!(off.model.batches.len(), on.model.batches.len(), "{what}");
         assert_eq!(off.attached.len(), on.attached.len(), "{what}");
         assert_eq!(
-            off.preview.gen3.ik_markers.len(),
-            on.preview.gen3.ik_markers.len(),
+            off.model.gen3.ik_markers.len(),
+            on.model.gen3.ik_markers.len(),
             "{what}"
         );
-        assert_eq!(off.preview.weapon_ik.len(), on.preview.weapon_ik.len(), "{what}");
+        assert_eq!(off.model.weapon_ik.len(), on.model.weapon_ik.len(), "{what}");
     }
 }
 
@@ -1075,9 +1081,9 @@ fn kit_h3_object_lists_its_own_strips_before_the_carried_ones() {
     let mut both = Vec::new();
     for (path, extension, group) in objects {
         let data = kit_preview(&root, GameId::Halo3, path, extension, group);
-        let carried = crate::app::model_preview::particles::carried_strips(&data.preview.particles);
+        let carried = blam_sim::effects::particles::carried_strips(&data.model.particles);
         let kinds: Vec<bool> = data
-            .preview
+            .model
             .gen3
             .strips
             .iter()

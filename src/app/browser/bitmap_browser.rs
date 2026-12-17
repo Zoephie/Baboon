@@ -148,82 +148,7 @@ fn hover_preview_rect(pointer: egui::Pos2, size: Vec2, screen: egui::Rect) -> eg
     ))
 }
 
-/// Decode one bitmap down to something a `max_edge`-point cell can draw.
-///
-/// The mip chain does most of the work: a 2048×2048 BC7 decoded at level 0 to
-/// fill a 96-point cell is sixteen megabytes of RGBA thrown away, and a kit has
-/// thousands of these. Pick the smallest level that still covers the cell and
-/// decode only that; `downscale_rgba` takes it the rest of the way, and covers
-/// the bitmaps that ship no mips at all.
-pub(in crate::app) fn decode_thumbnail(
-    tag: &TagFile,
-    image_index: usize,
-    max_edge: u32,
-) -> anyhow::Result<ThumbnailImage> {
-    let bitmap = Bitmap::new(tag)?;
-    if bitmap.is_empty() {
-        anyhow::bail!("bitmap tag has no images");
-    }
-    // Clamped rather than rejected: a shader may name an image index the
-    // bitmap it points at no longer has, and one stale index should cost the
-    // wrong image rather than the whole material.
-    let image_index = image_index.min(bitmap.len() - 1);
-    let image = bitmap
-        .image(image_index)
-        .ok_or_else(|| anyhow::anyhow!("bitmap tag has no image {image_index}"))?;
-    let mip = smallest_mip_covering(
-        image.width(),
-        image.height(),
-        (image.mipmap_levels() as usize).max(1),
-        max_edge,
-    );
-    let data = build_bitmap_preview(tag, image_index, mip)?;
-    let (width, height) = (data.width as usize, data.height as usize);
-    let texels = width * height * 4;
-    // A level that already fits is the thumbnail as decoded: the downscale
-    // would copy it a texel at a time, which was most of resolving a model's
-    // textures.
-    let fits = width.max(height) <= max_edge as usize && width > 0 && height > 0;
-    let (rgba, width, height) = if fits && data.rgba.len() >= texels {
-        let mut rgba = data.rgba;
-        rgba.truncate(texels);
-        (rgba, width, height)
-    } else {
-        crate::app::editor::downscale_rgba(
-            &data.rgba,
-            data.width,
-            data.height,
-            max_edge,
-        )
-    };
-    if width == 0 || height == 0 {
-        anyhow::bail!("bitmap image is empty at every mip level");
-    }
-    Ok(ThumbnailImage {
-        rgba,
-        width,
-        height,
-    })
-}
-
-/// The deepest mip level whose longest edge is still at least `max_edge`.
-///
-/// Never the last level for its own sake: going below the cell size trades a
-/// blurry thumbnail for a decode that was already cheap.
-fn smallest_mip_covering(width: u32, height: u32, mip_count: usize, max_edge: u32) -> usize {
-    let mut level = 0;
-    let (mut w, mut h) = (width, height);
-    while level + 1 < mip_count {
-        let (next_w, next_h) = ((w / 2).max(1), (h / 2).max(1));
-        if next_w.max(next_h) < max_edge {
-            break;
-        }
-        w = next_w;
-        h = next_h;
-        level += 1;
-    }
-    level
-}
+pub(in crate::app) use blam_tags::bitmap::level::decode_thumbnail;
 
 /// The Bitmap Library's [`ThumbnailSource`].
 pub(in crate::app) struct Bitmaps;
@@ -414,33 +339,6 @@ mod tests {
         // Anchors match the file name, not the folder.
         assert!(entry_matches(&metal, "^metal"));
         assert!(!entry_matches(&metal, "^bitmaps"));
-    }
-
-    /// Decoding mip 0 to fill a small cell is the one thing that would make this
-    /// grid unusable on a real kit: a 2048px BC7 is sixteen megabytes of RGBA per
-    /// thumbnail, thousands of times over.
-    #[test]
-    fn a_thumbnail_decodes_the_smallest_mip_that_still_covers_the_cell() {
-        // 2048 → 1024 → 512 → 256 → 128 …; 192 wants the 256 level, which is 3.
-        assert_eq!(smallest_mip_covering(2048, 2048, 12, 192), 3);
-        // A cell as big as the bitmap takes level 0 — there is nothing to skip.
-        assert_eq!(smallest_mip_covering(256, 256, 9, 256), 0);
-        // Non-square: the longest edge decides, so the short one is never starved.
-        assert_eq!(smallest_mip_covering(1024, 128, 11, 256), 2);
-    }
-
-    #[test]
-    fn a_bitmap_with_no_mip_chain_still_decodes_its_only_level() {
-        assert_eq!(smallest_mip_covering(2048, 2048, 1, 96), 0);
-        assert_eq!(smallest_mip_covering(2048, 2048, 0, 96), 0);
-    }
-
-    /// Every level is smaller than the cell — a 32px bitmap in a 96px cell — so the
-    /// walk must stop at 0 rather than running to the end of the chain and drawing
-    /// a single pixel.
-    #[test]
-    fn a_bitmap_smaller_than_the_cell_is_not_walked_down_to_nothing() {
-        assert_eq!(smallest_mip_covering(32, 32, 6, 96), 0);
     }
 
     #[test]

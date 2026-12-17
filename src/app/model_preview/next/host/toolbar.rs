@@ -28,10 +28,12 @@ use eframe::egui::{Rect, Ui};
 
 use super::sidebar::{self, CardCx, CardDef, CardId, LogLevel, SidebarState, level};
 use crate::app::model_preview::next::editor::clipboard;
+use blam_sim::scenario::scenario_edit::MassTransform;
 use crate::app::model_preview::next::editor::edit::{
-    self, AiPicks, DialogKind, EDIT_BINDINGS, EditAction, EditCommand, MassTransform, RenameScheme, ResetZDirection, ResetZParams, ToolRequest,
+    self, AiPicks, DialogKind, EDIT_BINDINGS, EditAction, EditCommand, RenameScheme, ResetZDirection, ResetZParams, ToolRequest,
 };
-use crate::app::model_preview::next::editor::subjects::{ObjectType, object_type_key};
+use blam_sim::objects::object_placement::ObjectType;
+use blam_sim::scenario::scenario_subjects::object_type_key;
 use super::state::with_tab_state;
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{
@@ -422,8 +424,8 @@ fn generate_pvs_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
     }
     let (Some(zone_sets), Some(game), Some(loaded)) = (chosen, cx.game, cx.loaded.clone()) else { return };
     let source = &loaded.source;
-    let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
-    match pvs::generate_pvs_ops(cx.tag, game, &mut provider, &zone_sets) {
+    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
+    match pvs::generate_pvs_ops(cx.tag, game, &provider, &zone_sets) {
         Ok(generated) => {
             for note in generated.notes {
                 cx.log(LogLevel::Info, note);

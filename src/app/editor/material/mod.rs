@@ -141,7 +141,7 @@ pub(in crate::app) fn canonical_field_path(path: &str) -> String {
 
 /// A field name or path as a lowercase comparison key: the engine's rule, so
 /// Baboon and the converter key fields the same way.
-pub(in crate::app) use blam_tags::field_name::field_key as clean_field_key;
+pub(in crate::app) use blam_tags::tag_files::tag_field_names::field_key as clean_field_key;
 
 pub(in crate::app) fn clean_type_name(type_name: &str) -> String {
     type_name.replace('_', " ")
@@ -286,7 +286,7 @@ fn ends_with_ignore_ascii_case(text: &str, suffix: &str) -> bool {
 /// Whether `entry` is edited in the shader grid: a shader, or a `material`
 /// (Halo 4, Halo 2 Anniversary, Halo 5), whose grid lists its material
 /// shader's parameters.
-pub(in crate::app) fn uses_shader_grid(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
+pub(in crate::app) fn uses_shader_grid(entry: &TagEntry, groups: &TagGroupTable) -> bool {
     is_shader_tag(entry, groups) || is_material_tag(entry)
 }
 
@@ -297,7 +297,7 @@ pub(in crate::app) fn uses_shader_grid(entry: &TagEntry, groups: &GroupHierarchy
 /// not by name: a list of groups missed each subclass a game added, and
 /// Halo CE's `shader_*` groups, Halo 2's `shader_template` and Reach's
 /// `rumble` (`rmbl`) share a name or FOURCC prefix but have no grid.
-pub(in crate::app) fn is_shader_tag(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
+pub(in crate::app) fn is_shader_tag(entry: &TagEntry, groups: &TagGroupTable) -> bool {
     entry.group_tag == u32::from_be_bytes(*b"shad")
         || groups.is_a(entry.group_tag, u32::from_be_bytes(*b"rm  "))
 }

@@ -1,119 +1,17 @@
-//! Every placement's mesh copied into one model: what Solid and Textured
-//! draw, which have no instancing (their program falls back as far as GLSL
-//! 1.20). Game Shaders draws the placements instanced instead.
+//! Laying an opened decorator set out again: what a change of layout redoes,
+//! from the placements to the upload. The set as one model is the engine's
+//! (`blam_sim::decorators::decorator_set_model`).
 
-use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use crate::app::model_preview::data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID};
-use crate::app::model_preview::data::{
-    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, RenderModelPreviewVertex,
-};
+use blam_sim::decorators::decorator_set_model::bake_placements;
+use blam_sim::decorators::decorators_halo2::geometry::bake_halo_2;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::structures::structure_detail_objects_halo1::bake_halo_ce;
 use super::DecoratorSet;
-use super::halo_ce::{bake_halo_ce, scatter_halo_ce};
-use super::halo2::{bake_halo_2, scatter_halo_2};
-use super::layout::rotate;
-use super::layout::{Layout, scatter};
+use super::scatter_halo_ce;
+use super::scatter_halo_2;
+use super::{Layout, scatter};
 use std::sync::Arc;
-
-/// Each type's one permutation: a type is a region of its own, so every type
-/// shows at once, as a model shows a permutation of each region.
-pub(crate) const PERMUTATION: &str = "default";
-
-/// `set`'s placements as a model: a region and batch per type, drawn with the set's
-/// texture (`material`). A two-sided set also draws each triangle's back,
-/// facing the other way, since the preview culls by its view settings
-/// rather than by material.
-pub(in crate::app::model_preview) fn bake_placements(
-    set: &DecoratorSet,
-    material: RenderModelPreviewMaterial,
-) -> RenderModelPreview {
-    let mut preview = RenderModelPreview {
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
-        materials: vec![material],
-        ..Default::default()
-    };
-    let meshes = set.level_meshes(set.shown_level()).unwrap_or(&set.meshes);
-    for (type_index, (kind, mesh)) in set.types.iter().zip(meshes).enumerate() {
-        let name = type_name(type_index, &kind.mesh_name);
-        preview.regions.push(RenderModelPreviewRegion {
-            name: name.clone(),
-            permutations: vec![PERMUTATION.to_owned()],
-        });
-        let index_start = preview.indices.len() as u32;
-        for placement in set
-            .placements
-            .iter()
-            .filter(|placement| placement.type_index == type_index)
-        {
-            let Some(base) = VertexBase::of(
-                preview.vertices.len(),
-                mesh.positions.len() * 2,
-                Overflow::RefusesAppend,
-            ) else {
-                break;
-            };
-            let sides: &[f32] = if set.two_sided { &[1.0, -1.0] } else { &[1.0] };
-            for (side, facing) in sides.iter().enumerate() {
-                let first = (side * mesh.positions.len()) as u32;
-                for ((position, normal), texcoord) in mesh
-                    .positions
-                    .iter()
-                    .zip(&mesh.normals)
-                    .zip(&mesh.texcoords)
-                {
-                    let turned = rotate(
-                        placement.rotation,
-                        position.map(|value| value * placement.scale),
-                    );
-                    let position: [f32; 3] =
-                        std::array::from_fn(|axis| placement.position[axis] + turned[axis]);
-                    expand_preview_bounds_local(
-                        &mut preview.bounds_min,
-                        &mut preview.bounds_max,
-                        position,
-                    );
-                    preview.vertices.push(RenderModelPreviewVertex {
-                        position,
-                        normal: rotate(placement.rotation, *normal).map(|value| value * facing),
-                        texcoord: *texcoord,
-                        ..Default::default()
-                    });
-                }
-                for triangle in mesh.indices.as_chunks::<3>().0.iter() {
-                    let corners = triangle.iter().map(|&index| base.offset(first + index));
-                    if *facing > 0.0 {
-                        preview.indices.extend(corners);
-                    } else {
-                        preview.indices.extend(corners.rev());
-                    }
-                }
-            }
-        }
-        let index_count = preview.indices.len() as u32 - index_start;
-        if index_count > 0 {
-            preview.batches.push(RenderModelPreviewBatch {
-                region_name: name,
-                permutation_name: PERMUTATION.to_owned(),
-                material_index: 0,
-                index_start,
-                index_count,
-                ..Default::default()
-            });
-        }
-    }
-    preview
-}
-
-/// A type as the sidebar lists it: its mesh's name, numbered, as two types
-/// may draw the same mesh.
-pub(crate) fn type_name(type_index: usize, mesh_name: &str) -> String {
-    if mesh_name.is_empty() {
-        format!("{type_index}")
-    } else {
-        format!("{type_index}: {mesh_name}")
-    }
-}
 
 /// What a change of layout has to redo, from the least to the most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +62,7 @@ fn redo(set: &DecoratorSet, layout: Layout) -> Redo {
 /// The textures are kept either way (`textures_id` stays).
 pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layout: Layout) {
     let Some(set) = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .filter(|set| set.layout != layout)
@@ -175,7 +73,7 @@ pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layou
     if matches!(redo, Redo::Draw | Redo::Pack) {
         let mut set = (**set).clone();
         set.layout = layout;
-        Arc::make_mut(&mut data.preview).decorators = Some(Arc::new(set));
+        Arc::make_mut(&mut data.model).decorators = Some(Arc::new(set));
         if redo == Redo::Pack {
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -183,7 +81,7 @@ pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layou
     }
     let mut set = (**set).clone();
     set.layout = layout;
-    let material = data.preview.materials.first().cloned();
+    let material = data.model.materials.first().cloned();
     let preview = if let Some(halo2) = set.halo2.take() {
         let halo2 = if redo == Redo::Scatter {
             let mut halo2 = (*halo2).clone();
@@ -217,11 +115,11 @@ pub(in crate::app::model_preview) fn relayout(data: &mut ModelPreviewData, layou
 }
 
 /// `preview`, baked from `set`, made `data`'s, as a new geometry.
-fn finish_relayout(data: &mut ModelPreviewData, set: DecoratorSet, mut preview: RenderModelPreview) {
-    preview.game = data.preview.game;
-    preview.generation = data.preview.generation;
+fn finish_relayout(data: &mut ModelPreviewData, set: DecoratorSet, mut preview: LoadedRenderModel) {
+    preview.game = data.model.game;
+    preview.generation = data.model.generation;
     preview.decorators = Some(Arc::new(set));
-    data.preview = Arc::new(preview);
+    data.model = Arc::new(preview);
     data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -230,6 +128,7 @@ mod tests {
     use crate::app::model_preview::data::model_preview_data;
     use crate::app::model_preview::decorators::{DecoratorType, Placement};
     use super::*;
+    use blam_sim::models::models::RenderModelMaterial;
 
     /// A Game Shaders set of one type, with one placement and its material.
     fn gen3_data() -> ModelPreviewData {
@@ -250,8 +149,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let preview = RenderModelPreview {
-            materials: vec![RenderModelPreviewMaterial::default()],
+        let preview = LoadedRenderModel {
+            materials: vec![RenderModelMaterial::default()],
             decorators: Some(Arc::new(set)),
             ..Default::default()
         };
@@ -267,19 +166,19 @@ mod tests {
     fn a_draw_setting_keeps_the_geometry_and_a_new_seed_lays_it_again() {
         let mut data = gen3_data();
         let mesh = data.mesh_id;
-        let placements = data.preview.decorators.as_ref().unwrap().placements.clone();
-        let mut layout = data.preview.decorators.as_ref().unwrap().layout;
+        let placements = data.model.decorators.as_ref().unwrap().placements.clone();
+        let mut layout = data.model.decorators.as_ref().unwrap().layout;
         layout.fade = !layout.fade;
         layout.sway = !layout.sway;
         relayout(&mut data, layout);
-        let set = data.preview.decorators.as_ref().unwrap();
+        let set = data.model.decorators.as_ref().unwrap();
         assert_eq!(set.layout, layout, "the draw settings are the set's");
         assert_eq!(data.mesh_id, mesh, "a draw setting uploads nothing");
         assert_eq!(set.placements, placements, "a draw setting scatters nothing");
 
         layout.light = 0.5;
         relayout(&mut data, layout);
-        let set = data.preview.decorators.as_ref().unwrap();
+        let set = data.model.decorators.as_ref().unwrap();
         assert_ne!(data.mesh_id, mesh, "the light is packed on upload");
         assert_eq!(set.placements, placements, "the light scatters nothing");
 
@@ -288,7 +187,7 @@ mod tests {
         relayout(&mut data, layout);
         assert_ne!(data.mesh_id, packed, "a new seed lays the patch again");
         assert_ne!(
-            data.preview.decorators.as_ref().unwrap().placements,
+            data.model.decorators.as_ref().unwrap().placements,
             placements,
             "a new seed scatters anew"
         );

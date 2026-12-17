@@ -23,18 +23,15 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use eframe::egui;
 use eframe::egui_wgpu;
 
-use super::egui::ViewportResources;
-use crate::app::model_preview::next::gpu::Gpu;
+use blam_render::render::views::render_view::ViewportResources;
+use blam_render::rasterizer::rasterizer::Gpu;
 
 /// The renderer as installed: egui's device, and the format egui's own pass
 /// draws into, which the viewport's last pipeline is built for.
 pub struct Host {
     pub gpu: Gpu,
-    /// The window surface's format (`Bgra8Unorm`, in gamma space, on Metal),
-    /// or the offscreen target's in a headless shot.
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
+    /// The format egui's own pass draws into: what the HUD Preview's
+    /// pipelines, drawn inside it, are built for.
     pub target_format: wgpu::TextureFormat,
     /// Why the viewport's pipelines could not be made (a validation error
     /// caught at install), if so; the panel shows it instead of a view.
@@ -83,11 +80,18 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
     let Some(render_state) = render_state else {
         return;
     };
-    let mut resources = install_on(ctx, Gpu::from_render_state(render_state), render_state.target_format);
+    let mut resources = install_on(
+        ctx,
+        Gpu::from_host(render_state.device.clone(), render_state.queue.clone(), &render_state.adapter),
+        render_state.target_format,
+    );
     // The app decodes textures off the UI thread (LOAD-PERF H); the
     // harnesses' `install_on` keeps decoding where a frame asks, so their
     // single frames draw whole.
-    resources.decode_textures_on_workers(crate::app::model_preview::next::cache::textures::app_decoders());
+    // The renderer's bitmap reads share the tag store's parse (the app's
+    // render host), the host passed before the decoders take it.
+    resources.read_tags_through(crate::app::model_preview::load::render_host::render_host());
+    resources.decode_textures_on_workers(blam_render::cache::texture_cache::app_decoders());
     render_state.renderer.write().callback_resources.insert(resources);
     if let Some(host) = host(ctx) {
         let _ = host.renderer.set(Arc::downgrade(&render_state.renderer));

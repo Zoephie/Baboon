@@ -1,4 +1,4 @@
-use crate::app::model_preview::gen3::shaders::Gen3Sources;
+use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source};
 use crate::core::game::GameId;
 
@@ -45,9 +45,9 @@ fn every_chud_shader_translates() {
         let Some(source) = kit_source(game) else {
             continue;
         };
-        let mut sources = Gen3Sources::new(&source);
+        let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         for file in chud_files(game) {
-            match sources.chud_pass(&file) {
+            match super::pass::chud_pass(&mut sources, &file) {
                 Ok(_) => translated += 1,
                 Err(error) => failures.push(format!("{game:?} {file}: {error}")),
             }
@@ -122,7 +122,7 @@ fn print_chud_shader() {
         _ => GameId::HaloReach,
     };
     let source = kit_source(game).unwrap();
-    let pass = Gen3Sources::new(&source).chud_pass(&file).unwrap();
+    let pass = super::pass::chud_pass(&mut Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source), &file).unwrap();
     eprintln!("{:#?}", pass.interface);
     eprintln!("{}\n-----\n{}", pass.vertex, pass.pixel);
 }

@@ -3,10 +3,10 @@
 use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_button};
 use crate::app::ui_kit::railed_slider;
 use crate::app::ui_kit::style::{BUTTON_HEIGHT, subtle_dark, text_dark};
-use crate::app::model_preview::{
-    common::time::TICKS_PER_SECOND, state::ModelPreviewState,
-    animation::{PreviewAnimationEntry, PreviewAnimationPlayback},
-};
+use blam_sim::game::game_time::AUTHORED_TICK_RATE;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
 use crate::app::ui_kit::picker::{PickerButton, PickerSearch, searchable_picker};
 use super::layout::PreviewPanel;
 use super::section::{
@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) fn animation_frame_position(
     playback: &PreviewAnimationPlayback,
     pose_frames: usize,
 ) -> f32 {
-    crate::app::model_preview::animation::playback_frame_position(playback, pose_frames)
+    blam_sim::animations::animation_playback::playback_frame_position(playback, pose_frames)
 }
 
 pub(in crate::app::model_preview) fn animation_frame_label(
@@ -309,7 +309,7 @@ pub(in crate::app::model_preview) fn draw_animation_header(
                     state.animation.stopped = false;
                     // Play at the end of a non-looping clip restarts it.
                     if !state.animation.looped
-                        && state.animation.time * TICKS_PER_SECOND >= last_frame
+                        && state.animation.time * AUTHORED_TICK_RATE >= last_frame
                     {
                         state.animation.time = 0.0;
                     }
@@ -420,7 +420,7 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
                 .collect()
         });
         if response.changed() {
-            state.animation.time = scrub / TICKS_PER_SECOND;
+            state.animation.time = scrub / AUTHORED_TICK_RATE;
             state.animation.playing = false;
             state.animation.stopped = false;
         }
@@ -453,13 +453,13 @@ pub(in crate::app::model_preview) fn advance_playback_clock(
     if playback.looped {
         // The clip's frame count as it is, not rebuilt from a duration.
         if frames > 0 {
-            let position = playback.time * TICKS_PER_SECOND;
+            let position = playback.time * AUTHORED_TICK_RATE;
             playback.time =
-                crate::app::model_preview::animation::looped_frame_position(playback, position, frames)
-                    / TICKS_PER_SECOND;
+                blam_sim::animations::animation_playback::looped_frame_position(playback, position, frames)
+                    / AUTHORED_TICK_RATE;
         }
-    } else if playback.time * TICKS_PER_SECOND >= last_frame {
-        playback.time = last_frame / TICKS_PER_SECOND;
+    } else if playback.time * AUTHORED_TICK_RATE >= last_frame {
+        playback.time = last_frame / AUTHORED_TICK_RATE;
         playback.playing = false;
     }
 }

@@ -14,12 +14,13 @@ use crate::app::ui_kit::style::{
 use crate::app::ui_kit::tag_icons::{
     ARMATURE_ICON, TagIcon, tag_icon, tag_icon_accent, tag_icon_image, tag_icon_image_in,
 };
-use crate::app::model_preview::load::{DetailLevels, OwnViewSettings};
+use crate::app::model_preview::panel::games::OwnViewSettings;
+use blam_sim::models::render_model_definitions_dx9::DetailLevels;
 use super::carry_through_reload;
 use crate::app::{
-    model_preview::{viewport::BoundingSphere, common::camera::{MAX_PREVIEW_SCALE, min_preview_scale}, state::{ModelPreviewBackground, ModelPreviewState, ModelShading}, data::{ModelPreviewData, ModelPreviewLayer}},
-    editor::is_object_family_group,
-};
+    model_preview::{viewport::BoundingSphere, common::camera::{MAX_PREVIEW_SCALE, min_preview_scale}, state::{ModelPreviewBackground, ModelPreviewState, ModelShading}, data::{ModelPreviewData}},
+    editor::is_object_family_group};
+use blam_sim::models::models::RenderModelLayer;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use blam_tags::TagFile;
 use eframe::egui;
@@ -120,7 +121,7 @@ pub(in crate::app::model_preview) fn draw_model_shading_menu(
             const NEEDS_GAME_SHADERS: &str = "Needs Game Shaders shading.";
             let game_shaders = state.game_shaders;
             // What a game's models draw no differently for, its rules leave out.
-            let lit_options = crate::app::model_preview::load::rules(data.preview.game).lit_options;
+            let lit_options = crate::app::model_preview::load::rules(data.model.game).lit_options;
             if lit_options {
                 ui.add_enabled(
                     game_shaders,
@@ -241,7 +242,7 @@ pub(in crate::app::model_preview) fn object_bounding_sphere(
     if !is_object_family_group(tag.header.group_tag, game) {
         return None;
     }
-    let holder = crate::app::model_preview::common::fields::object_block(tag, "bounding radius")?;
+    let holder = blam_sim::tag_files::tag_fields::object_block(tag, "bounding radius")?;
     let radius = holder.read_real("bounding radius")?;
     let offset = holder.read_point3d("bounding offset");
     (radius > 0.0).then_some(BoundingSphere {
@@ -280,7 +281,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
         );
         draw_marker_filter_field(ui, &mut state.marker_filter);
 
-        let error_count = data.preview.errors.len();
+        let error_count = data.model.errors.len();
         ui.add_enabled_ui(error_count > 0, |ui| {
             model_view_icon_checkbox(
                 ui,
@@ -307,11 +308,11 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
                 );
         }
 
-        if let Some(levels) = &data.preview.detail_levels {
+        if let Some(levels) = &data.model.detail_levels {
             ui.separator();
             draw_detail_levels(ui, data, state, levels);
         }
-        if let Some(lod) = &data.preview.lod_model {
+        if let Some(lod) = &data.model.lod_model {
             ui.separator();
             draw_lod_model_choice(ui, state, lod);
         }
@@ -324,7 +325,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
 fn draw_lod_model_choice(
     ui: &mut Ui,
     state: &mut ModelPreviewState,
-    lod: &crate::app::model_preview::load::StandIn,
+    lod: &blam_sim::models::model_definitions::StandIn,
 ) {
     ui.label(RichText::new("Level of Detail").color(subtle_dark()).small());
     let why_not = lod.missing.as_deref().or((!state.show_render).then_some(
@@ -393,7 +394,7 @@ pub(super) fn draw_zoom_controls(ui: &mut Ui, least: f32, scale: &mut f32) {
 
 /// The View menu's camera settings: zoom, projection and a reset.
 fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState) {
-    let least = min_preview_scale(&data.preview);
+    let least = min_preview_scale(&data.model);
     ui.label(RichText::new("Camera").color(subtle_dark()).small());
     ui.horizontal(|ui| {
         ui.label("Zoom");
@@ -407,7 +408,7 @@ fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelP
         );
     // ODST's, where the globals name a vision mode (the level view's
     // Camera toggle, `host::layers`).
-    if data.preview.h3.vision.is_some() {
+    if data.model.h3.vision.is_some() {
         ui.add_enabled(state.game_shaders, ThemedCheckbox::new(&mut state.visr, "VISR"))
             .on_hover_text("ODST's vision mode overlay (the game starts without it).")
             .on_disabled_hover_text("Needs Game Shaders shading.");
@@ -436,8 +437,8 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
         return false;
     }
     ui.spacing_mut().item_spacing.x = 4.0;
-    let has_collision = overlay_layer_available(data, state, ModelPreviewLayer::Collision);
-    let has_physics = overlay_layer_available(data, state, ModelPreviewLayer::Physics);
+    let has_collision = overlay_layer_available(data, state, RenderModelLayer::Collision);
+    let has_physics = overlay_layer_available(data, state, RenderModelLayer::Physics);
     // Each toggle drawn, whether it can be used, and what a click asked.
     let mut drawn = Vec::new();
     let mut toggle = |ui: &mut Ui, layer: ModelLayer, enabled: bool, disabled_tip: Option<&str>| {
@@ -467,7 +468,7 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
             );
         }
     }
-    if let Some(imposter) = &data.preview.imposter {
+    if let Some(imposter) = &data.model.imposter {
         toggle(ui, ModelLayer::Imposter, imposter.missing.is_none(), imposter.missing.as_deref());
     }
     if has_armature {
@@ -793,11 +794,11 @@ pub(in crate::app::model_preview) enum ModelViewCheckboxIcon {
 pub(in crate::app::model_preview) fn overlay_layer_available(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
-    layer: ModelPreviewLayer,
+    layer: RenderModelLayer,
 ) -> bool {
     !state.overlays_loaded
         || data
-            .preview
+            .model
             .batches
             .iter()
             .any(|batch| batch.layer == layer)

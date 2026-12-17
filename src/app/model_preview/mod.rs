@@ -3,6 +3,7 @@
 //! general editor presentation belong elsewhere.
 
 pub(in crate::app) mod animation;
+#[cfg(test)]
 mod antennas;
 pub(in crate::app) mod campaign_evolved;
 mod ce;
@@ -10,8 +11,8 @@ pub(crate) mod cloth;
 mod common;
 mod data;
 mod decorators;
-pub(in crate::app) mod dx9;
-pub(in crate::app) mod effects;
+#[cfg(test)]
+mod effects;
 mod frame;
 pub(in crate::app) mod functions;
 #[cfg(test)]
@@ -40,7 +41,6 @@ pub(in crate::app) mod weapons;
 pub(in crate::app) mod next;
 
 // Re-exported up to `crate::app` for the animation worker's messages.
-pub(in crate::app) use animation::{DecodedAnimationPose, PreviewAnimationEntry};
 // Re-exported for the Model Library (`model_browser`), whose worker rasterizes
 // the same geometry with the same flat palette into grid thumbnails.
 pub(in crate::app) use load::build_render_preview;
@@ -48,7 +48,7 @@ pub(in crate::app) use load::build_render_preview;
 pub(in crate::app) use load::MergedOverlays;
 // Started by the source loader when a Campaign Evolved install mounts.
 pub(in crate::app) use campaign_evolved::prewarm_ce_mesh_sync_index;
-pub(in crate::app) use common::palette::material_color;
+pub(in crate::app) use blam_render::render::render_debug::material_color;
 pub(in crate::app) use panel::{
     ModelPreviewSectionPart, PreviewedTag, SectionKind, draw_model_preview_panel,
     draw_model_preview_section_with_header_wrap, draw_standalone_mesh_preview, preview_panel_title,
@@ -58,12 +58,16 @@ pub(in crate::app) use panel::{
 pub(in crate::app) use panel::SETUP_PANEL_PADDING;
 #[cfg(test)]
 pub(in crate::app) use panel::snapshot_chevron_id;
-pub(in crate::app) use data::{
-    ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewRegion, RenderModelPreviewVertex,
-};
-pub(in crate::app) use materials::MaterialTextures;
-pub(in crate::app) use state::{
-    DEFAULT_MODEL_SETUP_WIDTH, MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState,
-    ModelPreviewBackground, ModelRegionSelection, ModelShading, ModelTagPanelTab,
-};
+pub(in crate::app) use data::ModelPreviewData;
+pub(in crate::app) use blam_sim::models::models::RenderModelLayer;
+pub(in crate::app) use blam_sim::models::models::LoadedRenderModel;
+pub(in crate::app) use blam_sim::models::models::RenderModelBatch;
+pub(in crate::app) use blam_sim::models::models::RenderModelVertex;
+pub(in crate::app) use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+pub(in crate::app) use state::DEFAULT_MODEL_SETUP_WIDTH;
+pub(in crate::app) use state::MAX_MODEL_SETUP_WIDTH;
+pub(in crate::app) use state::MIN_MODEL_SETUP_WIDTH;
+pub(in crate::app) use state::ModelPreviewState;
+pub(in crate::app) use state::ModelPreviewBackground;
+pub(in crate::app) use state::ModelShading;
+pub(in crate::app) use state::ModelTagPanelTab;

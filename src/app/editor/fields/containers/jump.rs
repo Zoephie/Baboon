@@ -50,7 +50,7 @@ pub(super) fn block_jump_scroll_rect(header: egui::Rect) -> egui::Rect {
 /// while a few older callers still provide readable paths without them.
 /// Preserve concrete element indices while accepting either spelling.
 pub(super) fn block_paths_match(left: &str, right: &str) -> bool {
-    blam_tags::field_path::strip_ordinals_eq(left, right)
+    blam_tags::tag_files::tag_field_locator::strip_ordinals_eq(left, right)
 }
 
 pub(super) fn block_jump_opens_path(target: &str, candidate: &str) -> bool {

@@ -279,7 +279,7 @@ impl Baboon {
         // `messages#N`, so the ordinal is dropped before comparing: matching
         // the bare name alone let Tag Fields reorder the prompts unchecked.
         if ops.block_ops.iter().any(|op| {
-            is_hud_message_block_path(&crate::core::document::apply::path_without_field_ordinals(&op.path))
+            is_hud_message_block_path(&blam_tags::tag_files::tag_group_editing::block_references::path_without_field_ordinals(&op.path))
         }) {
             return Err(EXPERT_REQUIRED.to_owned());
         }
@@ -323,8 +323,8 @@ impl Baboon {
 pub(in crate::app::editor) mod tests {
     use super::*;
     use crate::app::loose_fixture::{LooseKit, set_reference};
-    use crate::core::document::ops::{BlockOp, BlockOpKind, StringListOp};
-    use blam_tags::classic::ClassicEngine;
+    use crate::core::document::ops::{BlockOp, BlockEdit, StringListOp};
+    use blam_tags::tag_files::tag_files_dx9::ClassicEngine;
     const GLOBAL: &str = "custom/prompts.hud_message_text";
     const MISSION: &str = "levels/a10/prompts.hud_message_text";
 
@@ -414,7 +414,7 @@ pub(in crate::app::editor) mod tests {
         DeferredOps {
             block_ops: vec![BlockOp {
                 path: "messages".into(),
-                kind: BlockOpKind::Reorder {
+                kind: BlockEdit::Reorder {
                     order: vec![1, 0, 2],
                 },
             }],

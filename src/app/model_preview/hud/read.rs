@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 
-use crate::app::model_preview::common::fields::{elements, ref_path};
+use blam_sim::tag_files::tag_fields::{elements, ref_path};
 use crate::app::model_preview::load::TagReader;
 
 /// Where the HUD globals sit in every Reach kit.
@@ -670,7 +670,7 @@ impl HudGlobals {
 /// A name with its `{alias}`, `#comment` and other marks cut, as the
 /// editors show it.
 pub(crate) fn plain(name: &str) -> String {
-    blam_tags::field_name::option_display_name(name).into_owned()
+    blam_tags::option_display_name(name).into_owned()
 }
 
 pub(crate) fn enum_name(holder: TagStruct<'_>, field: &str) -> String {

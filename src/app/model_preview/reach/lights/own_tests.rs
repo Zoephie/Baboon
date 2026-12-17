@@ -1,37 +1,14 @@
 //! Tests of `crate::app::model_preview::reach::lights` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::{TagFile, TagFunction};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{has_flag, has_flag_labelled};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::named_function::{NamedFunction, tag_function_at};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::posed_on;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::object_value;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::lights::SHADOWS_AND_GELS;
-#[allow(unused_imports)]
-use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::{
-    AttachedLightReaders, ObjectAttachment, Placement, read_attached_lights,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
+use blam_tags::TagFunction;
+use blam_sim::math::function_definitions::NamedFunction;
+use blam_sim::objects::object_functions::FunctionValues;
+use crate::app::model_preview::load::TagReader;
+use blam_sim::objects::object_attachments::ObjectAttachment;
 
-#[allow(unused_imports)]
-use crate::app::model_preview::reach::lights::*;
+use blam_sim::objects::object_lights_reach::*;
 
 #[test]
 fn a_sphere_has_no_cone_and_a_frustum_closes_at_half_its_angle() {
@@ -177,7 +154,7 @@ fn kit_reach_forced_lights_are_dark_while_their_scale_reads_0() {
     .expect("the teleporter");
     let reader = TagReader::new(&source);
     let forced: Vec<ObjectAttachment> =
-        crate::app::model_preview::common::attached::object_attachments(&teleporter, &[u32::from_be_bytes(*b"ligh")])
+        blam_sim::objects::object_attachments::object_attachments(&teleporter, &[u32::from_be_bytes(*b"ligh")])
             .into_iter()
             .filter(|attachment| attachment.force_on)
             .collect();

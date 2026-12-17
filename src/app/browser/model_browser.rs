@@ -58,7 +58,7 @@ fn normalized_tag_stem(display_path: &str) -> String {
 /// every model every frame. Flat shading from the face normal with the flat
 /// per-material palette, in the same default pose as the editor's preview.
 pub(in crate::app) fn rasterize_model_thumbnail(
-    preview: &RenderModelPreview,
+    preview: &LoadedRenderModel,
     max_edge: u32,
 ) -> Result<ThumbnailImage, String> {
     if preview.vertices.is_empty() || preview.indices.is_empty() || preview.batches.is_empty() {
@@ -111,10 +111,10 @@ pub(in crate::app) fn rasterize_model_thumbnail(
     let mut wrote = false;
 
     for batch in &preview.batches {
-        let color = batch
+        let [r, g, b] = batch
             .flat_color
-            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
             .unwrap_or_else(|| material_color(batch.material_index));
+        let color = egui::Color32::from_rgb(r, g, b);
         let start = batch.index_start as usize;
         let end = start
             .saturating_add(batch.index_count as usize)
@@ -479,22 +479,22 @@ mod tests {
         assert!(!kit.open_tabs.iter().any(|key| key == MODEL_LIBRARY_KEY));
     }
 
-    fn vertex(position: [f32; 3]) -> RenderModelPreviewVertex {
-        RenderModelPreviewVertex {
+    fn vertex(position: [f32; 3]) -> RenderModelVertex {
+        RenderModelVertex {
             position,
             ..Default::default()
         }
     }
 
-    fn triangle_preview() -> RenderModelPreview {
-        RenderModelPreview {
+    fn triangle_preview() -> LoadedRenderModel {
+        LoadedRenderModel {
             vertices: vec![
                 vertex([0.0, 0.0, 0.0]),
                 vertex([1.0, 0.0, 0.0]),
                 vertex([0.0, 0.0, 1.0]),
             ],
             indices: vec![0, 1, 2],
-            batches: vec![RenderModelPreviewBatch {
+            batches: vec![RenderModelBatch {
                 material_index: 0,
                 index_start: 0,
                 index_count: 3,
@@ -530,7 +530,7 @@ mod tests {
     /// keep as if it had succeeded.
     #[test]
     fn a_preview_with_no_geometry_is_an_error_not_a_blank_image() {
-        assert!(rasterize_model_thumbnail(&RenderModelPreview::default(), 64).is_err());
+        assert!(rasterize_model_thumbnail(&LoadedRenderModel::default(), 64).is_err());
     }
 
     /// Every vertex on one point: the radius clamps, every triangle is zero-area,

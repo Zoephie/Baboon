@@ -1,17 +1,26 @@
 //! The panel's variant controls: the picker, the selector and the header
 //! actions that write a new variant to the tag.
 
-use crate::core::document::ops::{BlockOpKind, ModelVariantOp};
+use crate::core::document::ops::{BlockEdit, ModelVariantOp};
 use crate::app::ui_kit::button_icons::{
     ButtonIcon, close_menu, icon_button, icon_text_button, icon_text_dropdown_button,
 };
 use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
-use crate::app::{
-    editor::{BlockConfirm, FieldEditContext},
-    model_preview::{data::{ModelPreviewData, ModelVariantPreview}, state::{ModelPreviewState, ModelRegionSelection}, selection::{ActiveVariant, default_permutation, detect_active_variant, is_model_physics_overlay_region, normalized_new_variant_name, reset_model_preview_selection, selected_variant_regions}},
-    ui_kit::wheel::combo_scroll_next_index,
-};
+use crate::app::editor::BlockConfirm;
+use crate::app::editor::FieldEditContext;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::models::ModelVariant;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use crate::app::model_preview::selection::ActiveVariant;
+use crate::app::model_preview::selection::default_permutation;
+use crate::app::model_preview::selection::detect_active_variant;
+use crate::app::model_preview::selection::is_model_physics_overlay_region;
+use crate::app::model_preview::selection::normalized_new_variant_name;
+use crate::app::model_preview::selection::reset_model_preview_selection;
+use crate::app::model_preview::selection::selected_variant_regions;
+use crate::app::ui_kit::wheel::combo_scroll_next_index;
 use crate::app::editor::{PickerButton, PickerSearch, searchable_picker};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::wheel::dropdown_wheel_step;
@@ -44,7 +53,7 @@ pub(in crate::app::model_preview) fn draw_variant_controls(
 ) {
     let weapons: Vec<String> = held_weapon_names(state).into_iter().map(str::to_owned).collect();
     let regions: Vec<(usize, &str)> = data
-        .preview
+        .model
         .regions
         .iter()
         .enumerate()
@@ -75,7 +84,7 @@ pub(in crate::app::model_preview) fn draw_region_rows(
     // regions: shown, they must not add to the live selections.
     let live = ui.is_enabled();
     for &(index, label) in regions {
-        let region = &data.preview.regions[index];
+        let region = &data.model.regions[index];
         let fresh = || ModelRegionSelection {
             enabled: !region.permutations.is_empty(),
             permutation: default_permutation(region),
@@ -199,7 +208,7 @@ fn draw_variant_picker(
     ui: &mut Ui,
     source_key: &str,
     selected_label: &str,
-    variants: &[ModelVariantPreview],
+    variants: &[ModelVariant],
     selected: Option<usize>,
     width: f32,
 ) -> (Option<ActiveVariant>, Option<ActiveVariant>) {
@@ -369,7 +378,7 @@ pub(in crate::app::model_preview) fn draw_variant_header_actions(
             kit: None,
             tag_key: edit.tag_key.to_owned(),
             path: "variants".to_owned(),
-            kind: BlockOpKind::Delete(variant_index),
+            kind: BlockEdit::Delete(variant_index),
             message: format!(
                 "Delete element {variant_index} of {} from this block?",
                 data.variants.len()
@@ -435,7 +444,7 @@ const COMPACT_SAVE_BELOW: f32 = 320.0;
 #[cfg(test)]
 mod tests {
     use crate::app::ui_kit::style::{foundation_fonts, foundation_style};
-    use crate::app::model_preview::data::ModelVariantPreview;
+    use blam_sim::models::models::ModelVariant;
     use super::*;
     use eframe::egui;
     use eframe::egui::Vec2;
@@ -448,7 +457,7 @@ mod tests {
         ctx.set_global_style(foundation_style());
         let variants = ["minor", "major", "special veteran"]
             .into_iter()
-            .map(|name| ModelVariantPreview {
+            .map(|name| ModelVariant {
                 name: name.to_owned(),
                 regions: HashMap::new(),
                 hidden_regions: Default::default(),

@@ -171,11 +171,11 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
 
 /// The largest side a snapshot draws at once, or `None` while it is not
 /// known: the installed device's
-/// (`next::host::snapshot::snapshot_size_limit`), which draws it; `None`
+/// (`blam_render::main::screenshot::snapshot_size_limit`), which draws it; `None`
 /// with no renderer installed.
 fn snapshot_limit(ctx: &egui::Context) -> Option<i32> {
     if let Some(host) = crate::app::model_preview::next::host::state::host(ctx) {
-        return Some(crate::app::model_preview::next::host::snapshot::snapshot_size_limit(&host.gpu));
+        return Some(blam_render::main::screenshot::snapshot_size_limit(&host.gpu));
     }
     None
 }
@@ -188,8 +188,9 @@ mod tests {
     /// drawn; with no renderer installed (the control) it is unknown.
     #[test]
     fn the_snapshot_limit_is_the_installed_devices() {
-        use crate::app::model_preview::next::host::{snapshot::snapshot_size_limit, state::install_on};
-        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_snapshot_limit_is_the_installed_devices") else { return };
+        use blam_render::main::screenshot::snapshot_size_limit;
+        use crate::app::model_preview::next::host::state::install_on;
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_snapshot_limit_is_the_installed_devices") else { return };
         let bare = eframe::egui::Context::default();
         assert_eq!(super::snapshot_limit(&bare), None, "no host: unknown");
         let ctx = eframe::egui::Context::default();

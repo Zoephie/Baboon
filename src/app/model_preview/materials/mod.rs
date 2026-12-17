@@ -4,33 +4,29 @@
 //! resolution is its folder's `materials.rs`. GL upload and drawing belong to
 //! the renderer, and geometry to the preview conversion beside it.
 
-use super::common::image::Image;
 #[cfg(test)]
-use super::dx9::passes::Dx9Layer;
-use super::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
-use super::gen3::shaders::{Gen3Material, Gen3Shield, Gen3Sources};
-use crate::core::shader_translate::SamplerKind;
+use blam_sim::bitmaps::bitmap_images::Image;
+#[cfg(test)]
+use blam_sim::render::render_layers_dx9::Dx9Layer;
+#[cfg(test)]
+use blam_tags::bitmap::SamplerKind;
 
-use super::gen3::materials::{
-    gen3_xform, prepare_gen3_material, reference_shader, shader_version_update,
-};
 
-pub(in crate::app::model_preview) mod slots;
+mod slots;
+#[cfg(test)]
 pub(in crate::app) use slots::*;
-mod texels;
-pub(in crate::app) use texels::*;
+#[cfg(test)]
+use blam_sim::bitmaps::bitmap_texels::*;
 mod textures;
+#[cfg(test)]
 pub(in crate::app) use textures::*;
 mod caches;
 pub(in crate::app::model_preview) use caches::*;
 mod resolve;
 pub(in crate::app) use resolve::*;
-mod glow;
-#[allow(unused_imports)]
-pub(in crate::app::model_preview) use glow::*;
-mod levels;
-pub(in crate::app::model_preview) use levels::*;
+#[cfg(test)]
 mod binding;
+#[cfg(test)]
 pub(in crate::app::model_preview) use binding::*;
 #[cfg(test)]
 mod tests;

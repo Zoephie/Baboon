@@ -1,11 +1,12 @@
 //! The function inputs and values a frame reads: the sliders, the attached objects' values and whether anything moves.
 
-use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::dx9::passes::Dx9Layer;
+#[cfg(test)]
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::models::model_features::paths;
+use blam_sim::render::render_layers_dx9::Dx9Layer;
 use crate::app::model_preview::load::{own_shield_gates, own_state_moves};
-use crate::app::model_preview::{
-    materials::MaterialTextures, data::{ModelPreviewData, RenderModelPreview}, gen3,
-};
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::data::ModelPreviewData;
 
 /// Where the names the panel's sliders offer come from, after the Halo 2
 /// passes' own and before the shield's gate, in the order the panel lists them.
@@ -57,8 +58,8 @@ pub(in crate::app::model_preview) fn shader_input_names(
 fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let textures = data.textures.iter().flat_map(|textures| textures.iter());
-    let owned: Vec<&MaterialTextures> = data
-        .preview
+    let owned: Vec<&ResolvedMaterial> = data
+        .model
         .materials
         .iter()
         .zip(textures)
@@ -92,7 +93,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     for source in SLIDER_SOURCES {
         match source {
             SliderSource::Feature(path) => {
-                sourced.extend(data.preview.feature_inputs(path, object))
+                sourced.extend(data.model.feature_inputs(path, object))
             }
             SliderSource::Gen3Materials => {
                 sourced.extend(materials.iter().map(|name| (*name).to_owned()))
@@ -105,7 +106,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
         .filter_map(|texture| texture.gen3.as_ref())
         .any(|gen3| gen3.shield.is_some());
     let shield = data
-        .preview
+        .model
         .materials
         .iter()
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::ShieldDamaged));
@@ -114,13 +115,13 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     // Halo 2 draws its overshield layer only while this is above 0, and no
     // Halo 2 object's functions name it, so it is offered here or never.
     let overshield = data
-        .preview
+        .model
         .materials
         .iter()
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::Overshield));
     let gate = gate
         .into_iter()
-        .chain((gen3_shield || overshield).then_some(gen3::shield_quantities::OVERSHIELD));
+        .chain((gen3_shield || overshield).then_some(blam_sim::objects::damage_reach::OVERSHIELD));
     let sourced = sourced.iter().map(String::as_str);
     let mut seen = std::collections::HashSet::new();
     for name in passes
@@ -143,17 +144,17 @@ pub(in crate::app::model_preview) fn shield_inputs(
     data: &ModelPreviewData,
     state: &crate::app::model_preview::state::ModelPreviewState,
     time: f32,
-) -> Option<crate::app::model_preview::functions::FunctionInputs> {
+) -> Option<blam_sim::objects::object_functions::FunctionInputs> {
     let rules = data.shield.as_ref()?;
     let play = state.shield_plays.get(&data.geometry_id)?;
-    Some(crate::app::model_preview::functions::with_shield(&state.function_inputs, data.geometry_id, rules, play, time))
+    Some(blam_sim::objects::object_functions::with_shield(&state.function_inputs, data.geometry_id, rules, play, time))
 }
 
 pub(in crate::app::model_preview) fn object_function_values(
     data: &ModelPreviewData,
-    set: &crate::app::model_preview::functions::FunctionInputs,
+    set: &blam_sim::objects::object_functions::FunctionInputs,
     time: f32,
-) -> crate::app::model_preview::functions::FunctionValues {
+) -> blam_sim::objects::object_functions::FunctionValues {
     let inputs = shader_input_names(data, 0);
     data.object_functions
         .as_ref()
@@ -167,11 +168,11 @@ pub(in crate::app::model_preview) fn object_function_values(
 pub(in crate::app::model_preview) fn attached_values(
     data: &ModelPreviewData,
     time: f32,
-) -> Vec<(u8, crate::app::model_preview::functions::FunctionValues)> {
+) -> Vec<(u8, blam_sim::objects::object_functions::FunctionValues)> {
     if data.attached.is_empty() {
         return Vec::new();
     }
-    let rest = crate::app::model_preview::functions::FunctionInputs::default();
+    let rest = blam_sim::objects::object_functions::FunctionInputs::default();
     let values = data.attached.iter().map(|attached| {
         let inputs = shader_input_names(data, attached.owner);
         (
@@ -195,10 +196,10 @@ pub(in crate::app::model_preview) fn attached_colors(
 
 pub(in crate::app::model_preview) fn function_values_for(
     data: &ModelPreviewData,
-    set: &crate::app::model_preview::functions::FunctionInputs,
+    set: &blam_sim::objects::object_functions::FunctionInputs,
     time: f32,
-) -> Option<crate::app::model_preview::functions::FunctionValues> {
-    let features = data.preview.any_feature(|list| list.needs_values());
+) -> Option<blam_sim::objects::object_functions::FunctionValues> {
+    let features = data.model.any_feature(|list| list.needs_values());
     let gen3 = data
         .textures
         .iter()
@@ -214,11 +215,11 @@ pub(in crate::app::model_preview) fn function_values_for(
 pub(in crate::app::model_preview) fn object_moves(
     data: &ModelPreviewData,
     functions_move: bool,
-    function_values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    function_values: Option<&blam_sim::objects::object_functions::FunctionValues>,
 ) -> bool {
     own_state_moves(data, function_values)
         || functions_move
-        || data.preview.any_feature(|list| list.moves())
+        || data.model.any_feature(|list| list.moves())
         || data
             .textures
             .iter()
@@ -233,26 +234,27 @@ pub(in crate::app::model_preview) fn object_moves(
                             .extension()
                             .is_some_and(|extension| extension.moves())
                         || (material.shield.is_some()
-                            && gen3::shield_quantities::gen3_shield_showing(
+                            && blam_sim::objects::damage_reach::gen3_shield_showing(
                                 function_values,
                                 // The opened object's own rule, where its game
                                 // gates per object (Halo 3's and ODST's).
-                                (!data.preview.h3.object_shields.is_empty()).then(|| {
-                                    gen3::shield_quantities::object_shield_of(
-                                        &data.preview.h3.object_shields,
+                                (!data.model.h3.object_shields.is_empty()).then(|| {
+                                    blam_sim::objects::damage_reach::object_shield_of(
+                                        &data.model.h3.object_shields,
                                         0,
                                     )
                                 }),
                             ))
                         || (material.decorator
-                            && data.preview.decorators.as_ref().is_some_and(|set| set.moves()))
+                            && data.model.decorators.as_ref().is_some_and(|set| set.moves()))
                 })
             })
 }
 
 /// Whether anything draws, lights or simulates outside the materials' passes:
 /// any of the preview's features.
-pub(in crate::app::model_preview) fn has_effects(preview: &RenderModelPreview) -> bool {
+#[cfg(test)]
+pub(in crate::app::model_preview) fn has_effects(preview: &LoadedRenderModel) -> bool {
     preview.any_feature(|list| !list.is_empty())
 }
 
@@ -262,8 +264,8 @@ pub(in crate::app::model_preview) fn has_effects(preview: &RenderModelPreview) -
 /// `held` from [`attached_values`].
 pub(in crate::app::model_preview) fn object_functions_move(
     data: &ModelPreviewData,
-    values: Option<&crate::app::model_preview::functions::FunctionValues>,
-    held: &[(u8, crate::app::model_preview::functions::FunctionValues)],
+    values: Option<&blam_sim::objects::object_functions::FunctionValues>,
+    held: &[(u8, blam_sim::objects::object_functions::FunctionValues)],
 ) -> bool {
     let held_move = data
         .attached

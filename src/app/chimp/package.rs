@@ -374,10 +374,9 @@ impl ChimpDocumentUi {
 /// import list carries far more than its materials, and this is the same rule
 /// the material list written into an exported mesh already relies on — so the
 /// textures exported alongside a mesh belong to the materials named in it.
-pub(super) fn is_chimp_material_package(path: &str) -> bool {
-    let leaf = path.rsplit('/').next().unwrap_or(path);
-    leaf.starts_with("MI_") || leaf.starts_with("M_")
-}
+///
+/// The engine's (`blam_tags::iostore::world::model_meshes::is_material_package`).
+pub(super) use blam_tags::iostore::world::model_meshes::is_material_package as is_chimp_material_package;
 
 /// A mesh's material names in its own slot order, which is what a section's
 /// material index counts in (`Materials` on a SkeletalMesh, `StaticMaterials`
@@ -443,16 +442,10 @@ fn chimp_slot_material_names(
         .collect()
 }
 
-/// The materials a package imports (`MI_`/`M_` packages), by leaf name, in
-/// import order: a mesh's default slot materials when its slots don't say.
-pub(in crate::app) fn material_import_names(header: &FZenPackageHeader) -> Vec<String> {
-    header
-        .imported_package_names
-        .iter()
-        .filter(|path| is_chimp_material_package(path))
-        .map(|path| path.rsplit('/').next().unwrap_or(path).to_owned())
-        .collect()
-}
+// The materials a package imports (`MI_`/`M_` packages), by leaf name, in
+// import order: a mesh's default slot materials when its slots don't say.
+// The engine's (`blam_tags::iostore::world::model_meshes`).
+pub(in crate::app) use blam_tags::iostore::world::model_meshes::material_import_names;
 
 fn decode_chimp_mesh_preview(
     world: &World,
@@ -497,7 +490,7 @@ fn decode_chimp_mesh_preview(
     (kind, preview, state)
 }
 
-fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
+fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> LoadedRenderModel {
     let mut preview = chimp_mesh_preview_base(
         mesh.vertices
             .iter()
@@ -509,28 +502,28 @@ fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
         let index_count =
             section.num_triangles.saturating_mul(3).min(preview.indices.len() as u32 - index_start);
         if index_count > 0 {
-            preview.batches.push(RenderModelPreviewBatch {
+            preview.batches.push(RenderModelBatch {
                 region_name: "mesh".to_owned(),
                 permutation_name: "default".to_owned(),
                 material_index: section.material_index,
                 index_start,
                 index_count,
                 flat_color: None,
-                layer: ModelPreviewLayer::Render,
+                layer: RenderModelLayer::Render,
                 outline: Default::default(),
                 sort_position: None,
             });
         }
     }
     if preview.batches.is_empty() && !preview.indices.is_empty() {
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: "mesh".to_owned(),
             permutation_name: "default".to_owned(),
             material_index: 0,
             index_start: 0,
             index_count: preview.indices.len() as u32,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -538,7 +531,7 @@ fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
     preview
 }
 
-fn chimp_static_mesh_preview(mesh: StaticMesh) -> RenderModelPreview {
+fn chimp_static_mesh_preview(mesh: StaticMesh) -> LoadedRenderModel {
     let mut preview = chimp_mesh_preview_base(
         mesh.vertices
             .iter()
@@ -546,14 +539,14 @@ fn chimp_static_mesh_preview(mesh: StaticMesh) -> RenderModelPreview {
         mesh.indices,
     );
     if !preview.indices.is_empty() {
-        preview.batches.push(RenderModelPreviewBatch {
+        preview.batches.push(RenderModelBatch {
             region_name: "mesh".to_owned(),
             permutation_name: "default".to_owned(),
             material_index: 0,
             index_start: 0,
             index_count: preview.indices.len() as u32,
             flat_color: None,
-            layer: ModelPreviewLayer::Render,
+            layer: RenderModelLayer::Render,
             outline: Default::default(),
             sort_position: None,
         });
@@ -564,8 +557,8 @@ fn chimp_static_mesh_preview(mesh: StaticMesh) -> RenderModelPreview {
 fn chimp_mesh_preview_base(
     vertices: impl IntoIterator<Item = ([f32; 3], [f32; 3])>,
     indices: Vec<u32>,
-) -> RenderModelPreview {
-    let mut preview = RenderModelPreview {
+) -> LoadedRenderModel {
+    let mut preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "mesh".to_owned(),
             permutations: vec!["default".to_owned()],
@@ -580,7 +573,7 @@ fn chimp_mesh_preview_base(
             preview.bounds_min[axis] = preview.bounds_min[axis].min(position[axis]);
             preview.bounds_max[axis] = preview.bounds_max[axis].max(position[axis]);
         }
-        preview.vertices.push(RenderModelPreviewVertex {
+        preview.vertices.push(RenderModelVertex {
             position,
             normal,
             // UE meshes reach the preview without a resolved tangent frame;

@@ -8,8 +8,15 @@ use blam_tags::bitmap::{Bitmap, BitmapDefinition};
 
 use super::layout::{Affine, GameStates, Motion, Values, curvature_basis, lay_out, safe_area, still_moving};
 use super::read::{Layer, Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_hud_bitmap};
-use crate::app::model_preview::common::image::Image;
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
+
+/// Image `index` of the bitmap at `path`, as a HUD widget samples it: the
+/// engine's decode, kept once per load. The GPU takes the bitmap's own
+/// blocks at their whole size where it has them (`gpu::upload_stored`).
+pub(crate) fn read_hud_bitmap(reader: &TagReader, path: &str, index: i16) -> Option<Gen3Bitmap> {
+    reader.read_gen3_bitmap(path, index, blam_tags::bitmap::SamplerKind::Texture2D)
+}
+use blam_sim::bitmaps::bitmap_images::Image;
 use super::pass::HudPass;
 use crate::app::model_preview::load::TagReader;
 
@@ -175,8 +182,8 @@ impl Blend {
     /// A Halo 2 pass's `alpha-blend`: added (`add`), multiplied, laid over
     /// already weighed by its alpha (custom, one and inverse alpha), or laid
     /// over.
-    fn of_h2(blend: Option<crate::app::model_preview::dx9::passes::Dx9Blend>) -> Self {
-        use crate::app::model_preview::dx9::passes::Dx9BlendFactor;
+    fn of_h2(blend: Option<blam_sim::render::render_blend_dx9::Dx9Blend>) -> Self {
+        use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
         match blend {
             None => Self::Opaque,
             Some(blend) if blend.destination == Dx9BlendFactor::One && blend.source == Dx9BlendFactor::SrcAlpha => {

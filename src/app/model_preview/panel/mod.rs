@@ -12,6 +12,7 @@ mod snapshot;
 pub(in crate::app) use snapshot::snapshot_chevron_id;
 pub(in crate::app) use section::*;
 mod functions;
+pub(in crate::app::model_preview) mod games;
 mod rows;
 pub(in crate::app::model_preview) use rows::{CardRows, name_cell, name_column_width, play_row, value_slider};
 mod view_menu;

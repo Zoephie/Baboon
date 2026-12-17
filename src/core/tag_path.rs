@@ -9,15 +9,14 @@
 
 use std::path::PathBuf;
 
-pub(crate) use blam_tags::paths::{relative_tag_path, resolve_tag_path};
+pub(crate) use blam_tags::paths::{
+    SEPARATOR, from_unreal, join, name, relative_tag_path, resolve_tag_path, strip_prefix_ignore_ascii_case, to_unreal,
+};
 
 /// The path relative to the tags folder that a tag path (or a folder's) names.
 pub(crate) fn to_relative(path: &str) -> PathBuf {
     segments(path).collect()
 }
-
-/// The separator between a tag path's folders and its name.
-pub(crate) const SEPARATOR: char = '\\';
 
 /// The folder a tag path is in, or `None` for a tag at the top of the tags
 /// folder: `objects\props\crate` is in `objects\props`.
@@ -98,26 +97,12 @@ pub(crate) fn is_windows_invalid_file_char(c: char) -> bool {
 /// already calls it by.
 pub(crate) use blam_tags::paths::is_windows_reserved_name as is_windows_device_name;
 
-/// `value` after `prefix`, when it starts with it in any ASCII letter case,
-/// as tag paths and the containers' package paths are compared. `None`, not
-/// a panic, when `prefix`'s length falls inside one of `value`'s characters.
-pub(crate) fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    value
-        .get(..prefix.len())
-        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
-        .map(|_| &value[prefix.len()..])
-}
 
 /// A tag path as two spellings of one tag compare: `\` separators, ASCII
 /// letter case folded. `Objects/Props\Crate` and `objects\props\crate`
 /// are the same. For comparing; never written.
 pub(crate) fn comparable(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
-}
-
-/// A tag path's last segment: `objects\props\crate` is `crate`.
-pub(crate) fn name(path: &str) -> &str {
-    path.rsplit_once(SEPARATOR).map_or(path, |(_, name)| name)
 }
 
 /// A tag path split before the extension its name ends in, or `None` when it
@@ -143,27 +128,8 @@ pub(crate) fn segments(path: &str) -> impl DoubleEndedIterator<Item = &str> {
     path.split(SEPARATOR).filter(|segment| !segment.is_empty())
 }
 
-/// `name` inside the folder `parent`; an empty `parent` is the top of the
-/// tags folder.
-pub(crate) fn join(parent: &str, name: &str) -> String {
-    if parent.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{parent}{SEPARATOR}{name}")
-    }
-}
 
-/// The Unreal path a Campaign Evolved pak files a tag path under, beneath its
-/// `Tags` root: `objects\crate` is `objects/crate`. Unreal separates with `/`.
-pub(crate) fn to_unreal(path: &str) -> String {
-    segments(path).collect::<Vec<_>>().join("/")
-}
 
-/// The tag path for an Unreal path beneath a Campaign Evolved pak's `Tags`
-/// root: the inverse of [`to_unreal`].
-pub(crate) fn from_unreal(path: &str) -> String {
-    path.split('/').filter(|segment| !segment.is_empty()).collect::<Vec<_>>().join("\\")
-}
 
 /// A tag path a person typed. Typing `/` is accepted and means `\`: this is
 /// the one place input in either form is taken, and it never leaves here.

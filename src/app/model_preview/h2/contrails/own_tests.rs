@@ -1,49 +1,17 @@
 //! Tests of `crate::app::model_preview::h2::contrails` that read through the preview (its kits and reader).
 
 // The imports the module these tests were written in had.
-#[allow(unused_imports)]
 use std::collections::VecDeque;
-#[allow(unused_imports)]
 use std::sync::Arc;
-#[allow(unused_imports)]
-use blam_tags::{TagFieldData, TagFile, TagStruct};
-#[allow(unused_imports)]
-use crate::app::model_preview::ce::options::{CeOption, FadeMode};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::contrail::{
-    ContrailScales, ContrailSequence, contrail_fade, contrail_frames, points_due, scaled_by,
-    spread_point, trim_done_tail,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::fields::{elements, has_flag};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::image::Image;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::view::{ViewFrame, posed_on};
-#[allow(unused_imports)]
-use crate::app::model_preview::functions::FunctionValues;
-#[allow(unused_imports)]
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
-#[allow(unused_imports)]
-use crate::app::model_preview::{
-    data::RenderModelPreviewMarker, common::clock::{SimClock, frame_steps}, load::TagReader,
-};
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::attachments::{CONTRAIL_MARKERS, h2_attachments_of, h2_markers};
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::lights::attachment_value;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::attached::attached;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::marker::MarkerFrame;
-#[allow(unused_imports)]
-use crate::app::model_preview::common::math::{checked_unit, cross, unit_or_up, unit_unless_under_micro};
-#[allow(unused_imports)]
-use crate::app::model_preview::common::random::{high16_over_65536, lcg_step};
+use blam_sim::tag_files::tag_options_halo1::FadeMode;
+use blam_sim::effects::contrails_common::ContrailScales;
+use blam_sim::render::render_view::ViewFrame;
+use blam_sim::objects::object_functions::FunctionValues;
+use blam_tags::render_method::AlphaBlendMode;
+use blam_sim::game::game_clock::frame_steps;
 
-#[allow(unused_imports)]
-use crate::app::model_preview::h2::contrails::*;
-use crate::app::model_preview::common::clock::resume_point;
+use blam_sim::effects::contrails_halo2::*;
+use blam_sim::game::game_clock::resume_point;
 
 /// A contrail's scale is the frame's function value, read per contrail -- not per
 /// contrail per step. A field that has just reset replays `PRE_ROLL` of its own history,
@@ -711,15 +679,15 @@ fn a_shape_comes_from_its_render_type_and_the_unsupported_have_none() {
 
 #[test]
 fn a_blend_comes_from_its_option_name() {
-    assert_eq!(blend_named("add"), Gen3Blend::Additive);
-    assert_eq!(blend_named("alpha blend"), Gen3Blend::AlphaBlend);
-    assert_eq!(blend_named("alpha-multiply add"), Gen3Blend::PreMultiplied);
-    assert_eq!(blend_named("multiply"), Gen3Blend::Multiply);
-    assert_eq!(blend_named("double multiply"), Gen3Blend::DoubleMultiply);
-    assert_eq!(blend_named("component max"), Gen3Blend::Maximum);
-    assert_eq!(blend_named("none"), Gen3Blend::Opaque);
+    assert_eq!(blend_named("add"), AlphaBlendMode::Additive);
+    assert_eq!(blend_named("alpha blend"), AlphaBlendMode::AlphaBlend);
+    assert_eq!(blend_named("alpha-multiply add"), AlphaBlendMode::PreMultipliedAlpha);
+    assert_eq!(blend_named("multiply"), AlphaBlendMode::Multiply);
+    assert_eq!(blend_named("double multiply"), AlphaBlendMode::DoubleMultiply);
+    assert_eq!(blend_named("component max"), AlphaBlendMode::Maximum);
+    assert_eq!(blend_named("none"), AlphaBlendMode::Opaque);
     for unmatched in ["subtract", "component min", "constant color blend", "inverse constant color blend"] {
-        assert_eq!(blend_named(unmatched), Gen3Blend::AlphaBlend, "{unmatched}");
+        assert_eq!(blend_named(unmatched), AlphaBlendMode::AlphaBlend, "{unmatched}");
     }
 }
 

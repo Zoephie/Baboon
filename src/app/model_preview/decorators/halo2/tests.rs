@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source, sweep};
 use crate::app::model_preview::load::TagReader;
-use super::ClassKind;
+use blam_sim::decorators::decorator_tag_definitions_halo2::ClassKind;
 use crate::core::game::GameId;
 
 /// With `BLAM_TEST_H2EK`: Delta Halo's ground cover reads its models and
@@ -22,7 +22,7 @@ fn a_halo_2_set_builds_its_models_and_sprites() {
     );
     assert!(data.notes.is_empty(), "{:?}", data.notes);
     let set = data
-        .preview
+        .model
         .decorators
         .as_ref()
         .expect("the set it was drawn from");
@@ -43,20 +43,20 @@ fn a_halo_2_set_builds_its_models_and_sprites() {
     assert_eq!(set.placed_total(), halo2.records.len());
     let each: Vec<usize> = (0..set.types.len()).map(|index| set.placed(index)).collect();
     assert_eq!(set.placed_counts(), each, "one pass counts as a pass per type does");
-    assert!(!data.preview.batches.is_empty());
+    assert!(!data.model.batches.is_empty());
     // A batch names a (shader, slot) material, of which there can be more
     // than there are shaders, and each material draws one of the set's.
-    for batch in &data.preview.batches {
-        assert!((batch.material_index as usize) < data.preview.materials.len());
+    for batch in &data.model.batches {
+        assert!((batch.material_index as usize) < data.model.materials.len());
     }
     assert!(
-        data.preview
+        data.model
             .materials
             .iter()
             .all(|material| halo2.shaders.contains(&material.shader_path))
     );
     assert!(
-        data.preview
+        data.model
             .materials
             .iter()
             .all(|material| material.shader_group == u32::from_be_bytes(*b"shad"))
@@ -75,9 +75,9 @@ fn every_halo_2_set_reads() {
                 .load(reference, "decorator_set", *b"DECR")
                 .map_err(|error| error.to_string())?;
             let mut notes = Vec::new();
-            let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
-            set.records = super::scatter_halo_2(&set, Default::default());
-            super::bake_halo_2(&set, 1.0);
+            let mut set = crate::app::model_preview::decorators::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
+            set.records = crate::app::model_preview::decorators::scatter_halo_2(&set, Default::default());
+            blam_sim::decorators::decorators_halo2::geometry::bake_halo_2(&set, 1.0);
             Ok::<_, String>(notes)
         })();
         match read {
@@ -107,9 +107,9 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
             *b"DECR",
         )
         .unwrap();
-    let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut Vec::new()).unwrap();
-    set.records = super::scatter_halo_2(&set, Default::default());
-    let lit = super::bake_halo_2(&set, 1.0);
+    let mut set = crate::app::model_preview::decorators::read_halo_2_set(&tag, Some(&reader), &mut Vec::new()).unwrap();
+    set.records = crate::app::model_preview::decorators::scatter_halo_2(&set, Default::default());
+    let lit = blam_sim::decorators::decorators_halo2::geometry::bake_halo_2(&set, 1.0);
     assert_eq!(
         lit.h2.decorator_fade.len(),
         lit.batches.len(),
@@ -121,8 +121,8 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
             .values()
             .all(|rate| [0.375, 0.1875, 0.125].contains(rate))
     );
-    let dim = super::bake_halo_2(&set, 0.5);
-    let brightness = |preview: &crate::app::model_preview::data::RenderModelPreview| {
+    let dim = blam_sim::decorators::decorators_halo2::geometry::bake_halo_2(&set, 0.5);
+    let brightness = |preview: &blam_sim::models::models::LoadedRenderModel| {
         preview
             .decorator_stream
             .iter()
@@ -136,7 +136,7 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
 /// dark one; one under 0 holds at black.
 #[test]
 fn a_vertex_colour_over_one_saturates_rather_than_wrapping() {
-    let [r, g, b, a] = super::geometry::vertex_color([1.5, -0.5, 0.5]);
+    let [r, g, b, a] = blam_sim::decorators::decorators_halo2::geometry::vertex_color([1.5, -0.5, 0.5]);
     assert_eq!(r, 1.0);
     assert_eq!(g, 0.0);
     assert!((b - 127.0 / 255.0).abs() < 1e-6, "{b}");

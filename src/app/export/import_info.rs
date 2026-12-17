@@ -2,7 +2,7 @@
 //! It owns export transformation and file-output preparation; interactive UI and document lifecycle management belong elsewhere.
 
 use super::*;
-use blam_tags::import_info;
+use blam_tags::tag_files::tag_import_definitions as import_info;
 
 pub(in crate::app) fn extract_import_info_for_entry(
     source: &TagSource,

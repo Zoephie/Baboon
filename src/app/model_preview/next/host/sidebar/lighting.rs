@@ -14,8 +14,9 @@ use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection};
-use crate::app::model_preview::next::editor::subjects::SubjectRef;
-use crate::app::model_preview::next::overlay::lights::{self, LightingData, ProbeKind};
+use blam_sim::scenario::scenario_subjects::SubjectRef;
+use blam_sim::scenario::scenario_lights::{LightingData, ProbeKind};
+use crate::app::model_preview::next::overlay::lights;
 use crate::app::model_preview::next::overlay::{self, CARD_LIGHTING, MARKER_HALF, count_line, element_list, element_text};
 use crate::app::ui_kit::button_icons::ButtonIcon;
 use crate::app::ui_kit::style::subtle_dark;

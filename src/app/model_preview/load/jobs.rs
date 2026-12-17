@@ -1,12 +1,22 @@
 //! The preview and overlay workers: the requests the UI starts and the handlers for what they send back.
 
 use crate::app::Baboon;
-use crate::app::{
-    kits::KitStamp,
-    model_preview::{data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID, RenderModelPreview}, state::{ModelPreviewState, ModelTagPanelTab}, animation::PreviewAnimationPlayback, selection::{compute_variant_selection, default_variant_index, reset_model_preview_selection}},
-    TagEntry, TagSource, shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
-    read_entry,
-};
+use crate::app::kits::KitStamp;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::data::NEXT_MODEL_GEOMETRY_ID;
+use blam_sim::models::models::LoadedRenderModel;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::state::ModelTagPanelTab;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
+use crate::app::model_preview::selection::compute_variant_selection;
+use crate::app::model_preview::selection::default_variant_index;
+use crate::app::model_preview::selection::reset_model_preview_selection;
+use crate::app::TagEntry;
+use crate::app::TagSource;
+use crate::app::shell::WorkerMessage;
+use crate::app::shell::spawn_worker;
+use crate::app::editor::is_object_family_group;
+use crate::app::read_entry;
 use blam_tags::TagFile;
 use eframe::egui;
 use super::load_model_preview;
@@ -14,7 +24,8 @@ use crate::core::source::TagEntryLocation;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use super::merge::merge_preview_append;
-use crate::app::model_preview::materials::{MaterialTextures, resolve_model_textures};
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::materials::resolve_model_textures;
 use super::overlays::{Overlay, OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -22,17 +33,17 @@ use std::sync::atomic::Ordering;
 /// A preview with its collision and physics overlays merged in, by the
 /// worker that built them, and the preview it merged them into.
 pub(in crate::app) struct MergedOverlays {
-    pub(in crate::app) base: Arc<RenderModelPreview>,
-    pub(in crate::app) merged: Arc<RenderModelPreview>,
+    pub(in crate::app) base: Arc<LoadedRenderModel>,
+    pub(in crate::app) merged: Arc<LoadedRenderModel>,
 }
 
 #[cfg(test)]
 impl MergedOverlays {
     /// What the worker sends for overlays built against `base`.
     pub(in crate::app::model_preview) fn for_test(
-        base: &Arc<RenderModelPreview>,
-        collision: Option<&RenderModelPreview>,
-        physics: Option<&RenderModelPreview>,
+        base: &Arc<LoadedRenderModel>,
+        collision: Option<&LoadedRenderModel>,
+        physics: Option<&LoadedRenderModel>,
     ) -> Self {
         Self { base: Arc::clone(base), merged: Arc::new(merge_overlays(base, collision, physics)) }
     }
@@ -41,10 +52,10 @@ impl MergedOverlays {
 /// `preview` with `collision` and `physics` appended, and the physics model's
 /// joint limits: what the worker merges.
 fn merge_overlays(
-    preview: &RenderModelPreview,
-    collision: Option<&RenderModelPreview>,
-    physics: Option<&RenderModelPreview>,
-) -> RenderModelPreview {
+    preview: &LoadedRenderModel,
+    collision: Option<&LoadedRenderModel>,
+    physics: Option<&LoadedRenderModel>,
+) -> LoadedRenderModel {
     let mut merged = preview.clone();
     if let Some(overlay) = collision {
         merge_preview_append(&mut merged, overlay);
@@ -87,7 +98,7 @@ impl Baboon {
         let geometry_id = data.geometry_id;
         // Merged on the worker: a deep copy of a big model is a hitch on the
         // UI thread, which then only swaps the result in.
-        let base = Arc::clone(&data.preview);
+        let base = Arc::clone(&data.model);
         let Some(entry) = kit.entry_for_key(key).cloned() else {
             return false;
         };
@@ -407,7 +418,7 @@ impl Baboon {
             // The worker merged into the preview shown when it started; one
             // replaced since (same load, new geometry) would lose what replaced
             // it, so the overlays are asked for again instead.
-            if merged.as_ref().is_some_and(|merged| !Arc::ptr_eq(&merged.base, &data.preview)) {
+            if merged.as_ref().is_some_and(|merged| !Arc::ptr_eq(&merged.base, &data.model)) {
                 return;
             }
             state.overlays_loaded = true;
@@ -416,7 +427,7 @@ impl Baboon {
             let Some(merged) = merged else {
                 return;
             };
-            data.preview = merged.merged;
+            data.model = merged.merged;
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
         }
         // The layer filter also consults region selection, so collision-only
@@ -446,7 +457,7 @@ pub(in crate::app::model_preview) struct PreviewLoadSettings {
     /// Halo 2 and later units: what the left hand holds, by path.
     pub(in crate::app::model_preview) secondary_weapon: Option<String>,
     /// Halo 2 and later units: their weapons, when an earlier load found them.
-    pub(in crate::app::model_preview) equippable: Option<Vec<crate::app::model_preview::weapons::Equippable>>,
+    pub(in crate::app::model_preview) equippable: Option<Vec<blam_sim::units::unit_animation::Equippable>>,
     /// What the load reads for: [`super::TagReader::game_shaders`].
     pub(in crate::app::model_preview) game_shaders: bool,
     /// The editing kit's root folder, as the kit names it: where Halo CE's
@@ -727,7 +738,7 @@ impl Baboon {
         if let Ok(data) = &result {
             // The LOD Model swap only holds while there is one to swap in.
             if !data
-                .preview
+                .model
                 .lod_model
                 .as_ref()
                 .is_some_and(|lod| lod.missing.is_none())
@@ -904,7 +915,7 @@ impl Baboon {
             return false;
         };
         let game_shaders = state.game_shaders;
-        if data.textures_for(game_shaders).is_some() || data.preview.materials.is_empty() {
+        if data.textures_for(game_shaders).is_some() || data.model.materials.is_empty() {
             return false;
         }
         let Some(source) = self.model.kits[kit_index]
@@ -914,7 +925,7 @@ impl Baboon {
         else {
             return false;
         };
-        let materials = data.preview.materials.clone();
+        let materials = data.model.materials.clone();
         let kit_root = self.model.kits[kit_index].source.as_ref().and_then(|source| source.kit_layout()).map(|layout| layout.root);
         let textures_id = data.textures_id;
         let stamp = KitStamp {
@@ -960,7 +971,7 @@ impl Baboon {
         key: &str,
         textures_id: u64,
         game_shaders: bool,
-        textures: Vec<MaterialTextures>,
+        textures: Vec<ResolvedMaterial>,
     ) {
         // The in-flight marker is cleared even for a stale result: one dropped
         // for a generation bump used to leave it set, and the preview then
@@ -997,7 +1008,7 @@ pub(in crate::app::model_preview) struct OpenedTag {
     tag: Arc<TagFile>,
     /// For a clean document, the file as the document last matched it: the
     /// worker reads the file instead if it no longer looks that way.
-    clean: Option<crate::core::document::disk::DiskStamp>,
+    clean: Option<blam_tags::tag_files::tag_files_sync::TagFileStamp>,
 }
 
 /// The open loose tags other than `own` a preview's load reads in place of
@@ -1074,12 +1085,12 @@ pub(in crate::app::model_preview) fn read_opened_tag(
     entry: &TagEntry,
     opened: Option<OpenedTag>,
 ) -> Result<Arc<TagFile>, String> {
-    use crate::core::document::disk::DiskCheck;
+    use blam_tags::tag_files::tag_files_sync::TagFileCheck;
     if let Some(OpenedTag { tag, clean }) = opened {
         let current = match (clean, &entry.location) {
             (None, _) => true,
             (Some(disk), TagEntryLocation::LooseFile(path)) => {
-                let same = disk.check(path) == DiskCheck::Same;
+                let same = disk.check(path) == TagFileCheck::Same;
                 // A clean document stands in for its file, so the work is
                 // noted as read from it, as reading the file would note it.
                 if same {
@@ -1099,7 +1110,7 @@ pub(in crate::app::model_preview) fn read_opened_tag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreviewBatch};
+    use blam_sim::models::models::{RenderModelLayer, RenderModelBatch};
 
     /// A weapon list is carried into a reload a setting caused, and listed
     /// again for one a changed file caused: the files it was read from.
@@ -1107,8 +1118,8 @@ mod tests {
     fn a_reload_for_a_changed_file_lists_the_weapons_again() {
         let mut state = ModelPreviewState::loaded_empty_for_test("characters\\cyborg\\cyborg.biped");
         if let Some(Ok(data)) = state.data.as_mut() {
-            data.ce.weapons = Some(crate::app::model_preview::ce::weapons::CeBipedWeapons {
-                equippable: Some(vec![crate::app::model_preview::ce::weapons::CeEquippable::for_test(
+            data.ce.weapons = Some(blam_sim::units::units_halo1::CeBipedWeapons {
+                equippable: Some(vec![blam_sim::units::units_halo1::CeEquippable::for_test(
                     "weapons\\rifle\\rifle",
                 )]),
                 hidden_clips: Default::default(),
@@ -1137,15 +1148,15 @@ mod tests {
         };
         let state = ModelPreviewState::loaded_empty_for_test(&key);
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
+        let (current, shown) = (data.geometry_id, Arc::clone(&data.model));
         app.views[id].caches.model_previews.insert(key.clone(), state);
         app.views[id].caches.model_previews.get_mut(&key).unwrap().overlays_pending = Some(current);
         // One triangle: a batch with no indices is skipped by the merge.
-        let overlay = || RenderModelPreview {
+        let overlay = || LoadedRenderModel {
             vertices: vec![Default::default(); 3],
             indices: vec![0, 1, 2],
-            batches: vec![RenderModelPreviewBatch {
-                layer: ModelPreviewLayer::Collision,
+            batches: vec![RenderModelBatch {
+                layer: RenderModelLayer::Collision,
                 index_count: 3,
                 ..Default::default()
             }],
@@ -1158,7 +1169,7 @@ mod tests {
         let batches = |app: &Baboon| {
             let state = &app.views[id].caches.model_previews[&key];
             let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-            data.preview.batches.len()
+            data.model.batches.len()
         };
         let before = batches(&app);
         app.handle_model_overlays_built(stamp, &key.clone(), current, Vec::new(), built());
@@ -1183,13 +1194,13 @@ mod tests {
         };
         let state = ModelPreviewState::loaded_empty_for_test(&key);
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
+        let (current, shown) = (data.geometry_id, Arc::clone(&data.model));
         app.views[id].caches.model_previews.insert(key.clone(), state);
-        let overlay = RenderModelPreview {
+        let overlay = LoadedRenderModel {
             vertices: vec![Default::default(); 3],
             indices: vec![0, 1, 2],
-            batches: vec![RenderModelPreviewBatch {
-                layer: ModelPreviewLayer::Collision,
+            batches: vec![RenderModelBatch {
+                layer: RenderModelLayer::Collision,
                 index_count: 3,
                 ..Default::default()
             }],
@@ -1202,14 +1213,14 @@ mod tests {
         app.handle_model_overlays_built(stamp, &key, current, Vec::new(), Some(stale));
         let state = &app.views[id].caches.model_previews[&key];
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        assert!(Arc::ptr_eq(&data.preview, &shown), "merged over a preview it was not built from");
+        assert!(Arc::ptr_eq(&data.model, &shown), "merged over a preview it was not built from");
         assert!(!state.overlays_loaded, "the overlays would never be asked for again");
         // Built against the preview shown: swapped in as it came.
         let fresh = MergedOverlays { base: shown, merged: Arc::clone(&merged) };
         app.handle_model_overlays_built(stamp, &key.clone(), current, Vec::new(), Some(fresh));
         let state = &app.views[id].caches.model_previews[&key];
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-        assert!(Arc::ptr_eq(&data.preview, &merged), "the worker's merge was not swapped in");
+        assert!(Arc::ptr_eq(&data.model, &merged), "the worker's merge was not swapped in");
         assert!(state.overlays_loaded);
     }
 
@@ -1222,14 +1233,14 @@ mod tests {
         let mut app = Baboon::for_test();
         let stamp = app.model.kit_stamp();
         let key = "file:a.model".to_owned();
-        let preview = RenderModelPreview {
+        let preview = LoadedRenderModel {
             materials: vec![Default::default()],
             ..Default::default()
         };
         let data =
             crate::app::model_preview::data::model_preview_data(key.clone(), key.clone(), preview, Vec::new());
         let (geometry_id, textures_id) = (data.geometry_id, data.textures_id);
-        let shown = Arc::clone(&data.preview);
+        let shown = Arc::clone(&data.model);
         let state = app.views[app.model.kits[0].id]
             .caches
             .model_previews
@@ -1238,7 +1249,7 @@ mod tests {
         state.data = Some(Ok(data));
         state.textures_pending = true;
 
-        let overlay = RenderModelPreview {
+        let overlay = LoadedRenderModel {
             materials: vec![Default::default()],
             ..Default::default()
         };
@@ -1278,14 +1289,15 @@ mod tests {
     /// still stops it waiting, so it can ask again.
     #[test]
     fn listed_weapons_land_in_the_load_that_asked_for_them() {
-        use crate::app::model_preview::weapons::{ListedWeapons, UnitWeapons};
+        use crate::app::model_preview::weapons::ListedWeapons;
+        use blam_sim::units::units::UnitWeapons;
         let mut app = Baboon::for_test();
         let stamp = app.model.kit_stamp();
         let key = "file:a.biped".to_owned();
         let mut data = crate::app::model_preview::data::model_preview_data(
             key.clone(),
             key.clone(),
-            RenderModelPreview::default(),
+            LoadedRenderModel::default(),
             Vec::new(),
         );
         data.weapons = Some(UnitWeapons::default());

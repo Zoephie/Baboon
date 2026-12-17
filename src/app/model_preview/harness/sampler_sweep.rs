@@ -23,18 +23,25 @@
 //! and a `NOTE` summary per game, and fails on any refusal. Without it, a
 //! fixed sample per game runs.
 
+use blam_sim::render::render_blend::RenderMethodDefinitionBlend;
 use super::kit::{kit_root, kit_source_at, tags_under};
 use super::wgpu_sweeps::h4_reflect;
-use crate::app::model_preview::data::RenderModelPreviewMaterial;
-use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Definition, Gen3Material, Gen3Sources, VERTEX_RIGID, VERTEX_SKINNED, read_h3_definition};
-use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource};
+use blam_sim::models::models::RenderModelMaterial;
+use blam_tags::render_method::AlphaBlendMode;
+use blam_tags::render_method::RenderMethodDefinition;
+use blam_render::render_methods::render_method_submit::Gen3Material;
+use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
+use blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_RIGID;
+use blam_shade::shader_compiler::shader_compiler_gen3::VERTEX_SKINNED;
+use blam_sim::render_methods::render_method_types::read_gen3_definition as read_h3_definition;
+use blam_shade::shader_compiler::material_shader_halo4::{H4_DEFINES, H4ShaderSource};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{resolve_caches, resolve_model_textures_with};
 use crate::core::game::GameId;
-use crate::core::hlsl::emit::Stage;
-use crate::core::hlsl::parse::Program;
-use crate::core::hlsl::wgpu::SamplerSlots;
-use crate::core::shader_interface::MAX_SAMPLERS;
+use blam_shade::hlsl::emit::Stage;
+use blam_shade::hlsl::parse::Program;
+use blam_shade::hlsl::wgpu_layout::SamplerSlots;
+use blam_shade::interface::MAX_SAMPLERS;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -93,7 +100,7 @@ fn slot_count(textures: &[String], groups: &[(String, u32)]) -> u32 {
 }
 
 /// Both stages' textures, each once, vertex stage first.
-fn union(vertex: &[(String, crate::core::hlsl::parse::TextureKind)], pixel: &[(String, crate::core::hlsl::parse::TextureKind)]) -> Vec<String> {
+fn union(vertex: &[(String, blam_shade::hlsl::parse::TextureKind)], pixel: &[(String, blam_shade::hlsl::parse::TextureKind)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for (name, _) in vertex.iter().chain(pixel) {
         if !names.contains(name) {
@@ -133,9 +140,9 @@ fn count_pass(tally: &mut Tally, grouping: &'static str, what: &str, textures: &
 /// `path` (a tag path) resolved as the app's object builder resolves a
 /// part's material: its Game Shaders material, or why not.
 fn resolve(reader: &TagReader, caches: &mut crate::app::model_preview::materials::ResolveCaches, path: &str, group: u32) -> Result<Arc<Gen3Material>, String> {
-    let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
+    let wanted = RenderModelMaterial { shader_path: path.to_owned(), shader_group: group, ..Default::default() };
     let resolved = resolve_model_textures_with(reader, caches, &[wanted]).remove(0);
-    resolved.gen3.ok_or_else(|| resolved.game_shaders_error.or(resolved.error).unwrap_or_default())
+    resolved.gen3.ok_or_else(|| resolved.description.game_shaders_error.or(resolved.description.error).unwrap_or_default())
 }
 
 /// Every `stride`th material tag of `extensions` under `root`, in order.
@@ -152,7 +159,7 @@ fn material_tags(root: &std::path::Path, extensions: &[&str], stride: usize) -> 
 /// reflects (world, and skinned or rigid as it lists them), and each
 /// definition entry's engine index.
 struct Family {
-    definition: Gen3Definition,
+    definition: RenderMethodDefinition,
     vertex_types: Vec<usize>,
     indices: Vec<(String, usize)>,
 }
@@ -160,7 +167,7 @@ struct Family {
 fn read_family(reader: &TagReader, path: &str) -> Option<Rc<Family>> {
     let definition = read_h3_definition(reader, path)?;
     let rmdf = reader.load(path, "render_method_definition", *b"rmdf").ok()?;
-    let listed: Vec<String> = crate::app::model_preview::common::fields::elements(rmdf.root(), "vertex_types")
+    let listed: Vec<String> = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "vertex_types")
         .into_iter()
         .filter_map(|element| element.read_enum_option("vertex type"))
         .collect();
@@ -175,7 +182,7 @@ fn read_family(reader: &TagReader, path: &str) -> Option<Rc<Family>> {
             .filter(|index| *index != VERTEX_RIGID || !listed.iter().any(|kind| kind == "skinned"))
             .collect()
     };
-    let indices = crate::app::model_preview::common::fields::elements(rmdf.root(), "entry_points")
+    let indices = blam_sim::tag_files::tag_fields::elements(rmdf.root(), "entry_points")
         .into_iter()
         .filter_map(|entry| Some((entry.read_enum_option("entry point")?, usize::try_from(entry.read_int_any("entry point")?).ok()?)))
         .collect();
@@ -218,7 +225,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
     let source = kit_source_at(&root, game);
     let reader = TagReader::new(&source);
     let mut caches = resolve_caches(&source);
-    let mut sources = Gen3Sources::new(&source);
+    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
     // Layer passes (transparents, Reach's water) draw through
     // `Halo3LayerMaterials` in every gen3 game, grouped by the method's bitmaps.
     let level_layers = true;
@@ -253,7 +260,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
         };
         // As `Halo3Material::new_with` reads them: the tag's own options.
         let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
-        let own_albedo = family.definition.blend(&options) != Gen3Blend::Opaque;
+        let own_albedo = family.definition.blend(&options) != AlphaBlendMode::Opaque;
         let mut candidates: Vec<(String, Rc<Vec<String>>)> = Vec::new();
         for entry in compiled_entries(&reader, &family_path, &family, &options) {
             for &vertex_type in &family.vertex_types {
@@ -282,7 +289,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
         let mut refused = false;
         match resolve(&reader, &mut caches, &path, group) {
             Ok(gen3) => {
-                let groups = crate::app::model_preview::next::games::halo3::materials::sampler_groups(&gen3);
+                let groups = blam_render::render_methods::render_method_submit::sampler_groups(&gen3);
                 for (pass, textures) in &candidates {
                     refused |= count_pass(&mut tally, "object", &format!("{game:?} {path}.{extension} {pass}"), textures, &groups);
                 }
@@ -297,7 +304,7 @@ fn sweep_gen3(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tall
                 blam_tags::render_method::ResolvedRenderMethod::resolve(&method, &rmdf, |option| reader.render_method_option(option).map(|o| (*o).clone()))
             });
             if let Some(resolved) = resolved {
-                let groups = crate::app::model_preview::next::games::halo3::level_frame::level_sampler_groups(&method, &resolved, reader.source.game());
+                let groups = blam_render::render::views::render_player_view::level_sampler_groups(&method, &resolved, reader.source().game());
                 for (pass, textures) in &candidates {
                     refused |= count_pass(&mut tally, "level", &format!("{game:?} {path}.{extension} {pass}"), textures, &groups);
                 }
@@ -376,7 +383,7 @@ fn sweep_h4(game: GameId, stride: usize, only: Option<&[&str]>) -> Option<Tally>
         tally.first.get_or_insert_with(|| path.clone());
         match resolve(&reader, &mut caches, &path, group) {
             Ok(gen3) => {
-                let groups = crate::app::model_preview::next::games::halo4::materials::material_sampler_groups(&gen3);
+                let groups = blam_render::render_methods::render_method_submit_halo4::material_sampler_groups(&gen3);
                 let mut refused = false;
                 for (pass, textures) in &candidates {
                     refused |= count_pass(&mut tally, "object", &format!("{game:?} {path}.material ({shader}) {pass}"), textures, &groups);
@@ -432,14 +439,16 @@ fn sampler_groups_fit_every_kit_material_pass() {
 /// `reach_water_layer_with`): the bitmap key, or the stand-in a name the
 /// method gives no bitmap falls to. Printed, for the water shaders named.
 fn reach_water_bindings(paths: &[&str], entry: &str) -> Vec<(String, Vec<(String, String)>)> {
-    use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState};
-    use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
-    use crate::app::model_preview::next::games::halo3::transparents::{LayerMaterials, MethodRef};
-    use crate::app::model_preview::next::scene::material::VertexKind;
+    use blam_render::render::views::render_player_view::Halo3LayerMaterials;
+    use blam_render::render::views::render_player_view::Halo3LevelState;
+    use blam_render::rasterizer::rasterizer_shader_definitions::Halo3Vertex;
+    use blam_render::render::render::LayerMaterials;
+    use blam_render::render::render::MethodRef;
+    use blam_render::render_methods::render_method_submit::VertexKind;
     let Some(root) = kit_root(GameId::HaloReach) else { return Vec::new() };
     let source = kit_source_at(&root, GameId::HaloReach);
     let definitions = crate::core::bundled::locate_definitions_root();
-    let mut materials = Halo3LayerMaterials::new(&source, &definitions, Arc::new(Halo3LevelState::default()));
+    let mut materials = Halo3LayerMaterials::new(&crate::app::model_preview::load::render_host::render_host(), &source, &definitions, Arc::new(Halo3LevelState::default()));
     paths
         .iter()
         .map(|path| {

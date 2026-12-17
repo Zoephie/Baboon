@@ -5,17 +5,24 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagEntry, TagNameIndex, TagSource};
-use crate::app::model_preview::ce::animation::{
-    ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose, load_object_animations,
-};
-use crate::app::{
-    model_preview::{common::model_glsl::MAX_PREVIEW_BONES, data::{ModelPreviewData, ModelVariantPreview, RenderModelPreview, RenderModelPreviewNode, model_preview_data}, state::ModelPreviewState, load::{build_render_preview, preview_skeleton_nodes}, selection::compute_variant_selection},
-    export::load_referenced_tag_from_source, editor::object_reference,
-};
+use crate::app::model_preview::ce::animation::load_object_animations;
+use blam_sim::animations::animation_data_halo1::{ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose};
+use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::models::ModelVariant;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+use crate::app::model_preview::data::model_preview_data;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::load::build_render_preview;
+use blam_sim::models::render_models::skeleton_nodes as preview_skeleton_nodes;
+use crate::app::model_preview::selection::compute_variant_selection;
+use crate::app::export::load_referenced_tag_from_source;
+use crate::app::editor::object_reference;
 use super::decode::decode_model_animation;
 use super::graph::list_model_animations;
 use super::*;
-use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use blam_sim::game::game_time::AUTHORED_TICK_RATE;
 use crate::app::model_preview::harness::kit::{kit_entry, kit_root, kit_source_at, kit_tag};
 
 /// The chief's model in a gen3 kit, without its extension.
@@ -66,7 +73,7 @@ fn halo_4_pelican_variant_reads_its_muted_nodes() {
     let path = std::path::Path::new(&root)
         .join("objects/vehicles/human/storm_pelican/storm_pelican.model");
     let variants =
-        crate::app::model_preview::load::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
+        blam_sim::models::models::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
     let cockpit = variants
         .iter()
         .find(|variant| variant.name == "m70_gunship_opaque_cockpit")
@@ -148,7 +155,7 @@ fn bind_pose_frame(nodes: &[RenderModelPreviewNode]) -> Vec<PreviewNodeTransform
 }
 
 fn preview_with_nodes(nodes: Vec<RenderModelPreviewNode>) -> ModelPreviewData {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         nodes,
         ..Default::default()
     };
@@ -165,7 +172,7 @@ fn a_bind_pose_animation_skins_every_node_to_identity() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -199,7 +206,7 @@ fn a_translated_root_moves_the_skin_by_the_delta() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -225,7 +232,7 @@ fn armature_positions_follow_the_current_animation_pose() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     let animated = armature_node_positions(&data, &state);
 
@@ -247,7 +254,7 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     frame[0].translation[0] += 0.5;
     frame[1].translation[2] += 0.75;
     let mut data = preview_with_nodes(nodes);
-    data.variants = vec![ModelVariantPreview {
+    data.variants = vec![ModelVariant {
         name: "muted".to_owned(),
         regions: Default::default(),
         hidden_regions: Default::default(),
@@ -257,7 +264,7 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     let unmuted = armature_node_positions(&data, &state);
     state.selected_variant = Some(0);
@@ -309,10 +316,10 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     let mut state = ModelPreviewState::default();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
         loop_frame: 1,
-        ..PreviewAnimationPose::new(0, frames, &data.preview.nodes)
+        ..PreviewAnimationPose::new(0, frames, &data.model.nodes)
     }));
     let offset_at = |state: &mut ModelPreviewState, frames: f32| {
-        state.animation.time = frames / TICKS_PER_SECOND;
+        state.animation.time = frames / AUTHORED_TICK_RATE;
         armature_node_positions(&data, state)[0][0] - bind[0][0]
     };
 
@@ -333,7 +340,7 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         restarting,
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     assert!(
         (offset_at(&mut state, 3.25) - 0.25).abs() < 1e-4,
@@ -356,10 +363,10 @@ fn without_interpolation_the_pose_holds_each_frame() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![first, second],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     state.animation.looped = false;
-    state.animation.time = 0.5 / TICKS_PER_SECOND;
+    state.animation.time = 0.5 / AUTHORED_TICK_RATE;
 
     let blended = armature_node_positions(&data, &state);
     assert!(
@@ -375,7 +382,7 @@ fn without_interpolation_the_pose_holds_each_frame() {
     );
     assert_eq!(playback_frame_position(&state.animation, 2), 0.0);
 
-    state.animation.time = 1.0 / TICKS_PER_SECOND;
+    state.animation.time = 1.0 / AUTHORED_TICK_RATE;
     let next = armature_node_positions(&data, &state);
     assert!(
         (next[0][0] - bind[0][0] - 1.0).abs() < 1e-4,
@@ -398,7 +405,7 @@ fn stop_restores_bind_pose_without_unloading_the_animation() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         2,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
     state.animation.stopped = true;
 
@@ -419,7 +426,7 @@ fn a_node_missing_from_the_pose_stays_at_bind() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
-        &data.preview.nodes,
+        &data.model.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -465,8 +472,8 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
                 .and_then(|tag| build_render_preview(&tag, None))
                 .expect("render preview");
         assert!(
-            !preview.nodes.is_empty() && preview.nodes.len() <= MAX_PREVIEW_BONES,
-            "{rel}: {} nodes outside the bone budget of {MAX_PREVIEW_BONES}",
+            !preview.nodes.is_empty() && preview.nodes.len() <= SKINNING_NODE_LIMIT,
+            "{rel}: {} nodes outside the bone budget of {SKINNING_NODE_LIMIT}",
             preview.nodes.len()
         );
         // Reach meshes store palette-LOCAL blend indices behind a per-mesh
@@ -665,11 +672,11 @@ fn plays_a_classic_idle(source: &TagSource, entry: &TagEntry, game: &str, idle: 
         &Default::default(),
     )
     .expect("preview loads");
-    let nodes = &data.preview.nodes;
+    let nodes = &data.model.nodes;
 
     // Before the engine read skinning for these games, every vertex was on node 0.
     let skinned: std::collections::BTreeSet<usize> = data
-        .preview
+        .model
         .vertices
         .iter()
         .flat_map(|vertex| {
@@ -893,7 +900,7 @@ fn an_object_previews_through_its_model() {
         &crate::app::model_preview::load::PreviewLoadSettings::default(),
     )
     .expect("the vehicle's model loads");
-    assert!(!data.preview.batches.is_empty());
+    assert!(!data.model.batches.is_empty());
     assert!(!data.variants.is_empty(), "variants come from the .model");
     let list = list_model_animations(&source, &entry).expect("animation list");
     assert!(!list.is_empty());

@@ -22,7 +22,7 @@ impl Baboon {
         &mut self,
         kit: KitId,
         key: &str,
-        result: Result<(TagFile, Option<DiskStamp>), String>,
+        result: Result<(TagFile, Option<TagFileStamp>), String>,
     ) {
         // Routed by kit id rather than generation: a parsed document stays
         // valid across a source reload, and must land in the kit that asked
@@ -282,9 +282,9 @@ impl Baboon {
     /// The loose file's stamp now, which a document read from it records so
     /// the disk-change check can tell when the file moves on. A container tag
     /// has no loose file, and gets `None`.
-    fn loose_disk_stamp(&self, kit: usize, key: &str) -> Option<DiskStamp> {
+    fn loose_disk_stamp(&self, kit: usize, key: &str) -> Option<TagFileStamp> {
         self.model.entry_for_key_in(kit, key).and_then(|entry| match &entry.location {
-            TagEntryLocation::LooseFile(path) => DiskStamp::of_file(path).ok(),
+            TagEntryLocation::LooseFile(path) => TagFileStamp::of_file(path).ok(),
             _ => None,
         })
     }
@@ -439,7 +439,7 @@ mod tests {
             label: "test".to_owned(),
             names,
             game: Some(game),
-            reverse_dependencies: Some(std::sync::Arc::new(ReverseDependencyIndex::default())),
+            reverse_dependencies: Some(std::sync::Arc::new(TagDependencies::default())),
             complete_scan: false,
             ..LoadedSourceData::for_test(
                 crate::core::source::TagSource::LooseFolder {
@@ -479,7 +479,7 @@ mod tests {
                 .expect("a tag"),
         );
         document.dirty.touch();
-        document.disk = DiskStamp::of_file(&file).ok();
+        document.disk = TagFileStamp::of_file(&file).ok();
         let before = document.tag().write_to_bytes().expect("the edited bytes");
         app.model.kits[0].parsed_tags.insert(key.clone(), document);
 
@@ -528,7 +528,7 @@ mod tests {
                 .expect("a tag"),
         );
         document.dirty.touch();
-        document.disk = DiskStamp::of_file(&file).ok();
+        document.disk = TagFileStamp::of_file(&file).ok();
         let before = document.tag().write_to_bytes().expect("the edited bytes");
         app.model.kits[0].parsed_tags.insert(key.clone(), document);
 
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn a_document_opened_from_a_read_is_stamped_and_its_banner_cleared() {
         let (mut app, key, file) = kit_with_one_tag("read-stamp");
-        let stamp = DiskStamp::of_file(&file).ok();
+        let stamp = TagFileStamp::of_file(&file).ok();
         app.model.kits[0].disk.notices.insert(key.clone(), DiskNotice::Changed(stamp.unwrap()));
         let tag = TagFile::read(&file).expect("the tag reads");
         app.insert_read_document(0, &key, tag);
@@ -585,7 +585,7 @@ mod tests {
         );
         // Stale on purpose: the reimport rewrote the file, and the new document
         // has to carry the new stamp rather than this one.
-        let stale = DiskStamp::of_file(&file).ok();
+        let stale = TagFileStamp::of_file(&file).ok();
         document.disk = stale;
         let replaced_id = document.id;
         app.model.kits[0].parsed_tags.insert(key.clone(), document);

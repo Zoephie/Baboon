@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::document::apply::{apply_field_edit, apply_one_block_op_with_targets};
-use crate::core::document::ops::{BlockOp, BlockOpKind};
+use crate::core::document::ops::{BlockOp, BlockEdit};
 use blam_tags::TagFile;
 
 const GAMES: [&str; 7] = [
@@ -16,8 +16,8 @@ const GAMES: [&str; 7] = [
 fn op(
     tag: &mut TagFile,
     path: &str,
-    kind: BlockOpKind,
-    targets: &blam_tags::index_targets::IndexTargets,
+    kind: BlockEdit,
+    targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
 ) {
     apply_one_block_op_with_targets(
         tag,
@@ -30,7 +30,7 @@ fn op(
     .unwrap();
 }
 
-fn ensure_holder(tag: &mut TagFile, path: &str, targets: &blam_tags::index_targets::IndexTargets) {
+fn ensure_holder(tag: &mut TagFile, path: &str, targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets) {
     let mut prefix = String::new();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
         if let Some((block, index)) = segment.split_once('[') {
@@ -49,7 +49,7 @@ fn ensure_holder(tag: &mut TagFile, path: &str, targets: &blam_tags::index_targe
                 .len()
                 <= index
             {
-                op(tag, &block_path, BlockOpKind::Add, targets);
+                op(tag, &block_path, BlockEdit::Add, targets);
             }
         }
         if !prefix.is_empty() {
@@ -63,7 +63,7 @@ fn seed(
     tag: &mut TagFile,
     path: &str,
     names: [&str; 2],
-    targets: &blam_tags::index_targets::IndexTargets,
+    targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
 ) {
     if let Some((parent, _)) = path.rsplit_once('/') {
         ensure_holder(tag, parent, targets);
@@ -76,7 +76,7 @@ fn seed(
             .as_block()
             .unwrap()
             .len();
-        op(tag, path, BlockOpKind::Add, targets);
+        op(tag, path, BlockEdit::Add, targets);
         let label = if path.ends_with("Actors") { "Actor name" } else { "name" };
         apply_field_edit(tag, &format!("{path}[{index}]/{label}"), name).unwrap();
     }
@@ -98,7 +98,7 @@ fn verify(
     target_path: &str,
     alternate: Option<&str>,
 ) {
-    let targets = blam_tags::index_targets::IndexTargets::load(
+    let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(
         crate::core::bundled::locate_definitions_root().join(game),
     )
     .unwrap();
@@ -149,25 +149,25 @@ fn verify(
             apply_field_edit(&mut tag, selector, "1").unwrap();
         }
         if let Some(alternate) = alternate {
-            op(&mut tag, alternate, BlockOpKind::Insert(0), &targets);
+            op(&mut tag, alternate, BlockEdit::Insert(0), &targets);
             assert_eq!(
                 value(&tag, &path),
                 1,
                 "{game} {path}: unrelated parent must not remap this index"
             );
         }
-        op(&mut tag, target_path, BlockOpKind::Insert(0), &targets);
+        op(&mut tag, target_path, BlockEdit::Insert(0), &targets);
         assert_eq!(value(&tag, &path), 2, "{game} {path}");
         op(
             &mut tag,
             target_path,
-            BlockOpKind::Reorder {
+            BlockEdit::Reorder {
                 order: vec![2, 0, 1],
             },
             &targets,
         );
         assert_eq!(value(&tag, &path), 0, "{game} {path}");
-        op(&mut tag, target_path, BlockOpKind::Delete(0), &targets);
+        op(&mut tag, target_path, BlockEdit::Delete(0), &targets);
         assert_eq!(value(&tag, &path), -1, "{game} {path}");
     }
 }
@@ -203,12 +203,12 @@ fn indirect_damage_section_uses_named_sections() {
             "new damage info[0]/damage sections",
             None,
         );
-        let targets = blam_tags::index_targets::IndexTargets::load(
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(
             crate::core::bundled::locate_definitions_root().join(game),
         )
         .unwrap();
         let mut tag = TagFile::new(crate::app::test_definition_path(&format!("{game}/model.json"))).unwrap();
-        op(&mut tag, "new damage info", BlockOpKind::Add, &targets);
+        op(&mut tag, "new damage info", BlockEdit::Add, &targets);
         let tag = TagFile::read_from_bytes(&tag.write_to_bytes().unwrap()).unwrap();
         assert_eq!(
             tag.root().field_path("new damage info[0]/indirect damage section").unwrap().field_type(),
@@ -309,7 +309,7 @@ fn installed_h3_custom_indices_resolve_named_entries() {
         root: TagStruct<'_>,
         prefix: &str,
         counts: &mut std::collections::BTreeMap<String, usize>,
-        targets: &blam_tags::index_targets::IndexTargets,
+        targets: &blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets,
     ) {
         for field in holder.fields_all() {
             let path = format!("{prefix}/{}#{}", field.clean_name(), field.ordinal());
@@ -351,7 +351,7 @@ fn installed_h3_custom_indices_resolve_named_entries() {
     }
     let definitions = crate::core::bundled::locate_definitions_root();
     let targets =
-        blam_tags::index_targets::IndexTargets::load(definitions.join("halo3_mcc")).unwrap();
+        blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(definitions.join("halo3_mcc")).unwrap();
     for (relative, group, blocks, required) in [
         (
             "levels/solo/030_outskirts/030_outskirts.scenario",
@@ -490,7 +490,7 @@ fn thespian_and_cue_tasks_follow_their_objective() {
 fn sync_action_actor_types_use_the_character_palette() {
     let path = "thespian[0]/Lines[0]/Sync Actions[0]/Actors[0]/Actor type";
     for game in THESPIAN_GAMES {
-        let targets = blam_tags::index_targets::IndexTargets::load(
+        let targets = blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets::load(
             crate::core::bundled::locate_definitions_root().join(game),
         )
         .unwrap();
@@ -500,10 +500,10 @@ fn sync_action_actor_types_use_the_character_palette() {
         .unwrap();
         ensure_holder(&mut tag, path.rsplit_once('/').unwrap().0, &targets);
         for _ in 0..2 {
-            op(&mut tag, "character palette", BlockOpKind::Add, &targets);
+            op(&mut tag, "character palette", BlockEdit::Add, &targets);
         }
         apply_field_edit(&mut tag, path, "1").unwrap();
-        op(&mut tag, "character palette", BlockOpKind::Insert(0), &targets);
+        op(&mut tag, "character palette", BlockEdit::Insert(0), &targets);
         assert_eq!(value(&tag, path), 2, "{game}");
     }
 }

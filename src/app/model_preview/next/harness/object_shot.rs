@@ -61,17 +61,21 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
-use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
-use crate::app::model_preview::next::host::object_draws::build_object_draws;
-use crate::app::model_preview::next::host::object_view::{ObjectDraw, draw_with_frame};
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::cache::Budget;
+use blam_render::cache::ResourceCaches;
+use blam_render::rasterizer::Gpu;
+use blam_render::rasterizer::SceneTargets;
+use blam_render::render::views::render_object_view_draws::build_object_draws;
+use blam_render::render::views::render_object_view::ObjectDraw;
+use blam_render::render::views::render_object_view::draw_with_frame;
 use crate::app::model_preview::next::host::snapshot::{SnapshotDraw, SnapshotDrawn, draw_snapshot};
-use crate::app::model_preview::next::stages::FrameStats;
+use blam_render::render::FrameStats;
 use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotRequest};
 use crate::core::source::TagSource;
 
-use super::shot::{Shot, shoot_into};
+use blam_render::harness::shot::Shot;
+use blam_render::harness::shot::shoot_into;
 
 /// Times a frame is drawn again while its pipelines are still being built.
 const PIPELINE_ROUNDS: usize = 8;
@@ -87,7 +91,7 @@ impl ObjectRig {
     /// `frame`'s draws from the kit `source` (as the panel gives it), their
     /// shaders registered.
     pub(in crate::app::model_preview) fn build(gpu: &Gpu, source: Option<&TagSource>, frame: &ModelGpuFrame) -> Result<Self, String> {
-        let (draws, notes) = build_object_draws(source, frame, &[])?;
+        let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), source, frame, &[])?;
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         for draw in &draws {
             draw.register(&mut caches.shaders);
@@ -223,7 +227,7 @@ pub(in crate::app::model_preview) fn step_to_shot(
     options: &crate::app::model_preview::harness::shot::ShotOptions,
     loaded: &mut crate::app::model_preview::harness::shot::ShotFrame,
 ) {
-    use crate::app::model_preview::ce::frame::object_states;
+    use blam_sim::objects::objects_halo1::object_states;
     let targets = SceneTargets::new(gpu, [64, 64]);
     let crate::app::model_preview::harness::shot::ShotFrame { frame, .. } = loaded;
     if options.vision {
@@ -245,16 +249,16 @@ pub(in crate::app::model_preview) fn step_to_shot(
     }
     let crate::app::model_preview::harness::shot::ShotFrame { data, state, frame, .. } = loaded;
     if fire {
-        let weapon = data.preview.ce.firing.last().expect("a weapon to fire");
+        let weapon = data.model.ce.firing.last().expect("a weapon to fire");
         let fired = state.ce.shots.entry((data.geometry_id, weapon.object)).or_default();
         let effect = fired.fire(weapon, text.parse().expect("a trigger index"), state.ce.event_scales[0], frame.time);
         // With the effects dropped (`H2_SHOT_DROP=ce.effects`) the shot
         // still raises the weapon's inputs, and plays nothing.
-        if let Some(effect) = effect.filter(|at| *at < data.preview.ce.effects.len()) {
+        if let Some(effect) = effect.filter(|at| *at < data.model.ce.effects.len()) {
             frame.ce.plays.counts[effect] += 1;
         }
     }
-    for (index, effect) in data.preview.ce.effects.iter().enumerate() {
+    for (index, effect) in data.model.ce.effects.iter().enumerate() {
         if let Some(event) = effect.event.as_ref().filter(|event| !fire && event.name.contains(text)) {
             eprintln!("NOTE playing {}", event.name);
             frame.ce.plays.counts[index] += 1;
@@ -264,7 +268,7 @@ pub(in crate::app::model_preview) fn step_to_shot(
     while at < end {
         at = (at + 1.0 / 60.0).min(end);
         frame.time = at;
-        frame.ce.objects = object_states(data, &state.ce.function_inputs, &state.ce.shots, at);
+        frame.ce.objects = object_states(&data.object, data.geometry_id, &state.ce.function_inputs, &state.ce.shots, at);
         frame.ce.points = frame.ce_point_lights();
         rig.draw_into(gpu, frame, &targets);
     }
@@ -350,7 +354,7 @@ mod tests {
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(shot_game()) else {
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("h2_shot") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("h2_shot") else {
             return;
         };
         eprintln!("adapter {}", gpu.adapter_key());
@@ -414,7 +418,7 @@ mod tests {
             eprintln!("the_shot_tool_plays_an_event_to_the_shot: kit skipped (no Halo CE kit)");
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("the_shot_tool_plays_an_event_to_the_shot") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("the_shot_tool_plays_an_event_to_the_shot") else {
             return;
         };
         let shot = Shot { model: "characters\\cyborg\\cyborg".to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some("biped".to_owned()) };
@@ -445,14 +449,14 @@ mod tests {
     /// Run alone: the switch is process-wide.
     #[test]
     fn shadowgen_object_view_shots() {
-        use crate::app::model_preview::next::games::halo3::materials::SELF_SHADOW_OWN_OFF;
+        use blam_render::render_methods::render_method_submit::SELF_SHADOW_OWN_OFF;
         use crate::core::game::GameId;
         use std::sync::atomic::Ordering;
         let (Some(dir), Ok(models)) = (std::env::var_os("BABOON_SHADOWGEN_SHOTS"), std::env::var("BABOON_SHADOWGEN_MODELS")) else {
             eprintln!("skip: BABOON_SHADOWGEN_SHOTS / BABOON_SHADOWGEN_MODELS not set");
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("shadowgen_object_view_shots") else { return };
+        let Some(gpu) = blam_render::harness::device::gpu_for("shadowgen_object_view_shots") else { return };
         for spec in models.split(',') {
             let (game, rest) = spec.split_once(':').expect("<game>:<model>@<yaw>");
             let (model, yaw) = rest.split_once('@').unwrap_or((rest, "0.6"));
@@ -480,7 +484,7 @@ mod tests {
     /// Every feature but the particles left out, so what a play changes is
     /// what its particles draw (no light, flare or screen effect).
     fn particles_only() -> Vec<String> {
-        use crate::app::model_preview::common::features::paths;
+        use blam_sim::models::model_features::paths;
         paths::ALL.iter().filter(|path| **path != paths::PARTICLES).map(|path| (*path).to_owned()).collect()
     }
 
@@ -503,7 +507,7 @@ mod tests {
             (GameId::HaloReach, "objects\\characters\\spartans\\spartans", None, "shield"),
             (GameId::Halo2, "objects\\characters\\masterchief\\masterchief", None, "shield"),
         ];
-        let Some(gpu) = super::super::device::gpu_for("an_effects_card_play_draws_its_particles_in_each_game") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("an_effects_card_play_draws_its_particles_in_each_game") else {
             return;
         };
         let mut tried = 0;
@@ -550,8 +554,8 @@ mod tests {
     /// systems show.
     #[test]
     fn halo4_armor_effects_draw_only_on_their_shown_permutation() {
-        use crate::app::model_preview::common::attached::Attached;
-        use crate::app::model_preview::common::features::paths::PARTICLES;
+        use blam_sim::objects::object_attachments::Attached;
+        use blam_sim::models::model_features::paths::PARTICLES;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
             eprintln!("halo4_armor_effects_draw_only_on_their_shown_permutation: kit skipped");
@@ -579,13 +583,13 @@ mod tests {
         let unplaced: Vec<bool> = loaded.frame.preview.particles.iter().enumerate().filter(|(_, system)| system.only_under().is_none()).map(|(index, _)| loaded.frame.shown.is(PARTICLES, index)).collect();
         assert!(unplaced.iter().all(|shown| *shown), "control: a system on no permutation shows");
         // The control: the panel picks `armor_fx_00`.
-        loaded.state.region_selections.insert("armor_fx".to_owned(), crate::app::model_preview::state::ModelRegionSelection { enabled: true, permutation: "armor_fx_00".to_owned() });
+        loaded.state.region_selections.insert("armor_fx".to_owned(), blam_sim::models::render_model_markers::ModelRegionSelection { enabled: true, permutation: "armor_fx_00".to_owned() });
         let picked = crate::app::model_preview::frame::build_frame(&loaded.data, &loaded.state, loaded.rect, 2.0, loaded.frame.background, &[]);
         let flame = armor(&picked);
         assert!(flame.iter().any(|(permutation, shown)| permutation == "armor_fx_00" && *shown), "control: armor_fx_00's systems show: {flame:?}");
         assert!(flame.iter().all(|(permutation, shown)| *shown == (permutation == "armor_fx_00")), "only that permutation's: {flame:?}");
         // The picture at rest: nothing of the armor effect draws.
-        let Some(gpu) = super::super::device::gpu_for("halo4_armor_effects_draw_only_on_their_shown_permutation") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("halo4_armor_effects_draw_only_on_their_shown_permutation") else {
             return;
         };
         let with = shoot_with_options(gpu, &source, &shot, &options(true));
@@ -614,7 +618,7 @@ mod tests {
             eprintln!("halo4_hologram_draws_over_the_grid: kit skipped");
             return;
         };
-        let Some(gpu) = super::super::device::gpu_for("halo4_hologram_draws_over_the_grid") else {
+        let Some(gpu) = blam_render::harness::device::gpu_for("halo4_hologram_draws_over_the_grid") else {
             return;
         };
         let shot = Shot { model: "objects\\characters\\storm_cortana\\storm_cortana".to_owned(), shaders: true, lights: true, yaw: 0.3, pitch: 0.15, kind: Some("biped".to_owned()) };
@@ -651,8 +655,11 @@ mod tests {
     #[test]
     #[allow(clippy::neg_cmp_op_on_partial_ord, reason = "the negated compare is meant: NaN takes the other branch")]
     fn halo3_shield_collapse_runs_the_shield() {
-        use crate::app::model_preview::functions::{CURRENT_SHIELD_DAMAGE, SHIELD_DEPLETED, SHIELD_VITALITY};
-        use crate::app::model_preview::gen3::shield_quantities::{gen3_shield_showing, object_shield_of};
+        use blam_sim::objects::object_functions::CURRENT_SHIELD_DAMAGE;
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
+        use blam_sim::objects::damage_reach::gen3_shield_showing;
+        use blam_sim::objects::damage_reach::object_shield_of;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo3) else {
             eprintln!("halo3_shield_collapse_runs_the_shield: kit skipped");
@@ -694,7 +701,9 @@ mod tests {
     /// effect's on. The control: nothing played keeps the shield whole.
     #[test]
     fn reach_shield_collapse_runs_the_section() {
-        use crate::app::model_preview::functions::{CURRENT_SHIELD_DAMAGE, SHIELD_DEPLETED, SHIELD_VITALITY};
+        use blam_sim::objects::object_functions::CURRENT_SHIELD_DAMAGE;
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::HaloReach) else {
             eprintln!("reach_shield_collapse_runs_the_section: kit skipped");
@@ -739,7 +748,8 @@ mod tests {
     /// shield whole.
     #[test]
     fn halo4_shield_collapse_runs_the_section() {
-        use crate::app::model_preview::functions::{SHIELD_DEPLETED, SHIELD_VITALITY};
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
             eprintln!("halo4_shield_collapse_runs_the_section: kit skipped");
@@ -778,7 +788,8 @@ mod tests {
     /// effect's input comes on. The control: nothing played leaves it whole.
     #[test]
     fn halo2_shield_collapse_runs_the_shield() {
-        use crate::app::model_preview::functions::{SHIELD_DEPLETED, SHIELD_VITALITY};
+        use blam_sim::objects::object_functions::SHIELD_DEPLETED;
+        use blam_sim::objects::object_functions::SHIELD_VITALITY;
         use crate::core::game::GameId;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
             eprintln!("halo2_shield_collapse_runs_the_shield: kit skipped");

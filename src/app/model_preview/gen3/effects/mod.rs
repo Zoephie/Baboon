@@ -1,8 +1,9 @@
 //! The gen3 games' effects: lens flares, light volumes, beams and contrails, and area screen effects.
 
-pub(crate) mod flares;
+#[cfg(test)]
+mod flares;
 pub(crate) mod light_volumes;
-pub(crate) mod ripples;
-pub(crate) mod screen;
-pub(crate) mod screen_materials;
-pub(crate) mod strips;
+#[cfg(test)]
+mod screen;
+#[cfg(test)]
+mod strips;

@@ -24,7 +24,7 @@ impl Baboon {
     pub(in crate::app) fn handle_reverse_dependencies_built(
         &mut self,
         stamp: KitStamp,
-        index: ReverseDependencyIndex,
+        index: TagDependencies,
         missing: usize,
     ) {
         // A stale build (the source reloaded while it ran) owns none of the
@@ -115,7 +115,7 @@ impl Baboon {
 }
 
 pub(in crate::app) fn normalize_ref(rel_path: &str) -> String {
-    crate::core::source::normalize_dependency_path(rel_path)
+    crate::core::source::normalize_tag_dependency_path(rel_path)
 }
 
 /// `field_path` as the editor spells it: an inherited wrapper (`object`,
@@ -198,29 +198,10 @@ pub(in crate::app) fn dependency_entry_reference_path(
     reference_path_without_group_extension(&entry.display_path, entry.group_tag, names)
 }
 
-/// The file extension of `group_tag`: the definitions' name for it first
-/// (covers every group, e.g. collision_model/physics_model), then the
-/// built-in table.
-pub(in crate::app) fn group_extension(names: &TagNameIndex, group_tag: u32) -> Option<&str> {
-    names
-        .name_for(group_tag)
-        .or_else(|| group_tag_to_extension(group_tag))
-}
-
-/// `rel` without a trailing `.ext`, in any case: a reference that already
-/// carries its extension would otherwise get a second one appended.
-pub(in crate::app) fn strip_extension_ci<'a>(rel: &'a str, ext: &str) -> &'a str {
-    if ext.is_empty() {
-        return rel;
-    }
-    let Some(dot) = rel.len().checked_sub(ext.len() + 1) else {
-        return rel;
-    };
-    match rel.get(dot..) {
-        Some(tail) if tail.starts_with('.') && tail[1..].eq_ignore_ascii_case(ext) => &rel[..dot],
-        _ => rel,
-    }
-}
+// What a reference's path is, for a tag path of a group, is the engine's.
+pub(in crate::app) use blam_tags::paths::{
+    group_extension, reference_path_without_group_extension, strip_extension_ignore_ascii_case,
+};
 
 pub(in crate::app) fn normalized_reference_lookup_path(
     path: &str,
@@ -229,7 +210,7 @@ pub(in crate::app) fn normalized_reference_lookup_path(
 ) -> String {
     let path = sanitize_ref_path(path);
     match group_extension(names, group_tag) {
-        Some(extension) => normalize_ref(strip_extension_ci(&path, extension)),
+        Some(extension) => normalize_ref(strip_extension_ignore_ascii_case(&path, extension)),
         None => normalize_ref(&path),
     }
 }
@@ -252,20 +233,6 @@ pub(in crate::app) fn container_entry_for_reference<'a>(
             && normalized_reference_lookup_path(&entry.display_path, entry.group_tag, names)
                 == target
     })
-}
-
-pub(in crate::app) fn reference_path_without_group_extension(
-    path: &str,
-    group_tag: u32,
-    names: &TagNameIndex,
-) -> String {
-    if let Some(extension) = group_extension(names, group_tag) {
-        let stripped = strip_extension_ci(path, extension);
-        if stripped.len() != path.len() {
-            return stripped.to_owned();
-        }
-    }
-    tag_path::without_extension(path).to_owned()
 }
 
 pub(in crate::app) fn dependency_leaf_key(rel_path: &str) -> String {
@@ -294,7 +261,7 @@ mod tests {
         });
         let stamp = app.model.kit_stamp();
 
-        app.handle_reverse_dependencies_built(stamp, ReverseDependencyIndex::default(), 3);
+        app.handle_reverse_dependencies_built(stamp, TagDependencies::default(), 3);
 
         assert!(app.model.status.text().contains("without 3 tag"), "{}", app.model.status);
     }
@@ -317,7 +284,7 @@ mod tests {
         jobs.building_references = true;
         jobs.references_changed_during_build.insert("file:saved.model".to_owned(), None);
 
-        app.handle_reverse_dependencies_built(stale, ReverseDependencyIndex::default(), 0);
+        app.handle_reverse_dependencies_built(stale, TagDependencies::default(), 0);
 
         let jobs = &app.model.kits[0].index_jobs;
         assert!(jobs.building_references, "the newer build is still running");
@@ -346,7 +313,7 @@ mod tests {
             .index_jobs
             .references_changed_during_build
             .insert("file:gone.model".to_owned(), None);
-        let mut built = ReverseDependencyIndex::default();
+        let mut built = TagDependencies::default();
         built.set_tag_dependencies("file:kept.model".to_owned(), Vec::new());
         built.set_tag_dependencies("file:gone.model".to_owned(), Vec::new());
 

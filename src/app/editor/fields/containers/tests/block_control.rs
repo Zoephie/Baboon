@@ -389,7 +389,7 @@ fn adding_an_element_grows_the_blocks_own_length() {
                 &mut tag,
                 vec![BlockOp {
                     path: name.clone(),
-                    kind: BlockOpKind::Add,
+                    kind: BlockEdit::Add,
                 }],
                 &mut dirty,
             );

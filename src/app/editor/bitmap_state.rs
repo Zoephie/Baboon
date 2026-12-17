@@ -289,15 +289,5 @@ impl BitmapPreviewState {
     }
 }
 
-/// Decoded pixels and metadata for the currently selected bitmap image/mip.
-/// `rgba` is always tightly packed RGBA8 for `width * height` pixels.
-pub(in crate::app) struct BitmapPreviewData {
-    pub(in crate::app) width: u32,
-    pub(in crate::app) height: u32,
-    pub(in crate::app) image_count: usize,
-    /// Mipmap level count of the currently-decoded image (≥ 1).
-    pub(in crate::app) mip_count: usize,
-    pub(in crate::app) format_name: String,
-    pub(in crate::app) type_name: String,
-    pub(in crate::app) rgba: Vec<u8>,
-}
+/// A decoded level of the bitmap view: the engine's.
+pub(in crate::app) use blam_tags::bitmap::level::DecodedBitmapLevel as BitmapPreviewData;

@@ -10,7 +10,10 @@
 
 use crate::app::Baboon;
 use crate::app::model_preview::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
-use crate::app::model_preview::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
+use crate::app::model_preview::materials::MaterialEdit;
+use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use crate::app::model_preview::materials::resolve_caches;
+use crate::app::model_preview::materials::resolve_model_materials;
 use crate::app::{kits::KitStamp, shell::{WorkerMessage, spawn_worker}};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
@@ -77,7 +80,7 @@ impl Baboon {
             }
             return false;
         };
-        let Some(indices) = editor_materials(&data.preview)
+        let Some(indices) = editor_materials(&data.model)
             .into_iter()
             .find(|listed| listed.key == material)
             .map(|listed| listed.indices)
@@ -96,7 +99,7 @@ impl Baboon {
             .get(&document)
             .filter(|document| document.dirty.is_set() || draft.is_some())
             .map(|document| document.share().0);
-        let preview = Arc::clone(&data.preview);
+        let preview = Arc::clone(&data.model);
         let textures_id = data.textures_id;
         let game_shaders = data.textures_game_shaders;
         let reads = self.model_preview_reads(kit_index, key);
@@ -235,7 +238,7 @@ impl Baboon {
         textures_id: u64,
         document: String,
         drawn: DrawnFrom,
-        textures: Result<Vec<MaterialTextures>, String>,
+        textures: Result<Vec<ResolvedMaterial>, String>,
     ) {
         let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
             return;

@@ -1141,131 +1141,11 @@ fn draw_bitmap_stats_footer(ui: &mut Ui, data: &BitmapPreviewData, selection: Op
     );
 }
 
-pub(in crate::app) fn build_bitmap_preview(
-    tag: &TagFile,
-    image_index: usize,
-    mip_index: usize,
-) -> anyhow::Result<BitmapPreviewData> {
-    decode_bitmap_level(extract_bitmap_level(tag, image_index, mip_index)?)
-}
-
-/// One level of one image, as compressed bytes plus what decoding them needs.
-/// Owns its bytes, so it can go to another thread; the tag cannot.
-pub(in crate::app) struct BitmapLevel {
-    format: blam_tags::bitmap::BitmapFormat,
-    width: u32,
-    height: u32,
-    bytes: Vec<u8>,
-    palette: blam_tags::bitmap::P8Palette,
-    image_count: usize,
-    mip_count: usize,
-    format_name: String,
-    type_name: String,
-}
-
-/// Read one mip of one image out of a bitmap tag.
-pub(in crate::app) fn extract_bitmap_level(
-    tag: &TagFile,
-    image_index: usize,
-    mip_index: usize,
-) -> anyhow::Result<BitmapLevel> {
-    let bitmap = Bitmap::new(tag)?;
-    if bitmap.is_empty() {
-        anyhow::bail!("bitmap tag has no images");
-    }
-    let image_count = bitmap.len();
-    let image_index = image_index.min(image_count - 1);
-    let image = bitmap
-        .image(image_index)
-        .ok_or_else(|| anyhow::anyhow!("bitmap tag has no image {image_index}"))?;
-    let format = image.format()?;
-    let base_width = image.width();
-    let base_height = image.height();
-
-    if base_width == 0 || base_height == 0 {
-        anyhow::bail!("bitmap image has empty dimensions");
-    }
-    let mip_count = (image.mipmap_levels() as usize).max(1);
-    let mip = mip_index.min(mip_count - 1);
-
-    // A cube map keeps each level's six faces together, level after level
-    // (the engine's layout rule), so a level past the first is not where a
-    // single chain would put it: take face 0 of that level from the engine.
-    // A volume keeps every slice of a level before the next level, so its
-    // levels past the first are not where a single chain would put them
-    // either: take slice 0 of that level from the engine.
-    if image.is_cube() || image.is_volume() {
-        let level = mip as u32;
-        let bytes = (if image.is_cube() {
-            image.cube_face_level_bytes(level, 0)?
-        } else {
-            image.volume_level_bytes(level, 0)?
-        })
-        .to_vec();
-        return Ok(BitmapLevel {
-            format,
-            width: blam_tags::bitmap::format::mip_extent(base_width, level),
-            height: blam_tags::bitmap::format::mip_extent(base_height, level),
-            bytes,
-            palette: bitmap.p8_palette(),
-            image_count,
-            mip_count,
-            format_name: image.format_name().unwrap_or_else(|| format!("{format:?}")),
-            type_name: image.type_name().unwrap_or_else(|| "2D texture".to_owned()),
-        });
-    }
-    // Any other image is one mip chain per layer, and its first layer's
-    // chain starts at offset 0: walk it to this level, offset = the bytes of
-    // the larger levels, dims halving each step (floored at 1).
-    let mut offset = 0usize;
-    let (mut width, mut height) = (base_width, base_height);
-    for _ in 0..mip {
-        offset += format.level_bytes(width, height) as usize;
-        width = (width / 2).max(1);
-        height = (height / 2).max(1);
-    }
-    let mip_len = format.level_bytes(width, height) as usize;
-
-    let pixel_bytes = image.pixel_bytes()?;
-    if pixel_bytes.len() < offset + mip_len {
-        anyhow::bail!(
-            "bitmap image mip {mip} needs {} bytes at offset {offset} but only {} were available",
-            mip_len,
-            pixel_bytes.len()
-        );
-    }
-    Ok(BitmapLevel {
-        format,
-        width,
-        height,
-        bytes: pixel_bytes[offset..offset + mip_len].to_vec(),
-        palette: bitmap.p8_palette(),
-        image_count,
-        mip_count,
-        format_name: image.format_name().unwrap_or_else(|| format!("{format:?}")),
-        type_name: image.type_name().unwrap_or_else(|| "2D texture".to_owned()),
-    })
-}
-
-/// Expand a level to RGBA. Needs no tag, so it can run on a worker.
-pub(in crate::app) fn decode_bitmap_level(level: BitmapLevel) -> anyhow::Result<BitmapPreviewData> {
-    let rgba = decode_to_rgba8(
-        level.format,
-        level.width,
-        level.height,
-        &level.bytes,
-        level.palette,
-    )?;
-    Ok(BitmapPreviewData {
-        width: level.width,
-        height: level.height,
-        image_count: level.image_count,
-        mip_count: level.mip_count,
-        format_name: level.format_name,
-        type_name: level.type_name,
-        rgba,
-    })
-}
+/// The bitmap view's decode of one level: the engine's
+/// ([`blam_tags::bitmap::level`]).
+pub(in crate::app) use blam_tags::bitmap::level::{
+    decode_bitmap_level, decoded_bitmap_level as build_bitmap_preview, downscale_rgba, extract_bitmap_level,
+};
 
 #[cfg(test)]
 pub(in crate::app) fn filtered_bitmap_rgba(
@@ -1333,32 +1213,6 @@ impl ChannelFilter {
     }
 }
 
-/// Nearest-neighbour downscale of an RGBA8 image to fit within `max` px.
-pub(in crate::app) fn downscale_rgba(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    max: u32,
-) -> (Vec<u8>, usize, usize) {
-    let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return (Vec::new(), 0, 0);
-    }
-    let scale = (max as f32 / w.max(h) as f32).min(1.0);
-    let nw = ((w as f32 * scale).round() as usize).max(1);
-    let nh = ((h as f32 * scale).round() as usize).max(1);
-    let mut out = vec![0u8; nw * nh * 4];
-    for y in 0..nh {
-        let sy = (y * h / nh).min(h - 1);
-        for x in 0..nw {
-            let sx = (x * w / nw).min(w - 1);
-            let si = (sy * w + sx) * 4;
-            let di = (y * nw + x) * 4;
-            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
-        }
-    }
-    (out, nw, nh)
-}
 
 #[cfg(test)]
 mod tests {
@@ -1736,26 +1590,6 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
-    #[test]
-    fn downscale_rgba_caps_dimensions_and_preserves_corners() {
-        // 4×2 image, two colors per row; downscale to fit within 2px.
-        let red = [255u8, 0, 0, 255];
-        let blue = [0u8, 0, 255, 255];
-        let mut rgba = Vec::new();
-        for _ in 0..2 {
-            for x in 0..4 {
-                rgba.extend_from_slice(if x < 2 { &red } else { &blue });
-            }
-        }
-        let (out, w, h) = downscale_rgba(&rgba, 4, 2, 2);
-        assert_eq!((w, h), (2, 1), "scaled to fit within 2px, aspect kept");
-        assert_eq!(out.len(), w * h * 4);
-        // left sample is red, right sample is blue.
-        assert_eq!(&out[0..4], &red);
-        assert_eq!(&out[4..8], &blue);
-        // malformed input yields an empty image.
-        assert_eq!(downscale_rgba(&[], 4, 2, 2).1, 0);
-    }
 
     /// One frame of the image-index control over `count` images at `selected`,
     /// with the pointer at `pointer` and, when `wheel` is set, one notch down

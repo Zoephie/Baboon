@@ -24,22 +24,22 @@
 //! `BABOON_FRAME_COST_FRAMES` sets how many frames each runs (300).
 
 use crate::app::model_preview::*;
-use crate::app::model_preview::data::RenderModelPreviewNode;
+use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use crate::app::model_preview::animation::armature_node_matrices;
 use crate::app::model_preview::animation::armature_node_positions;
-use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::viewport::camera::PreviewCamera;
 use crate::app::model_preview::load::PreviewLoadSettings;
 use crate::app::model_preview::selection::default_variant_index;
 use crate::app::model_preview::selection::reset_model_preview_selection;
-use super::counters;
+use blam_sim::game::game_counters as counters;
 use super::kit::{kit_root, tags_under, try_kit_preview_with};
-use crate::app::model_preview::common::features::FeatureShown;
+use blam_sim::models::model_features::FeatureShown;
 use crate::app::tests::counting_alloc::ALLOCATIONS;
 use crate::core::game::GameId;
 use eframe::egui;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
-use crate::app::model_preview::common::time::timing_log;
+use blam_sim::game::game_time::timing_log;
 
 /// How many frames each target runs, at 60 a second.
 fn frames() -> usize {
@@ -126,7 +126,7 @@ fn busiest_h4_effect() -> Option<Target> {
         let target = Target::new(GameId::Halo4, &path, "effect_scenery");
         match load_target(&target) {
             Ok((data, _)) => {
-                let (systems, cheap) = (data.preview.particles.len(), data.preview.gen3.cheap_emitters.len());
+                let (systems, cheap) = (data.model.particles.len(), data.model.gen3.cheap_emitters.len());
                 eprintln!("NOTE scan {path}: {systems} particle systems, {cheap} cheap emitters");
                 if best.as_ref().is_none_or(|(most, most_cheap, _)| (systems, cheap) > (*most, *most_cheap)) {
                     best = Some((systems, cheap, target));
@@ -186,7 +186,7 @@ fn step(data: &ModelPreviewData, state: &ModelPreviewState, frames: usize) -> Ve
         .map(|at| {
             let time = at as f32 / 60.0;
             let (_, build) = measure(|| frame::build_frame(data, state, rect, time, [0.0; 3], &[]));
-            let (_, shown) = measure(|| FeatureShown::of(&data.preview, &state.region_selections));
+            let (_, shown) = measure(|| FeatureShown::of(&data.model, &state.region_selections));
             [build, shown]
         })
         .collect()
@@ -218,11 +218,11 @@ fn frame_cost_cpu() {
         let (data, state) = load_target(&target).unwrap_or_else(|error| panic!("{label}: {error}"));
         eprintln!(
             "NOTE {label}: {} batches, {} nodes, {} particle systems, {} cheap emitters, {} strips, {} solvers posed",
-            data.preview.batches.len(),
-            data.preview.nodes.len(),
-            data.preview.particles.len(),
-            data.preview.gen3.cheap_emitters.len(),
-            data.preview.gen3.strips.len(),
+            data.model.batches.len(),
+            data.model.nodes.len(),
+            data.model.particles.len(),
+            data.model.gen3.cheap_emitters.len(),
+            data.model.gen3.strips.len(),
             state.animation.pose.as_ref().map_or(0, |pose| pose.solvers.len()),
         );
         let costs = step(&data, &state, frames);
@@ -291,15 +291,15 @@ fn frame_cost_pose_drag() {
         return;
     };
     let (data, mut state) = load_target(&target).unwrap_or_else(|error| panic!("{}: {error}", target.label()));
-    let hand = right_hand(&data.preview.nodes);
+    let hand = right_hand(&data.model.nodes);
     state.pose.on = true;
     state.pose.limits = true;
     eprintln!(
         "NOTE pose drag on {}: {} nodes, {} joint limits, joint {hand} {:?}",
         target.label(),
-        data.preview.nodes.len(),
-        data.preview.joint_limits.len(),
-        data.preview.nodes[hand].name
+        data.model.nodes.len(),
+        data.model.joint_limits.len(),
+        data.model.nodes[hand].name
     );
     let context = egui::Context::default();
     let size = egui::vec2(1000.0, 760.0);
@@ -389,7 +389,7 @@ fn frame_cost_pose_drag() {
 #[test]
 #[ignore = "manual: BLAM_TEST_H2EK and BABOON_TIMING_LOG=1"]
 fn frame_cost_h2_layer_passes() {
-    use crate::app::model_preview::dx9::passes::Dx9Layer;
+    use blam_sim::render::render_layers_dx9::Dx9Layer;
     let Some(root) = kit_root(GameId::Halo2) else {
         return;
     };
@@ -408,7 +408,7 @@ fn frame_cost_h2_layer_passes() {
         let start = Instant::now();
         for layer in Dx9Layer::ALL {
             let read = |path: &str, extension: &str, group: &[u8; 4]| reader.load(path, extension, *group).ok();
-            match h2::shader::resolve_h2_layer_passes(&shader, read, layer.tag_name(), layer.implementation()) {
+            match blam_sim::render_methods::render_method_definitions_halo2::passes::resolve_h2_layer_passes(&shader, read, layer.tag_name(), layer.implementation()) {
                 Ok(found) => passes += found.len(),
                 Err(_) => refused += 1,
             }

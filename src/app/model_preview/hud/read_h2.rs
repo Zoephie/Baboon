@@ -19,15 +19,44 @@ use super::read::{
     Base, Collection, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode,
     States, TextFormat, Widget, WidgetKind, enum_name, has_flag, plain,
 };
-use crate::app::model_preview::common::fields::{elements, ref_path};
-use crate::app::model_preview::common::named_function::tag_function_at;
-use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9DrawPass, Dx9TextureSource, PASS_GLSL_VERSION};
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_hud_bitmap};
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use blam_sim::tag_files::tag_fields::{elements, ref_path};
+use blam_sim::math::function_definitions::tag_function_at;
+use blam_render::render_methods::render_method_submit_dx9::{Dx9DrawPass, Dx9TextureSource, PASS_GLSL_VERSION};
+use blam_sim::render::pass_animation_dx9::Dx9Clock;
+use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
+use super::scene::read_hud_bitmap;
+use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
 use super::pass::HudPass;
-use crate::app::model_preview::h2::shader::{h2_pass_reads_scene, prepare_draw_pass, resolve_h2_layer_passes};
+use blam_render::render_methods::render_method_submit_halo2::prepare_draw_pass;
+use blam_sim::render_methods::render_method_definitions_halo2::{Dx9Pass, Dx9ParameterValue};
+use blam_sim::render_methods::render_method_definitions_halo2::passes::{reads_frame_copy, resolve_h2_layer_passes};
+
+/// Whether a pass reads the scene already drawn behind it (the framebuffer,
+/// a copy of the frame, depth, texaccum): a HUD widget that does distorts
+/// the game world, which a HUD preview has none of.
+fn h2_pass_reads_scene(pass: &Dx9Pass) -> bool {
+    pass.textures.iter().any(|texture| {
+        matches!(
+            &texture.value,
+            Dx9ParameterValue::Extern(name) if name.starts_with("GLOBAL target") || reads_frame_copy(name)
+        )
+    })
+}
+
+/// The HUD's own colours, which the game sets as it plays: the shield bar
+/// reads them as its flash, its gradient's dark end and its light end.
+/// These stand-ins are the blues of an in-game shot.
+fn hud_custom_color(name: &str) -> Option<[f32; 3]> {
+    match name {
+        "HUD custom color 1" => Some([0.6, 0.85, 1.0]),
+        "HUD custom color 2" => Some([0.25, 0.55, 0.85]),
+        "HUD custom color 3" => Some([0.32, 0.68, 1.0]),
+        "HUD custom color 4" => Some([1.0; 3]),
+        _ => None,
+    }
+}
 use crate::app::model_preview::load::TagReader;
-use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
+use blam_shade::translate::translate_halo2::{PixelShaderOptions, translate};
 
 /// The `new_hud_definition` group.
 pub(crate) const NHDT: u32 = u32::from_be_bytes(*b"nhdt");
@@ -401,7 +430,7 @@ impl H2Shading {
     /// widget's `inputs` as `hud_input1` and `hud_input2` and the game
     /// `values` for the rest it reads.
     pub(crate) fn constants(&self, seconds: f32, alpha: f32, inputs: [f32; 2], game: &super::layout::Values) -> Vec<(u32, [f32; 4])> {
-        let values: crate::app::model_preview::functions::FunctionValues =
+        let values: blam_sim::objects::object_functions::FunctionValues =
             [("hud_input1".to_owned(), inputs[0]), ("hud_input2".to_owned(), inputs[1])]
                 .into_iter()
                 .chain(self.reads.iter().map(|name| (name.clone(), game.get(name))))
@@ -434,11 +463,18 @@ pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, St
         .first()
         .and_then(|lod| elements(*lod, "pass").first().and_then(|pass| pass.read_enum_option("layer")))
         .ok_or_else(|| format!("{path}'s template has no pass"))?;
-    let pass = resolve_h2_layer_passes(&shader, load, &layer, 0)?
+    let mut pass = resolve_h2_layer_passes(&shader, load, &layer, 0)?
         .into_iter()
         .next()
         .ok_or_else(|| format!("{path}'s template has no pass"))?;
-    let root = reader.source.loose_root().ok_or("Halo 2 HUD shaders need a loose kit")?;
+    for (_, value) in &mut pass.parameters {
+        if let Dx9ParameterValue::Extern(name) = value
+            && let Some(color) = hud_custom_color(name)
+        {
+            *value = Dx9ParameterValue::Color(color);
+        }
+    }
+    let root = reader.source().loose_root().ok_or("Halo 2 HUD shaders need a loose kit")?;
     let file = root.join("rasterizer").join("pixel_shaders_dx9").join(pass.pixel_shader_file());
     let psh = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let psh = String::from_utf8_lossy(&psh);
@@ -470,7 +506,7 @@ pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, St
             let mut bitmap = read_hud_bitmap(reader, path, 0)?;
             // Read raw, as the widget's own (Halo 2's HUD shaders apply no
             // sRGB curve).
-            bitmap.1 = crate::app::model_preview::common::image::ImageTexels::Linear;
+            bitmap.1 = blam_sim::bitmaps::bitmap_images::ImageTexels::Linear;
             let image = Arc::clone(&bitmap.0);
             loaded.push((path.to_owned(), bitmap));
             Some(image)

@@ -5,10 +5,28 @@ use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, ICON_BUTTON_SIZE, foundation_fonts, foundation_style,
 };
 use crate::app::{Baboon, TagSource};
-use crate::app::{
-    model_preview::{common::time::TICKS_PER_SECOND, state::{MIN_MODEL_SETUP_WIDTH, ModelPreviewState, ModelRegionSelection, ModelShading}, data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewRegion, model_preview_data}, load::{PHYSICS_REGION, build_render_preview, merge_preview_append}, animation::{PreviewAnimationEntry, PreviewAnimationPlayback, PreviewAnimationPose}, frame, selection::{is_model_physics_overlay_region, reset_model_preview_selection, selected_variant_regions}},
-    export::load_referenced_tag_from_source,
-};
+use blam_sim::game::game_time::AUTHORED_TICK_RATE;
+use crate::app::model_preview::state::MIN_MODEL_SETUP_WIDTH;
+use crate::app::model_preview::state::ModelPreviewState;
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use crate::app::model_preview::state::ModelShading;
+use crate::app::model_preview::data::ModelPreviewData;
+use blam_sim::models::models::RenderModelLayer;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::models::models::RenderModelBatch;
+use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+use crate::app::model_preview::data::model_preview_data;
+use crate::app::model_preview::load::PHYSICS_REGION;
+use crate::app::model_preview::load::build_render_preview;
+use crate::app::model_preview::load::merge_preview_append;
+use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
+use blam_sim::animations::animation_pose::PreviewAnimationPose;
+use crate::app::model_preview::frame;
+use crate::app::model_preview::selection::is_model_physics_overlay_region;
+use crate::app::model_preview::selection::reset_model_preview_selection;
+use crate::app::model_preview::selection::selected_variant_regions;
+use crate::app::export::load_referenced_tag_from_source;
 use super::animation::{
     ANIMATION_SEARCH_SALT, advance_playback_clock, draw_animation_combo, frame_tick_xs,
 };
@@ -34,7 +52,7 @@ fn middle_drag_pans_model_without_starting_page_autoscroll() {
     let data = model_preview_data(
         "test".into(),
         "test".into(),
-        RenderModelPreview::default(),
+        LoadedRenderModel::default(),
         vec![],
     );
     let mut state = ModelPreviewState::default();
@@ -170,7 +188,7 @@ fn variant_row_keeps_save_and_delete_beside_the_picker() {
     let data = model_preview_data(
         String::new(),
         String::new(),
-        RenderModelPreview::default(),
+        LoadedRenderModel::default(),
         Vec::new(),
     );
     for width in [MIN_MODEL_SETUP_WIDTH, 360.0, 520.0] {
@@ -250,7 +268,7 @@ fn marker_filter_field_matches_button_height() {
 
 #[test]
 fn physics_overlay_is_not_a_model_setup_variant_region() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![
             RenderModelPreviewRegion {
                 name: "body".into(),
@@ -262,15 +280,15 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
             },
         ],
         batches: vec![
-            RenderModelPreviewBatch {
+            RenderModelBatch {
                 region_name: "body".into(),
-                layer: ModelPreviewLayer::Render,
+                layer: RenderModelLayer::Render,
                 sort_position: None,
                 ..Default::default()
             },
-            RenderModelPreviewBatch {
+            RenderModelBatch {
                 region_name: PHYSICS_REGION.into(),
-                layer: ModelPreviewLayer::Physics,
+                layer: RenderModelLayer::Physics,
                 sort_position: None,
                 ..Default::default()
             },
@@ -286,7 +304,7 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
 
     assert!(is_model_physics_overlay_region(
         &data,
-        &data.preview.regions[1]
+        &data.model.regions[1]
     ));
     assert!(state.region_selections[PHYSICS_REGION].enabled);
     assert_eq!(selected_variant_regions(&data, &state).len(), 1);
@@ -299,24 +317,24 @@ fn physics_overlay_is_not_a_model_setup_variant_region() {
     state.overlays_loaded = false;
     assert!(is_model_physics_overlay_region(
         &data,
-        &data.preview.regions[1]
+        &data.model.regions[1]
     ));
     // A physics tag opened on its own lists its region.
-    let mut alone = (*data.preview).clone();
-    alone.batches.retain(|batch| batch.layer == ModelPreviewLayer::Physics);
+    let mut alone = (*data.model).clone();
+    alone.batches.retain(|batch| batch.layer == RenderModelLayer::Physics);
     let alone = model_preview_data(String::new(), String::new(), alone, Vec::new());
     assert!(!is_model_physics_overlay_region(
         &alone,
-        &alone.preview.regions[1]
+        &alone.model.regions[1]
     ));
 }
 
 fn layer_batch(
     region: &str,
     permutation: &str,
-    layer: ModelPreviewLayer,
-) -> RenderModelPreviewBatch {
-    RenderModelPreviewBatch {
+    layer: RenderModelLayer,
+) -> RenderModelBatch {
+    RenderModelBatch {
         region_name: region.into(),
         permutation_name: permutation.into(),
         layer,
@@ -339,8 +357,8 @@ fn select(state: &mut ModelPreviewState, region: &str, permutation: &str) {
 /// the name follows the selection, and render batches never fall back.
 #[test]
 fn overlay_permutations_follow_the_selection_or_fall_back() {
-    use ModelPreviewLayer::{Collision, Render};
-    let preview = RenderModelPreview {
+    use RenderModelLayer::{Collision, Render};
+    let preview = LoadedRenderModel {
         batches: vec![
             layer_batch("__unnamed", "monitor", Render),
             layer_batch("__unnamed", "lightning-100", Render),
@@ -410,7 +428,7 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
     )
     .unwrap();
     let mut preview = build_render_preview(&render, None).unwrap();
-    let collision = crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(
+    let collision = blam_sim::physics::collision_models_halo1::halo1_object_collision_overlay(
         &object,
         &crate::app::model_preview::load::TagReader::new(&source),
     )
@@ -426,16 +444,16 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
     };
     reset_model_preview_selection(&mut state, &data, None);
 
-    let visible = frame::visible_batch_indices(&data.preview, &state);
+    let visible = frame::visible_batch_indices(&data.model, &state);
     let layers = |layer| {
         visible
             .iter()
-            .filter(|&&index| data.preview.batches[index].layer == layer)
+            .filter(|&&index| data.model.batches[index].layer == layer)
             .count()
     };
-    assert!(layers(ModelPreviewLayer::Render) > 0);
+    assert!(layers(RenderModelLayer::Render) > 0);
     assert!(
-        layers(ModelPreviewLayer::Collision) > 0,
+        layers(RenderModelLayer::Collision) > 0,
         "collision batches hidden"
     );
 }
@@ -444,19 +462,19 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
 /// without a collision layer.
 #[test]
 fn collision_toggle_is_available_only_with_collision_geometry() {
-    let render_only = RenderModelPreview {
-        batches: vec![layer_batch("body", "base", ModelPreviewLayer::Render)],
+    let render_only = LoadedRenderModel {
+        batches: vec![layer_batch("body", "base", RenderModelLayer::Render)],
         ..Default::default()
     };
     let mut with_collision = render_only.clone();
     with_collision
         .batches
-        .push(layer_batch("body", "base", ModelPreviewLayer::Collision));
+        .push(layer_batch("body", "base", RenderModelLayer::Collision));
     let render_only = model_preview_data(String::new(), String::new(), render_only, Vec::new());
     let with_collision =
         model_preview_data(String::new(), String::new(), with_collision, Vec::new());
     let mut state = ModelPreviewState::default();
-    let collision = ModelPreviewLayer::Collision;
+    let collision = RenderModelLayer::Collision;
 
     assert!(
         overlay_layer_available(&render_only, &state, collision),
@@ -469,7 +487,7 @@ fn collision_toggle_is_available_only_with_collision_geometry() {
 
 #[test]
 fn permutation_rows_fit_a_narrow_setup_card() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "helmet_with_a_name_longer_than_any_sidebar_column".into(),
             permutations: vec![
@@ -519,7 +537,7 @@ fn permutation_rows_fit_a_narrow_setup_card() {
 
 #[test]
 fn variant_rows_are_not_capped_shorter_than_the_setup_card() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: (0..20)
             .map(|index| RenderModelPreviewRegion {
                 name: format!("region_{index}"),
@@ -555,7 +573,7 @@ fn variant_rows_are_not_capped_shorter_than_the_setup_card() {
 /// stays within a narrow pane.
 #[test]
 fn animation_groups_and_scrubber_fit_narrow_cards() {
-    let mut data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    let mut data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), Vec::new());
     data.animations = Some(std::sync::Arc::new(test_clips(9)));
     with_fixture_panel(&data, |panel| {
         for width in [280.0, 360.0, 520.0, 800.0] {
@@ -653,7 +671,7 @@ fn panel_rects_split_the_page_and_clamp_the_sidebar() {
 /// scrolling.
 #[test]
 fn cards_fill_their_rects_at_the_header_breakpoints() {
-    let data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    let data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), Vec::new());
     with_fixture_panel(&data, cards_fill_their_rects);
 }
 
@@ -947,18 +965,18 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
         })),
         ..Default::default()
     };
-    playback.time = 9.5 / TICKS_PER_SECOND;
+    playback.time = 9.5 / AUTHORED_TICK_RATE;
     advance_playback_clock(
         &mut playback,
         1,
-        1.0 / TICKS_PER_SECOND,
+        1.0 / AUTHORED_TICK_RATE,
         10,
         9.0,
     );
     assert!(
-        (playback.time * TICKS_PER_SECOND - 4.5).abs() < 1e-3,
+        (playback.time * AUTHORED_TICK_RATE - 4.5).abs() < 1e-3,
         "{}",
-        playback.time * TICKS_PER_SECOND
+        playback.time * AUTHORED_TICK_RATE
     );
 }
 
@@ -1059,7 +1077,7 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
     let data = model_preview_data(
         "test".to_owned(),
         "test".to_owned(),
-        RenderModelPreview::default(),
+        LoadedRenderModel::default(),
         Vec::new(),
     );
     let mut state = ModelPreviewState::default();
@@ -1146,7 +1164,7 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
 
 #[test]
 fn the_weapon_picker_filters_only_a_list_that_scrolls() {
-    let weapon = |class: &str, name: &str| crate::app::model_preview::weapons::WeaponOption {
+    let weapon = |class: &str, name: &str| blam_sim::units::units::WeaponOption {
         path: name.to_owned(),
         name: name.to_owned(),
         class: class.to_owned(),
@@ -1374,19 +1392,19 @@ impl SetupBody {
 /// A Halo CE biped with a scenario BSP, two permutations of one region, a
 /// weapon it can hold and functions, but no effects.
 fn sectioned_object() -> ModelPreviewData {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         game: Some(GameId::HaloCe),
         regions: vec![RenderModelPreviewRegion {
             name: "body".into(),
             permutations: vec!["base".into(), "alt".into()],
         }],
-        ..RenderModelPreview::default()
+        ..LoadedRenderModel::default()
     };
     let mut data = model_preview_data(String::new(), String::new(), preview, Vec::new());
     data.scenario_bsps = vec![Some("levels\\a\\a.scenario_structure_bsp".into())];
-    data.ce.weapons = Some(crate::app::model_preview::ce::weapons::CeBipedWeapons {
+    data.ce.weapons = Some(blam_sim::units::units_halo1::CeBipedWeapons {
         equippable: Some(vec![
-            crate::app::model_preview::ce::weapons::CeEquippable::for_test("weapons\\rifle\\rifle"),
+            blam_sim::units::units_halo1::CeEquippable::for_test("weapons\\rifle\\rifle"),
         ]),
         hidden_clips: Default::default(),
     });
@@ -1694,7 +1712,7 @@ fn a_shipped_objects_bounding_sphere_holds_its_geometry() {
         let data = kit_preview(&root, *game, path, extension, **group);
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
-        for vertex in &data.preview.vertices {
+        for vertex in &data.model.vertices {
             for axis in 0..3 {
                 min[axis] = min[axis].min(vertex.position[axis]);
                 max[axis] = max[axis].max(vertex.position[axis]);
@@ -1754,7 +1772,7 @@ fn the_preview_header_never_overlaps_itself() {
     for width in [1400.0_f32, 1000.0, 800.0, 640.0, 520.0, 440.0, 380.0, 340.0] {
         let mut state = ModelPreviewState::default();
         state.pose.on = true;
-        state.pose.follow(&data.preview.nodes);
+        state.pose.follow(&data.model.nodes);
         state.pose.turns.insert(0, blam_tags::math::RealQuaternion::IDENTITY);
         // Untextured, so the viewport draws rather than waiting on textures.
         state.set_shading(crate::app::model_preview::state::ModelShading::Solid);
@@ -1841,12 +1859,12 @@ fn the_preview_header_never_overlaps_itself() {
 /// selections; drawn live, the same rows do.
 #[test]
 fn a_still_page_adds_nothing_to_the_live_region_selections() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "old_region".into(),
             permutations: vec!["base".into()],
         }],
-        ..RenderModelPreview::default()
+        ..LoadedRenderModel::default()
     };
     let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
     let drawn = |enabled: bool| {
@@ -1871,14 +1889,14 @@ fn a_still_page_adds_nothing_to_the_live_region_selections() {
 /// base; drawn still it keeps the selected variant and every selection.
 #[test]
 fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
-    let preview = RenderModelPreview {
+    let preview = LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "head".into(),
             permutations: vec!["base".into(), "helmet".into()],
         }],
-        ..RenderModelPreview::default()
+        ..LoadedRenderModel::default()
     };
-    let variant = crate::app::model_preview::data::ModelVariantPreview {
+    let variant = blam_sim::models::models::ModelVariant {
         name: "helmeted".to_owned(),
         regions: std::collections::HashMap::from([("head".to_owned(), "helmet".to_owned())]),
         hidden_regions: Default::default(),

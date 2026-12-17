@@ -624,7 +624,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
 /// as the tool does for such a field.
 pub(super) fn tag_reference_accepted_groups(
     meta: &FieldDisplayMeta,
-    hierarchy: &GroupHierarchy,
+    hierarchy: &TagGroupTable,
 ) -> Option<Vec<u32>> {
     (!meta.tag_reference_allowed.is_empty()).then(|| hierarchy.expand(&meta.tag_reference_allowed))
 }
@@ -1879,7 +1879,7 @@ mod tests {
         };
 
         assert_eq!(
-            tag_reference_accepted_groups(&meta, &GroupHierarchy::default()),
+            tag_reference_accepted_groups(&meta, &TagGroupTable::default()),
             Some(vec![structure_design])
         );
     }

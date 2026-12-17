@@ -1232,7 +1232,7 @@ pub(super) fn apply_drop(
         view.completion.close();
         edit.ops.block_ops.push(crate::core::document::ops::BlockOp {
             path: list.storage.rows_block().to_owned(),
-            kind: crate::core::document::ops::BlockOpKind::Reorder { order },
+            kind: crate::core::document::ops::BlockEdit::Reorder { order },
         });
     }
 }

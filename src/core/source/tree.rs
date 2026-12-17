@@ -1,6 +1,5 @@
 //! Tag trees, folder scanning, and entry discovery.
 
-use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
 /// Builds a path hierarchy whose stored indices address `entries` exactly.
@@ -351,70 +350,12 @@ pub fn load_folder_node_entries(
     Ok(())
 }
 
-/// Whether a per-file error means the file went away or cannot be opened,
-/// which a scan skips, rather than something wrong with the scan itself.
-///
-/// A temp file deleted between the walk and the read, or a tag locked by
-/// tool.exe, used to fail the whole scan (or the 30-second refresh) over one
-/// file.
-pub(crate) fn skippable_file_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(skippable_io_error)
-    })
-}
-
-/// A file a scan passes over rather than failing on: gone, not ours to read,
-/// or (on Windows) held open by another program that shares nothing, such as
-/// an editing-kit tool saving it. A sharing or lock violation has no
-/// `ErrorKind` of its own, so it is matched by code.
-fn skippable_io_error(error: &std::io::Error) -> bool {
-    /// `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`.
-    #[cfg(windows)]
-    const HELD_BY_ANOTHER_PROGRAM: [i32; 2] = [32, 33];
-    #[cfg(windows)]
-    if error
-        .raw_os_error()
-        .is_some_and(|code| HELD_BY_ANOTHER_PROGRAM.contains(&code))
-    {
-        return true;
-    }
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-    )
-}
-
-/// A walk entry, or `None` for one below the root that vanished or cannot be
-/// read. An error on the root itself still fails: an unreadable tags folder is
-/// not an empty one.
-/// A folder below the walk's start whose name starts with `.`: a repository
-/// kept inside the tags folder (`.git`, whose objects the folder watch
-/// already ignores) or a tool's cache, never tags. Walking it opened every
-/// object file in it on every scan and refresh.
-pub(crate) fn is_hidden_folder(item: &walkdir::DirEntry) -> bool {
-    item.depth() > 0
-        && item.file_type().is_dir()
-        && item.file_name().to_str().is_some_and(|name| name.starts_with('.'))
-}
-
-pub(crate) fn walk_item(
-    item: std::result::Result<walkdir::DirEntry, walkdir::Error>,
-) -> Result<Option<walkdir::DirEntry>> {
-    match item {
-        Ok(item) => Ok(Some(item)),
-        Err(error)
-            if error.depth() > 0
-                && error
-                    .io_error()
-                    .is_some_and(skippable_io_error) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error.into()),
-    }
-}
+// The scan itself (walking, probing, which file errors it passes over) is
+// the engine's loose-folder backend; here its paths become entries.
+pub(crate) use blam_tags::tag_file_backends::tag_files_scan::{
+    is_hidden_folder, parallel_file_pass, skippable_file_error, walk_item,
+};
+use blam_tags::tag_file_backends::tag_files_scan::{find_tag_files, find_tag_files_in_folder};
 
 /// Recursively scans one source-relative subtree without progress reporting.
 pub fn scan_folder_subtree_entries(
@@ -447,109 +388,13 @@ where
     // as it is would key its tags differently from a full scan.
     let rel_path: PathBuf = rel_path.components().collect();
     let folder = root.join(&rel_path);
-    let mut paths = Vec::new();
-    for item in WalkDir::new(&folder).follow_links(false).into_iter().filter_entry(|item| !is_hidden_folder(item)) {
-        let Some(item) = walk_item(item)? else {
-            continue;
-        };
-        if !item.file_type().is_file() {
-            continue;
-        }
-        paths.push(item.into_path());
-        if paths.len().is_multiple_of(1024) {
-            progress(EntryIndexScanProgress::default())?;
-        }
-    }
-
-    let total = paths.len();
-    progress(EntryIndexScanProgress {
-        processed: 0,
-        total,
-        matched: 0,
-    })?;
-
-    let worker_count = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1);
-    let processed = AtomicUsize::new(0);
-    let matched = AtomicUsize::new(0);
-    // The count last reported. Workers report under this lock, and only a
-    // count above it, so the reports are monotonic however the threads
-    // interleave. It's taken once every 256 files.
-    let reported = std::sync::Mutex::new(0usize);
-
-    let probed = parallel_file_pass(&paths, worker_count, "tag index", |chunk| -> Result<Vec<(PathBuf, u32)>> {
-        let mut chunk_entries = Vec::new();
-        for path in chunk {
-            if let Some(group_tag) = probe_listed_file(path)? {
-                matched.fetch_add(1, Ordering::Relaxed);
-                chunk_entries.push((path.clone(), group_tag));
-            }
-            let processed_now = processed.fetch_add(1, Ordering::Relaxed) + 1;
-            if processed_now == total || processed_now.is_multiple_of(256) {
-                let mut last = reported.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if processed_now > *last {
-                    *last = processed_now;
-                    progress(EntryIndexScanProgress {
-                        processed: processed_now,
-                        total,
-                        matched: matched.load(Ordering::Relaxed),
-                    })?;
-                }
-            }
-        }
-        Ok(chunk_entries)
-    })?;
-    progress(EntryIndexScanProgress {
-        processed: total,
-        total,
-        matched: matched.load(Ordering::Relaxed),
-    })?;
-
-    let mut entries: Vec<TagEntry> = probed
+    let found = find_tag_files(&folder, crate::core::bundled::definitions_root(), progress)?;
+    let mut entries: Vec<TagEntry> = found
         .into_iter()
-        .flatten()
         .map(|(path, group_tag)| walked_entry(root, path, group_tag, names))
         .collect();
     entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     Ok(entries)
-}
-
-/// Runs `per_chunk` over `paths` split into one contiguous chunk per
-/// worker, at most `workers` scoped threads, and returns each chunk's result
-/// in path order, so what is merged from them does not depend on which
-/// thread finished first. A chunk's error ends the pass; a panicking worker
-/// becomes "`what` worker panicked".
-pub(super) fn parallel_file_pass<R: Send>(
-    paths: &[PathBuf],
-    workers: usize,
-    what: &str,
-    per_chunk: impl Fn(&[PathBuf]) -> Result<R> + Sync,
-) -> Result<Vec<R>> {
-    let workers = workers.clamp(1, paths.len().max(1));
-    let chunk_size = paths.len().div_ceil(workers).max(1);
-    std::thread::scope(|scope| {
-        let per_chunk = &per_chunk;
-        let handles: Vec<_> = paths
-            .chunks(chunk_size)
-            .map(|chunk| scope.spawn(move || per_chunk(chunk)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().map_err(|_| anyhow!("{what} worker panicked"))?)
-            .collect()
-    })
-}
-
-/// The group of a file a listing found, or `None` when it is not a tag or
-/// can no longer be read as one: a file that vanished since it was listed, or
-/// is locked, is skipped rather than failing the listing.
-fn probe_listed_file(path: &Path) -> Result<Option<u32>> {
-    match probe_tag_group(path) {
-        Ok(probed) => Ok(probed),
-        Err(error) if skippable_file_error(&error) => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 
 /// The entry of a tag file at `path`, spelled as a walk of `root` spells it,
@@ -577,77 +422,6 @@ pub(super) fn loose_entry_from_walk(root: &Path, path: &Path, names: &TagNameInd
 
 // Entry keys are built in `crate::core::tag_key`.
 pub(crate) use crate::core::tag_key::{cache_entry_key, container_entry_key, file_entry_key};
-
-/// The label a container's tags are keyed under: its `.utoc` file stem, so a
-/// renamed mod or a renumbered chunk changes every key in it.
-pub(crate) fn container_chunk_label(utoc: &Path) -> String {
-    utoc.file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("container")
-        .to_string()
-}
-
-/// `path` spelled on `root` as the source holds it, or `None` when it is not
-/// under `root`.
-///
-/// A loose entry's key is `file:` plus its path, and the folder scan builds
-/// those paths by joining names onto the root it was given. Canonicalizing is
-/// the right way to decide whether a path is inside the root, but not a way to
-/// spell it: on Windows it adds `\\?\`, on macOS it resolves `/var` to
-/// `/private/var`, and an entry built from that form gets a key the scan never
-/// produces, so the same tag is listed twice under two keys.
-pub fn path_on_root(root: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
-    let canonical_root = std::fs::canonicalize(root)?;
-    let canonical = std::fs::canonicalize(path)?;
-    Ok(canonical
-        .strip_prefix(&canonical_root)
-        .ok()
-        .map(|relative| root.join(relative)))
-}
-
-/// `path` under `root` spelled as the folder scan spells it: the root as
-/// given, then each name below it as its directory lists it, joined with the
-/// platform's separator. A path outside `root` comes back as it is.
-///
-/// A caller's path may have been joined from a tag reference, which names
-/// folders in whatever case the tag was written with. Windows and macOS find
-/// the file either way, so the tag opens, but the scan lists the name the
-/// directory holds, and a key built from the reference's spelling is one the
-/// scan never produces: the next index refresh dropped the tab's entry and it
-/// read "This tag is no longer in the source". A name no listing holds is
-/// kept as given.
-pub fn path_spelled_on_disk(root: &Path, path: &Path) -> PathBuf {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return path.to_path_buf();
-    };
-    let mut spelled = root.to_path_buf();
-    for component in relative.components() {
-        let name = component.as_os_str();
-        let listed = match component {
-            std::path::Component::Normal(_) => listed_name(&spelled, name),
-            _ => None,
-        };
-        spelled.push(listed.as_deref().unwrap_or(name));
-    }
-    spelled
-}
-
-/// The name `folder` lists for `name`: `name` itself when it is there, else
-/// the first that differs from it only in ASCII letter case.
-fn listed_name(folder: &Path, name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    let wanted = name.to_string_lossy();
-    let mut folded = None;
-    for item in std::fs::read_dir(folder).ok()?.flatten() {
-        let listed = item.file_name();
-        if listed == name {
-            return Some(listed);
-        }
-        if folded.is_none() && listed.to_string_lossy().eq_ignore_ascii_case(&wanted) {
-            folded = Some(listed);
-        }
-    }
-    folded
-}
 
 /// Probes one loose file and returns its stable source entry when it is a tag.
 /// Group detection is source-aware and must not be replaced by extension alone.
@@ -810,88 +584,10 @@ fn scan_folder_direct_entries(
     folder: &Path,
     names: &TagNameIndex,
 ) -> Result<Vec<TagEntry>> {
-    let mut entries = Vec::new();
-    // One file gone, not ours to read or held open by a kit tool is passed
-    // over, as the subtree scan and the refresh do; it used to fail the
-    // whole folder's expansion.
-    for item in
-        std::fs::read_dir(folder).with_context(|| format!("failed to read {}", folder.display()))?
-    {
-        let item = match item {
-            Ok(item) => item,
-            Err(error) if skippable_io_error(&error) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        match item.file_type() {
-            Ok(kind) if kind.is_file() => {}
-            Ok(_) => continue,
-            Err(error) if skippable_io_error(&error) => continue,
-            Err(error) => return Err(error.into()),
-        }
-        let path = item.path();
-        let Some(group_tag) = probe_listed_file(&path)? else {
-            continue;
-        };
-        entries.push(walked_entry(root, path, group_tag, names));
-    }
-    Ok(entries)
-}
-
-/// The group a file's header names, or `None` when it is not a tag. Reads
-/// the first 64 bytes only.
-pub fn probe_tag_group(path: &Path) -> Result<Option<u32>> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    if len < 64 {
-        return Ok(None);
-    }
-
-    let mut header = [0u8; 64];
-    file.seek(SeekFrom::Start(0))?;
-    file.read_exact(&mut header)?;
-    if blam_tags::halo5::looks_like_halo5(&header) {
-        return Ok(halo5_group_for_path(path));
-    }
-    if let Some((classic, _)) = ClassicHeader::parse(&header) {
-        return Ok(Some(u32::from_be_bytes(classic.group_tag)));
-    }
-    match &header[60..64] {
-        b"MALB" => Ok(Some(u32::from_le_bytes([
-            header[48], header[49], header[50], header[51],
-        ]))),
-        b"BLAM" => Ok(Some(u32::from_be_bytes([
-            header[48], header[49], header[50], header[51],
-        ]))),
-        _ => Ok(None),
-    }
-}
-
-/// A Halo 5 tag's group comes from its extension, and the shared index can't be
-/// asked: `.particle_model` is Halo 2's `PRTM` there, not Halo 5's `pmdf`.
-pub(super) fn halo5_group_for_path(path: &Path) -> Option<u32> {
-    let extension = path.extension()?.to_str()?;
-    TagNameIndex::halo5()?.group_tag_for(extension)
-}
-
-/// Files a folder with no tags near the top is searched through before giving up.
-const HALO5_FOLDER_PROBE_LIMIT: usize = 4096;
-
-/// Whether a folder's first tag is a Halo 5 tag. Nothing else identifies these
-/// folders: they have no editing kit to detect.
-pub(super) fn folder_holds_halo5_tags(root: &Path) -> bool {
-    WalkDir::new(root)
-        .follow_links(false)
+    Ok(find_tag_files_in_folder(folder, crate::core::bundled::definitions_root())?
         .into_iter()
-        .flatten()
-        .filter(|item| item.file_type().is_file())
-        .take(HALO5_FOLDER_PROBE_LIMIT)
-        .find_map(|item| {
-            probe_tag_group(item.path()).ok().flatten()?;
-            let mut header = [0u8; 8];
-            File::open(item.path()).ok()?.read_exact(&mut header).ok()?;
-            Some(blam_tags::halo5::looks_like_halo5(&header))
-        })
-        .unwrap_or(false)
+        .map(|(path, group_tag)| walked_entry(root, path, group_tag, names))
+        .collect())
 }
 
 /// A node's children in natural order, letter case aside, as every source
@@ -1090,84 +786,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_skips_missing_unreadable_and_held_files_only() {
-        use std::io::{Error, ErrorKind};
-        assert!(skippable_io_error(&Error::from(ErrorKind::NotFound)));
-        assert!(skippable_io_error(&Error::from(ErrorKind::PermissionDenied)));
-        assert!(!skippable_io_error(&Error::from(ErrorKind::InvalidData)));
-        assert!(!skippable_io_error(&Error::from(ErrorKind::UnexpectedEof)));
-        #[cfg(windows)]
-        {
-            // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_ACCESS_DENIED.
-            assert!(skippable_io_error(&Error::from_raw_os_error(32)));
-            assert!(skippable_io_error(&Error::from_raw_os_error(33)));
-            assert!(skippable_io_error(&Error::from_raw_os_error(5)));
-            // ERROR_INVALID_HANDLE is not a reason to skip.
-            assert!(!skippable_io_error(&Error::from_raw_os_error(6)));
-        }
-    }
-
-    /// A file the user may not read is left out of one folder's listing,
-    /// which finishes with the rest instead of failing the expansion.
-    #[cfg(unix)]
-    #[test]
-    fn an_unreadable_file_is_skipped_by_a_folder_listing() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = crate::core::test_kits::unique_temp_dir("unreadable-listing");
-        fs::create_dir_all(&root).unwrap();
-        let mut header = [0u8; 64];
-        header[48..52].copy_from_slice(b"weap");
-        header[60..64].copy_from_slice(b"BLAM");
-        fs::write(root.join("free.weapon"), header).unwrap();
-        let locked = root.join("locked.weapon");
-        fs::write(&locked, header).unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::File::open(&locked).is_ok() {
-            // Running with privileges that read it anyway: nothing to test.
-            eprintln!("skipping: the locked file is still readable here");
-        } else {
-            let entries = scan_folder_direct_entries(&root, &root, &TagNameIndex::default())
-                .expect("the listing finishes");
-            assert_eq!(entries.len(), 1);
-        }
-        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// A tag another program holds open without sharing (a kit tool saving
-    /// it) is left out of a folder scan, which finishes with the rest.
-    #[cfg(windows)]
-    #[test]
-    fn a_tag_held_open_without_sharing_is_skipped_by_a_scan() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let root = crate::core::test_kits::unique_temp_dir("locked-scan");
-        fs::create_dir_all(&root).unwrap();
-        let mut header = [0u8; 64];
-        header[48..52].copy_from_slice(b"weap");
-        header[60..64].copy_from_slice(b"BLAM");
-        fs::write(root.join("free.weapon"), header).unwrap();
-        fs::write(root.join("held.weapon"), header).unwrap();
-        let scan = || {
-            scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default())
-                .map(|entries| entries.len())
-        };
-        assert_eq!(scan().unwrap(), 2);
-
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(root.join("held.weapon"))
-            .unwrap();
-        let blocked = fs::File::open(root.join("held.weapon")).unwrap_err();
-        assert_eq!(blocked.raw_os_error(), Some(32), "{blocked}");
-        assert_eq!(scan().expect("the scan finishes"), 1);
-
-        drop(held);
-        assert_eq!(scan().unwrap(), 2);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn normalizes_blob_index_to_parent_cache_root() {
         let root = PathBuf::from(r"C:\tags\tag_cache");
         let blob = root.join("blob_index.dat");
@@ -1276,22 +894,6 @@ mod tests {
             assert_eq!(entry.key, scanned[0].key);
             assert_eq!(entry.display_path, scanned[0].display_path);
         }
-    }
-
-    #[test]
-    fn a_scan_whose_progress_says_stop_is_abandoned() {
-        let root = temp_dir("scan_cancel");
-        fs::create_dir_all(root.join("objects")).unwrap();
-        write_fake_tag(&root.join("objects/a.biped"), *b"bipd");
-        let calls = AtomicUsize::new(0);
-        let result = scan_folder_subtree_entries_with_progress(&root, Path::new(""), &TagNameIndex::default(), |_| {
-            calls.fetch_add(1, Ordering::Relaxed);
-            Err(anyhow!("the kit closed"))
-        });
-        fs::remove_dir_all(&root).unwrap();
-        let Err(error) = result else { panic!("an abandoned scan returned entries") };
-        assert!(error.to_string().contains("the kit closed"), "{error}");
-        assert_eq!(calls.load(Ordering::Relaxed), 1, "stopped at the first question");
     }
 
     #[test]

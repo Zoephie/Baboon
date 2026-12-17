@@ -45,282 +45,25 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use blam_sim::objects::object_placement::{CreatedObject, CreationOptions, object_placement_attach, objects_create_from_scenario};
-use blam_sim::scenario::scenario::{Placement, ScenarioModel, scenario_load};
-use blam_sim::scenario::scenario_constants::{BspIndex, LevelFamily};
+use blam_sim::objects::object_placement::CreationOptions;
+use blam_sim::scenario::scenario::Placement;
+use blam_sim::scenario::scenario_edit_sync::same_debug;
 use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
-use blam_sim::scenario::scenario_zone_sets::{ZoneSetMode, scenario_postprocess_zone_sets};
-use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::BackendTags;
 
-use super::placement_index::PlacementIndex;
-use super::subjects::SubjectRef;
-use crate::app::model_preview::next::camera::{FreeCamera, View};
-use crate::app::model_preview::next::host::layers::{LayerFilter, LevelLayers};
-use crate::app::model_preview::next::level::debug_frame::{LevelClock, VisibleLevel};
-use crate::app::model_preview::next::level::load::LoadedLevel;
-use crate::app::model_preview::next::level::object_patch::{
-    ObjectBuilder, PatchKind, PlacedChange, PlacementPose, fix_visible, object_placements, override_scene, patch_level,
-};
-use crate::app::model_preview::next::scene::Scene;
+use blam_render::render::render_picking_placements::PlacementIndex;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
+use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
+use blam_render::render::render_layer_filter::{LayerFilter, LevelLayers};
+use blam_render::render::render::LevelClock;
+use blam_render::render::render_visibility::VisibleLevel;
+use blam_render::main::main_game::LoadedLevel;
+use blam_render::render::render_scene_patch::{ObjectBuilder, PlacementPose, fix_visible, object_placements, override_scene, patch_level};
+use blam_sim::scenario::scenario_edit_sync::{plan_sync, read_document_model};
+use blam_render::render::render_scene::Scene;
 
 /// A document's `(id, edit revision)`: `FieldEditContext::document_revision`.
 pub type DocumentStamp = (u64, u64);
-
-/// The scenario as `level_load` starts from it: `scenario_load` (resources
-/// or child scenarios merged) and the editor's zone-set postprocess.
-pub fn read_document_model(provider: &mut dyn TagProvider, scenario: &str) -> Result<ScenarioModel, String> {
-    let mut model = scenario_load(provider, scenario).map_err(|error| format!("{error:?}"))?;
-    scenario_postprocess_zone_sets(&mut model, ZoneSetMode::Editor);
-    Ok(model)
-}
-
-/// How one placement's change shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChangeClass {
-    Same,
-    /// Nothing drawn changes; `name` when the object name did.
-    Metadata { name: bool },
-    Transform,
-    /// The scale (and maybe the position or rotation), nothing else:
-    /// [`scale_patches_as_a_transform`] says how it shows.
-    Scale,
-    /// What changed, for the log.
-    Rebuild(&'static str),
-    /// Why it needs a reload.
-    Reload(&'static str),
-}
-
-/// A field compared by its debug text: for the engine's value types without
-/// `PartialEq`.
-fn same_debug<T: std::fmt::Debug>(a: &T, b: &T) -> bool {
-    format!("{a:?}") == format!("{b:?}")
-}
-
-/// How the change from `loaded` to `document` (one subject's two values)
-/// shows. What the load computes and a document read does not (the attach
-/// pass's `stored_can_attach`, the definition's `bounds`) is not compared.
-pub fn classify_placement(loaded: &Placement, document: &Placement) -> ChangeClass {
-    if !same_debug(&loaded.parent, &document.parent) {
-        return ChangeClass::Reload("its parent changed");
-    }
-    let rebuild = if loaded.definition != document.definition {
-        Some("type")
-    } else if loaded.variant != document.variant {
-        Some("variant")
-    } else if loaded.change_colors != document.change_colors {
-        Some("change colours")
-    } else if !same_debug(&loaded.device, &document.device) {
-        Some("device")
-    } else if loaded.flags != document.flags {
-        Some("flags")
-    } else {
-        None
-    };
-    if let Some(what) = rebuild {
-        return ChangeClass::Rebuild(what);
-    }
-    if loaded.scale != document.scale {
-        return ChangeClass::Scale;
-    }
-    if loaded.position != document.position || loaded.rotation != document.rotation {
-        return ChangeClass::Transform;
-    }
-    let name = loaded.name != document.name;
-    let metadata = name
-        || loaded.editor_folder != document.editor_folder
-        || loaded.unique_id != document.unique_id
-        || loaded.origin_bsp != document.origin_bsp
-        || loaded.id_source != document.id_source
-        || loaded.manual_bsps != document.manual_bsps
-        || loaded.bsp_policy != document.bsp_policy
-        || !same_debug(&loaded.multiplayer, &document.multiplayer);
-    if metadata { ChangeClass::Metadata { name } } else { ChangeClass::Same }
-}
-
-/// Whether a scale change in `family` patches as a transform: the placement
-/// transform carries the scale (`placement_transform`: `frame(axes,
-/// position, scale)`), so the object at its new scale is its loaded
-/// instances under `T(new) ∘ T(loaded)⁻¹`, its casters, attachments and
-/// children with them. Halo 3, ODST, Reach and Halo 4: their object lighting
-/// is the load's sample either way (blam-sim's sampler reads the loaded
-/// placement), so a rebuild would draw the same, in seconds instead of
-/// microseconds. Halo 2's builder samples the object's lighting again
-/// (`H2ObjectLighting`), so its scale rebuilds; Halo CE has no scale.
-pub fn scale_patches_as_a_transform(family: LevelFamily) -> bool {
-    matches!(family, LevelFamily::Halo3 | LevelFamily::Reach | LevelFamily::Halo4)
-}
-
-/// The first level field outside the placements that differs between two
-/// models of the same scenario, by name.
-pub fn level_data_change(loaded: &ScenarioModel, document: &ScenarioModel) -> Option<&'static str> {
-    type Read = fn(&ScenarioModel) -> String;
-    let fields: [(&'static str, Read); 18] = [
-        ("BSP list", |m| format!("{:?}", m.bsps)),
-        ("zone sets", |m| format!("{:?}", m.zone_sets)),
-        ("zone set PVS", |m| format!("{:?}", m.zone_set_pvs)),
-        ("skies", |m| format!("{:?}", m.skies)),
-        ("device groups", |m| format!("{:?}", m.device_groups)),
-        ("decals", |m| format!("{:?}", m.decals)),
-        ("decorators", |m| format!("{:?}", m.decorators)),
-        ("light volumes", |m| format!("{:?}", m.light_volumes)),
-        ("cubemaps", |m| format!("{:?}", m.cubemaps)),
-        ("cluster data", |m| format!("{:?}", m.cluster_data)),
-        ("atmosphere palette", |m| format!("{:?}", m.atmosphere_palette)),
-        ("camera fx palette", |m| format!("{:?}", m.camera_fx_palette)),
-        ("weather palette", |m| format!("{:?}", m.weather_palette)),
-        ("cutscene flags", |m| format!("{:?}", m.cutscene_flags)),
-        ("structure seams", |m| format!("{:?}", m.structure_seams)),
-        ("lightmap", |m| format!("{:?}", m.lightmap)),
-        ("global lighting", |m| format!("{:?}", m.global_lighting)),
-        ("structure metadata", |m| format!("{:?}", m.structure_meta)),
-    ];
-    fields.iter().find(|(_, read)| read(loaded) != read(document)).map(|(name, _)| *name)
-}
-
-/// What a document asks of the loaded level.
-#[derive(Debug, Default)]
-pub struct SyncPlan {
-    /// The placements to patch or rebuild.
-    pub changes: Vec<PlacedChange>,
-    /// Placements whose change shows nothing.
-    pub metadata: usize,
-    /// Why the level must load again; `changes` are then moot.
-    pub reload: Option<String>,
-    /// The engine's creation over the document (the loaded set, when there
-    /// are changes and no reload): what a rebuild's builder is handed.
-    pub created: Vec<CreatedObject>,
-    /// Wall time per step, in order.
-    pub timings: Vec<(&'static str, std::time::Duration)>,
-}
-
-/// A placement's label for a reason.
-fn label_of(placements: &[Placement], i: u32) -> String {
-    placements.get(i as usize).map_or_else(|| format!("placement {i}"), |p| SubjectRef::of_placement(p).label())
-}
-
-/// What `document` (a model of the scenario `level` was loaded from) asks
-/// of `level`, the tab loading with `creation`.
-pub fn plan_sync(level: &Level, document: &ScenarioModel, creation: &CreationOptions) -> SyncPlan {
-    let mut plan = SyncPlan::default();
-    let mut since = std::time::Instant::now();
-    let mut step = |plan: &mut SyncPlan, name: &'static str| {
-        plan.timings.push((name, since.elapsed()));
-        since = std::time::Instant::now();
-    };
-    // The load ran the attach pass over its model, which fills the skies'
-    // `active on bsps` from the BSPs' clusters (Halo 3); the document is
-    // compared after the same pass, so only what the document says counts.
-    let mut attached = document.clone();
-    object_placement_attach(&mut attached, level.active, &cluster_skies_of(level), &level.collision);
-    step(&mut plan, "attach pass");
-    let changed = level_data_change(&level.scenario, &attached);
-    step(&mut plan, "level fields compared");
-    if let Some(field) = changed {
-        plan.reload = Some(format!("the scenario's {field} changed"));
-        return plan;
-    }
-    let loaded = &level.scenario.placements;
-    let edited = &document.placements;
-    let keys = |list: &[Placement]| list.iter().map(SubjectRef::of_placement).collect::<Vec<_>>();
-    let (before, after) = (keys(loaded.as_slice()), keys(edited.as_slice()));
-    if before != after {
-        plan.reload = Some(match (before.iter().find(|s| !after.contains(s)), after.iter().find(|s| !before.contains(s))) {
-            (Some(gone), _) => format!("{} was removed", gone.label()),
-            (None, Some(new)) => format!("{} was added", new.label()),
-            (None, None) => "the placements were reordered".to_owned(),
-        });
-        return plan;
-    }
-    let parents = loaded.iter().chain(edited).any(|p| p.parent.is_some());
-    for (i, (l, d)) in loaded.iter().zip(edited).enumerate() {
-        let i = i as u32;
-        match classify_placement(l, d) {
-            ChangeClass::Same => {}
-            ChangeClass::Metadata { name } => {
-                if name && parents {
-                    plan.reload = Some(format!("{}'s name changed and objects attach by name", label_of(loaded, i)));
-                    return plan;
-                }
-                plan.metadata += 1;
-            }
-            ChangeClass::Transform => plan.changes.push(PlacedChange { placement: i, document: d.clone(), kind: PatchKind::Transform }),
-            ChangeClass::Scale => {
-                let kind = if scale_patches_as_a_transform(level.scenario.family) { PatchKind::Transform } else { PatchKind::Rebuild };
-                plan.changes.push(PlacedChange { placement: i, document: d.clone(), kind });
-            }
-            ChangeClass::Rebuild(_) => plan.changes.push(PlacedChange { placement: i, document: d.clone(), kind: PatchKind::Rebuild }),
-            ChangeClass::Reload(why) => {
-                plan.reload = Some(format!("{}: {why}", label_of(loaded, i)));
-                return plan;
-            }
-        }
-    }
-    step(&mut plan, "placements classified");
-    if !plan.changes.is_empty() || plan.metadata > 0 {
-        let created = creation_change(level, document, creation);
-        step(&mut plan, "creation run again");
-        match created {
-            Ok((created, gone)) => {
-                plan.created = created;
-                // Sapien deletes an object an edit leaves on no active BSP
-                // (`creation_change`): its instances retire.
-                for placement in gone {
-                    let document = edited[placement as usize].clone();
-                    match plan.changes.iter_mut().find(|c| c.placement == placement) {
-                        Some(change) => change.kind = PatchKind::Retire,
-                        None => plan.changes.push(PlacedChange { placement, document, kind: PatchKind::Retire }),
-                    }
-                }
-            }
-            Err(why) => plan.reload = Some(why),
-        }
-    }
-    plan
-}
-
-/// Each loaded BSP's clusters' skies, as the attach pass reads them.
-fn cluster_skies_of(level: &Level) -> Vec<(BspIndex, Vec<Option<i16>>)> {
-    level.bsps.iter().map(|b| (b.index, b.structure.clusters.iter().map(|c| c.sky).collect())).collect()
-}
-
-/// The engine's creation (`object_placement_attach`, then
-/// `objects_create_from_scenario`) over `document` on `level`'s BSPs and
-/// collision, and the loaded objects' placements it no longer creates.
-///
-/// Sapien runs that test again on every edit of an existing object
-/// (`object_new_from_scenario_editor_mcc`, MCC halo3_sapien `0x14095F890`,
-/// from the scenario blocks' field-change handler `0x1400BF620`): one that
-/// is no longer in an active BSP (`scenario_object_in_active_bsp_mcc`
-/// `0x1409618B0`: its position, its bounding centre, its sphere against the
-/// collision) is deleted, so a move that sinks a placement's origin into
-/// the ground takes it away. Refused, naming the placement, when the
-/// document creates an object the load did not, or another order (pick
-/// ids are the creation order). The definitions' bounding spheres the load
-/// read are carried over by definition (a type no loaded placement uses has
-/// none: the point test).
-fn creation_change(level: &Level, document: &ScenarioModel, creation: &CreationOptions) -> Result<(Vec<CreatedObject>, Vec<u32>), String> {
-    let bounds: HashMap<&TagRef, (blam_tags::math::RealPoint3d, f32)> =
-        level.scenario.placements.iter().filter_map(|p| Some((p.definition.as_ref()?, p.bounds?))).collect();
-    let mut model = document.clone();
-    for p in &mut model.placements {
-        p.bounds = p.definition.as_ref().and_then(|d| bounds.get(d).copied());
-    }
-    object_placement_attach(&mut model, level.active, &cluster_skies_of(level), &level.collision);
-    let created = objects_create_from_scenario(&model, level.active, creation, &level.collision);
-    let before: Vec<u32> = level.objects.iter().map(|o| o.placement).collect();
-    let after: Vec<u32> = created.iter().map(|o| o.placement).collect();
-    let placements = &level.scenario.placements;
-    if let Some(&new) = after.iter().find(|p| !before.contains(p)) {
-        return Err(format!("{} is now created", label_of(placements, new)));
-    }
-    let gone: Vec<u32> = before.iter().copied().filter(|p| !after.contains(p)).collect();
-    let kept: Vec<u32> = before.iter().copied().filter(|p| !gone.contains(p)).collect();
-    if kept != after {
-        return Err("the objects are created in another order".to_owned());
-    }
-    Ok((created, gone))
-}
 
 /// Whether two subject tables hold the same: their elements compared as
 /// values (they are `PartialEq`), the rest (rows, merges, misses: small) by
@@ -364,10 +107,6 @@ pub struct LivePatch {
     pub touched: Vec<u32>,
     pub retired: Vec<u32>,
     pub clusters: HashMap<u32, Vec<(u8, u16)>>,
-    // Unread outside its Debug report, or kept as the game lays it out
-    // (GL removal P5 dead-code sweep).
-    #[allow(dead_code)]
-    pub subjects: usize,
 }
 
 /// A fallback reload in flight.
@@ -377,7 +116,7 @@ struct Reloading {
 
 /// What a fallback reload carries to the level it brings.
 struct Carry {
-    camera: Option<FreeCamera>,
+    camera: Option<FlyingCamera>,
     clock: LevelClock,
 }
 
@@ -428,7 +167,7 @@ impl LiveSync {
 
     /// A fallback reload from `from_level` of the document at `stamp`
     /// started: the view's `camera` and `clock` carry over to it.
-    pub fn begin_reload(&mut self, from_level: u64, stamp: DocumentStamp, camera: Option<FreeCamera>, clock: LevelClock) {
+    pub fn begin_reload(&mut self, from_level: u64, stamp: DocumentStamp, camera: Option<FlyingCamera>, clock: LevelClock) {
         self.reloading = Some(Reloading { from_level });
         self.loading = Some(stamp);
         self.carry = Some(Carry { camera, clock });
@@ -437,7 +176,7 @@ impl LiveSync {
     /// A load finished with level `level`: it reflects the stamp its load
     /// started from, and every patch and override of the old one goes. The
     /// camera and clock a fallback reload carries, if it was one.
-    pub fn adopt(&mut self, level: u64) -> Option<(Option<FreeCamera>, LevelClock)> {
+    pub fn adopt(&mut self, level: u64) -> Option<(Option<FlyingCamera>, LevelClock)> {
         self.reloading = None;
         self.patch = None;
         self.base = None;
@@ -489,7 +228,7 @@ impl LiveSync {
         loaded: &LoadedLevel,
         stamp: DocumentStamp,
         creation: &CreationOptions,
-        provider: impl FnOnce() -> Option<Box<dyn TagProvider>>,
+        provider: impl FnOnce() -> Option<BackendTags>,
         builder: Option<&mut (dyn ObjectBuilder + '_)>,
     ) -> SyncResponse {
         if self.reloading.as_ref().is_some_and(|r| r.from_level == loaded.id) {
@@ -510,11 +249,11 @@ impl LiveSync {
             since = std::time::Instant::now();
         };
         self.reflected = Some((loaded.id, stamp));
-        let Some(mut provider) = provider() else {
+        let Some(provider) = provider() else {
             return SyncResponse::Failed("no tag provider for the scenario's kit".to_owned());
         };
         let level = &loaded.level;
-        let document = match read_document_model(provider.as_mut(), &level.scenario.path) {
+        let document = match read_document_model(&provider, &level.scenario.path) {
             Ok(document) => document,
             Err(why) => {
                 self.notes.push(format!("the scenario did not read: {why}"));
@@ -522,7 +261,7 @@ impl LiveSync {
             }
         };
         step(&mut self.timings, "document read");
-        let overlays = self.refresh_subjects(loaded, provider.as_mut(), &mut step);
+        let overlays = self.refresh_subjects(loaded, &provider, &mut step);
         let plan = plan_sync(level, &document, creation);
         self.timings.extend(plan.timings.iter().copied());
         step(&mut self.timings, "plan_sync (all)");
@@ -554,7 +293,6 @@ impl LiveSync {
                     touched: patched.touched,
                     retired: patched.retired,
                     clusters: patched.clusters,
-                    subjects,
                 }));
                 SyncResponse::Patched { subjects }
             }
@@ -567,7 +305,7 @@ impl LiveSync {
     fn refresh_subjects(
         &mut self,
         loaded: &LoadedLevel,
-        provider: &mut dyn TagProvider,
+        provider: &BackendTags,
         step: &mut impl FnMut(&mut Vec<(&'static str, std::time::Duration)>, &'static str),
     ) -> bool {
         let read = read_subjects_merged(provider, &loaded.level.scenario.path);
@@ -691,14 +429,15 @@ impl LiveSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags_definitions::runtime::TagReference;
     use blam_sim::objects::object_placement::ObjectType;
-    use blam_sim::scenario::scenario::{ParentRef, PlacementSource};
+    use blam_sim::scenario::scenario::PlacementSource;
     use blam_tags::math::RealPoint3d;
 
     fn placement() -> Placement {
         Placement {
             kind: ObjectType::Scenery,
-            definition: Some(TagRef { group: "scenery".to_owned(), path: "a".to_owned() }),
+            definition: Some(TagReference { group: Some(u32::from_be_bytes(*b"scen")), path: "a".to_owned() }),
             name: Some(3),
             position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 },
             rotation: Default::default(),
@@ -722,46 +461,6 @@ mod tests {
         }
     }
 
-    /// Each field lands in its row of the table; what the load computes
-    /// (attach flags, bounds) is no change at all (the control).
-    #[test]
-    fn each_placement_change_is_classified_by_what_it_changes() {
-        let loaded = placement();
-        let with = |f: fn(&mut Placement)| {
-            let mut p = loaded.clone();
-            f(&mut p);
-            classify_placement(&loaded, &p)
-        };
-        assert_eq!(classify_placement(&loaded, &loaded), ChangeClass::Same);
-        assert_eq!(with(|p| p.position.x += 2.0), ChangeClass::Transform);
-        assert_eq!(with(|p| p.rotation.yaw = 1.0), ChangeClass::Transform);
-        assert_eq!(with(|p| p.scale = 2.0), ChangeClass::Scale);
-        assert_eq!(with(|p| p.definition = None), ChangeClass::Rebuild("type"));
-        assert_eq!(with(|p| p.variant = Some("blue".to_owned())), ChangeClass::Rebuild("variant"));
-        assert_eq!(with(|p| p.flags.dead = true), ChangeClass::Rebuild("flags"));
-        // A scale moved too is a scale; a scale with a rebuild is the rebuild.
-        assert_eq!(
-            with(|p| {
-                p.scale = 2.0;
-                p.position.x = 9.0;
-            }),
-            ChangeClass::Scale
-        );
-        assert_eq!(
-            with(|p| {
-                p.scale = 2.0;
-                p.variant = Some("blue".to_owned());
-            }),
-            ChangeClass::Rebuild("variant")
-        );
-        assert_eq!(with(|p| p.name = Some(4)), ChangeClass::Metadata { name: true });
-        assert_eq!(with(|p| p.unique_id = 8), ChangeClass::Metadata { name: false });
-        assert_eq!(with(|p| p.editor_folder = Some(1)), ChangeClass::Metadata { name: false });
-        assert_eq!(with(|p| p.parent = Some(ParentRef { name: 1, ..Default::default() })), ChangeClass::Reload("its parent changed"));
-        assert_eq!(with(|p| p.stored_can_attach.0 = 3), ChangeClass::Same);
-        assert_eq!(with(|p| p.bounds = Some((RealPoint3d::default(), 2.0))), ChangeClass::Same);
-    }
-
     /// A reload carries the camera and clock to the level it brings and
     /// records the stamp it loaded; a first load carries nothing; a failed
     /// reload stops asking (the stamp is recorded against the old level).
@@ -771,7 +470,7 @@ mod tests {
         live.load_started(Some((1, 0)));
         assert_eq!(live.adopt(10), None, "a first load carries nothing");
         assert_eq!(live.reflected, Some((10, (1, 0))));
-        let camera = FreeCamera { position: RealPoint3d { x: 5.0, y: 6.0, z: 7.0 }, yaw: 1.0, pitch: -0.2, fov_y: 1.0, speed: 3.0 };
+        let camera = FlyingCamera { position: RealPoint3d { x: 5.0, y: 6.0, z: 7.0 }, yaw: 1.0, pitch: -0.2, fov_y: 1.0, speed: 3.0 };
         let clock = LevelClock::default();
         live.begin_reload(10, (1, 4), Some(camera), clock);
         assert!(live.reloading.is_some());
@@ -818,14 +517,14 @@ mod tests {
         use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId, row};
         use blam_tags::TagFile;
 
-        use crate::app::model_preview::next::effects::scenery::placement_transform_of;
-        use crate::app::model_preview::next::games::halo3::objects::compose;
-        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
-        use crate::app::model_preview::next::level::object_patch::{object_builder, placement_delta};
-        use crate::app::model_preview::next::level::provider::SourceProvider;
-        use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
-        use crate::app::model_preview::next::scene::cull;
-        use crate::app::model_preview::next::scene::{Aabb, DrawableTags};
+        use blam_sim::effects::effect_scenery::placement_transform_of;
+        use blam_tags::math::matrix_math::compose;
+        use blam_render::main::main_game::{LevelRequest, load_level};
+        use blam_render::render::render_scene_patch::{object_builder, placement_delta};
+        use blam_render::render::render_structure::aim_at_bounds;
+        use blam_render::render::render_visibility::cull;
+        use blam_tags::math::real_math::Aabb;
+        use blam_render::render::render_instance::DrawableTags;
         use crate::core::document::TagDocument;
         use crate::core::document::apply::{DeferredOps, apply_deferred_ops, apply_field_edit_in_game};
         use crate::core::document::journal::StepState;
@@ -843,8 +542,8 @@ mod tests {
         }
 
         impl Kit {
-            fn provider(&self, document: &TagFile) -> Box<dyn TagProvider> {
-                Box::new(SourceProvider::loose(&self.tags, self.game, &self.definitions).with_document(&self.target.0, &self.target.1, document.clone()))
+            fn provider(&self, document: &TagFile) -> BackendTags {
+                crate::core::source::store::loose_tags(&self.tags, self.game, &self.definitions).with_document(&self.target.0, &self.target.1, document.clone())
             }
         }
 
@@ -874,10 +573,10 @@ mod tests {
             }
             let mut kit = Kit { tags, definitions: crate::core::bundled::locate_definitions_root(), game, target: ("scenario".to_owned(), scenario.to_owned()) };
             let original = {
-                let mut provider = SourceProvider::loose(&kit.tags, game, &kit.definitions);
+                let provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
                 provider.read_tag("scenario", scenario).unwrap_or_else(|e| panic!("{scenario} reads: {e:?}"))
             };
-            let request = LevelRequest {
+            let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                 tags_root: kit.tags.clone(),
                 kit_root: None,
                 game,
@@ -953,7 +652,7 @@ mod tests {
             let original = match tag {
                 EditTag::Scenario => original,
                 EditTag::Merged { group, path } => {
-                    let mut provider = SourceProvider::loose(&kit.tags, game, &kit.definitions);
+                    let provider = crate::core::source::store::loose_tags(&kit.tags, game, &kit.definitions);
                     let resource = provider.read_tag(&group, &path).unwrap_or_else(|e| panic!("{path} reads: {e:?}"));
                     println!("{scenario}: the placement lives in {path}.{group}");
                     kit.target = (group, path);
@@ -1037,8 +736,8 @@ mod tests {
                 if apply_field_edit_in_game(&mut tag, &type_path, &k.to_string(), Some(game)).is_err() {
                     continue;
                 }
-                let mut provider = kit.provider(&tag);
-                let Ok(model) = read_document_model(provider.as_mut(), scenario) else { continue };
+                let provider = kit.provider(&tag);
+                let Ok(model) = read_document_model(&provider, scenario) else { continue };
                 let definition = model.placements.iter().find(|q| SubjectRef::of_placement(q) == subject).and_then(|q| q.definition.clone());
                 if definition.is_some() && definition != loaded_placement.definition {
                     retyped = Some(tag);
