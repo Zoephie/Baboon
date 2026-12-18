@@ -236,7 +236,7 @@ enum PlannedRow<'t> {
 /// sections the definition puts between fields go where it puts them.
 fn plan_rows<'t>(
     tag_struct: &TagStruct<'t>, entries: &[DefEntry], skip_field: Option<&str>,
-    selected: Option<&[usize]>,
+    selected: Option<&[usize]>, reveal_task_areas: bool,
 ) -> Vec<PlannedRow<'t>> {
     // A custom presentation (`selected`) owns its section documentation.
     let documented = selected.is_none();
@@ -286,7 +286,8 @@ fn plan_rows<'t>(
             // markers from the field name, so unit/range/help and the read-only
             // and hidden flags are recovered from the definition here.
             meta_override = field_meta_for_entry(name, &entries[match_idx]);
-            if let Some(meta) = meta_override.as_mut()
+            if reveal_task_areas
+                && let Some(meta) = meta_override.as_mut()
                 && shown_despite_markup(tag_struct.name(), name)
             {
                 meta.read_only = false;
@@ -372,7 +373,7 @@ fn draw_fields_with_docs_inner(
         .docs
         .map(|docs| docs.entries_for_struct(tag_struct))
         .unwrap_or(&[]);
-    let rows = plan_rows(tag_struct, entries, skip_field, selected);
+    let rows = plan_rows(tag_struct, entries, skip_field, selected, edit.rows.reveal_task_areas);
     let context = StructRows { tag_struct, entries, scope };
     draw_planned_rows(ui, rows, &context, edit);
     ui.spacing_mut().item_spacing.y = previous_row_gap;
@@ -498,8 +499,12 @@ fn is_structural_value(field_type: TagFieldType) -> bool {
 /// and edits anyway, as (struct, field). Reach's task areas: H3, ODST and H4
 /// pick an area's zone and area by hand, and Reach stores the same two
 /// indices (its `index_target` already lists the zone's areas), but marks
-/// them `zone^*!` and `area^*!`, so neither Reach Sapien nor Tag Fields
-/// showed them and a new area stayed in no zone.
+/// them `zone^*!` and `area^*!`: Reach Sapien sets them from its AI
+/// Objectives frame, not its property palette. Only the objectives editor's
+/// task panel, which stands in for that frame, shows and edits them (it sets
+/// [`reveal_task_areas`](crate::app::editor::state::RowsView::reveal_task_areas)).
+/// Tag Fields keeps the definitions' rule, as Foundation does: hidden and
+/// read-only unless expert mode.
 const SHOWN_DESPITE_MARKUP: &[(&str, &str)] = &[("zone_set_block_struct", "zone"), ("zone_set_block_struct", "area")];
 
 fn shown_despite_markup(struct_name: &str, field_name: &str) -> bool {
