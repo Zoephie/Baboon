@@ -65,6 +65,10 @@ pub(crate) const NHDT: u32 = u32::from_be_bytes(*b"nhdt");
 pub(crate) const UNITS_HIGH: f32 = 960.0;
 /// How far in from the screen's edges the anchors sit, in units.
 pub(crate) const ANCHOR_INSET: f32 = 48.0;
+/// How far below the screen's centre the crosshair and lock-on anchors
+/// sit, in units: measured in Tag Test at 1080p (17 Dec 2026), 0.081 of
+/// the screen's height.
+pub(crate) const CROSSHAIR_DROP: f32 = 78.0;
 
 /// Whether the bitmap at `path` is Halo 2's crosshair sheet, which the
 /// game draws at half its texels wherever it's used: its one HUD bitmap
@@ -373,6 +377,7 @@ pub(crate) fn h2_hud_globals() -> HudGlobals {
             title_safe: 0.0,
             anchor_inset: [ANCHOR_INSET; 2],
             sensor_origin: [ANCHOR_INSET, UNITS_HIGH - ANCHOR_INSET],
+            crosshair: [0.0, CROSSHAIR_DROP],
             ..Curvature::flat()
         }
     })
