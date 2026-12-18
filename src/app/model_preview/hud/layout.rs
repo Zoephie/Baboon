@@ -180,7 +180,7 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
         // Halo 2's: the weapon HUD's grenades at the top left, health and
         // shield (the weapon panel) at the top right.
         "top left" | "weapon hud" => [left, top],
-        "top center" | "top center savedfilm" => [width * 0.5, top],
+        "top center" => [width * 0.5, top],
         "top right" | "health and shield" => [right, top],
         "left center" => [left, height * 0.5],
         "right center" => [right, height * 0.5],
@@ -192,8 +192,36 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
         "gren. plasma" => [curvature.grenade_spacing, 0.0],
         "gren. brute" => [curvature.grenade_spacing * 2.0, 0.0],
         "gren. fire" => [curvature.grenade_spacing * 3.0, 0.0],
-        _ => [width * 0.5, height * 0.5],
+        "d-damge" => anchor_point("crosshair", curvature),
+        "backpack weapon" | "equipment" => [left, top],
+        _ => match gen3_anchor_share(anchor) {
+            Some([x, y]) => [width * x, height * y],
+            None => [width * 0.5, height * 0.5],
+        },
     }
+}
+
+/// Where Halo 3's message, territory, scoreboard and metagame anchors sit,
+/// as shares of the virtual screen, measured in game with test markers
+/// (17 Dec 2026): the messages down the top centre and sides, territories
+/// and messaging on the left, the scoreboard and metagame anchors around
+/// the bottom-right corner (the metagame players running down past it).
+fn gen3_anchor_share(anchor: &str) -> Option<[f32; 2]> {
+    Some(match anchor {
+        "top center savedfilm" => [0.5, 0.06],
+        "msg bottom state" => [0.5, 0.086],
+        "state msg left" => [0.0125, 0.161],
+        "state msg right" => [0.9875, 0.161],
+        "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => [0.0195, 0.708],
+        "s.b. friendly" | "s.b. friendly score offset" => [0.99, 0.996],
+        "s.b. enemy" | "s.b. enemy score offset" => [0.981, 0.956],
+        "metagame bar" => [0.9875, 0.936],
+        "metagame p1" => [0.994, 0.988],
+        "metagame p2" => [1.0, 1.028],
+        "metagame p3" => [1.005, 1.071],
+        "metagame p4" => [1.008, 1.106],
+        _ => return None,
+    })
 }
 
 /// The point a widget group hangs its widgets from in `mode`, when it has
@@ -1096,6 +1124,21 @@ mod tests {
         assert_eq!(anchor_point("crosshair", &Curvature::flat()), [640.0, 360.0]);
         assert_eq!(anchor_point("crosshair", &lowered), [640.0, 421.2]);
         assert_eq!(anchor_point("center", &lowered), [640.0, 360.0]);
+    }
+
+    /// Halo 3's measured anchors: d-damage on the crosshair, backpack and
+    /// equipment at the top left, messages and the scoreboard as shares of
+    /// the screen; ones the game moves at run time stay centred.
+    #[test]
+    fn halo_3s_measured_anchors_follow_the_screen() {
+        let lowered = Curvature { crosshair: [0.0, 97.9], ..Curvature::flat() };
+        assert_eq!(anchor_point("d-damge", &lowered), anchor_point("crosshair", &lowered));
+        assert_eq!(anchor_point("equipment", &lowered), [0.0, 0.0]);
+        let [x, y] = anchor_point("state msg left", &lowered);
+        assert!((x - 16.0).abs() < 0.5 && (y - 115.9).abs() < 0.5);
+        let [x, y] = anchor_point("territory 3", &lowered);
+        assert!((x - 25.0).abs() < 0.5 && (y - 509.8).abs() < 0.5);
+        assert_eq!(anchor_point("weapon target", &lowered), [640.0, 360.0]);
     }
 
     #[test]
