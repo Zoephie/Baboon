@@ -230,7 +230,14 @@ fn carried_camera(camera: Option<(u64, FlyingCamera)>, level: u64) -> Option<(u6
 /// page's scroll area, which on a trackpad rubber-bands even when nothing
 /// overflows. The view takes its own scroll ([`level_input`]);
 /// only the sidebar's card column scrolls.
-pub fn draw_panel(ui: &mut egui::Ui, tag: &PanelTag<'_>, edit: Option<&mut FieldEditContext<'_>>) {
+/// `objectives` is the scenario's AI Objectives page state, which the
+/// floating AI Objectives window shares with the page's own tab.
+pub fn draw_panel(
+    ui: &mut egui::Ui,
+    tag: &PanelTag<'_>,
+    edit: Option<&mut FieldEditContext<'_>>,
+    objectives: Option<&mut crate::app::editor::objectives::ObjectivesViewState>,
+) {
     let size = egui::vec2(ui.available_width().max(1.0), ui.available_height().max(1.0));
     let (page, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut page_ui = ui.new_child(
@@ -239,7 +246,7 @@ pub fn draw_panel(ui: &mut egui::Ui, tag: &PanelTag<'_>, edit: Option<&mut Field
             .max_rect(page)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    draw_page(&mut page_ui, page, tag, edit);
+    draw_page(&mut page_ui, page, tag, edit, objectives);
     hold_page_still(ui);
 }
 
@@ -254,7 +261,13 @@ fn hold_page_still(ui: &egui::Ui) {
 }
 
 /// The panel in `page`.
-fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Option<&mut FieldEditContext<'_>>) {
+fn draw_page(
+    ui: &mut egui::Ui,
+    page: egui::Rect,
+    tag: &PanelTag<'_>,
+    mut edit: Option<&mut FieldEditContext<'_>>,
+    objectives: Option<&mut crate::app::editor::objectives::ObjectivesViewState>,
+) {
     let failure = host(ui.ctx()).and_then(|host| host.failure.clone());
     if let Some(failure) = failure {
         centre_note(ui, page, &format!("The new renderer could not start: {failure}"), ui.visuals().error_fg_color);
@@ -372,7 +385,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
             tag: tag.tag,
             loaded: inner.loaded.clone(),
             view: &mut inner,
-            edit,
+            edit: edit.as_deref_mut(),
             revealed: false,
             in_flyout: false,
             requests: &mut requests,
@@ -380,7 +393,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
         draw_toolbar(ui, rects.toolbar, sidebar::REGISTRY, &mut cx);
         sidebar::draw_sidebar(ui, &rects.sidebar, sidebar::REGISTRY, &mut cx);
     }
-    sidebar::ai_objectives::draw_window(ui.ctx(), tag.key, tag.tag, tag.game);
+    sidebar::ai_objectives::draw_window(ui.ctx(), tag.key, tag.tag, tag.game, edit, objectives);
     if let Some(selection) = requests.selection
         && let Some(request) = request(selection)
     {
@@ -604,6 +617,25 @@ pub fn describe_pick(level: &Level, scene: &LevelScene, picked: &PickHit) -> Str
     format!("{cluster} · {what} · mesh {} part {} · {material}", picked.mesh.mesh, picked.part)
 }
 
+/// The area kinds the view draws: what a click can pick for the AI
+/// Objectives window.
+fn shown_area_kinds(ctx: &egui::Context, key: &str) -> Vec<blam_sim::scenario::scenario_ai_shapes::AreaKind> {
+    use crate::app::model_preview::next::overlay::ai::{AREAS, AREAS_AERIAL, AREAS_GROUND, AREAS_VEHICLE};
+    use blam_sim::scenario::scenario_ai_shapes::AreaKind;
+    let filter = with_tab_state::<crate::app::model_preview::next::overlay::ai::AreaZoneFilter, _>(ctx, key, |filter| *filter);
+    crate::app::model_preview::next::overlay::with_overlay_state(ctx, key, |state| {
+        let state = filter.applied(state);
+        if state.is_on(&AREAS) {
+            return vec![AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial];
+        }
+        [(&AREAS_GROUND, AreaKind::Ground), (&AREAS_VEHICLE, AreaKind::Vehicle), (&AREAS_AERIAL, AreaKind::Aerial)]
+            .into_iter()
+            .filter(|(overlay, _)| state.is_on(overlay))
+            .map(|(_, kind)| kind)
+            .collect()
+    })
+}
+
 fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<GameId>, document: &TagFile, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner) {
     // Lock aspect ratio (C5, View menu): the view keeps 16:9 inside its rect.
     let rect = view_rect(ui.ctx(), key, rect);
@@ -714,6 +746,26 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
                     let indices = drawn(&walked);
                     inner.picked = pick_in(&loaded.scene, scene, &indices, origin, direction);
                     let hit = pick_subject_in(&loaded.scene, scene, &indices, &index, markers, origin, direction).subject();
+                    // The AI Objectives window picking areas for its task:
+                    // a click on an area goes to the task, not the selection.
+                    let (armed, zone) =
+                        with_tab_state::<sidebar::ai_objectives::AreaPicking, _>(ui.ctx(), key, |picking| (picking.armed, picking.zone));
+                    if armed
+                        && let Some(shapes) = loaded.ai_shapes.as_deref()
+                        && let Some(area) = crate::app::model_preview::next::overlay::ai::area_at(
+                            shapes,
+                            hit,
+                            origin,
+                            direction,
+                            inner.picked.as_ref().map(|picked| picked.distance),
+                            &shown_area_kinds(ui.ctx(), key),
+                            zone,
+                        )
+                    {
+                        with_tab_state::<sidebar::ai_objectives::AreaPicking, _>(ui.ctx(), key, |picking| picking.clicks.push(area));
+                        ui.ctx().request_repaint();
+                        continue;
+                    }
                     with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.click(hit, op));
                 }
                 Intent::BoxSelect { rect: band, op, finished: true } => {
@@ -998,7 +1050,7 @@ mod tests {
                         .show(ui, |ui| {
                             header_top = ui.label("Scenario header").rect.top();
                             given = egui::Rect::from_min_size(ui.cursor().min, ui.available_size());
-                            draw_panel(ui, &tag, None);
+                            draw_panel(ui, &tag, None, None);
                             drawn_bottom = ui.min_rect().bottom();
                         });
                     offset = scrolled.state.unclamped_offset().y;

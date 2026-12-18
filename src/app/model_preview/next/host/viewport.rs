@@ -277,6 +277,14 @@ fn speed_line(state: &ViewportState) -> String {
     format!("Camera speed is now {}", speed_value(state.speed.multiplier))
 }
 
+/// Whether a widget other than the view (`view`) holds the pointer's drag.
+/// A floating window's resize grab reaches a few points past its edge, over
+/// the view: egui gives that press to the window, so the camera must not
+/// take it too (it looked and moved while the window was being resized).
+fn dragging_something_else(ctx: &egui::Context, view: egui::Id) -> bool {
+    ctx.dragged_id().is_some_and(|id| id != view)
+}
+
 /// The view takes the keys while the pointer is over it, as Sapien's view
 /// does: a widget elsewhere that kept the focus (the browser row the tag was
 /// opened from, which egui lets go of only on a click, never on a look drag)
@@ -325,7 +333,7 @@ pub fn level_input(
             }
         }
     }
-    let over = response.contains_pointer() || response.hovered();
+    let over = (response.contains_pointer() || response.hovered()) && !dragging_something_else(&ctx, response.id);
     take_the_keyboard(ui, over);
     let keyboard_free = !ctx.egui_wants_keyboard_input();
     let frame = ui.input(|input| FrameInput::read(input, over, keyboard_free));

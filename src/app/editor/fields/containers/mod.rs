@@ -286,6 +286,12 @@ fn plan_rows<'t>(
             // markers from the field name, so unit/range/help and the read-only
             // and hidden flags are recovered from the definition here.
             meta_override = field_meta_for_entry(name, &entries[match_idx]);
+            if let Some(meta) = meta_override.as_mut()
+                && shown_despite_markup(tag_struct.name(), name)
+            {
+                meta.read_only = false;
+                meta.advanced = false;
+            }
             cursor = match_idx + 1;
         }
         if selected.is_some_and(|ordinals| !ordinals.contains(&field.ordinal())) {
@@ -486,6 +492,18 @@ fn is_structural_value(field_type: TagFieldType) -> bool {
         field_type,
         TagFieldType::StringId | TagFieldType::OldStringId | TagFieldType::TagReference
     )
+}
+
+/// Fields the definitions mark read-only and hidden (`*!`) that Baboon shows
+/// and edits anyway, as (struct, field). Reach's task areas: H3, ODST and H4
+/// pick an area's zone and area by hand, and Reach stores the same two
+/// indices (its `index_target` already lists the zone's areas), but marks
+/// them `zone^*!` and `area^*!`, so neither Reach Sapien nor Tag Fields
+/// showed them and a new area stayed in no zone.
+const SHOWN_DESPITE_MARKUP: &[(&str, &str)] = &[("zone_set_block_struct", "zone"), ("zone_set_block_struct", "area")];
+
+fn shown_despite_markup(struct_name: &str, field_name: &str) -> bool {
+    SHOWN_DESPITE_MARKUP.contains(&(struct_name, field_name))
 }
 
 /// The display meta for a field that a documentation entry covers: the label from the

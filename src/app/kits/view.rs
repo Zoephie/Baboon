@@ -371,6 +371,7 @@ impl<'a> KitMut<'a> {
         self.kit.disk.forget(key);
         self.view.caches.bitmap_previews.remove(key);
         self.view.caches.model_previews.remove(key);
+        self.view.caches.objectives.remove(key);
         self.view.caches.shader_models.remove(key);
         self.view.find_filter_applied.remove(key);
         self.view.edit_buffers.forget_tag(key);

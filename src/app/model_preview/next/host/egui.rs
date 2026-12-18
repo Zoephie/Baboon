@@ -131,7 +131,7 @@ mod panel_clock {
         /// One pass of the panel `step` seconds of egui time after the last,
         /// painted as eframe paints.
         fn pass(&mut self, tag: &PanelTag<'_>, step: f64) {
-            self.pass_with(step, |ui| draw_panel(ui, tag, None));
+            self.pass_with(step, |ui| draw_panel(ui, tag, None, None));
         }
 
         /// One pass drawing `draw` in the central panel, `step` seconds of
@@ -547,8 +547,8 @@ mod panel_clock {
         let (owner_a, owner_b) = (tab_owner(&harness.ctx, A), tab_owner(&harness.ctx, B));
         let both = |ui: &mut egui::Ui| {
             ui.columns(2, |columns| {
-                draw_panel(&mut columns[0], &tag_a, None);
-                draw_panel(&mut columns[1], &tag_b, None);
+                draw_panel(&mut columns[0], &tag_a, None, None);
+                draw_panel(&mut columns[1], &tag_b, None, None);
             });
         };
         let started = Instant::now();
@@ -593,7 +593,7 @@ mod panel_clock {
         }
         // B draws on, making nothing again: all it uses was kept.
         // In its own column, as before: the same view, the same size.
-        harness.pass_with(1.0 / 60.0, |ui| ui.columns(2, |columns| draw_panel(&mut columns[1], &tag_b, None)));
+        harness.pass_with(1.0 / 60.0, |ui| ui.columns(2, |columns| draw_panel(&mut columns[1], &tag_b, None, None)));
         assert!(harness.resources().level_settled(), "the open tab draws whole at once");
         assert_eq!(harness.resources().cache_sizes(), Some(after_a), "the open tab's resources were all kept");
 

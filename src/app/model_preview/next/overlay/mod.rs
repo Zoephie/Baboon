@@ -334,6 +334,10 @@ struct CacheKey {
     selection: Selection,
     hover: Option<SubjectRef>,
     hidden: BTreeSet<&'static str>,
+    /// The AI Objectives window's zone: the areas drawn change with it.
+    area_zone: ai::AreaZoneFilter,
+    /// The task it edits: the areas' colours change with it.
+    task_areas: ai::TaskAreaTypes,
 }
 
 /// The tab's built static kinds.
@@ -357,11 +361,23 @@ pub fn frame_overlay(
     subjects: Option<Arc<SubjectTable>>,
 ) -> Arc<FrameOverlay> {
     let game = loaded.level.scenario.game;
-    let state = with_overlay_state(ctx, tab_key, |state| state.clone());
+    // While a task is edited in the AI Objectives window its areas draw,
+    // whatever the area checkboxes say.
+    let area_zone = with_tab_state::<ai::AreaZoneFilter, _>(ctx, tab_key, |filter| *filter);
+    let state = with_overlay_state(ctx, tab_key, |state| area_zone.applied(state));
     let hidden = with_tab_state::<HierarchyState, _>(ctx, tab_key, |state| state.hidden.clone());
     let pointer = with_viewport_state(ctx, tab_key, |state| state.pointer_world);
     let subjects_at = subjects.as_ref().or(loaded.subjects.as_ref()).map(lights::Pinned::of);
-    let key = CacheKey { level: loaded.id, subjects: subjects_at, state: state.clone(), selection: editor.selection.clone(), hover: editor.hover, hidden: hidden.clone() };
+    let key = CacheKey {
+        level: loaded.id,
+        subjects: subjects_at,
+        state: state.clone(),
+        selection: editor.selection.clone(),
+        hover: editor.hover,
+        hidden: hidden.clone(),
+        area_zone,
+        task_areas: with_tab_state::<ai::TaskAreaTypes, _>(ctx, tab_key, |task| task.clone()),
+    };
     let cx = OverlayCx {
         ctx,
         tab_key,
