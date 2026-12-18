@@ -128,7 +128,7 @@ pub fn read_sound_for_edition(request: &LevelRequest, loaded: &LoadedLevel, h2_r
     let provider = provider_for(request);
     with_subjects(loaded, &provider, |table, p| {
         let mut data = read_sound(&loaded.level, table, p);
-        resolve_scenery_distances(&mut data, p, &request.tags_root, h2_remastered);
+        resolve_scenery_distances(&mut data, p, &request.tags_root, h2_remastered, Some(&loaded.level.scenario.path));
         data
     })
     .unwrap_or_else(|error| SoundData { warnings: vec![format!("the scenario's subjects did not read: {error}")], ..SoundData::default() })
@@ -158,15 +158,21 @@ pub fn scenery_distance(game: GameId, loops: Option<(f32, f32)>, over: Option<(f
 /// `loop_distance_bounds`, then the element's override by
 /// [`scenery_distance`]'s rule), with the game's sound classes of the
 /// edition scene sound plays (Halo 2: the `h2_remastered` edition's,
-/// `SoundClasses::read_for_edition`).
-pub fn resolve_scenery_distances(data: &mut SoundData, p: &BackendTags, tags_root: &std::path::Path, h2_remastered: bool) {
-    use blam_sim::sound::sound_classes::SoundClasses;
+/// `SoundClasses::read_for_edition`), as the cache load of `scenario` leaves
+/// them (Halo 3: a multiplayer scenario's class and melee sound change,
+/// `Halo3MultiplayerMix`).
+pub fn resolve_scenery_distances(data: &mut SoundData, p: &BackendTags, tags_root: &std::path::Path, h2_remastered: bool, scenario: Option<&str>) {
+    use blam_sim::sound::sound_classes::{Halo3MultiplayerMix, SoundClasses};
     use blam_sim::sound::sound_definitions::SoundReadOptions;
     if data.scenery.is_empty() {
         return;
     }
-    let classes = SoundClasses::read_for_edition(p, h2_remastered);
-    let options = SoundReadOptions { tags_root: tags_root.to_path_buf(), h2_remastered, ..SoundReadOptions::default() };
+    let halo3_multiplayer = scenario.and_then(|s| Halo3MultiplayerMix::read(p, s)).map(std::sync::Arc::new);
+    let mut classes = SoundClasses::read_for_edition(p, h2_remastered);
+    if let Some(mix) = &halo3_multiplayer {
+        mix.apply_to_classes(&mut classes);
+    }
+    let options = SoundReadOptions { tags_root: tags_root.to_path_buf(), h2_remastered, halo3_multiplayer, ..SoundReadOptions::default() };
     blam_sim::sound::sound_scenery::resolve_scenery_distances(data, p, &classes, &options);
 }
 

@@ -36,6 +36,46 @@ pub(super) fn reset_model_preview_selection(
     state.region_selections = compute_variant_selection(data, variant);
 }
 
+/// The region picks in `selections` that differ from what selecting
+/// `variant` gives: what the user changed by hand, by region name, for a
+/// reload of the same model to pick again ([`restore_region_picks`]).
+pub(super) fn picks_beyond_variant(
+    data: &ModelPreviewData,
+    variant: Option<usize>,
+    selections: &HashMap<String, ModelRegionSelection>,
+) -> HashMap<String, ModelRegionSelection> {
+    let given = compute_variant_selection(data, variant);
+    selections
+        .iter()
+        .filter(|(region, selection)| given.get(*region) != Some(*selection))
+        .map(|(region, selection)| (region.clone(), selection.clone()))
+        .collect()
+}
+
+/// Pick `picks` again over `selections` (a model loaded again), by name: a
+/// region the model no longer has is dropped, and a permutation it no
+/// longer has leaves the region as its variant gives it (only a region
+/// hidden by hand stays hidden).
+pub(super) fn restore_region_picks(
+    data: &ModelPreviewData,
+    selections: &mut HashMap<String, ModelRegionSelection>,
+    picks: HashMap<String, ModelRegionSelection>,
+) {
+    for (name, pick) in picks {
+        let Some(region) = data.model.regions.iter().find(|region| region.name == name) else {
+            continue;
+        };
+        let Some(kept) = selections.get_mut(&name) else {
+            continue;
+        };
+        if region.permutations.contains(&pick.permutation) {
+            *kept = pick;
+        } else if !pick.enabled {
+            kept.enabled = false;
+        }
+    }
+}
+
 /// The region selection (enabled + permutation per region) that selecting
 /// `variant` (`None` = base/`<None>`) produces. Pure — used both to apply a
 /// variant and to reverse-detect which variant the live selection matches.

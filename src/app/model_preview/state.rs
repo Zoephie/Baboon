@@ -99,6 +99,10 @@ pub(in crate::app) struct ModelPreviewState {
     /// The variant selected before a reload, or one just created, chosen
     /// again by name once loaded.
     pub(in crate::app) variant_after_load: Option<String>,
+    /// The permutations picked by hand before a reload (those that differ
+    /// from what the selected variant gives), picked again by name once
+    /// loaded ([`super::selection::restore_region_picks`]).
+    pub(in crate::app) regions_after_load: Option<HashMap<String, ModelRegionSelection>>,
     /// `.model` tags only: draw the collision overlay. A draw-time filter,
     /// not a rebuild — the overlay geometry is built once on a worker when
     /// the preview loads, so toggling is instant in both directions.
@@ -265,6 +269,7 @@ impl Default for ModelPreviewState {
             reload_carry: None,
             clip_after_load: None,
             variant_after_load: None,
+            regions_after_load: None,
             show_collision: false,
             show_physics: false,
             overlays_pending: None,
@@ -377,9 +382,11 @@ impl ModelPreviewState {
         materials && overlays && weapons && clip
     }
 
-    /// Note the clip and variant selected, by name, for the reload to choose
-    /// again; what is noted already (a weapon change's clip, a variant just
-    /// created) stays.
+    /// Note the clip, variant and hand-picked permutations selected, by
+    /// name, for the reload to choose again; what is noted already (a
+    /// weapon change's clip, a variant just created) stays. The page's
+    /// function inputs ride the reload too ([`Self::reload_carry`]): a
+    /// refresh of the same model keeps what the user set.
     pub(in crate::app) fn remember_selection(&mut self) {
         let Some(Ok(data)) = &self.data else {
             return;
@@ -397,6 +404,30 @@ impl ModelPreviewState {
         }
         if self.variant_after_load.is_none() {
             self.variant_after_load = variant;
+        }
+        if self.regions_after_load.is_none() {
+            self.regions_after_load =
+                Some(super::selection::picks_beyond_variant(data, self.selected_variant, &self.region_selections));
+        }
+        if self.reload_carry.is_none() {
+            self.reload_carry = Some((data.geometry_id, HashMap::new()));
+        }
+    }
+
+    /// The selection on a load of `data` landing: the variant noted before
+    /// a reload, by name, else the canonical one (named `default`, else the
+    /// first); then the permutations picked by hand, by name, where the
+    /// model still has them. Opening a model fresh notes nothing, so it
+    /// starts at its default.
+    pub(in crate::app::model_preview) fn choose_selection_after_load(&mut self, data: &ModelPreviewData) {
+        let remembered = self
+            .variant_after_load
+            .take()
+            .and_then(|name| data.variants.iter().position(|variant| variant.name == name));
+        let variant = remembered.or_else(|| super::selection::default_variant_index(data));
+        super::selection::reset_model_preview_selection(self, data, variant);
+        if let Some(picks) = self.regions_after_load.take() {
+            super::selection::restore_region_picks(data, &mut self.region_selections, picks);
         }
     }
 
@@ -885,5 +916,112 @@ mod tests {
             ModelRenderMode::Wireframe.without_textures(),
             ModelRenderMode::Wireframe
         );
+    }
+
+    /// A model with a `body` region of `permutations` and an `arm` region,
+    /// and `variants` (name, the `arm` permutation each picks), as a load
+    /// of it gives.
+    fn model_of(permutations: &[&str], variants: &[(&str, &str)]) -> ModelPreviewData {
+        use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
+        let region = |name: &str, permutations: &[&str]| RenderModelPreviewRegion {
+            name: name.to_owned(),
+            permutations: permutations.iter().map(|permutation| (*permutation).to_owned()).collect(),
+        };
+        let preview = blam_sim::models::models::LoadedRenderModel {
+            regions: vec![region("body", permutations), region("arm", &["base", "other"])],
+            ..Default::default()
+        };
+        let variant = |name: &str, arm: &str| blam_sim::models::models::ModelVariant {
+            name: name.to_owned(),
+            regions: [("arm".to_owned(), arm.to_owned())].into_iter().collect(),
+            hidden_regions: Default::default(),
+            muted_nodes: Vec::new(),
+        };
+        crate::app::model_preview::data::model_preview_data(
+            "x.model".to_owned(),
+            "x.render_model".to_owned(),
+            preview,
+            variants.iter().map(|(name, arm)| variant(name, arm)).collect(),
+        )
+    }
+
+    fn two_region_model(permutations: &[&str]) -> ModelPreviewData {
+        model_of(permutations, &[("default", "base"), ("mp", "other")])
+    }
+
+    /// Pick `variant` as the Permutations card does.
+    fn pick_variant(state: &mut ModelPreviewState, variant: usize) {
+        let data = match &state.data {
+            Some(Ok(data)) => data.clone(),
+            _ => unreachable!(),
+        };
+        crate::app::model_preview::selection::reset_model_preview_selection(state, &data, Some(variant));
+    }
+
+    /// `x.model` loaded as `data`, its selection chosen as a load landing
+    /// chooses it.
+    fn loaded(data: ModelPreviewData) -> ModelPreviewState {
+        let mut state = ModelPreviewState { loaded_key: Some("x.model".to_owned()), ..Default::default() };
+        state.choose_selection_after_load(&data);
+        state.data = Some(Ok(data));
+        state
+    }
+
+    /// The same model reloaded (a bitmap it reads recompiled, Refresh):
+    /// `data`, its selection chosen as the load landing chooses it.
+    fn reload(state: &mut ModelPreviewState, data: ModelPreviewData) {
+        state.invalidate_load();
+        state.choose_selection_after_load(&data);
+        state.data = Some(Ok(data));
+    }
+
+    fn variant_name(state: &ModelPreviewState) -> Option<String> {
+        let Some(Ok(data)) = &state.data else { unreachable!() };
+        state.selected_variant.map(|index| data.variants[index].name.clone())
+    }
+
+    /// A reload of the same model keeps the variant and the permutations
+    /// picked by hand, by name, though the reload lists them in another
+    /// order; the function inputs ride it too.
+    #[test]
+    fn a_reload_keeps_the_picked_variant_and_permutations_by_name() {
+        let mut state = loaded(two_region_model(&["base", "damaged"]));
+        assert_eq!(variant_name(&state).as_deref(), Some("default"), "a fresh model starts at its default");
+        assert!(state.regions_after_load.is_none() && state.variant_after_load.is_none(), "nothing noted for a fresh model");
+        assert_eq!(state.region_selections["body"].permutation, "base");
+        // Pick `mp`, then `body`'s `damaged` by hand.
+        let Some(Ok(data)) = &state.data else { unreachable!() };
+        let geometry_id = data.geometry_id;
+        pick_variant(&mut state, 1);
+        state.region_selections.get_mut("body").unwrap().permutation = "damaged".to_owned();
+
+        // The reload lists `body`'s permutations, and the variants, anew.
+        reload(&mut state, model_of(&["base", "burnt", "damaged"], &[("mp", "other"), ("default", "base")]));
+        assert_eq!(variant_name(&state).as_deref(), Some("mp"));
+        assert_eq!(state.region_selections["arm"].permutation, "other", "the variant's own pick");
+        assert_eq!(state.region_selections["body"].permutation, "damaged", "the hand pick");
+        assert!(state.region_selections.values().all(|selection| selection.enabled));
+        assert_eq!(state.reload_carry.as_ref().map(|(id, _)| *id), Some(geometry_id), "the old geometry's function inputs ride the reload");
+    }
+
+    /// A permutation picked by hand that the reload no longer has (renamed
+    /// or removed) falls back to what the variant gives; a region hidden by
+    /// hand stays hidden; a region gone is dropped.
+    #[test]
+    fn a_reload_drops_a_pick_the_model_no_longer_has() {
+        let mut state = loaded(two_region_model(&["base", "damaged"]));
+        state.region_selections.get_mut("body").unwrap().permutation = "damaged".to_owned();
+        state.region_selections.get_mut("arm").unwrap().enabled = false;
+        reload(&mut state, two_region_model(&["base", "broken"]));
+        assert_eq!(variant_name(&state).as_deref(), Some("default"));
+        assert_eq!(state.region_selections["body"], ModelRegionSelection { enabled: true, permutation: "base".to_owned() }, "the default permutation");
+        assert!(!state.region_selections["arm"].enabled, "hidden by hand");
+
+        // A variant the reload no longer has: the default.
+        let mut state = loaded(two_region_model(&["base"]));
+        pick_variant(&mut state, 1);
+        reload(&mut state, model_of(&["base"], &[("default", "base"), ("multiplayer", "other")]));
+        assert_eq!(variant_name(&state).as_deref(), Some("default"));
+        assert_eq!(state.region_selections["arm"].permutation, "base", "the mp variant's pick is not the user's");
     }
 }

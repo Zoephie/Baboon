@@ -9,8 +9,6 @@ use crate::app::model_preview::state::ModelPreviewState;
 use crate::app::model_preview::state::ModelTagPanelTab;
 use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
 use crate::app::model_preview::selection::compute_variant_selection;
-use crate::app::model_preview::selection::default_variant_index;
-use crate::app::model_preview::selection::reset_model_preview_selection;
 use crate::app::TagEntry;
 use crate::app::TagSource;
 use crate::app::shell::WorkerMessage;
@@ -760,14 +758,7 @@ impl Baboon {
             // The variant chosen before the reload, by name, else the canonical
             // one (named `default`, else the first), so both cards arrive in
             // one consistent state.
-            let remembered = state.variant_after_load.take();
-            let remembered = remembered.and_then(|name| {
-                data.variants
-                    .iter()
-                    .position(|variant| variant.name == name)
-            });
-            let variant = remembered.or_else(|| default_variant_index(data));
-            reset_model_preview_selection(state, data, variant);
+            state.choose_selection_after_load(data);
             // A weapon change only swaps what the unit holds; Game Shaders
             // only what it reads.
             if let Some((geometry_id, regions)) = state.reload_carry.take() {

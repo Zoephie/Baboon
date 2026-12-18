@@ -373,7 +373,7 @@ pub(in crate::app) struct GuiPrefs {
     /// and remembered across sessions; off by default.
     pub(in crate::app) model_preview_unsaved_edits: bool,
     /// Scene sound in the previews (the unified sound engine): on or off
-    /// (off by default during rollout), its volume and mute, and its preview
+    /// (on by default), its volume and mute, and its preview
     /// inputs (H2 remastered, player controlled, footstep material).
     pub(in crate::app) scene_sound: crate::app::audio::scene::SceneSoundPrefs,
     pub(in crate::app) bitmap_preview_view: BitmapPreviewViewSettings,

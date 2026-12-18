@@ -154,7 +154,9 @@ const SCENE_BUSES: [Bus; 4] = [Bus::Scene, Bus::Ambience, Bus::Dialogue, Bus::Mu
 /// them. Every one is a preview input, never a game default.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) struct SceneSoundPrefs {
-    /// Scene sound is opt-in during rollout: off by default.
+    /// Scene sound is on by default. `prefs.json` always writes the key
+    /// once saved, so a stored `false` (turned off) stands, and only a
+    /// missing one takes the default.
     pub(in crate::app) enabled: bool,
     /// Halo 2: play the remastered sounds (off: legacy audio).
     pub(in crate::app) h2_remastered: bool,
@@ -228,7 +230,7 @@ impl PreviewOverride {
 impl Default for SceneSoundPrefs {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             h2_remastered: false,
             player_controlled: false,
             footstep_material: None,
@@ -750,9 +752,17 @@ impl SceneAudioHub {
     }
 }
 
-/// The context's hub.
+/// The context's hub. It holds scene sound off until the workspace's first
+/// update hands it the preferences' settings ([`SceneAudio::process`]), so
+/// a context no workspace updates (a headless shot, a test) plays nothing
+/// unless it turns scene sound on.
 pub(in crate::app) fn hub(ctx: &egui::Context) -> SceneAudioHub {
-    ctx.data_mut(|data| data.get_temp_mut_or_default::<SceneAudioHub>(egui::Id::unique("scene-audio-hub")).clone())
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_insert_with(egui::Id::unique("scene-audio-hub"), || {
+            SceneAudioHub(Arc::new(Mutex::new(HubInner { prefs: SceneSoundPrefs { enabled: false, ..SceneSoundPrefs::default() }, ..HubInner::default() })))
+        })
+        .clone()
+    })
 }
 
 /// Whether scene sound is on.
@@ -4327,13 +4337,18 @@ mod tests {
     }
 
     #[test]
-    fn prefs_round_trip_and_default_off() {
+    fn prefs_round_trip_and_default_on() {
         let defaults = SceneSoundPrefs::from_json(None);
         assert_eq!(defaults, SceneSoundPrefs::default());
-        assert!(!defaults.enabled && !defaults.h2_remastered && !defaults.player_controlled && defaults.footstep_material.is_none());
+        assert!(defaults.enabled, "scene sound is on by default");
+        // Stored settings that predate the key take the default; one turned
+        // off stays off.
+        assert!(SceneSoundPrefs::from_json(Some(&serde_json::json!({ "volume": 0.5 }))).enabled);
+        assert!(!SceneSoundPrefs::from_json(Some(&serde_json::json!({ "enabled": false }))).enabled);
+        assert!(!defaults.h2_remastered && !defaults.player_controlled && defaults.footstep_material.is_none());
         assert_eq!((defaults.listener_underwater, defaults.raining, defaults.first_person, defaults.first_person_arm), (PreviewOverride::Automatic, PreviewOverride::Automatic, false, FirstPersonArm::None));
         let prefs = SceneSoundPrefs {
-            enabled: true,
+            enabled: false,
             h2_remastered: true,
             player_controlled: true,
             footstep_material: Some("dirt".to_owned()),

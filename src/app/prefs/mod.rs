@@ -2069,7 +2069,7 @@ mod tests {
         prefs.model_preview_shading = ModelShading::Wireframe;
         prefs.model_preview_unsaved_edits = !prefs.model_preview_unsaved_edits;
         prefs.scene_sound = crate::app::audio::scene::SceneSoundPrefs {
-            enabled: true,
+            enabled: false,
             h2_remastered: true,
             player_controlled: true,
             footstep_material: Some("dirt".to_owned()),
