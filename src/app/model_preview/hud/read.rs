@@ -493,6 +493,12 @@ pub(crate) struct Curvature {
     /// How far in from the virtual screen's edges its edge and corner
     /// anchors sit: Halo 2's 48 units, else none.
     pub(crate) anchor_inset: [f32; 2],
+    /// The curvature info's `state message v. offset`, `bottom state v.
+    /// offset`, `bottom primary v. offset` and `message anchor v. offset`:
+    /// how far down the virtual screen (shares of its height) the side
+    /// state messages, the two bottom-message anchors and messaging sit.
+    /// Halo 3 and ODST only.
+    pub(crate) message_downs: Option<[f32; 4]>,
 }
 
 /// Halo 3's curvature: the virtual screen laid on a sphere between four
@@ -584,6 +590,7 @@ impl Curvature {
             grenade_spacing: 0.0,
             title_safe: 0.1,
             anchor_inset: [0.0; 2],
+            message_downs: None,
         }
     }
 }
@@ -1134,6 +1141,14 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                         sphere,
                         title_safe: 0.1,
                         anchor_inset: [0.0; 2],
+                        message_downs: (|| {
+                            Some([
+                                info.read_real("state message v. offset")?,
+                                info.read_real("bottom state v. offset")?,
+                                info.read_real("bottom primary v. offset")?,
+                                info.read_real("message anchor v. offset")?,
+                            ])
+                        })(),
                         grenade_spacing: skin
                             .field("config info")
                             .and_then(|field| field.as_struct())

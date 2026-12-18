@@ -195,7 +195,20 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
         "d-damge" => anchor_point("crosshair", curvature),
         "backpack weapon" | "equipment" => [left, top],
         _ => match gen3_anchor_share(anchor) {
-            Some([x, y]) => [width * x, height * y],
+            Some([x, y]) => {
+                // The globals say how far down the message anchors sit
+                // (Halo 3's bottom primary a whole screen above the top,
+                // found with a ring target); otherwise Halo 3's measured
+                // places stand in.
+                let down = curvature.message_downs.and_then(|[state, bottom_state, bottom_primary, messaging]| match anchor {
+                    "state msg left" | "state msg right" => Some(state),
+                    "msg bottom state" => Some(bottom_state),
+                    "msg bottom prim" => Some(bottom_primary),
+                    "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => Some(messaging),
+                    _ => None,
+                });
+                [width * x, height * down.unwrap_or(y)]
+            }
             None => [width * 0.5, height * 0.5],
         },
     }
@@ -203,13 +216,15 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
 
 /// Where Halo 3's message, territory, scoreboard and metagame anchors sit,
 /// as shares of the virtual screen, measured in game with test markers
-/// (17 Dec 2026): the messages down the top centre and sides, territories
+/// (17 and 18 Dec 2026; the globals' message offsets replace the heights
+/// where they're read, and agree within about 10 virtual pixels): the messages down the top centre and sides, territories
 /// and messaging on the left, the scoreboard and metagame anchors around
 /// the bottom-right corner (the metagame players running down past it).
 fn gen3_anchor_share(anchor: &str) -> Option<[f32; 2]> {
     Some(match anchor {
         "top center savedfilm" => [0.5, 0.06],
         "msg bottom state" => [0.5, 0.086],
+        "msg bottom prim" => [0.5, -1.0],
         "state msg left" => [0.0125, 0.161],
         "state msg right" => [0.9875, 0.161],
         "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => [0.0195, 0.708],
@@ -1139,6 +1154,11 @@ mod tests {
         let [x, y] = anchor_point("territory 3", &lowered);
         assert!((x - 25.0).abs() < 0.5 && (y - 509.8).abs() < 0.5);
         assert_eq!(anchor_point("weapon target", &lowered), [640.0, 360.0]);
+        let globals = Curvature { message_downs: Some([0.15, 0.07, -1.0, 0.72]), ..Curvature::flat() };
+        assert_eq!(anchor_point("msg bottom prim", &globals), [640.0, -720.0]);
+        let [x, y] = anchor_point("state msg right", &globals);
+        assert!((x - 1264.0).abs() < 0.01 && (y - 108.0).abs() < 0.01);
+        assert!((anchor_point("territory 2", &globals)[1] - 518.4).abs() < 0.01);
     }
 
     #[test]
