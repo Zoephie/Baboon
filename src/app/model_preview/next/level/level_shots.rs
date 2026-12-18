@@ -1551,4 +1551,56 @@ mod start_stills {
         println!("{} pixels change in x {x0}..={x1}, y {y0}..={y1}: fill {fill:.2}", changed.len());
         assert!(fill < 0.5, "the stencil covers its bounds as a quad (fill {fill:.2}), not as letters");
     }
+
+    /// H2A-SHADOWED: ca_zanzibar's blended instances of `render with material
+    /// (expensive)` materials (`ca_zan_ground_sand_alpha`, the terrain
+    /// tracks, the ruins' dirt skirts, the vines) go to the shadowed
+    /// transparents: `c_structure_renderer::render_instance_part` (H2AMP
+    /// tag_test `0x140897800`) queues them with `AddShadowedElement`, and
+    /// `RenderShadowedTransparents(…, 7)` draws them as pass 20, entries
+    /// 31–33 (`single_pass_shadowed_no_fog_*`). The short bridge crate's
+    /// `ca_zan_decal_sheet_01` parts (`render as decal (cheap)`) take
+    /// `c_object_renderer::add_transparent_mesh_part` (`0x1408F1B90`) to the
+    /// as-decal list. None of them answers the sorted transparents' entry.
+    #[test]
+    fn ca_zanzibar_shadow_policies_leave_the_sorted_transparents() {
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_render::render::views::render_player_view_halo4::{ALBEDO_AS_DECAL, SHADOWED_TRANSPARENT, TRANSPARENT};
+        use blam_render::render_methods::render_method_submit::VertexKind;
+        let scenario = "levels\\sway\\ca_zanzibar\\ca_zanzibar";
+        let file = crate::core::test_kits::kit_tags(GameId::Halo2Amp).join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: crate::core::test_kits::kit_tags(GameId::Halo2Amp),
+            kit_root: None,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_zanzibar loads");
+        let scene = &loaded.scene.scene;
+        let (mut shadowed, mut shadowed_sorted, mut decal_objects, mut decal_objects_sorted) = (0, 0, 0, 0);
+        for instance in &scene.instances {
+            for part in &scene.meshes[instance.mesh.0 as usize].desc.parts {
+                let passes = &scene.materials[part.material.0 as usize].passes;
+                if instance.tags.intersects(DrawableTags::INSTANCE) && passes.pass(SHADOWED_TRANSPARENT, VertexKind::Rigid).is_some() {
+                    shadowed += 1;
+                    shadowed_sorted += usize::from(passes.pass(TRANSPARENT, VertexKind::Rigid).is_some());
+                }
+                if instance.tags.intersects(DrawableTags::OBJECT) && passes.pass(ALBEDO_AS_DECAL, VertexKind::Skinned).is_some() {
+                    decal_objects += 1;
+                    decal_objects_sorted += usize::from(passes.pass(TRANSPARENT, VertexKind::Skinned).is_some());
+                }
+            }
+        }
+        println!("{shadowed} shadowed instance parts ({shadowed_sorted} also sorted), {decal_objects} as-decal object parts ({decal_objects_sorted} also sorted)");
+        assert!(shadowed > 0, "the expensive-policy instances draw among the shadowed transparents");
+        assert!(decal_objects > 0, "the short bridge's decal sheet draws as a decal");
+        assert_eq!((shadowed_sorted, decal_objects_sorted), (0, 0), "and not among the sorted transparents");
+    }
 }
