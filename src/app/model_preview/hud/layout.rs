@@ -229,7 +229,16 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
                     "s.b. enemy" | "s.b. enemy score offset" if odst => 1.0 - 26.0 / height,
                     _ => down.unwrap_or(y),
                 };
-                let x = if odst && anchor.starts_with("s.b.") { 1.0 } else { x };
+                // ODST's metagame (Firefight's score) hangs from the top-right
+                // corner, its players about 29 apart down it (measured).
+                let y = match anchor {
+                    "metagame bar" | "metagame p1" if odst => 0.0,
+                    "metagame p2" if odst => 30.0 / height,
+                    "metagame p3" if odst => 57.0 / height,
+                    "metagame p4" if odst => 87.0 / height,
+                    _ => y,
+                };
+                let x = if odst && (anchor.starts_with("s.b.") || anchor.starts_with("metagame")) { 1.0 } else { x };
                 [width * x, height * y]
             }
             None => [width * 0.5, height * 0.5],
@@ -1211,6 +1220,8 @@ mod tests {
         assert!(close(anchor_point("center2", &odst), [640.0, 468.0]));
         assert!(close(anchor_point("equipment", &odst), [0.0, 561.6]));
         assert!(close(anchor_point("s.b. enemy", &odst), [1280.0, 694.0]));
+        assert!(close(anchor_point("metagame bar", &odst), [1280.0, 0.0]));
+        assert!(close(anchor_point("metagame p3", &odst), [1280.0, 57.0]));
         assert_eq!(tilt_of("d-damge", &odst), Some([360.0, 0.5]));
         assert_eq!(tilt_of("d-damge", &Curvature::flat()), None);
         assert!(close(anchor_point("center2", &Curvature::flat()), [640.0, 360.0]));
