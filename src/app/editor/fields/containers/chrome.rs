@@ -150,6 +150,12 @@ pub(in crate::app) enum HeaderIcon {
     Tag(TagIcon),
 }
 
+impl From<ButtonIcon> for HeaderIcon {
+    fn from(icon: ButtonIcon) -> Self {
+        Self::Button(icon)
+    }
+}
+
 pub(in crate::app) fn draw_foundation_collapsing_header(
     ui: &mut Ui,
     title: &str,
@@ -209,10 +215,32 @@ pub(in crate::app) fn draw_foundation_box_opened(
     open: Option<bool>,
     contents: impl FnMut(&mut Ui, BoxPart),
 ) -> bool {
+    draw_box(ui, title, id_salt, open, true, contents)
+}
+
+/// A [`draw_foundation_box`] that is always open, with no chevron: for a
+/// pane's only card, which has nothing to fold away for.
+pub(in crate::app) fn draw_foundation_card(
+    ui: &mut Ui,
+    title: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    contents: impl FnMut(&mut Ui, BoxPart),
+) {
+    draw_box(ui, title, id_salt, Some(true), false, contents);
+}
+
+fn draw_box(
+    ui: &mut Ui,
+    title: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    open: Option<bool>,
+    collapsible: bool,
+    contents: impl FnMut(&mut Ui, BoxPart),
+) -> bool {
     let contents = std::cell::RefCell::new(contents);
     add_foundation_header_spacing(ui);
     let header = ui.scope(|ui| {
-        draw_foundation_collapsing_header_inner(ui, title, id_salt, HeaderStyle { default_open: open.unwrap_or(true), open_override: open, bar_fill: foundation_block_bar(), find_kind: FindTargetKind::Label, collapsible: true, leading_icon: None }, false,
+        draw_foundation_collapsing_header_inner(ui, title, id_salt, HeaderStyle { default_open: open.unwrap_or(true), open_override: open, bar_fill: foundation_block_bar(), find_kind: FindTargetKind::Label, collapsible, leading_icon: None }, false,
             Some(&mut |ui: &mut Ui, part: BoxPart| (contents.borrow_mut())(ui, part)),
             |ui| {
                 Frame::NONE
@@ -239,6 +267,28 @@ pub(in crate::app) fn draw_resettable_box(
     let mut reset = false;
     let tooltip = format!("Reset {title}");
     draw_foundation_box(ui, title, id_salt, |ui, part| {
+        if part == BoxPart::Trailing {
+            reset = icon_button(ui, ButtonIcon::Reset, &tooltip, changed, foundation_block_text())
+                .clicked();
+        } else {
+            contents(ui, part);
+        }
+    });
+    reset
+}
+
+/// A [`draw_foundation_card`] (always open, no chevron) with a Reset at the
+/// right of its header, enabled when `changed`. Whether Reset was pressed.
+pub(in crate::app) fn draw_resettable_card(
+    ui: &mut Ui,
+    title: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    changed: bool,
+    mut contents: impl FnMut(&mut Ui, BoxPart),
+) -> bool {
+    let mut reset = false;
+    let tooltip = format!("Reset {title}");
+    draw_foundation_card(ui, title, id_salt, |ui, part| {
         if part == BoxPart::Trailing {
             reset = icon_button(ui, ButtonIcon::Reset, &tooltip, changed, foundation_block_text())
                 .clicked();
@@ -404,7 +454,9 @@ pub(super) fn draw_foundation_collapsing_header_inner(
         }
     });
     state.store(ui.ctx());
-    let open = collapsible && state.is_open();
+    // A header that cannot fold shows its body only when held open (a
+    // pane's only card); a shader section header has none.
+    let open = if collapsible { state.is_open() } else { open_override == Some(true) && state.is_open() };
     let layer = ui.layer_id();
     let body_start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
     let body_response = if open {

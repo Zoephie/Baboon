@@ -11,10 +11,25 @@ pub(in crate::app) const DEFAULT_MODEL_SETUP_WIDTH: f32 = 360.0;
 pub(in crate::app) const MIN_MODEL_SETUP_WIDTH: f32 = 240.0;
 pub(in crate::app) const MAX_MODEL_SETUP_WIDTH: f32 = 1200.0;
 
+/// The Model Preview sidebar's sections, one shown at a time from its tab
+/// strip.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(in crate::app) enum SetupTab {
+    /// A scenario's BSPs, a decorator set's cards, or the permutations.
+    #[default]
+    Model,
+    Materials,
+    Weapons,
+    Effects,
+    Functions,
+}
+
 /// Cross-frame model selection and camera state.
 /// `loaded_key` prevents data and variant choices from being reused for a newly
 /// selected document whose preview has not yet been resolved.
 pub(in crate::app) struct ModelPreviewState {
+    /// A `chud_definition` page's HUD Preview tab.
+    pub(in crate::app) hud: crate::app::model_preview::hud::HudPreviewState,
     /// The new renderer's claim on its view (`next::host::state::GpuOwner`):
     /// dropped with this state (its tab closed), the view's state and what
     /// only it took from the shared GPU caches are freed.
@@ -176,6 +191,9 @@ pub(in crate::app) struct ModelPreviewState {
     /// around what the user framed — screen-space panning made orbiting a
     /// BSP's far corner swing it offscreen.
     pub(in crate::app) focus: [f32; 3],
+    /// The sidebar's section shown, and whether it is folded to its tabs.
+    pub(in crate::app) setup_tab: SetupTab,
+    pub(in crate::app) setup_folded: bool,
     /// The Material Editor, while the sidebar's Materials card is open: what
     /// it shows and what the pointer is over, which the viewport lights.
     pub(in crate::app) material_editor: Option<super::material_editor::MaterialEditorState>,
@@ -228,6 +246,7 @@ const MAX_SETTLE_SECONDS: f64 = 3.0;
 impl Default for ModelPreviewState {
     fn default() -> Self {
         Self {
+            hud: Default::default(),
             gpu_owner: Default::default(),
             loaded_key: None,
             preview_load_id: None,
@@ -293,6 +312,8 @@ impl Default for ModelPreviewState {
             yaw: DEFAULT_YAW,
             pitch: DEFAULT_PITCH,
             focus: [0.0; 3],
+            setup_tab: SetupTab::Model,
+            setup_folded: false,
             material_editor: None,
             material_editor_closed: None,
             material_slot: None,
@@ -486,6 +507,7 @@ impl ModelPreviewState {
             _ => None,
         };
         self.material_editor = Some(super::material_editor::MaterialEditorState { selected: first, ..Default::default() });
+        self.setup_tab = SetupTab::Materials;
     }
 
     /// [`Self::loaded_empty_for_test`], drawing a part with each of
@@ -705,6 +727,8 @@ impl ModelPreviewState {
 pub(in crate::app) enum ModelTagPanelTab {
     Fields,
     ModelPreview,
+    /// A weapon, vehicle or biped's HUD.
+    HudPreview,
 }
 
 use blam_sim::models::render_model_markers::ModelRegionSelection;

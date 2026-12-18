@@ -54,6 +54,8 @@ use string_list::draw_string_list_tag;
 mod layout_diff;
 pub(in crate::app) use layout_diff::*;
 mod material_editor;
+mod hud_details;
+pub(in crate::app) use hud_details::HudDetailsCommand;
 pub(in crate::app) use material_editor::*;
 
 use crate::app::export::sound_extract::{
@@ -191,12 +193,52 @@ pub(super) fn draw_tag(
     {
         return;
     }
+    if crate::app::model_preview::hud::has_hud_preview(entry.group_tag, source_game) {
+        draw_preview_panel_toggle(
+            ui,
+            &mut model_preview.hud.open,
+            false,
+            true,
+            "HUD Preview",
+            HeaderIcon::Tag(crate::app::ui_kit::tag_icons::tag_icon(Some(entry.group_tag), source_game)),
+        );
+        ui.add_space(6.0);
+        if model_preview.hud.open {
+            crate::app::model_preview::hud::draw_hud_preview(
+                ui,
+                tag,
+                &entry.display_path,
+                drawn.source,
+                document_revision,
+                &mut model_preview.hud,
+            );
+            return;
+        }
+    }
+    // A weapon, vehicle or biped previews the HUDs
+    // it references.
+    let has_huds = is_model
+        && matches!(source_game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst | GameId::Halo2 | GameId::HaloCe))
+        && crate::app::model_preview::hud::may_reference_huds(entry.group_tag)
+        && drawn.source.is_some_and(|source| {
+            crate::app::model_preview::hud::has_object_huds(
+                &mut model_preview.hud,
+                tag,
+                &entry.display_path,
+                entry.group_tag == u32::from_be_bytes(*b"bipd"),
+                source,
+                document_revision,
+            )
+        });
+    if !has_huds && model_preview.active_tab == ModelTagPanelTab::HudPreview {
+        model_preview.active_tab = ModelTagPanelTab::Fields;
+    }
     // A scenario in its own pane has AI Objectives as a third tab, in the
     // same row as Tag Fields and Scenario Geometry.
     let mut objectives_page = objectives_page.filter(|_| own_pane);
     match (is_model, objectives_page.as_deref_mut()) {
         (true, Some(page)) => draw_scenario_tabs(ui, model_preview, page, entry.group_tag),
-        (true, None) => draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag),
+        (true, None) => draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag, has_huds),
         (false, Some(page)) => objectives::draw_objectives_tabs(ui, page),
         (false, None) => {}
     }
@@ -215,6 +257,25 @@ pub(super) fn draw_tag(
     }
     ui.add_space(6.0);
 
+    if has_huds && model_preview.active_tab == ModelTagPanelTab::HudPreview {
+        crate::app::model_preview::hud::draw_object_hud_preview(
+            ui,
+            tag,
+            drawn.source,
+            document_revision,
+            &mut model_preview.hud,
+        );
+        // The Widgets card's Open button: the HUD (or a held weapon's) in a
+        // tab of its own.
+        if let Some(rel_path) = model_preview.hud.take_open_request() {
+            edit.out.open_request = Some(crate::app::editor::state::OpenTagRequest {
+                group_tag: model_preview.hud.hud_group(),
+                rel_path,
+                float: false,
+            });
+        }
+        return;
+    }
     if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
         draw_model_preview_panel(
             ui,
@@ -235,15 +296,39 @@ pub(super) fn draw_tag(
     draw_tag_fields_scroll(ui, drawn, mode, edit, is_object_family, is_shaderish);
 }
 
-fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32) {
-    draw_preview_panel_toggle(
-        ui,
-        &mut model_preview.active_tab,
-        ModelTagPanelTab::Fields,
-        ModelTagPanelTab::ModelPreview,
-        preview_panel_title(group_tag),
-        ButtonIcon::RenderModel,
-    );
+fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32, has_huds: bool) {
+    if !has_huds {
+        draw_preview_panel_toggle(
+            ui,
+            &mut model_preview.active_tab,
+            ModelTagPanelTab::Fields,
+            ModelTagPanelTab::ModelPreview,
+            preview_panel_title(group_tag),
+            ButtonIcon::RenderModel,
+        );
+        return;
+    }
+    let active = &mut model_preview.active_tab;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let tabs = [
+            (ModelTagPanelTab::Fields, HeaderIcon::Button(ButtonIcon::DefaultTag), "Tag Fields"),
+            (ModelTagPanelTab::ModelPreview, HeaderIcon::Button(ButtonIcon::RenderModel), preview_panel_title(group_tag)),
+            (
+                ModelTagPanelTab::HudPreview,
+                HeaderIcon::Tag(crate::app::ui_kit::tag_icons::tag_icon(
+                    Some(u32::from_be_bytes(*b"chdt")),
+                    Some(GameId::HaloReach),
+                )),
+                "HUD Preview",
+            ),
+        ];
+        for (tab, icon, label) in tabs {
+            if view_tab_button_optional_icon(ui, Some(icon), label, None, *active == tab).clicked() {
+                *active = tab;
+            }
+        }
+    });
 }
 
 /// A scenario's Tag Fields | Scenario Geometry | AI Objectives tabs, in one
@@ -299,14 +384,15 @@ pub(in crate::app) fn draw_preview_panel_toggle<T: Copy + PartialEq>(
     fields: T,
     preview: T,
     preview_label: &str,
-    preview_icon: ButtonIcon,
+    preview_icon: impl Into<HeaderIcon>,
 ) {
+    let preview_icon = preview_icon.into();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if view_tab_button(ui, ButtonIcon::DefaultTag, "Tag Fields", *active == fields).clicked() {
             *active = fields;
         }
-        if view_tab_button(ui, preview_icon, preview_label, *active == preview).clicked() {
+        if view_tab_button_optional_icon(ui, Some(preview_icon), preview_label, None, *active == preview).clicked() {
             *active = preview;
         }
     });
@@ -318,7 +404,7 @@ pub(in crate::app) fn view_tab_button(
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    view_tab_button_optional_icon(ui, Some(icon), label, None, selected)
+    view_tab_button_optional_icon(ui, Some(HeaderIcon::Button(icon)), label, None, selected)
 }
 
 pub(in crate::app) fn view_text_tab_button(
@@ -341,7 +427,7 @@ pub(in crate::app) fn view_counted_tab_button(
 
 fn view_tab_button_optional_icon(
     ui: &mut Ui,
-    icon: Option<ButtonIcon>,
+    icon: Option<HeaderIcon>,
     label: &str,
     count: Option<usize>,
     selected: bool,
@@ -399,8 +485,13 @@ fn view_tab_button_optional_icon(
         ),
         Vec2::splat(BUTTON_ICON_SIZE),
     );
-    if let Some(icon) = icon {
-        paint_button_icon_at(ui, icon, icon_rect, color);
+    match icon {
+        Some(HeaderIcon::Button(icon)) => paint_button_icon_at(ui, icon, icon_rect, color),
+        Some(HeaderIcon::Tag(icon)) => {
+            crate::app::ui_kit::tag_icons::tag_icon_image_in(ui.ctx(), icon, BUTTON_ICON_SIZE, color)
+                .paint_at(ui, icon_rect);
+        }
+        None => {}
     }
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(content_rect.left() + icon_width, content_rect.top()),

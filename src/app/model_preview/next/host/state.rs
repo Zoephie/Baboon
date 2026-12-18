@@ -30,6 +30,9 @@ use blam_render::rasterizer::rasterizer::Gpu;
 /// draws into, which the viewport's last pipeline is built for.
 pub struct Host {
     pub gpu: Gpu,
+    /// The format egui's own pass draws into: what the HUD Preview's
+    /// pipelines, drawn inside it, are built for.
+    pub target_format: wgpu::TextureFormat,
     /// Why the viewport's pipelines could not be made (a validation error
     /// caught at install), if so; the panel shows it instead of a view.
     pub failure: Option<String>,
@@ -108,7 +111,7 @@ pub fn install_on(ctx: &egui::Context, gpu: Gpu, target_format: wgpu::TextureFor
     resources.repaint_on_pipelines(Arc::new(move || repaint_ctx.request_repaint()));
     let failure = resources.failure().map(str::to_owned);
     let released = resources.release_queue();
-    let host = Arc::new(Host { gpu, failure, released, renderer: OnceLock::new(), dropped: Arc::default() });
+    let host = Arc::new(Host { gpu, target_format, failure, released, renderer: OnceLock::new(), dropped: Arc::default() });
     ctx.data_mut(|data| data.insert_temp(host_id(), host));
     resources
 }

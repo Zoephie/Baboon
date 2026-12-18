@@ -262,7 +262,19 @@ impl Baboon {
             .filter(|key| held_by(&self.model.kits[index], key))
             .cloned()
             .collect();
-        self.kit_and_view(index).release_clean_documents_held_by(preview, keep);
+        // A HUD Preview's Details card holds its HUD definitions for the same
+        // page: those are its own to let go.
+        let huds: Vec<&str> = held
+            .iter()
+            .filter(|key| {
+                self.model.kits[index]
+                    .entry_for_key(key)
+                    .is_some_and(|entry| super::hud_details::HUD_GROUPS.contains(&entry.group_tag))
+            })
+            .map(String::as_str)
+            .collect();
+        let keep: Vec<&str> = keep.iter().copied().chain(huds).collect();
+        self.kit_and_view(index).release_clean_documents_held_by(preview, &keep);
         let kit_state = &self.model.kits[index];
         let released: Vec<PathBuf> = held
             .iter()

@@ -1132,6 +1132,232 @@ fn app_shots_of_the_theme_editor() {
     }
 }
 
+/// Reach's assault rifle HUD in its HUD Preview tab, as `app_hud_ar.png` in
+/// `BABOON_APP_SHOTS`, with `BLAM_TEST_HREK` naming the kit's tags.
+/// `BABOON_SHOT_TAG` names another HUD, or a weapon, vehicle or biped
+/// whose HUD Preview tab is shot, its `BABOON_SHOT_HUD`th HUD.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_a_hud_preview() {
+    let (Some(dir), Ok(root)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_HREK"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let tag = std::env::var("BABOON_SHOT_TAG").unwrap_or_else(|_| "ui/chud/assault_rifle.chud_definition".to_owned());
+    let mut h = Harness::shooting().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
+    h.frame(Vec::new());
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    // `BABOON_SHOT_GAME` (`h3`, `odst`) reads the kit at `BLAM_TEST_HREK`
+    // as that game's.
+    let game = match std::env::var("BABOON_SHOT_GAME").as_deref() {
+        Ok("h3") => GameId::Halo3,
+        Ok("odst") => GameId::Halo3Odst,
+        Ok("h2") => GameId::Halo2,
+        Ok("ce") => GameId::HaloCe,
+        _ => GameId::HaloReach,
+    };
+    let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+    let key = entry_ending_with(&entries, &tag).key.clone();
+    h.app.select_entry(key.clone(), &h.ctx.clone());
+    frames_until(&mut h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));
+    let id = h.app.model.kits[h.app.model.active].id;
+    let model_preview = &mut h.app.views[id].caches.model_previews.entry(key.clone()).or_default();
+    model_preview.active_tab = crate::app::model_preview::state::ModelTagPanelTab::HudPreview;
+    let hud = &mut model_preview.hud;
+    hud.open = true;
+    if let Some(index) = std::env::var("BABOON_SHOT_HUD").ok().and_then(|index| index.parse().ok()) {
+        hud.pick_hud_for_shot(index);
+    }
+    // `BABOON_SHOT_BLOOM` sets the bloom, `BABOON_SHOT_AMMO` the ammo
+    // loaded; `BABOON_SHOT_BITMAPS` the Bitmaps Only look and
+    // `BABOON_SHOT_FLAT` the Flat shape.
+    let value = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<f32>().ok());
+    let bitmaps = std::env::var_os("BABOON_SHOT_BITMAPS").is_some();
+    let flat = std::env::var_os("BABOON_SHOT_FLAT").is_some();
+    hud.set_for_shot(value("BABOON_SHOT_BLOOM").map(|bloom| ("weapon barrel error scale", bloom)), bitmaps, flat);
+    hud.set_for_shot(value("BABOON_SHOT_AMMO").map(|ammo| ("weapon ammo loaded", ammo)), bitmaps, flat);
+    // `BABOON_SHOT_VALUE=<name>=<value>` sets any game value.
+    let named = std::env::var("BABOON_SHOT_VALUE").ok();
+    let named = named.as_deref().and_then(|pair| {
+        let (name, value) = pair.rsplit_once('=')?;
+        Some((name, value.parse::<f32>().ok()?))
+    });
+    hud.set_for_shot(named, bitmaps, flat);
+    // `BABOON_SHOT_GREEN` shoots on the Green Screen background.
+    if std::env::var_os("BABOON_SHOT_GREEN").is_some() {
+        hud.green_screen_for_shot();
+    }
+    // `BABOON_SHOT_THEME` shoots on the theme's background.
+    if std::env::var_os("BABOON_SHOT_THEME").is_some() {
+        hud.theme_background_for_shot();
+    }
+    // `BABOON_SHOT_SIDEBAR=details|weapons|values|states|folded` picks the
+    // sidebar's tab, or folds it.
+    if let Ok(tab) = std::env::var("BABOON_SHOT_SIDEBAR") {
+        hud.sidebar_for_shot(&tab);
+    }
+    // `BABOON_SHOT_ALL` shows every widget whatever the game state.
+    if std::env::var_os("BABOON_SHOT_ALL").is_some() {
+        hud.show_every_widget_for_shot();
+    }
+    // `BABOON_SHOT_LOWERED` lowers the crosshair.
+    if std::env::var_os("BABOON_SHOT_LOWERED").is_some() {
+        hud.lower_crosshair_for_shot();
+    }
+    // `BABOON_SHOT_STATES=<state>,<state>` turns game states on.
+    if let Ok(states) = std::env::var("BABOON_SHOT_STATES") {
+        hud.turn_on_for_shot(states.split(','));
+    }
+    // `BABOON_SHOT_BOOT=<ms>` holds a moment of the boot-up.
+    if let Some(at) = value("BABOON_SHOT_BOOT") {
+        hud.hold_boot_for_shot(at);
+    }
+    // `BABOON_SHOT_PRIMARY`, `_SECONDARY` and `_BACKPACK` name a biped's
+    // weapons, by tag path.
+    hud.hold_for_shot(["BABOON_SHOT_PRIMARY", "BABOON_SHOT_SECONDARY", "BABOON_SHOT_BACKPACK"].map(|name| std::env::var(name).ok()));
+    // `BABOON_SHOT_GRID=10` or `20` draws the grid.
+    if let Some(spacing) = value("BABOON_SHOT_GRID") {
+        hud.grid_for_shot(spacing);
+    }
+    // `BABOON_SHOT_MODE=<n>` picks the screen mode menu's nth entry.
+    if let Some(mode) = value("BABOON_SHOT_MODE") {
+        hud.mode_for_shot(mode as usize);
+    }
+    if std::env::var_os("BABOON_SHOT_GUIDES").is_some() {
+        hud.show_guides_for_shot();
+    }
+    h.idle(10);
+    // `BABOON_SHOT_OPEN` and `BABOON_SHOT_HIDE` name widget groups (by
+    // comma) to open out, and to switch off, in the Widgets card.
+    let names = |name: &str| std::env::var(name).map(|names| names.split(',').map(str::to_owned).collect::<Vec<_>>());
+    if let (open, hide) = (names("BABOON_SHOT_OPEN").unwrap_or_default(), names("BABOON_SHOT_HIDE").unwrap_or_default())
+        && !(open.is_empty() && hide.is_empty())
+    {
+        let hud = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud;
+        hud.layers_for_shot(&open, &hide);
+        h.idle(5);
+    }
+    // `BABOON_SHOT_HIDE_NAV` hides the navigation pane, for a wider page.
+    if std::env::var_os("BABOON_SHOT_HIDE_NAV").is_some() {
+        h.app.views[id].navigation_hidden = true;
+        h.idle(10);
+    }
+    // `BABOON_SHOT_SELECT` picks a widget by name (or `group/widget`), to
+    // show its outline and origin.
+    if let Ok(name) = std::env::var("BABOON_SHOT_SELECT") {
+        let hud = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud;
+        hud.select_for_shot(&name);
+        // Long enough for a held HUD definition the Details card opens to load.
+        h.idle(5);
+        for _ in 0..150 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.idle(1);
+        }
+        h.idle(5);
+    }
+    // `BABOON_SHOT_TAP` ("x,y") clicks a point, as a widget on the screen.
+    if let Ok(tap) = std::env::var("BABOON_SHOT_TAP") {
+        let parts: Vec<f32> = tap.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let at = egui::pos2(parts[0], parts[1]);
+        h.frame(vec![pointer_at(at)]);
+        h.frame(vec![primary(at, true)]);
+        h.frame(vec![primary(at, false)]);
+        h.idle(10);
+    }
+    // `BABOON_SHOT_DRAG` ("x,y,x,y", with a fifth part to shoot before
+    // letting go) drags in Edit mode from one point to the other.
+    if let Ok(drag) = std::env::var("BABOON_SHOT_DRAG") {
+        h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.edit_for_shot();
+        h.idle(2);
+        let parts: Vec<f32> = drag.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let (from, to) = (egui::pos2(parts[0], parts[1]), egui::pos2(parts[2], parts[3]));
+        h.frame(vec![pointer_at(from)]);
+        h.frame(vec![primary(from, true)]);
+        // `BABOON_SHOT_DRAG_SHIFT` holds Shift while it moves.
+        let modifiers = if std::env::var_os("BABOON_SHOT_DRAG_SHIFT").is_some() { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        for step in 1..=12 {
+            h.frame(vec![egui::Event::ModifiersChanged(modifiers), pointer_at(from + (to - from) * step as f32 / 12.0)]);
+        }
+        if parts.len() < 5 {
+            h.frame(vec![primary(to, false)]);
+        }
+        h.idle(10);
+        // `BABOON_SHOT_KEYS` ("R,R,SD": an arrow each, S for Shift) nudges.
+        if let Ok(keys) = std::env::var("BABOON_SHOT_KEYS") {
+            for name in keys.split(',') {
+                let (shift, arrow) = name.strip_prefix('S').map_or((false, name), |arrow| (true, arrow));
+                let key = match arrow {
+                    "L" => egui::Key::ArrowLeft,
+                    "R" => egui::Key::ArrowRight,
+                    "U" => egui::Key::ArrowUp,
+                    _ => egui::Key::ArrowDown,
+                };
+                let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+                h.frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+                h.idle(3);
+            }
+            h.idle(10);
+        }
+        // `BABOON_SHOT_THEN_TAPS` ("x,y;x,y") clicks after it, in turn.
+        if let Ok(taps) = std::env::var("BABOON_SHOT_THEN_TAPS") {
+            for tap in taps.split(';') {
+                let parts: Vec<f32> = tap.split(',').map(|part| part.trim().parse().unwrap()).collect();
+                let at = egui::pos2(parts[0], parts[1]);
+                h.frame(vec![pointer_at(at)]);
+                h.frame(vec![primary(at, true)]);
+                h.frame(vec![primary(at, false)]);
+                h.idle(5);
+            }
+        }
+        // `BABOON_SHOT_UNDO` presses Ctrl+Z after it.
+        if std::env::var_os("BABOON_SHOT_UNDO").is_some() {
+            h.frame(vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]);
+            h.idle(10);
+        }
+    }
+    // `BABOON_SHOT_WHEEL` ("x,y,points") turns the wheel over a point, as
+    // to scroll the sidebar down to the Widgets card.
+    if let Ok(scroll) = std::env::var("BABOON_SHOT_WHEEL") {
+        let parts: Vec<f32> = scroll.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let at = egui::pos2(parts[0], parts[1]);
+        h.frame(vec![pointer_at(at)]);
+        h.frame(vec![egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -parts[2]),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        h.idle(20);
+    }
+    // `BABOON_SHOT_SETTLED` plays every `time` animation out first.
+    if std::env::var_os("BABOON_SHOT_SETTLED").is_some() {
+        h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.settle_clock_for_shot();
+        h.idle(2);
+    }
+    // `BABOON_SHOT_WAIT` (milliseconds) lets what's loading finish first.
+    if let Some(wait) = std::env::var("BABOON_SHOT_WAIT").ok().and_then(|wait| wait.parse::<u64>().ok()) {
+        for _ in 0..wait / 20 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.idle(1);
+        }
+        h.idle(5);
+    }
+    let name = std::env::var("BABOON_SHOT_NAME").unwrap_or_else(|_| "app_hud_ar.png".to_owned());
+    h.shoot(&dir.join(name));
+}
+
 /// A windowless egui-wgpu render state whose device comes from the new
 /// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
 /// no adapter.

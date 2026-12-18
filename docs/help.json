@@ -300,6 +300,15 @@
           ]
         },
         {
+          "title": "HUD Preview",
+          "blocks": [
+            {
+              "kind": "markdown",
+              "file": "hud-preview.md"
+            }
+          ]
+        },
+        {
           "title": "Sound Player",
           "blocks": [
             {

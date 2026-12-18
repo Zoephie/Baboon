@@ -80,7 +80,6 @@ impl TagReader {
     }
 
     /// [`PreviewLoader::kit_root`].
-    #[cfg(test)]
     pub(in crate::app::model_preview) fn kit_root(&self) -> Option<std::path::PathBuf> {
         self.0.kit_root()
     }
