@@ -564,7 +564,7 @@ impl HudPreviewState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 impl HudPreviewState {
     /// Sets a game value and the look, for the app shots.
     pub(in crate::app) fn set_for_shot(&mut self, value: Option<(&str, f32)>, bitmaps: bool, flat: bool) {
