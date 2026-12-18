@@ -90,6 +90,7 @@ pub(in crate::app) fn draw_model_preview_panel(
     state: &mut ModelPreviewState,
     model_setup_width: &mut f32,
     edit: &mut FieldEditContext<'_>,
+    objectives: Option<&mut crate::app::editor::objectives::ObjectivesViewState>,
 ) {
     let PreviewedTag {
         tag,
@@ -124,7 +125,7 @@ pub(in crate::app) fn draw_model_preview_panel(
                 tags_root: edit.tags_root,
                 kit_root: edit.kit_layout.map(|layout| layout.root.as_path()),
                 definitions_root: edit.definitions_root,
-            }, Some(&mut *edit));
+            }, Some(&mut *edit), objectives);
         }
         say_preview_source(ui.ctx(), state, edit.tags_root, edit.definitions_root, source_game);
     }

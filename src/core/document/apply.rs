@@ -31,7 +31,7 @@ use blam_tags::tag_function::editing_halo2;
 use blam_tags::{H2Function, TagField, TagFieldData, TagFile};
 
 use crate::core::document::ops::{
-    BlockOp, FunctionDataOp, H2ShaderParamOp, PendingFieldEdit, ShaderOp, ShaderParamOp, StringListOp,
+    BlockOp, FunctionDataOp, H2ShaderParamOp, PendingFieldEdit, ShaderOp, ShaderParamOp, ObjectiveEdit, ObjectiveOp, StringListOp,
 };
 use crate::core::document::value::parse_gui_field_value_in_game;
 use crate::core::document::{Dirty, TagDocument};
@@ -65,6 +65,8 @@ pub(crate) struct DeferredOps {
     /// Edits to a string list tag's strings, applied in order and written
     /// back in one rebuild.
     pub(crate) string_list_ops: Vec<StringListOp>,
+    /// Edits to a scenario's AI objective task trees, applied in order.
+    pub(crate) objective_ops: Vec<ObjectiveOp>,
 }
 
 impl DeferredOps {
@@ -81,6 +83,7 @@ impl DeferredOps {
             model_variant_ops,
             function_data_ops,
             string_list_ops,
+            objective_ops,
         } = self;
         pending.is_empty()
             && block_ops.is_empty()
@@ -90,6 +93,7 @@ impl DeferredOps {
             && model_variant_ops.is_empty()
             && function_data_ops.is_empty()
             && string_list_ops.is_empty()
+            && objective_ops.is_empty()
     }
 
     /// Whether these ops can move fields, not just change their values.
@@ -104,13 +108,16 @@ impl DeferredOps {
             model_variant_ops,
             function_data_ops: _,
             string_list_ops,
+            objective_ops,
         } = self;
+        // An objective op can add or remove tasks.
         !(block_ops.is_empty()
             && shader_ops.is_empty()
             && shader_param_ops.is_empty()
             && h2_shader_param_ops.is_empty()
             && model_variant_ops.is_empty()
-            && string_list_ops.is_empty())
+            && string_list_ops.is_empty()
+            && objective_ops.is_empty())
     }
 }
 
@@ -324,7 +331,10 @@ fn refused_batch(
 
 /// An unsuccessful catalog load must never become an empty rule table.
 fn block_edit_targets(ops: &DeferredOps) -> Result<Option<Arc<IndexTargets>>, String> {
-    if ops.block_ops.is_empty() {
+    // Deleting a task repairs every index into its block, as a block delete
+    // does.
+    let deletes_tasks = ops.objective_ops.iter().any(|op| op.edit.needs_index_targets());
+    if ops.block_ops.is_empty() && !deletes_tasks {
         return Ok(None);
     }
     match ops.index_targets.as_ref() {
@@ -373,8 +383,13 @@ fn apply_ops_to(
         model_variant_ops,
         function_data_ops,
         string_list_ops,
+        objective_ops,
     } = ops;
     let applied = apply_parsed_pending_edits(tag, pending, parsed, dirty, game);
+    // A task's activation script edited as a plain field (in Tag Fields, or
+    // the task's properties) is saved as Sapien saves one: uncompiled, its
+    // compiled script's index cleared, for Sapien or Tool to compile.
+    mark_edited_activation_scripts(tag, &applied.outcomes, dirty);
     let mut status = applied.status;
     let mut failure = None;
     let mut keep = |next: OpsStatus| {
@@ -400,6 +415,7 @@ fn apply_ops_to(
     let model_variants_changed = variant_status.status.is_some();
     keep(variant_status);
     keep(apply_function_data_ops(tag, function_data_ops, dirty));
+    keep(apply_objective_ops(tag, &objective_ops, dirty, targets.as_deref()));
     if let Some(targets) = targets {
         keep(apply_block_ops_with_targets(tag, block_ops, dirty, &targets));
     }
@@ -509,6 +525,131 @@ fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Di
     report
 }
 
+/// Apply a frame's objective edits in order. Each reads the tree as the one
+/// before left it, so a refused edit stops the rest: their task indices were
+/// taken from the page as drawn, and may no longer name the same tasks.
+fn apply_objective_ops(
+    tag: &mut TagFile,
+    ops: &[ObjectiveOp],
+    dirty: &mut Dirty,
+    targets: Option<&IndexTargets>,
+) -> OpsStatus {
+    use blam_tags::objectives as obj;
+    let mut report = OpsStatus::default();
+    for op in ops {
+        let o = op.objective;
+        // A panic part-way may have written part of the edit: it fails as
+        // an ordinary failure does.
+        let result = caught_edit_panic(|| -> Result<bool, String> {
+            let changed = match &op.edit {
+                ObjectiveEdit::MoveUp { task } => obj::edit_task_tree(tag, o, |t| t.move_up(*task)),
+                ObjectiveEdit::MoveDown { task } => obj::edit_task_tree(tag, o, |t| t.move_down(*task)),
+                ObjectiveEdit::Indent { task } => obj::edit_task_tree(tag, o, |t| t.indent(*task)),
+                ObjectiveEdit::Outdent { task } => obj::edit_task_tree(tag, o, |t| t.outdent(*task)),
+                ObjectiveEdit::DropInto { task, parent } => {
+                    obj::edit_task_tree(tag, o, |t| t.drop_into(*task, *parent))
+                }
+                ObjectiveEdit::DropBetween { task, parent, at } => {
+                    obj::edit_task_tree(tag, o, |t| t.drop_between(*task, *parent, *at))
+                }
+                ObjectiveEdit::ToggleTie { task } => obj::edit_task_tree(tag, o, |t| t.toggle_tie(*task)),
+                ObjectiveEdit::AddTask { parent, at } => obj::add_task(tag, o, *parent, *at).map(|_| true),
+                ObjectiveEdit::DeleteTasks { tasks } => {
+                    let targets = targets.ok_or("index-target metadata was not supplied")?;
+                    obj::delete_tasks(tag, o, tasks, targets).map(|_| true)
+                }
+                ObjectiveEdit::DuplicateTasks { tasks } => obj::duplicate_tasks(tag, o, tasks).map(|new| !new.is_empty()),
+                ObjectiveEdit::PasteTasks { place, copies } => {
+                    obj::paste_tasks(tag, o, &copies.0, *place).map(|new| !new.is_empty())
+                }
+                ObjectiveEdit::SetActivationScript { task, source } => {
+                    obj::set_activation_script(tag, o, *task, source).map(|()| true)
+                }
+                ObjectiveEdit::RebuildTree => rebuild_task_tree(tag, o),
+                ObjectiveEdit::AddObjective { name, zone, folder } => {
+                    obj::add_objective(tag, name, *zone, *folder).map(|_| true)
+                }
+                ObjectiveEdit::AddFolder { name } => obj::add_editor_folder(tag, name).map(|_| true),
+                ObjectiveEdit::SetFolder { folder } => obj::set_objective_folder(tag, o, *folder),
+                ObjectiveEdit::Rename { name } => obj::rename_objective(tag, o, name),
+                ObjectiveEdit::SetZone { zone } => obj::set_objective_zone(tag, o, *zone),
+                ObjectiveEdit::ToggleArea { task, zone, area } => obj::toggle_task_area(tag, o, *task, *zone, *area).map(|_| true),
+                ObjectiveEdit::DeleteObjective => {
+                    let targets = targets.ok_or("index-target metadata was not supplied")?;
+                    obj::delete_objective(tag, o, targets).map(|()| true)
+                }
+                ObjectiveEdit::DuplicateObjective => obj::duplicate_objective(tag, o).map(|_| true),
+                ObjectiveEdit::PasteObjective { copy, name, how, zone, folder } => {
+                    let targets = targets.ok_or("index-target metadata was not supplied")?;
+                    obj::paste_objective(tag, &copy.0, name, *how, *zone, *folder, targets).map(|_| true)
+                }
+            };
+            changed.map_err(|error| error.to_string())
+        })
+        .map_err(|panic| panic.to_string())
+        .and_then(|result| result);
+        match result {
+            Ok(changed) => {
+                if changed {
+                    dirty.touch();
+                }
+            }
+            Err(error) => {
+                // A failed edit may have written part of itself.
+                dirty.touch();
+                report.failed(format!("Objective edit failed: {error}"));
+                break;
+            }
+        }
+    }
+    report
+}
+
+/// Rebuild objective `o`'s tree from its tasks' parents and priorities.
+fn rebuild_task_tree(tag: &mut TagFile, o: usize) -> Result<bool, blam_tags::objectives::ObjectiveError> {
+    use blam_tags::objectives as obj;
+    let objective = obj::objective(tag, o).ok_or(obj::ObjectiveError::NoSuchObjective(o))?;
+    let (_, links) = obj::read_links(objective)?;
+    let parents: Vec<i16> = links.iter().map(|l| l.parent).collect();
+    let priorities: Vec<i16> = links.iter().map(|l| l.priority).collect();
+    let tree = obj::TaskTree::from_parents(&parents, &priorities);
+    Ok(obj::write_task_tree(tag, o, &tree)? > 0)
+}
+
+/// After a batch of field edits: any that set the `script source` of a
+/// task's activation script mark that script edited and clear its compiled
+/// script's index, as [`blam_tags::objectives::set_activation_script`] does.
+fn mark_edited_activation_scripts(tag: &mut TagFile, outcomes: &[FieldEditOutcome], dirty: &mut Dirty) {
+    for outcome in outcomes.iter().filter(|outcome| outcome.result.is_ok()) {
+        let Some((objective, task)) = activation_script_source_path(&outcome.path) else { continue };
+        let Some((source, _)) = blam_tags::objectives::activation_script(tag, objective, task) else { continue };
+        if blam_tags::objectives::set_activation_script(tag, objective, task, &source).is_ok() {
+            dirty.touch();
+        }
+    }
+}
+
+/// The objective and task whose activation script's source `path` names:
+/// `ai objectives[o]/tasks[t]/activation script[0]/script source`, each
+/// segment perhaps with a `#ordinal` after its name.
+fn activation_script_source_path(path: &str) -> Option<(usize, usize)> {
+    let segments: Vec<&str> = path.split('/').collect();
+    let [objectives, tasks, fragment, source] = segments.as_slice() else { return None };
+    let named = |segment: &str, name: &str| -> Option<Option<usize>> {
+        let (head, index) = match segment.split_once('[') {
+            Some((head, rest)) => (head, Some(rest.strip_suffix(']')?.parse().ok()?)),
+            None => (segment, None),
+        };
+        let head = head.split_once('#').map_or(head, |(head, _)| head);
+        (head == name).then_some(index)
+    };
+    let objective = named(objectives, blam_tags::objectives::OBJECTIVES_BLOCK)??;
+    let task = named(tasks, "tasks")??;
+    named(fragment, "activation script")?;
+    named(source, "script source")?;
+    Some((objective, task))
+}
+
 /// Apply `edits` in order, parsing each. Production goes through
 /// [`apply_deferred_ops`]; this is the field-edit path on its own, for tests.
 #[cfg(test)]
@@ -581,6 +722,12 @@ pub(crate) fn apply_block_ops_with_targets(
         match result {
             Ok(applied) => {
                 dirty.touch();
+                // A new task area starts in its objective's zone, where its
+                // area is picked from, rather than in none ("Invalid zone").
+                if let Some(error) = default_new_task_area(tag, &op.path, &applied.outcome) {
+                    report.failed(format!("Block edit failed for {}: {error}", op.path));
+                    continue;
+                }
                 report.succeeded(applied.to_string());
             }
             Err(error) => {
@@ -651,6 +798,23 @@ pub(crate) fn apply_one_h2_shader_param_op(
     game: Option<crate::core::game::GameId>,
 ) -> Result<String, String> {
     apply_h2_shader_param_op(tag, op, &gui_field_parser(game)).map_err(|error| error.to_string())
+}
+
+/// After a block edit at `path`: a task area it added or inserted takes its
+/// objective's zone. The error, if setting it failed.
+fn default_new_task_area(
+    tag: &mut TagFile,
+    path: &str,
+    applied: &blam_tags::tag_files::tag_group_editing::block_edits::BlockEditOutcome,
+) -> Option<String> {
+    use blam_tags::tag_files::tag_group_editing::block_edits::BlockEditOutcome;
+    let (objective, task) = blam_tags::objectives::task_areas_block(path)?;
+    let area = match applied {
+        BlockEditOutcome::Added { index } => *index,
+        BlockEditOutcome::Inserted { at } => *at,
+        _ => return None,
+    };
+    blam_tags::objectives::default_new_task_area(tag, objective, task, area).err().map(|error| error.to_string())
 }
 
 /// [`apply_block_edit`] for one staged op, with its status line or error.
@@ -1838,5 +2002,239 @@ mod tests {
             .unwrap()
             .add_element();
         assert_eq!(block_index(&physics, "materials[0]/phantom type"), Some(-1));
+    }
+}
+
+#[cfg(test)]
+mod objective_op_tests {
+    use super::*;
+    use crate::core::document::ops::BlockEdit;
+    use crate::core::game::GameId;
+    use crate::core::test_kits::{kit_tags, kit_var, skip_missing};
+    use blam_tags::objectives as obj;
+
+    #[test]
+    fn activation_script_source_paths_are_recognised() {
+        let path = "ai objectives#191[2]/tasks#7[0]/activation script#30[0]/script source#1";
+        assert_eq!(activation_script_source_path(path), Some((2, 0)));
+        assert_eq!(activation_script_source_path("ai objectives[3]/tasks[12]/activation script[0]/script source"), Some((3, 12)));
+        assert_eq!(activation_script_source_path("ai objectives#191[2]/tasks#7[0]/name#20"), None);
+        assert_eq!(activation_script_source_path("squads[0]/tasks[0]/activation script[0]/script source"), None);
+        assert_eq!(activation_script_source_path("ai objectives/tasks[0]/activation script[0]/script source"), None);
+    }
+
+    fn m10() -> Option<TagDocument> {
+        let path = kit_tags(GameId::HaloReach).join("levels/solo/m10/m10.scenario");
+        if !path.is_file() {
+            skip_missing(kit_var(GameId::HaloReach).unwrap(), &path);
+            return None;
+        }
+        Some(TagDocument::clean(TagFile::read(&path).unwrap()))
+    }
+
+    fn apply(doc: &mut TagDocument, ops: Vec<ObjectiveOp>) -> AppliedDeferredOps {
+        let targets = crate::core::index_targets::load(None, Some(GameId::HaloReach), false);
+        let ops = DeferredOps { objective_ops: ops, index_targets: Some(targets), ..Default::default() };
+        apply_deferred_ops(doc, ops, "objectives", Some(GameId::HaloReach))
+    }
+
+    fn op(edit: ObjectiveEdit) -> ObjectiveOp {
+        ObjectiveOp { objective: 2, edit }
+    }
+
+    fn tree(doc: &TagDocument) -> obj::TaskTree {
+        obj::read_task_tree(obj::objective(doc.tag(), 2).unwrap()).unwrap()
+    }
+
+    /// The moves land as Sapien's do, in one batch, and mark the document.
+    #[test]
+    fn moves_apply_in_order() {
+        let Some(mut doc) = m10() else { return };
+        let applied = apply(&mut doc, vec![op(ObjectiveEdit::MoveUp { task: 1 }), op(ObjectiveEdit::Indent { task: 1 })]);
+        assert_eq!(applied.status, None);
+        assert!(doc.dirty.is_set());
+        // meadow_start rose to 99, then went under meadow_fallback.
+        let tree = tree(&doc);
+        assert_eq!(tree.roots(), &[2, 0]);
+        assert_eq!(tree.children(Some(0)), &[1]);
+    }
+
+    #[test]
+    fn a_refused_move_stops_the_batch() {
+        let Some(mut doc) = m10() else { return };
+        let before = tree(&doc);
+        // gate_banshees into its own child, then a move that would be fine.
+        let applied = apply(
+            &mut doc,
+            vec![op(ObjectiveEdit::DropInto { task: 2, parent: 4 }), op(ObjectiveEdit::MoveUp { task: 1 })],
+        );
+        assert!(applied.status.is_some_and(|status| status.starts_with("Objective edit failed")));
+        assert_eq!(tree(&doc), before);
+    }
+
+    #[test]
+    fn adding_and_deleting_tasks() {
+        let Some(mut doc) = m10() else { return };
+        apply(&mut doc, vec![op(ObjectiveEdit::AddTask { parent: Some(0), at: usize::MAX })]);
+        assert_eq!(tree(&doc).children(Some(0)), &[5]);
+        // Deleting gate_banshees takes its two children with it.
+        let applied = apply(&mut doc, vec![op(ObjectiveEdit::DeleteTasks { tasks: vec![2] })]);
+        assert_eq!(applied.status, None);
+        let tree = tree(&doc);
+        assert_eq!(tree.len(), 3);
+        assert_eq!(tree.roots(), &[0, 1]);
+    }
+
+    /// Duplicating and pasting in one batch: gate_banshees (2) with its child
+    /// tasks_4 (4), then the same copy pasted below meadow_start (1).
+    #[test]
+    fn duplicating_and_pasting_tasks() {
+        let Some(mut doc) = m10() else { return };
+        let copies = obj::copy_tasks(doc.tag(), 2, &[2, 4]).unwrap();
+        let applied = apply(
+            &mut doc,
+            vec![
+                op(ObjectiveEdit::DuplicateTasks { tasks: vec![2, 4] }),
+                op(ObjectiveEdit::PasteTasks {
+                    place: obj::PastePlace::After(Some(1)),
+                    copies: crate::core::document::ops::CopiedTasks(copies.into()),
+                }),
+            ],
+        );
+        assert_eq!(applied.status, None);
+        assert!(doc.dirty.is_set());
+        let tree = tree(&doc);
+        assert_eq!(tree.len(), 9);
+        assert_eq!(tree.roots(), &[2, 5, 0, 1, 7]);
+        assert_eq!(tree.children(Some(5)), &[6]);
+        assert_eq!(tree.children(Some(7)), &[8]);
+    }
+
+    /// A new folder, a new objective in it and an existing objective moved
+    /// in, in one batch.
+    #[test]
+    fn adding_folders_and_objectives() {
+        let Some(mut doc) = m10() else { return };
+        let count = obj::objective_count(doc.tag());
+        let folders = doc.tag().root().field("editor folders").unwrap().as_block().unwrap().len();
+        let at = |objective, edit| ObjectiveOp { objective, edit };
+        let applied = apply(
+            &mut doc,
+            vec![
+                at(0, ObjectiveEdit::AddFolder { name: "obj_new".into() }),
+                at(count, ObjectiveEdit::AddObjective { name: "ai_objectives_28".into(), zone: Some(3), folder: Some(folders) }),
+                at(2, ObjectiveEdit::SetFolder { folder: Some(folders) }),
+            ],
+        );
+        assert_eq!(applied.status, None);
+        assert_eq!(obj::objective_count(doc.tag()), count + 1);
+        assert_eq!(obj::objective_folder(doc.tag(), count), Some(folders));
+        assert_eq!(obj::objective_folder(doc.tag(), 2), Some(folders));
+        assert_eq!(obj::editor_folder_name(doc.tag(), folders).as_deref(), Some("obj_new"));
+    }
+
+    /// Delete, duplicate and paste objectives through the page's ops.
+    #[test]
+    fn deleting_duplicating_and_pasting_objectives() {
+        let Some(mut doc) = m10() else { return };
+        let count = obj::objective_count(doc.tag());
+        let name_of = |doc: &TagDocument, o: usize| obj::objective(doc.tag(), o).map(|o| obj::text_of(&o, "name"));
+        let copy = std::sync::Arc::new(obj::copy_objective(doc.tag(), 14).unwrap());
+        let at = |objective, edit| ObjectiveOp { objective, edit };
+        let applied = apply(
+            &mut doc,
+            vec![
+                at(2, ObjectiveEdit::DuplicateObjective),
+                at(
+                    count + 1,
+                    ObjectiveEdit::PasteObjective {
+                        copy: crate::core::document::ops::CopiedObjective(copy),
+                        name: "obj_pasted".into(),
+                        how: obj::ObjectivePaste::default(),
+                        zone: Some(0),
+                        folder: None,
+                    },
+                ),
+                at(0, ObjectiveEdit::DeleteObjective),
+            ],
+        );
+        assert_eq!(applied.status, None);
+        assert_eq!(obj::objective_count(doc.tag()), count + 1);
+        assert_eq!(name_of(&doc, 0).as_deref(), Some("obj_airsupport_hum"), "the rest moved up");
+        assert_eq!(name_of(&doc, count - 1).as_deref(), Some("obj_airsupport_cov_copy"));
+        assert_eq!(name_of(&doc, count).as_deref(), Some("obj_pasted"));
+    }
+
+    /// A task area added or inserted in Tag Fields starts in its objective's
+    /// zone (obj_3kiva01c_cov's is 6), not in none.
+    #[test]
+    fn a_new_task_area_takes_its_objectives_zone() {
+        let Some(mut doc) = m10() else { return };
+        // As the page and Tag Fields write it: each segment with its ordinal.
+        let path = &{
+            let objectives = doc.tag().root().field("ai objectives").unwrap();
+            let objective = objectives.as_block().unwrap().element(14).unwrap();
+            let tasks = objective.field("tasks").unwrap();
+            let task = tasks.as_block().unwrap().element(1).unwrap();
+            let areas = task.field("areas").unwrap();
+            let at = crate::core::document::value::append_field_path_for;
+            at(&format!("{}[1]", at(&format!("{}[14]", at("", &objectives)), &tasks)), &areas)
+        };
+        let zone_of = |tag: &TagFile, a: usize| {
+            tag.root().field_path(path).and_then(|f| f.as_block()).and_then(|b| b.element(a)).map(|area| area.read_block_index("zone"))
+        };
+        let len = doc.tag().root().field_path(path).unwrap().as_block().unwrap().len();
+        let ops = vec![
+            BlockOp { path: path.into(), kind: BlockEdit::Add },
+            BlockOp { path: path.into(), kind: BlockEdit::Insert(0) },
+        ];
+        apply_block_ops(doc.tag_mut(), ops, &mut Dirty::default());
+        assert_eq!(zone_of(doc.tag(), 0).map(i64::from), Some(6), "inserted");
+        assert_eq!(zone_of(doc.tag(), len + 1).map(i64::from), Some(6), "added");
+        // Anywhere else, a new element is left as it was.
+        let squads = "squads[0]/spawn points";
+        let before = doc.tag().root().field_path(squads).unwrap().as_block().unwrap().len();
+        apply_block_ops(doc.tag_mut(), vec![BlockOp { path: squads.into(), kind: BlockEdit::Add }], &mut Dirty::default());
+        assert_eq!(doc.tag().root().field_path(squads).unwrap().as_block().unwrap().len(), before + 1);
+    }
+
+    /// A script set from the page, or typed into its field, is saved as
+    /// Sapien saves an edit: uncompiled.
+    #[test]
+    fn activation_scripts_are_saved_uncompiled() {
+        let Some(mut doc) = m10() else { return };
+        apply(&mut doc, vec![op(ObjectiveEdit::SetActivationScript { task: 0, source: "(= 1 1)".into() })]);
+        assert_eq!(obj::activation_script(doc.tag(), 2, 0), Some(("(= 1 1)".to_owned(), false)));
+
+        let Some(mut doc) = m10() else { return };
+        assert_eq!(obj::activation_script(doc.tag(), 2, 0).map(|(_, compiled)| compiled), Some(true));
+        let ops = DeferredOps {
+            pending: vec![PendingFieldEdit {
+                path: "ai objectives[2]/tasks[0]/activation script[0]/script source".into(),
+                input: "(= 2 2)".into(),
+            }],
+            ..Default::default()
+        };
+        apply_deferred_ops(&mut doc, ops, "field", Some(GameId::HaloReach));
+        assert_eq!(obj::activation_script(doc.tag(), 2, 0), Some(("(= 2 2)".to_owned(), false)));
+        let task = obj::objective(doc.tag(), 2).unwrap().field("tasks").unwrap().as_block().unwrap().element(0).unwrap();
+        assert_eq!(task.read_block_index("script index"), -1);
+    }
+
+    #[test]
+    fn a_broken_tree_is_rebuilt_from_its_parents() {
+        let Some(mut doc) = m10() else { return };
+        // Cut gate_banshees's chain off from the objective.
+        let ops = DeferredOps {
+            pending: vec![PendingFieldEdit { path: "ai objectives[2]/first task index".into(), input: "0".into() }],
+            ..Default::default()
+        };
+        apply_deferred_ops(&mut doc, ops, "break", Some(GameId::HaloReach));
+        assert!(obj::read_task_tree(obj::objective(doc.tag(), 2).unwrap()).is_err());
+        let applied = apply(&mut doc, vec![op(ObjectiveEdit::RebuildTree)]);
+        assert_eq!(applied.status, None);
+        let tree = tree(&doc);
+        assert_eq!(tree.roots(), &[2, 0, 1]);
+        assert_eq!(tree.children(Some(2)), &[4, 3]);
     }
 }

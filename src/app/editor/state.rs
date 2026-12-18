@@ -1493,6 +1493,7 @@ impl FieldEditContext<'_> {
             model_variant_ops,
             function_data_ops,
             string_list_ops,
+            objective_ops,
             index_targets: _,
         } = ops;
         // Function-data writes come only from the function popup, never from
@@ -1505,6 +1506,7 @@ impl FieldEditContext<'_> {
         self.ops.h2_shader_param_ops.extend(h2_shader_param_ops);
         self.ops.model_variant_ops.extend(model_variant_ops);
         self.ops.string_list_ops.extend(string_list_ops);
+        self.ops.objective_ops.extend(objective_ops);
     }
 
     /// The key a field's text buffers and drafts are kept under: this tag's

@@ -53,7 +53,10 @@ impl Baboon {
             self.model.error(error);
             return None;
         }
-        if !ops.block_ops.is_empty() {
+        // Deleting tasks or objectives repairs indices into their block as a
+        // block delete does; a pasted objective clears indices past the end.
+        let objectives_need_targets = ops.objective_ops.iter().any(|op| op.edit.needs_index_targets());
+        if !ops.block_ops.is_empty() || objectives_need_targets {
             let kit = &self.model.kits[kit_index];
             let source = kit.source.as_ref();
             let root = source.and_then(|source| source.source.definitions_root());

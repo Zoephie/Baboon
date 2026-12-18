@@ -22,6 +22,7 @@ pub(in crate::app) struct ValueComboBox {
     note: String,
     truncate: bool,
     height: Option<f32>,
+    min_popup_width: f32,
 }
 
 impl ValueComboBox {
@@ -34,6 +35,7 @@ impl ValueComboBox {
             note: String::new(),
             truncate: false,
             height: None,
+            min_popup_width: 0.0,
         }
     }
 
@@ -62,6 +64,13 @@ impl ValueComboBox {
 
     pub(in crate::app) fn truncate(mut self) -> Self {
         self.truncate = true;
+        self
+    }
+
+    /// The list opens at least this wide, however narrow the box: for a box
+    /// narrowed to cut its value short.
+    pub(in crate::app) fn min_popup_width(mut self, width: f32) -> Self {
+        self.min_popup_width = width;
         self
     }
 
@@ -125,7 +134,7 @@ impl ValueComboBox {
         ], visuals.fg_stroke.color, Stroke::NONE));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label.as_str()));
         let inner = egui::Popup::menu(&response)
-            .width(response.rect.width())
+            .width(response.rect.width().max(self.min_popup_width))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| value_dropdown_contents(ui, limit, contents))
             .map(|popup| popup.inner);

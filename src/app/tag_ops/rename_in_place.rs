@@ -401,6 +401,7 @@ fn carry_tag_state(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) -> O
     move_key(&mut kit.restore.pending_history_identity, old, new);
     move_key(&mut view.caches.bitmap_previews, old, new);
     move_key(&mut view.caches.model_previews, old, new);
+    move_key(&mut view.caches.objectives, old, new);
     move_key(&mut view.caches.shader_models, old, new);
     move_key(&mut view.caches.ce_sound_bindings, old, new);
     move_key(&mut view.pending_expand, old, new);
@@ -1617,6 +1618,7 @@ mod tests {
             // Carried by `rekey_tag_in_kit`.
             bitmap_previews: _,
             model_previews: _,
+            objectives: _,
             shader_models: _,
             ce_sound_bindings: _,
             // Dropped or invalidated by it, deliberately.

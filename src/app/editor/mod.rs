@@ -31,6 +31,7 @@ mod disk_banner;
 pub(super) use sound::*;
 mod apply_doc;
 pub(in crate::app) mod hud_messages;
+pub(in crate::app) mod objectives;
 pub(in crate::app) mod actions;
 mod field_meta;
 pub(super) use crate::core::document::apply::*;
@@ -146,6 +147,15 @@ pub(in crate::app) struct EmbeddedShaders<'a> {
     pub(in crate::app) tag: &'a TagFile,
 }
 
+/// The group pages a tag page can switch to, and what each keeps between
+/// frames: a model's preview and its setup column's width, and a scenario's
+/// AI objectives (`None` for any other tag).
+pub(in crate::app) struct GroupPages<'a> {
+    pub(in crate::app) model_preview: &'a mut ModelPreviewState,
+    pub(in crate::app) model_setup_width: &'a mut f32,
+    pub(in crate::app) objectives: Option<&'a mut objectives::ObjectivesViewState>,
+}
+
 /// How a tag page is drawn.
 #[derive(Clone, Copy)]
 pub(in crate::app) struct TagPageMode {
@@ -161,12 +171,12 @@ pub(in crate::app) struct TagPageMode {
 pub(super) fn draw_tag(
     ui: &mut Ui,
     drawn: DrawnTag<'_>,
-    model_preview: &mut ModelPreviewState,
-    model_setup_width: &mut f32,
+    pages: GroupPages<'_>,
     mode: TagPageMode,
     edit: &mut FieldEditContext<'_>,
 ) {
     let DrawnTag { tag, revision: document_revision, entry, names, source_game, .. } = drawn;
+    let GroupPages { model_preview, model_setup_width, objectives: objectives_page } = pages;
     let TagPageMode { expert_mode, own_pane } = mode;
     let is_object_family = is_object_family_group(entry.group_tag, source_game);
     let is_shaderish = !supports_field_search(entry, &bundled_group_hierarchy(source_game));
@@ -181,8 +191,21 @@ pub(super) fn draw_tag(
     {
         return;
     }
-    if is_model {
-        draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag);
+    // A scenario in its own pane has AI Objectives as a third tab, in the
+    // same row as Tag Fields and Scenario Geometry.
+    let mut objectives_page = objectives_page.filter(|_| own_pane);
+    match (is_model, objectives_page.as_deref_mut()) {
+        (true, Some(page)) => draw_scenario_tabs(ui, model_preview, page, entry.group_tag),
+        (true, None) => draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag),
+        (false, Some(page)) => objectives::draw_objectives_tabs(ui, page),
+        (false, None) => {}
+    }
+    if let Some(page) = objectives_page.as_deref_mut()
+        && page.active
+    {
+        ui.add_space(6.0);
+        objectives::draw_objectives_page(ui, tag, page, edit);
+        return;
     }
     // A shader page's view: Simplified (one Value column) or Classic
     // (Default and Override columns). Not in the Material Editor, which is
@@ -204,6 +227,7 @@ pub(super) fn draw_tag(
             model_preview,
             model_setup_width,
             edit,
+            objectives_page,
         );
         return;
     }
@@ -220,6 +244,33 @@ fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState,
         preview_panel_title(group_tag),
         ButtonIcon::RenderModel,
     );
+}
+
+/// A scenario's Tag Fields | Scenario Geometry | AI Objectives tabs, in one
+/// row. AI Objectives is its page's own switch; the other two are the model
+/// panel's.
+fn draw_scenario_tabs(
+    ui: &mut Ui,
+    model_preview: &mut ModelPreviewState,
+    objectives_page: &mut objectives::ObjectivesViewState,
+    group_tag: u32,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let fields = !objectives_page.active && model_preview.active_tab == ModelTagPanelTab::Fields;
+        if view_tab_button(ui, ButtonIcon::DefaultTag, "Tag Fields", fields).clicked() {
+            objectives_page.active = false;
+            model_preview.active_tab = ModelTagPanelTab::Fields;
+        }
+        let geometry = !objectives_page.active && model_preview.active_tab == ModelTagPanelTab::ModelPreview;
+        if view_tab_button(ui, ButtonIcon::RenderModel, preview_panel_title(group_tag), geometry).clicked() {
+            objectives_page.active = false;
+            model_preview.active_tab = ModelTagPanelTab::ModelPreview;
+        }
+        if view_tab_button(ui, ButtonIcon::Group, "AI Objectives", objectives_page.active).clicked() {
+            objectives_page.active = true;
+        }
+    });
 }
 
 /// The Simplified | Classic tabs over a shader page, where a model page has
@@ -869,6 +920,9 @@ pub(in crate::app) struct EditorFeature {
 pub(in crate::app) struct EditorCaches {
     pub(in crate::app) bitmap_previews: HashMap<String, BitmapPreviewState>,
     pub(in crate::app) model_previews: HashMap<String, ModelPreviewState>,
+    /// Each open scenario's Objectives page: the tab showing, the objective
+    /// and task picked, and the tasks folded away.
+    pub(in crate::app) objectives: HashMap<String, objectives::ObjectivesViewState>,
     /// Each open shader's grid, built once per revision; forgotten with the
     /// document and carried by a rename.
     pub(in crate::app) shader_models: ShaderModelCache,

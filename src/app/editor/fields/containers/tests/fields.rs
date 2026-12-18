@@ -679,3 +679,20 @@ fn definition_sections_hold_their_fields_and_a_whole_struct_section_folds_away()
     assert!(rows.iter().any(|row| row.starts_with("[melee damage Blue: ")), "{rows:#?}");
     assert!(rows.iter().any(|row| !row.starts_with('[')), "fields outside sections stay plain: {rows:#?}");
 }
+
+/// Reach's task areas show their zone and area to pick by hand, as H3, ODST
+/// and H4 do, though the definitions mark them read-only and hidden.
+#[test]
+fn reach_task_areas_show_zone_and_area() {
+    let path = crate::core::test_kits::kit_tags(crate::core::game::GameId::HaloReach).join("levels/solo/m10/m10.scenario");
+    if !path.is_file() {
+        return;
+    }
+    let tag = blam_tags::TagFile::read(&path).unwrap();
+    let objective = blam_tags::objectives::objective(&tag, 14).unwrap();
+    let tasks = objective.field("tasks").unwrap().as_block().unwrap();
+    let area = tasks.element(1).unwrap().field("areas").unwrap().as_block().unwrap().element(0).unwrap();
+    assert_eq!(area.name(), "zone_set_block_struct");
+    assert!(shown_despite_markup(area.name(), "zone") && shown_despite_markup(area.name(), "area"));
+    assert!(!shown_despite_markup(area.name(), "yaw"));
+}

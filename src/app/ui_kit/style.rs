@@ -1142,6 +1142,15 @@ pub(in crate::app) fn bitmap_channel_colors(icon: ButtonIcon) -> (Color32, Color
 // Warnings that something will be lost or overwritten were red before the
 // colours were shared, so they keep the error red rather than amber.
 
+/// A gate task's box in the AI objectives editor: the row background,
+/// darker in either appearance, so a gate stands out from the tasks under it.
+pub(in crate::app) fn objective_gate_fill() -> Color32 {
+    let row = themes::color(themes::Token::RowBackground);
+    let by = if is_dark_mode() { 0.55 } else { 0.88 };
+    let scale = |c: u8| (f32::from(c) * by).round() as u8;
+    Color32::from_rgba_premultiplied(scale(row.r()), scale(row.g()), scale(row.b()), row.a())
+}
+
 /// The placeholder badge's label.
 pub(in crate::app) fn game_badge_text() -> Color32 {
     Color32::WHITE // fixed: white reads on the badge's blue in both themes

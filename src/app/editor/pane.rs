@@ -667,6 +667,8 @@ pub(in crate::app) fn draw_tag_body(
         // The Material Editor draws a shader in the Model Preview's sidebar,
         // always Simplified, and leaves the shader pages' choice alone.
         let own_pane = live_preview.is_none();
+        let objectives_page = crate::app::editor::objectives::supports(entry.group_tag, source.and_then(|source| source.game))
+            .then(|| view.caches.objectives.entry(key.clone()).or_default());
         let shader_grid_classic = edit_context.shader_grid_classic;
         if !own_pane {
             edit_context.shader_grid_classic = false;
@@ -692,8 +694,7 @@ pub(in crate::app) fn draw_tag_body(
                 source: source.map(|source| &source.source),
                 source_game: source.and_then(|source| source.game),
             },
-            model_preview,
-            &mut model_setup_width,
+            GroupPages { model_preview, model_setup_width: &mut model_setup_width, objectives: objectives_page },
             TagPageMode { expert_mode: cx.model.prefs.expert_mode, own_pane },
             &mut edit_context,
         );

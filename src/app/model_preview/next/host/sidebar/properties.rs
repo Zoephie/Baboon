@@ -275,6 +275,7 @@ pub(in crate::app) fn merge_ops(into: &mut DeferredOps, from: DeferredOps) {
         model_variant_ops,
         function_data_ops,
         string_list_ops,
+        objective_ops,
     } = from;
     into.pending.extend(pending);
     into.block_ops.extend(block_ops);
@@ -287,6 +288,7 @@ pub(in crate::app) fn merge_ops(into: &mut DeferredOps, from: DeferredOps) {
     into.model_variant_ops.extend(model_variant_ops);
     into.function_data_ops.extend(function_data_ops);
     into.string_list_ops.extend(string_list_ops);
+    into.objective_ops.extend(objective_ops);
 }
 
 /// The batch setting `field` (a path under each element) to `input` in
