@@ -193,7 +193,11 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
         "gren. brute" => [curvature.grenade_spacing * 2.0, 0.0],
         "gren. fire" => [curvature.grenade_spacing * 3.0, 0.0],
         "d-damge" => anchor_point("crosshair", curvature),
+        // ODST's sit low on the left, 0.78 down (measured; no globals field).
+        "backpack weapon" | "equipment" if curvature.pda.is_some() => [left, height * 0.78],
         "backpack weapon" | "equipment" => [left, top],
+        // ODST's center2 is its pda message's point; Halo 3's the centre.
+        "pda message" | "center2" if curvature.pda.is_some() => curvature.pda.map_or([0.0; 2], |[x, y]| [width * x, height * y]),
         _ => match gen3_anchor_share(anchor) {
             Some([x, y]) => {
                 // The globals say how far down the message anchors sit
@@ -207,7 +211,26 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
                     "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => Some(messaging),
                     _ => None,
                 });
-                [width * x, height * down.unwrap_or(y)]
+                let odst = curvature.pda.is_some();
+                let x = match anchor {
+                    // Halo 3's messaging, at 0, sat 25 virtual pixels in;
+                    // ODST's at 1 sits on the right edge.
+                    "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => {
+                        curvature.message_across.filter(|across| *across > 0.0).unwrap_or(x)
+                    }
+                    "state msg left" if odst => 0.0,
+                    "state msg right" if odst => 1.0,
+                    _ => x,
+                };
+                // ODST's scoreboard: friendly on the corner, enemy one
+                // `scoreboard spacing size` (26) above, score offsets on them.
+                let y = match anchor {
+                    "s.b. friendly" | "s.b. friendly score offset" if odst => 1.0,
+                    "s.b. enemy" | "s.b. enemy score offset" if odst => 1.0 - 26.0 / height,
+                    _ => down.unwrap_or(y),
+                };
+                let x = if odst && anchor.starts_with("s.b.") { 1.0 } else { x };
+                [width * x, height * y]
             }
             None => [width * 0.5, height * 0.5],
         },
@@ -246,11 +269,22 @@ pub(crate) fn group_point(collection: &super::read::Collection, mode: ScreenMode
     let placement = placement_for(&collection.base.placements, mode)?;
     let [x, y] = anchor_point(&placement.anchor, curvature);
     let (x, mut y) = (x + placement.offset[0], y + placement.offset[1]);
-    if placement.anchor == "motion sensor" {
-        let origin = curvature.sensor_origin[1];
-        y = origin + (y - origin) * curvature.sensor_squash;
+    if let Some([origin, squash]) = tilt_of(&placement.anchor, curvature) {
+        y = origin + (y - origin) * squash;
     }
     Some([x, y])
+}
+
+/// The tilt an anchor lays its widgets on, as the height it squashes
+/// toward and how much: the 3D motion sensor's, and ODST's directional
+/// damage (half height about the crosshair, so hits from behind show
+/// largest; measured in Tag Test, no globals field).
+pub(crate) fn tilt_of(anchor: &str, curvature: &Curvature) -> Option<[f32; 2]> {
+    match anchor {
+        "motion sensor" => Some([curvature.sensor_origin[1], curvature.sensor_squash]),
+        "d-damge" if curvature.pda.is_some() => Some([anchor_point("crosshair", curvature)[1], 0.5]),
+        _ => None,
+    }
 }
 
 /// The anchors a widget or group can be dropped on in the preview's Edit
@@ -641,7 +675,10 @@ pub(crate) fn widget_transform(
         x: [cos * span[0], -sin * span[1], position[0] - (cos * pivot[0] - sin * pivot[1])],
         y: [sin * span[0], cos * span[1], position[1] - (sin * pivot[0] + cos * pivot[1])],
     };
-    if anchor == "motion sensor" { placed.squashed_toward(curvature.sensor_origin[1], curvature.sensor_squash) } else { placed }
+    match tilt_of(anchor, curvature) {
+        Some([origin, squash]) => placed.squashed_toward(origin, squash),
+        None => placed,
+    }
 }
 
 /// One quad to draw: which widget, its corners in the virtual screen, and
@@ -1159,6 +1196,24 @@ mod tests {
         let [x, y] = anchor_point("state msg right", &globals);
         assert!((x - 1264.0).abs() < 0.01 && (y - 108.0).abs() < 0.01);
         assert!((anchor_point("territory 2", &globals)[1] - 518.4).abs() < 0.01);
+    }
+
+    /// ODST's globals move messaging to the right and the pda message
+    /// (and center2) to their own point; backpack and equipment sit low on
+    /// the left, the scoreboard on the corner, and directional damage lies
+    /// on a half-height tilt about the crosshair.
+    #[test]
+    fn odsts_anchors_follow_its_globals_and_tag_test() {
+        let odst = Curvature { message_downs: Some([0.6, 0.07, 0.76, 0.6]), message_across: Some(1.0), pda: Some([0.5, 0.65]), ..Curvature::flat() };
+        let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+        assert!(close(anchor_point("messaging", &odst), [1280.0, 432.0]));
+        assert!(close(anchor_point("state msg left", &odst), [0.0, 432.0]));
+        assert!(close(anchor_point("center2", &odst), [640.0, 468.0]));
+        assert!(close(anchor_point("equipment", &odst), [0.0, 561.6]));
+        assert!(close(anchor_point("s.b. enemy", &odst), [1280.0, 694.0]));
+        assert_eq!(tilt_of("d-damge", &odst), Some([360.0, 0.5]));
+        assert_eq!(tilt_of("d-damge", &Curvature::flat()), None);
+        assert!(close(anchor_point("center2", &Curvature::flat()), [640.0, 360.0]));
     }
 
     #[test]

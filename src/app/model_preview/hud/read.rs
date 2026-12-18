@@ -499,6 +499,14 @@ pub(crate) struct Curvature {
     /// state messages, the two bottom-message anchors and messaging sit.
     /// Halo 3 and ODST only.
     pub(crate) message_downs: Option<[f32; 4]>,
+    /// The curvature info's `message anchor h. offset`: how far across
+    /// messaging sits (Halo 3's 0, ODST's 1, the right edge).
+    pub(crate) message_across: Option<f32>,
+    /// ODST's `pda message horizontal offset` and `vertical offset`, as
+    /// shares of the virtual screen: where its pda message and center2
+    /// anchors sit. Only ODST's globals have them, and its layout follows
+    /// its own rules where they're set (measured in Tag Test, 18 Dec 2026).
+    pub(crate) pda: Option<[f32; 2]>,
 }
 
 /// Halo 3's curvature: the virtual screen laid on a sphere between four
@@ -591,6 +599,8 @@ impl Curvature {
             title_safe: 0.1,
             anchor_inset: [0.0; 2],
             message_downs: None,
+            message_across: None,
+            pda: None,
         }
     }
 }
@@ -1149,6 +1159,8 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                                 info.read_real("message anchor v. offset")?,
                             ])
                         })(),
+                        message_across: info.read_real("message anchor h. offset"),
+                        pda: (|| Some([info.read_real("pda message horizontal offset")?, info.read_real("pda message vertical offset")?]))(),
                         grenade_spacing: skin
                             .field("config info")
                             .and_then(|field| field.as_struct())

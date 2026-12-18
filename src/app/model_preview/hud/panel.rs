@@ -1787,7 +1787,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         if drag.kind != DragKind::Origin {
             anchors.extend(SNAP_ANCHORS.iter().map(|name| (*name, page(anchor_point(name, &scene.curvature)))));
             if let Some(group) = drag.group {
-                anchors.push(("parent", page(group.place([0.0, 0.0], &scene.curvature))));
+                anchors.push(("parent", page(group.place([0.0, 0.0]))));
             }
         }
         shadowed(&|nudge, color| {
@@ -1939,9 +1939,9 @@ fn offset_line(state: &HudPreviewState, built: &Built, scene: &HudScene) -> Opti
     };
     if let Some(drag) = &state.drag {
         let from = match drag.snap {
-            Some("parent") => drag.group?.place([0.0, 0.0], curvature),
-            Some(name) => Hang::anchor(name, curvature).place([0.0, 0.0], curvature),
-            None => drag.hang.place([0.0, 0.0], curvature),
+            Some("parent") => drag.group?.place([0.0, 0.0]),
+            Some(name) => Hang::anchor(name, curvature).place([0.0, 0.0]),
+            None => drag.hang.place([0.0, 0.0]),
         };
         let (to, flat) = match drag.widget {
             Some(widget) => origin_of(drag.collection, widget)?,
@@ -1959,13 +1959,13 @@ fn offset_line(state: &HudPreviewState, built: &Built, scene: &HudScene) -> Opti
                 Hang::anchor(&placement.anchor, curvature)
             };
             let (to, flat) = origin_of(collection, widget)?;
-            Some((hang.place([0.0, 0.0], curvature), to, flat))
+            Some((hang.place([0.0, 0.0]), to, flat))
         }
         (None, Some(collection)) => {
             let group = built.hud.collections.get(collection)?;
             let placement = placement_for(&group.base.placements, state.mode)?;
             let (to, flat) = group_at(collection)?;
-            Some((Hang::anchor(&placement.anchor, curvature).place([0.0, 0.0], curvature), to, flat))
+            Some((Hang::anchor(&placement.anchor, curvature).place([0.0, 0.0]), to, flat))
         }
         (None, None) => None,
     }
@@ -2176,7 +2176,7 @@ fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer
                     widget: None,
                     start: placement.clone(),
                     from: scene.unproject(local, screen, flat),
-                    point: hang.place(placement.offset, curvature),
+                    point: hang.place(placement.offset),
                     hang,
                     group: None,
                     sprite: None,
@@ -2363,7 +2363,7 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
             if let Some(group) = drag.group
                 && current != "parent"
             {
-                consider("parent", group.place([0.0, 0.0], &scene.curvature));
+                consider("parent", group.place([0.0, 0.0]));
             }
             drag.snap = nearest.map(|(name, _)| name);
         }

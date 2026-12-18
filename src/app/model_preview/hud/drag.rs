@@ -9,7 +9,7 @@
 //! pointer is on the virtual screen to the offset (and origin, and anchor)
 //! that puts it there.
 
-use super::layout::{Affine, anchor_point, scale_of};
+use super::layout::{Affine, anchor_point, scale_of, tilt_of};
 use super::read::{Curvature, Placement};
 
 /// Something a dragged widget or group can line up with, on one axis.
@@ -53,14 +53,15 @@ pub(crate) enum DragKind {
 pub(crate) struct Hang {
     pub(crate) base: [f32; 2],
     pub(crate) reach: [f32; 2],
-    /// It hangs from the motion sensor, so the 3D motion sensor squashes it.
-    pub(crate) sensor: bool,
+    /// The tilt its anchor lays it on (the 3D motion sensor's, ODST's
+    /// directional damage), as `tilt_of` gives it.
+    pub(crate) tilt: Option<[f32; 2]>,
 }
 
 impl Hang {
     /// Hung from the screen's anchor `name` itself.
     pub(crate) fn anchor(name: &str, curvature: &Curvature) -> Self {
-        Self { base: anchor_point(name, curvature), reach: [1.0, 1.0], sensor: name == "motion sensor" }
+        Self { base: anchor_point(name, curvature), reach: [1.0, 1.0], tilt: tilt_of(name, curvature) }
     }
 
     /// What a widget anchored to `parent` hangs from: its group's point,
@@ -72,22 +73,22 @@ impl Hang {
                 Self {
                     base: [anchor[0] + group.offset[0], anchor[1] + group.offset[1]],
                     reach: scale_of(group),
-                    sensor: group.anchor == "motion sensor",
+                    tilt: tilt_of(&group.anchor, curvature),
                 }
             }
-            None => Self { base: [0.0, 0.0], reach: [1.0, 1.0], sensor: false },
+            None => Self { base: [0.0, 0.0], reach: [1.0, 1.0], tilt: None },
         }
     }
 
     /// Where `offset` puts the point on the virtual screen.
-    pub(crate) fn place(&self, offset: [f32; 2], curvature: &Curvature) -> [f32; 2] {
+    pub(crate) fn place(&self, offset: [f32; 2]) -> [f32; 2] {
         let point = [self.base[0] + offset[0] * self.reach[0], self.base[1] + offset[1] * self.reach[1]];
-        squash(point, self.sensor, curvature)
+        squash(point, self.tilt)
     }
 
     /// The offset that puts the point at `point` on the virtual screen.
-    pub(crate) fn offset_to(&self, point: [f32; 2], curvature: &Curvature) -> [f32; 2] {
-        let point = unsquash(point, self.sensor, curvature);
+    pub(crate) fn offset_to(&self, point: [f32; 2]) -> [f32; 2] {
+        let point = unsquash(point, self.tilt);
         std::array::from_fn(|axis| (point[axis] - self.base[axis]) / nonzero(self.reach[axis]))
     }
 }
@@ -96,20 +97,18 @@ fn nonzero(value: f32) -> f32 {
     if value.abs() < 1e-6 { 1.0 } else { value }
 }
 
-fn squash(point: [f32; 2], sensor: bool, curvature: &Curvature) -> [f32; 2] {
-    if !sensor {
-        return point;
+fn squash(point: [f32; 2], tilt: Option<[f32; 2]>) -> [f32; 2] {
+    match tilt {
+        Some([origin, squash]) => [point[0], origin + (point[1] - origin) * squash],
+        None => point,
     }
-    let origin = curvature.sensor_origin[1];
-    [point[0], origin + (point[1] - origin) * curvature.sensor_squash]
 }
 
-fn unsquash(point: [f32; 2], sensor: bool, curvature: &Curvature) -> [f32; 2] {
-    if !sensor {
-        return point;
+fn unsquash(point: [f32; 2], tilt: Option<[f32; 2]>) -> [f32; 2] {
+    match tilt {
+        Some([origin, squash]) => [point[0], origin + (point[1] - origin) / nonzero(squash)],
+        None => point,
     }
-    let origin = curvature.sensor_origin[1];
-    [point[0], origin + (point[1] - origin) / nonzero(curvature.sensor_squash)]
 }
 
 /// A drag under way.
@@ -232,7 +231,7 @@ impl Drag {
                 };
                 // Whatever its animation slides it by, it keeps.
                 let slide = {
-                    let rest = self.hang.place(self.start.offset, curvature);
+                    let rest = self.hang.place(self.start.offset);
                     [self.point[0] - rest[0], self.point[1] - rest[1]]
                 };
                 let at = [moved[0] - slide[0], moved[1] - slide[1]];
@@ -244,7 +243,7 @@ impl Drag {
                 if let Some(name) = self.snap {
                     name.clone_into(&mut placement.anchor);
                 }
-                placement.offset = round(hang.offset_to(at, curvature), 1.0);
+                placement.offset = round(hang.offset_to(at), 1.0);
             }
             DragKind::Origin => {
                 let Some((sprite, share)) = self.sprite else {
@@ -277,8 +276,8 @@ impl Drag {
                 });
                 // Where that origin is, so the sprite stays put.
                 let moved = sprite.apply(std::array::from_fn(|axis| 0.5 + placement.origin[axis] * 0.5 * share[axis]));
-                let offset = self.hang.offset_to(moved, curvature);
-                let rest = self.hang.offset_to(self.point, curvature);
+                let offset = self.hang.offset_to(moved);
+                let rest = self.hang.offset_to(self.point);
                 placement.offset =
                     round(std::array::from_fn(|axis| self.start.offset[axis] + offset[axis] - rest[axis]), 10.0);
             }
@@ -297,8 +296,8 @@ impl Drag {
                     {
                         placement.origin = origin;
                         let at = sprite.apply(std::array::from_fn(|axis| 0.5 + origin[axis] * 0.5 * share[axis]));
-                        let offset = self.hang.offset_to(at, curvature);
-                        let rest = self.hang.offset_to(self.point, curvature);
+                        let offset = self.hang.offset_to(at);
+                        let rest = self.hang.offset_to(self.point);
                         placement.offset =
                             round(std::array::from_fn(|axis| self.start.offset[axis] + offset[axis] - rest[axis]), 10.0);
                     }
@@ -374,10 +373,10 @@ mod tests {
         let group = Placement { scale: [2.0, 0.5], ..group };
         let hang = Hang::group(Some(&group), &curvature);
         let start = placement("parent", [0.0, 0.0], [10.0, 10.0]);
-        let point = hang.place(start.offset, &curvature);
+        let point = hang.place(start.offset);
         let moved = drag(DragKind::Widget, start, hang, point).placement([40.0, 20.0], None, &curvature);
         assert_eq!(moved.offset, [30.0, 50.0]);
-        assert_eq!(hang.place(moved.offset, &curvature), [point[0] + 40.0, point[1] + 20.0]);
+        assert_eq!(hang.place(moved.offset), [point[0] + 40.0, point[1] + 20.0]);
     }
 
     #[test]
@@ -386,7 +385,7 @@ mod tests {
         curvature.sensor_squash = 0.5;
         let hang = Hang::anchor("motion sensor", &curvature);
         let start = placement("motion sensor", [0.0, 0.0], [0.0, -100.0]);
-        let point = hang.place(start.offset, &curvature);
+        let point = hang.place(start.offset);
         assert_eq!(point, [200.0, 550.0]);
         let moved = drag(DragKind::Widget, start, hang, point).placement([0.0, -10.0], None, &curvature);
         assert_eq!(moved.offset, [0.0, -120.0]);
@@ -412,11 +411,11 @@ mod tests {
         // whatever offset that takes.
         let hang = Hang::anchor("motion sensor", &curvature);
         let start = placement("motion sensor", [0.0, 0.0], [0.0, 0.0]);
-        let point = hang.place(start.offset, &curvature);
+        let point = hang.place(start.offset);
         let mut moving = drag(DragKind::Widget, start, hang, point);
         moving.grid = Some(20.0);
         let moved = moving.placement([33.0, -27.0], None, &curvature);
-        let at = hang.place(moved.offset, &curvature);
+        let at = hang.place(moved.offset);
         let middle = curvature.virtual_size.map(|side| side * 0.5);
         for axis in 0..2 {
             assert_eq!((at[axis] - middle[axis]) % 20.0, 0.0, "axis {axis} at {at:?}");
