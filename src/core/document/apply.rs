@@ -386,10 +386,6 @@ fn apply_ops_to(
         objective_ops,
     } = ops;
     let applied = apply_parsed_pending_edits(tag, pending, parsed, dirty, game);
-    // A task's activation script edited as a plain field (in Tag Fields, or
-    // the task's properties) is saved as Sapien saves one: uncompiled, its
-    // compiled script's index cleared, for Sapien or Tool to compile.
-    mark_edited_activation_scripts(tag, &applied.outcomes, dirty);
     let mut status = applied.status;
     let mut failure = None;
     let mut keep = |next: OpsStatus| {
@@ -400,6 +396,10 @@ fn apply_ops_to(
             failure = next.failure;
         }
     };
+    // A task's activation script edited as a plain field (in Tag Fields, or
+    // the task's properties) is saved as Sapien saves one: uncompiled, its
+    // compiled script's index cleared, for Sapien or Tool to compile.
+    keep(mark_edited_activation_scripts(tag, &applied.outcomes, dirty));
     // Every op kind below carries element indices taken from the layout the
     // pane drew this frame (string cells, `parameters[N]/animated parameters`,
     // a variant index, a function's block path), so all of them apply before
@@ -538,9 +538,13 @@ fn apply_objective_ops(
     let mut report = OpsStatus::default();
     for op in ops {
         let o = op.objective;
-        // A panic part-way may have written part of the edit: it fails as
-        // an ordinary failure does.
-        let result = caught_edit_panic(|| -> Result<bool, String> {
+        // An error is (message, started): `started` when the edit may have
+        // written part of itself, a failed write or a panic part-way (as
+        // `apply_h2_shader_param_ops` counts one). A refusal decided before
+        // anything was written leaves the tag, and so `dirty`, untouched:
+        // touching it kept an undo step that undid nothing.
+        let unsupplied = || ("index-target metadata was not supplied".to_owned(), false);
+        let result = caught_edit_panic(|| -> Result<bool, (String, bool)> {
             let changed = match &op.edit {
                 ObjectiveEdit::MoveUp { task } => obj::edit_task_tree(tag, o, |t| t.move_up(*task)),
                 ObjectiveEdit::MoveDown { task } => obj::edit_task_tree(tag, o, |t| t.move_down(*task)),
@@ -555,7 +559,7 @@ fn apply_objective_ops(
                 ObjectiveEdit::ToggleTie { task } => obj::edit_task_tree(tag, o, |t| t.toggle_tie(*task)),
                 ObjectiveEdit::AddTask { parent, at } => obj::add_task(tag, o, *parent, *at).map(|_| true),
                 ObjectiveEdit::DeleteTasks { tasks } => {
-                    let targets = targets.ok_or("index-target metadata was not supplied")?;
+                    let targets = targets.ok_or_else(unsupplied)?;
                     obj::delete_tasks(tag, o, tasks, targets).map(|_| true)
                 }
                 ObjectiveEdit::DuplicateTasks { tasks } => obj::duplicate_tasks(tag, o, tasks).map(|new| !new.is_empty()),
@@ -575,18 +579,18 @@ fn apply_objective_ops(
                 ObjectiveEdit::SetZone { zone } => obj::set_objective_zone(tag, o, *zone),
                 ObjectiveEdit::ToggleArea { task, zone, area } => obj::toggle_task_area(tag, o, *task, *zone, *area).map(|_| true),
                 ObjectiveEdit::DeleteObjective => {
-                    let targets = targets.ok_or("index-target metadata was not supplied")?;
+                    let targets = targets.ok_or_else(unsupplied)?;
                     obj::delete_objective(tag, o, targets).map(|()| true)
                 }
                 ObjectiveEdit::DuplicateObjective => obj::duplicate_objective(tag, o).map(|_| true),
                 ObjectiveEdit::PasteObjective { copy, name, how, zone, folder } => {
-                    let targets = targets.ok_or("index-target metadata was not supplied")?;
+                    let targets = targets.ok_or_else(unsupplied)?;
                     obj::paste_objective(tag, &copy.0, name, *how, *zone, *folder, targets).map(|_| true)
                 }
             };
-            changed.map_err(|error| error.to_string())
+            changed.map_err(|error| (error.to_string(), objective_failure_may_have_written(&error)))
         })
-        .map_err(|panic| panic.to_string())
+        .map_err(|panic| (panic.to_string(), true))
         .and_then(|result| result);
         match result {
             Ok(changed) => {
@@ -594,15 +598,24 @@ fn apply_objective_ops(
                     dirty.touch();
                 }
             }
-            Err(error) => {
-                // A failed edit may have written part of itself.
-                dirty.touch();
+            Err((error, started)) => {
+                if started {
+                    dirty.touch();
+                }
                 report.failed(format!("Objective edit failed: {error}"));
                 break;
             }
         }
     }
     report
+}
+
+/// Whether an objective edit that failed with `error` may have written part
+/// of itself. blam-tags' objectives edits return `NoSuchObjective`, `Tree`
+/// and `Edit` only from the checks they make before writing; `Write` comes
+/// from a write (or from a check, counted as one to be safe).
+fn objective_failure_may_have_written(error: &blam_tags::objectives::ObjectiveError) -> bool {
+    matches!(error, blam_tags::objectives::ObjectiveError::Write(_))
 }
 
 /// Rebuild objective `o`'s tree from its tasks' parents and priorities.
@@ -619,14 +632,25 @@ fn rebuild_task_tree(tag: &mut TagFile, o: usize) -> Result<bool, blam_tags::obj
 /// After a batch of field edits: any that set the `script source` of a
 /// task's activation script mark that script edited and clear its compiled
 /// script's index, as [`blam_tags::objectives::set_activation_script`] does.
-fn mark_edited_activation_scripts(tag: &mut TagFile, outcomes: &[FieldEditOutcome], dirty: &mut Dirty) {
+/// A script it could not mark is reported, not dropped: the source the field
+/// edit saved stays, but Sapien or Tool may not know to recompile it.
+fn mark_edited_activation_scripts(tag: &mut TagFile, outcomes: &[FieldEditOutcome], dirty: &mut Dirty) -> OpsStatus {
+    let mut report = OpsStatus::default();
     for outcome in outcomes.iter().filter(|outcome| outcome.result.is_ok()) {
         let Some((objective, task)) = activation_script_source_path(&outcome.path) else { continue };
         let Some((source, _)) = blam_tags::objectives::activation_script(tag, objective, task) else { continue };
-        if blam_tags::objectives::set_activation_script(tag, objective, task, &source).is_ok() {
-            dirty.touch();
+        match blam_tags::objectives::set_activation_script(tag, objective, task, &source) {
+            Ok(()) => dirty.touch(),
+            Err(error) => {
+                // It may have marked the script edited before it failed.
+                dirty.touch();
+                report.failed(format!(
+                    "Task {task} of objective {objective}: its script was saved but not marked for recompiling: {error}"
+                ));
+            }
         }
     }
+    report
 }
 
 /// The objective and task whose activation script's source `path` names:
@@ -2070,6 +2094,79 @@ mod objective_op_tests {
         );
         assert!(applied.status.is_some_and(|status| status.starts_with("Objective edit failed")));
         assert_eq!(tree(&doc), before);
+        // Refused before it wrote anything: the document is not modified and
+        // takes no undo step that would undo nothing.
+        assert!(!doc.dirty.is_set());
+        assert!(!doc.journal.can_undo());
+    }
+
+    /// A refusal after an edit that applied stops the batch, but the applied
+    /// edit stays, marked and undoable.
+    #[test]
+    fn a_refusal_after_an_applied_edit_keeps_the_applied_one_marked() {
+        let Some(mut doc) = m10() else { return };
+        let Some(mut expected) = m10() else { return };
+        apply(&mut expected, vec![op(ObjectiveEdit::MoveUp { task: 1 })]);
+        let applied = apply(
+            &mut doc,
+            vec![op(ObjectiveEdit::MoveUp { task: 1 }), op(ObjectiveEdit::DropInto { task: 2, parent: 4 })],
+        );
+        assert!(applied.status.is_some_and(|status| status.starts_with("Objective edit failed")));
+        assert!(doc.dirty.is_set());
+        assert!(doc.journal.can_undo());
+        assert_eq!(tree(&doc), tree(&expected), "the move up was kept");
+        assert_ne!(tree(&doc), tree(&m10().unwrap()), "the move up changed the tree");
+    }
+
+    /// Only a failed write may have changed the tag; the other errors are
+    /// refusals made before writing.
+    #[test]
+    fn objective_failures_that_may_have_written() {
+        use obj::{ObjectiveError as E, TaskEditError, TaskTreeError};
+        assert!(objective_failure_may_have_written(&E::Write("script index: no such field".into())));
+        assert!(!objective_failure_may_have_written(&E::NoSuchObjective(0)));
+        assert!(!objective_failure_may_have_written(&E::Tree(TaskTreeError::ReachedTwice { task: 0 })));
+        assert!(!objective_failure_may_have_written(&E::Edit(TaskEditError::WouldCycle { task: 2, parent: 4 })));
+        assert!(!objective_failure_may_have_written(&E::Edit(TaskEditError::NoSuchTask(0))));
+    }
+
+    /// An activation script edited as a plain field that cannot then be
+    /// marked for recompiling says so in the status bar. Campaign Evolved
+    /// names the task's `script index` `activation script index`, so marking
+    /// it fails there; that used to be dropped without a word.
+    #[test]
+    fn an_activation_script_that_cannot_be_marked_reports_it() {
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("haloce_evolved/scenario.json")).unwrap();
+        obj::add_objective(&mut tag, "obj_test", None, None).unwrap();
+        obj::add_task(&mut tag, 0, None, 0).unwrap();
+        tag.root_mut()
+            .field_path_mut("ai objectives[0]/tasks[0]/activation script")
+            .unwrap()
+            .as_block_mut()
+            .unwrap()
+            .add_element();
+        let mut doc = TagDocument::clean(tag);
+        let path = "ai objectives[0]/tasks[0]/activation script[0]/script source";
+        let ops = DeferredOps {
+            pending: vec![crate::core::document::ops::PendingFieldEdit {
+                path: path.to_owned(),
+                input: "(ai_living_count gr_test)".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let applied = apply_deferred_ops(&mut doc, ops, "edit", None);
+        let outcome = applied.outcomes.iter().find(|outcome| outcome.path == path).expect("the field edit's outcome");
+        assert_eq!(outcome.result, Ok(()));
+        assert_eq!(
+            obj::activation_script(doc.tag(), 0, 0).map(|(source, _)| source).as_deref(),
+            Some("(ai_living_count gr_test)")
+        );
+        assert!(
+            applied.failure.as_deref().is_some_and(|failure| failure.contains("not marked for recompiling")),
+            "{:?}",
+            applied.failure
+        );
+        assert!(doc.dirty.is_set());
     }
 
     #[test]

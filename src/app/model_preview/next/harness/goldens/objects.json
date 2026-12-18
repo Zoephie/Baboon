@@ -987,12 +987,12 @@
       "options": "ShotOptions { game: Halo3Odst, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"particles\", \"antennas\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\", \"h3.lights\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: true, inputs: None, functions: [], forced: [(\"current_shield_damage\", 0.5)], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo3_object_features/halo3odst_mcc/odst-342a52817c4c": {
-      "sha256": "a2f700c229490d5706d150baf98f11d2f2c078184fcabb388d586f654caefb96",
+      "sha256": "588f1b9cf83e058209624e2a467400ecc28d1a3b0dd6c3ffd031385529b1886c",
       "size": [
         1000,
         760
       ],
-      "test": "app::model_preview::next::games::odst::object_frame::gate::odst_object_prt_matches_the_gl_preview",
+      "test": "app::model_preview::tests::engine_b::object_view_odst_gate::odst_object_prt_matches_the_gl_preview",
       "shot": {
         "model": "objects\\characters\\odst\\odst",
         "shaders": true,
@@ -1004,12 +1004,12 @@
       "options": "ShotOptions { game: Halo3Odst, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"particles\", \"antennas\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\", \"h3.lights\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo3_object_features/halo3odst_mcc/odst-6bfda3652057": {
-      "sha256": "b7cccc3aed6bf7d0497dbf7eb5e5872f35dd35284243de9b3181509d502cb71f",
+      "sha256": "956cbf7704d25e31f3f2190f1dc14f7893eb07970c5e98548481eb7858431722",
       "size": [
         1000,
         760
       ],
-      "test": "app::model_preview::next::games::odst::object_frame::gate::odst_objects_match_the_gl_preview",
+      "test": "app::model_preview::tests::engine_b::object_view_odst_gate::odst_objects_match_the_gl_preview",
       "shot": {
         "model": "objects\\characters\\odst\\odst",
         "shaders": true,
@@ -1021,12 +1021,12 @@
       "options": "ShotOptions { game: Halo3Odst, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"particles\", \"antennas\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\", \"h3.lights\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: true, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo3_object_features/halo3odst_mcc/olifaunt-afaa5f0ced0d": {
-      "sha256": "d4dd9abeecce1616bcadfc661475aa4825ade483fbae18f941e28b1e9431cd57",
+      "sha256": "d713559afde69a23488063680c3da808b26069cb92153bccd97766468b3bb0b9",
       "size": [
         1000,
         760
       ],
-      "test": "app::model_preview::next::games::odst::object_frame::gate::odst_object_prt_matches_the_gl_preview",
+      "test": "app::model_preview::tests::engine_b::object_view_odst_gate::odst_object_prt_matches_the_gl_preview",
       "shot": {
         "model": "objects\\vehicles\\olifaunt\\olifaunt",
         "shaders": true,
@@ -1038,12 +1038,12 @@
       "options": "ShotOptions { game: Halo3Odst, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"particles\", \"antennas\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\", \"h3.lights\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo3_object_features/halo3odst_mcc/olifaunt-c1105e47686b": {
-      "sha256": "1511595995b4a0a40304372c8cf1533e5f411538b31ae00f76b6684c49346cfc",
+      "sha256": "6d966b1aad74b3dc743c4eb4fed7b09c632823debc36fc2264d436b5f922de37",
       "size": [
         1000,
         760
       ],
-      "test": "app::model_preview::next::games::odst::object_frame::gate::odst_objects_match_the_gl_preview",
+      "test": "app::model_preview::tests::engine_b::object_view_odst_gate::odst_objects_match_the_gl_preview",
       "shot": {
         "model": "objects\\vehicles\\olifaunt\\olifaunt",
         "shaders": true,
@@ -1174,7 +1174,7 @@
       "options": "ShotOptions { game: Halo4, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"h4.lights\", \"h4.cheap_lights\", \"h4.flares\", \"h4.tracers\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\"], fixed_light: false, variant: None, focus: Some([0.0, 0.0, 2.0]), scale: Some(0.0024337582), clip: None, hidden: [], time: 2.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo4_object_bloom_matches_the_gl_preview/halo4_mcc/storm_masterchief-426e9b3ed873": {
-      "sha256": "858f796e36fdfaa4446021299914cdebc5ba89edd9c323f90fde5312a6571591",
+      "sha256": "7946a49e978d756a21aeee40fe3f8b7b2078f92898d61f403c70e4d17e32fe07",
       "size": [
         1000,
         760
@@ -1191,7 +1191,7 @@
       "options": "ShotOptions { game: Halo4, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"h4.lights\", \"h4.cheap_lights\", \"h4.flares\", \"h4.tracers\", \"particles\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: true, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo4_object_bloom_matches_the_gl_preview/halo4_mcc/storm_warthog-a29ab0f6951c": {
-      "sha256": "b1c3db6e76aac9c0ba7361ef44ba2fd56a64d0f139587b3954f6409e165a7d7f",
+      "sha256": "62d9286432f015f2d5bf3c6bfc6962e5b95540aad7cc0a58417769342c3c70c0",
       "size": [
         1000,
         760
@@ -1259,12 +1259,12 @@
       "options": "ShotOptions { game: Halo4, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"h4.lights\", \"h4.cheap_lights\", \"h4.flares\", \"h4.tracers\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\"], fixed_light: false, variant: None, focus: Some([0.0, 0.0, 2.0]), scale: Some(0.0024337582), clip: None, hidden: [], time: 2.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "odst_object_screen_shaders/halo3odst_mcc/odst_recon-cfdfc386d7f9": {
-      "sha256": "1069bf02813b9af8f24f51e124bf6a94e49443a839a74dfb16e3f025188e0b0d",
+      "sha256": "ab82294784e4e726104daba38acca04bbd15a82eb893a6463b33e9723020ea40",
       "size": [
         1000,
         760
       ],
-      "test": "app::model_preview::next::games::halo3::object_screen_shaders::gate::odst_object_screen_shaders_match_the_gl_preview",
+      "test": "app::model_preview::tests::engine_a::halo3_screen_shader_gate::odst_object_screen_shaders_match_the_gl_preview",
       "shot": {
         "model": "objects\\characters\\odst_recon\\odst_recon",
         "shaders": true,

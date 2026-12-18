@@ -980,6 +980,270 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
     );
 }
 
+/// The clock reports the frames it travelled unwrapped: a step that wraps
+/// a looping clip runs past its end (scene sound finds the crossings after
+/// the loop frame on the next lap), while the clock itself wraps; a clip
+/// that does not loop reports up to its frame count and stops; a second
+/// pane in the same pass reports nothing.
+#[test]
+fn the_clock_reports_its_unwrapped_interval() {
+    let frames = vec![Vec::new(); 10];
+    let mut playback = PreviewAnimationPlayback {
+        playing: true,
+        looped: true,
+        pose: Some(std::sync::Arc::new(PreviewAnimationPose {
+            loop_frame: 4,
+            ..PreviewAnimationPose::new(0, frames, &[])
+        })),
+        ..Default::default()
+    };
+    playback.time = 9.0 / AUTHORED_TICK_RATE;
+    let travelled = advance_playback_clock(&mut playback, 1, 2.0 / AUTHORED_TICK_RATE, 10, 9.0).expect("moved");
+    assert!((travelled.0 - 9.0).abs() < 1e-3 && (travelled.1 - 11.0).abs() < 1e-3, "{travelled:?}");
+    // The clock wrapped to the loop frame: 4 + (11 - 4) % 6 = 5.
+    assert!((playback.time * AUTHORED_TICK_RATE - 5.0).abs() < 1e-3, "{}", playback.time * AUTHORED_TICK_RATE);
+    assert_eq!(advance_playback_clock(&mut playback, 1, 0.5, 10, 9.0), None, "once a pass");
+
+    let mut once = PreviewAnimationPlayback { playing: true, looped: false, ..Default::default() };
+    once.time = 8.5 / AUTHORED_TICK_RATE;
+    assert!(!super::animation::played_to_its_end(&once), "still playing");
+    let travelled = advance_playback_clock(&mut once, 2, 3.0 / AUTHORED_TICK_RATE, 10, 9.0).expect("moved");
+    // The time's true travel (the cue times map over it); the terminal
+    // crossings stop at the clip's end (`ClipPlay::ended`).
+    assert!((travelled.0 - 8.5).abs() < 1e-3 && (travelled.1 - 11.5).abs() < 1e-3, "{travelled:?}");
+    assert!(!once.playing, "a clip that does not loop stops at its end");
+    assert!(super::animation::played_to_its_end(&once), "the advance that stopped it completed it");
+}
+
+// ---------------------------------------------------------------------------
+// Scene sound host fixtures (`readiness-ce-h2.md` and `readiness-h3-odst.md`
+// acceptance fixtures, through this host's own path; audit g4:276, g4:289)
+
+/// The object player's scene sound path over a run of passes, as
+/// `draw_animation_scrubber` and `publish_object_sound` drive it: the clip's
+/// clock advances once a pass (`advance_playback_clock`), the world clock
+/// accepts the same time (`WorldClock::accept` under the preview's 0.1 s
+/// cap), the scene's cue clock says where the step began, and the clip's
+/// cues cross (`scene::clip_cues_from`, with the completion flag the host
+/// sets). `edges` are the host's times in the clip's frames, the first
+/// where the clip starts. Each cue comes back as (sample at 48 kHz, frame,
+/// row ordinal, world tick), in the order the world receives them.
+fn host_cues(
+    game: GameId,
+    sounds: &blam_sim::sound::game_sound::AnimationSounds,
+    name: &str,
+    frames: usize,
+    loop_frame: Option<usize>,
+    edges: &[f32],
+) -> Vec<(i64, u16, u16, u64)> {
+    use crate::app::audio::scene::{ClipPlay, CueClock, clip_cues_from};
+    use blam_sim::game::world_clock::{StepEventKind, StepEvents, WorldClock};
+    let mut playback = PreviewAnimationPlayback {
+        playing: true,
+        looped: loop_frame.is_some(),
+        pose: Some(std::sync::Arc::new(PreviewAnimationPose {
+            loop_frame: loop_frame.unwrap_or(0),
+            ..PreviewAnimationPose::new(0, vec![Vec::new(); frames], &[])
+        })),
+        ..Default::default()
+    };
+    playback.time = edges.first().copied().unwrap_or(0.0) / AUTHORED_TICK_RATE;
+    let last_frame = frames.saturating_sub(1) as f32;
+    let frame_count = frames as f32;
+    // As `draw_animation_scrubber` gives it.
+    let loop_at = match loop_frame {
+        Some(frame) => frame.min(frames.saturating_sub(1)) as f32,
+        None => frame_count,
+    };
+    let mut clock = WorldClock::for_game(game);
+    let mut cue_clock = CueClock::default();
+    let mut out = Vec::new();
+    for (pass, pair) in edges.windows(2).enumerate() {
+        // Paused (here: stopped at its end), the host advances nothing and
+        // publishes no clip; its world clock still steps.
+        let dt = (pair[1] - pair[0]) / AUTHORED_TICK_RATE;
+        let travelled = if playback.playing { advance_playback_clock(&mut playback, pass as u64 + 1, dt, frames, last_frame) } else { None };
+        let step = clock.accept(f64::from(dt), 0.1);
+        let start = cue_clock.start(&step);
+        let Some((from, to)) = travelled else { continue };
+        let clip = ClipPlay {
+            name: name.to_owned(),
+            from,
+            to,
+            frame_count,
+            loop_frame: loop_at,
+            reverse: false,
+            ended: super::animation::played_to_its_end(&playback),
+        };
+        let mut events = StepEvents::default();
+        clip_cues_from(sounds, "objects\\thing\\thing", &clip, &step, Some(start), game, &mut events);
+        events.sort();
+        for event in events.events {
+            if let StepEventKind::AnimationCue { frame, index, .. } = event.kind {
+                let sample = (event.at.as_ticks() / f64::from(step.tick_rate) * 48_000.0).round() as i64;
+                out.push((sample, frame, index, event.at.tick.0));
+            }
+        }
+    }
+    out
+}
+
+/// A sound cue row of the clip `name` at `frame`, its row `ordinal`.
+fn cue_row(name: &str, frame: u16, ordinal: u16) -> blam_sim::sound::game_sound::AnimationSoundCue {
+    blam_sim::sound::game_sound::AnimationSoundCue {
+        graph: "objects\\thing\\thing".to_owned(),
+        animation: 0,
+        animation_name: name.to_owned(),
+        frame,
+        sound: format!("sound\\row{ordinal}"),
+        marker: None,
+        ordinal,
+        source: "graph",
+        flags: Vec::new(),
+        footstep: false,
+    }
+}
+
+/// `animation-sync.md` "Preview timing contract" #3 and its executable
+/// check (`verify_animation_sync.py`, `timeline`): a six-frame clip looping
+/// to frame 2, its deliberately unsorted rows on frames `3,0,2,2,5,1,4`
+/// (rows 0 to 6), played from 0 to frame 10 at 30 frames a second. Every
+/// row lands at `frame * 1600` samples at 48 kHz (frame 2 at 3,200 on the
+/// first pass and 9,600 on the second), the two rows on frame 2 both, in
+/// storage order; and the targets are the same whether the host's frames
+/// split the travel regularly or irregularly (a zero step and a step
+/// crossing the loop among them). Every range-scanning game (Halo 2 on);
+/// audit g4:289, g4:276 ("H2 tied rows distinct").
+#[test]
+fn host_six_frame_cue_targets_agree_under_any_partition() {
+    use blam_sim::sound::game_sound::AnimationSounds;
+    let rows: Vec<_> = [3u16, 0, 2, 2, 5, 1, 4].iter().enumerate().map(|(ordinal, frame)| cue_row("loop", *frame, ordinal as u16)).collect();
+    let sounds = AnimationSounds { cues: rows, ..AnimationSounds::default() };
+    // `verify_animation_sync.py`'s expected schedule: (sample, row), the
+    // generation implied by the sample; with each row's frame.
+    let expected: Vec<(i64, u16, u16)> = vec![
+        (0, 0, 1),
+        (1600, 1, 5),
+        (3200, 2, 2),
+        (3200, 2, 3),
+        (4800, 3, 0),
+        (6400, 4, 6),
+        (8000, 5, 4),
+        (9600, 2, 2),
+        (9600, 2, 3),
+        (11200, 3, 0),
+        (12800, 4, 6),
+        (14400, 5, 4),
+    ];
+    let regular: Vec<f32> = (0..=10).map(|frame| frame as f32).collect();
+    let irregular = [0.0, 0.5, 2.0, 2.0, 4.75, 6.25, 9.0, 10.0];
+    for game in [GameId::Halo2, GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach, GameId::Halo4, GameId::Halo2Amp] {
+        for edges in [&regular[..], &irregular[..]] {
+            let found: Vec<(i64, u16, u16)> = host_cues(game, &sounds, "loop", 6, Some(2), edges).into_iter().map(|(sample, frame, row, _)| (sample, frame, row)).collect();
+            assert_eq!(found, expected, "{game:?}, edges {edges:?}");
+        }
+    }
+}
+
+/// `readiness-ce-h2.md` "Cue boundaries": Halo CE checks the frame it is on
+/// before advancing, so a six-frame clip looping to frame 2, played a tick
+/// at a time, delivers frame 2's cue on ticks 2, 6 and 10
+/// (`animation-sync.md`, CE Sapien `0x58d000`: tag 77 on zero-based ticks
+/// 2/6/10), through this host. Audit g4:276.
+#[test]
+fn host_ce_delivers_frame_two_on_ticks_two_six_and_ten() {
+    use blam_sim::sound::game_sound::AnimationSounds;
+    let sounds = AnimationSounds { cues: vec![cue_row("loop", 2, 0)], ..AnimationSounds::default() };
+    let edges: Vec<f32> = (0..=12).map(|tick| tick as f32).collect();
+    let ticks: Vec<u64> = host_cues(GameId::HaloCe, &sounds, "loop", 6, Some(2), &edges).into_iter().map(|(_, _, _, tick)| tick).collect();
+    assert_eq!(ticks, vec![2, 6, 10]);
+}
+
+/// `readiness-ce-h2.md` "Cue boundaries" and `animation-sync.md` "Terminal
+/// and loop behavior": a clip that does not loop fires its final frame's
+/// cues once, on its natural completion (`4 → 5` emits frame 4 only, the
+/// completion emits frame 5), at the moment it reaches that frame, both
+/// tied rows on it, however the host's frames split the travel; nothing
+/// fires after it stopped. Audit g4:276.
+#[test]
+fn host_terminal_cue_fires_once_on_completion() {
+    use blam_sim::sound::game_sound::AnimationSounds;
+    let sounds = AnimationSounds { cues: vec![cue_row("once", 4, 0), cue_row("once", 5, 1), cue_row("once", 5, 2)], ..AnimationSounds::default() };
+    let expected: Vec<(i64, u16, u16)> = vec![(6400, 4, 0), (8000, 5, 1), (8000, 5, 2)];
+    let regular: Vec<f32> = (0..=9).map(|frame| frame as f32).collect();
+    for edges in [&regular[..], &[0.0, 2.5, 4.6, 7.0, 8.0][..]] {
+        for game in [GameId::Halo2, GameId::Halo3, GameId::HaloReach] {
+            let found: Vec<(i64, u16, u16)> = host_cues(game, &sounds, "once", 6, None, edges).into_iter().map(|(sample, frame, row, _)| (sample, frame, row)).collect();
+            assert_eq!(found, expected, "{game:?}, edges {edges:?}");
+        }
+    }
+}
+
+/// `readiness-ce-h2.md` "Cue boundaries": repeated draws, a pause, a seek
+/// (a scrub without frame audition) and a held reload emit no cues. The
+/// object player advances its clock once a pass however many panes draw
+/// it, publishes no clip while paused or reloading (`ClipMotion::None`),
+/// and a scrub is a seek. Audit g4:276.
+#[test]
+fn host_draws_pauses_seeks_and_reloads_emit_no_cues() {
+    use crate::app::audio::scene::{ClipMotion, ClipPlay, cue_clip};
+    let mut playback = PreviewAnimationPlayback { playing: true, ..Default::default() };
+    assert!(advance_playback_clock(&mut playback, 7, 0.1, 30, 29.0).is_some());
+    assert_eq!(advance_playback_clock(&mut playback, 7, 0.1, 30, 29.0), None, "a second draw in the pass moves nothing");
+    let clip = ClipPlay { name: "idle".to_owned(), from: 0.0, to: 3.0, frame_count: 30.0, loop_frame: 0.0, reverse: false, ended: false };
+    assert!(cue_clip(&ClipMotion::None, true).is_none(), "paused or reloading: no clip");
+    assert!(cue_clip(&ClipMotion::Scrubbed(clip.clone()), false).is_none(), "a scrub is a seek");
+    assert!(cue_clip(&ClipMotion::Played(clip), false).is_some());
+    assert!(!super::animation::played_to_its_end(&PreviewAnimationPlayback { playing: false, looped: true, ..Default::default() }), "a paused loop has not ended");
+}
+
+/// The host fixtures on a real kit's animation graph: every cue of one of
+/// its clips fires exactly once when the clip plays through without looping
+/// (its last frame's on completion), at `frame * 1600` samples, whether the
+/// host's frames split the travel regularly or not (Halo CE: a frame a
+/// tick). Skipped
+/// without the kit (`BLAM_TEST_HCEEK`, `BLAM_TEST_H2EK`, `BLAM_TEST_H3EK`:
+/// a kit's `tags` folder).
+#[test]
+fn host_kit_clip_cues_fire_once_each_at_their_frames() {
+    use blam_sim::sound::game_sound::{AnimationSounds, read_animation_sounds};
+    for (game, graph, file) in [
+        (GameId::HaloCe, "characters\\cyborg\\cyborg", "characters/cyborg/cyborg.model_animations"),
+        (GameId::Halo2, "objects\\characters\\masterchief\\masterchief", "objects/characters/masterchief/masterchief.model_animation_graph"),
+        (GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "objects/characters/masterchief/masterchief.model_animation_graph"),
+    ] {
+        let tags_root = crate::core::test_kits::kit_tags(game);
+        let path = tags_root.join(file);
+        if !path.is_file() {
+            crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("a kit"), &path);
+            continue;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let tags = crate::core::source::store::loose_tags(&tags_root, game, &definitions);
+        let all = read_animation_sounds(&tags, graph);
+        // The first clip with cues (footstep keys cross like sound cues).
+        let Some(name) = all.cues.first().map(|cue| cue.animation_name.clone()) else {
+            panic!("{game:?} {graph}: no sound cue read ({:?})", all.notes);
+        };
+        let cues: Vec<_> = all.cues.iter().filter(|cue| cue.animation_name == name).cloned().collect();
+        let sounds = AnimationSounds { cues: cues.clone(), ..AnimationSounds::default() };
+        // The clip ends on its last cue's frame: that cue fires on the
+        // completion.
+        let frames = cues.iter().map(|cue| usize::from(cue.frame)).max().unwrap_or(0) + 1;
+        let mut expected: Vec<(i64, u16, u16)> = cues.iter().map(|cue| (i64::from(cue.frame) * 1600, cue.frame, cue.ordinal)).collect();
+        expected.sort_by_key(|&(sample, _, _)| sample);
+        let regular: Vec<f32> = (0..=frames + 2).map(|frame| frame as f32).collect();
+        let irregular: Vec<f32> = (0..=frames + 2).map(|frame| frame as f32 * 1.37).take_while(|&t| t <= frames as f32 + 2.0).chain([frames as f32 + 2.0]).collect();
+        // Halo CE checks the frame it is on each tick: its cue times follow
+        // the ticks, so only a tick-a-frame run lands them on their frames.
+        let partitions: Vec<&Vec<f32>> = if game == GameId::HaloCe { vec![&regular] } else { vec![&regular, &irregular] };
+        for edges in partitions {
+            let found: Vec<(i64, u16, u16)> = host_cues(game, &sounds, &name, frames, None, edges).into_iter().map(|(sample, frame, row, _)| (sample, frame, row)).collect();
+            assert_eq!(found, expected, "{game:?} {graph} clip {name}, edges {edges:?}");
+        }
+    }
+}
+
 #[test]
 fn textured_shading_is_limited_to_supported_editing_kits() {
     assert!(model_preview_supports_textures(Some(GameId::Halo3)));
@@ -1929,4 +2193,70 @@ fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
     assert_eq!(still.region_selections["head"].permutation, "base");
     // Drawn live, the same selection is the base's, and is adopted.
     assert_eq!(drawn(true).selected_variant, None);
+}
+
+/// A unit holding a weapon asks for a load when its variant is picked after
+/// the load: its weapons attach under the variant picked
+/// (`ModelPreviewState::weapon_variant`, `attach_unit_weapons`'s variant),
+/// as the sound follows the pick. With no weapon held a pick asks for no
+/// load; while no page is loaded the last load's answer stands.
+#[test]
+fn picking_a_variant_reattaches_held_weapons() {
+    let variant = |name: &str| blam_sim::models::models::ModelVariant {
+        name: name.to_owned(),
+        regions: Default::default(),
+        hidden_regions: Default::default(),
+        muted_nodes: Vec::new(),
+    };
+    let data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), vec![variant("campaign"), variant("mp")]);
+    let mut state = ModelPreviewState { selected_variant: Some(0), loaded_key: Some("unit".to_owned()), ..Default::default() };
+    state.data = Some(Ok(data));
+    assert_eq!(state.weapon_variant(), None, "no weapon held");
+    state.selected_variant = Some(1);
+    assert!(state.loaded.is_requested_by(&state), "a pick without a held weapon asks for no load");
+    state.weapon = Some("objects\\weapons\\rifle\\rifle".to_owned());
+    state.loaded.weapon = state.weapon.clone();
+    state.loaded.weapon_variant = Some("campaign".to_owned());
+    assert_eq!(state.weapon_variant().as_deref(), Some("mp"));
+    assert!(!state.loaded.is_requested_by(&state), "the weapon was attached under another variant");
+    state.loaded.weapon_variant = state.weapon_variant();
+    assert!(state.loaded.is_requested_by(&state));
+    state.selected_variant = None;
+    assert_eq!(state.weapon_variant().as_deref(), Some(""), "the base selection: the object's default");
+    // A load in flight: the last load's answer stands.
+    state.data = None;
+    assert_eq!(state.weapon_variant().as_deref(), Some("mp"));
+}
+
+/// The reload a variant pick makes while a unit holds a weapon carries the
+/// page's function inputs (`reload_carry`: the old geometry's id, no region
+/// selections, so the pick's own stand), as a weapon change's does; a pick
+/// the weapons are already attached under carries nothing, and a carry a
+/// weapon change already noted is kept.
+#[test]
+fn a_variant_picks_reload_carries_function_inputs() {
+    let variant = |name: &str| blam_sim::models::models::ModelVariant {
+        name: name.to_owned(),
+        regions: Default::default(),
+        hidden_regions: Default::default(),
+        muted_nodes: Vec::new(),
+    };
+    let data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), vec![variant("campaign"), variant("mp")]);
+    let geometry_id = data.geometry_id;
+    let mut state = ModelPreviewState { selected_variant: Some(1), loaded_key: Some("unit".to_owned()), ..Default::default() };
+    state.data = Some(Ok(data));
+    state.weapon = Some("objects\\weapons\\rifle\\rifle".to_owned());
+    state.loaded.weapon = state.weapon.clone();
+    state.loaded.weapon_variant = Some("mp".to_owned());
+    // The control: the weapons are attached under the variant asked for.
+    state.carry_inputs_through_variant_reload(Some("mp"));
+    assert!(state.reload_carry.is_none(), "no variant change: nothing carried");
+    state.carry_inputs_through_variant_reload(Some("campaign"));
+    let (carried, regions) = state.reload_carry.clone().expect("the variant pick's reload carries");
+    assert_eq!(carried, geometry_id, "the old geometry's id, for its function inputs");
+    assert!(regions.is_empty(), "the pick's own region selections stand");
+    // A carry already noted stands.
+    state.reload_carry = Some((7, std::collections::HashMap::new()));
+    state.carry_inputs_through_variant_reload(Some("campaign"));
+    assert_eq!(state.reload_carry.as_ref().map(|(id, _)| *id), Some(7));
 }

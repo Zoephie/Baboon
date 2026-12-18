@@ -2354,7 +2354,11 @@ fn draw_selected_task(
             if nested_default == crate::app::prefs::state::NestedDefault::Schema {
                 edit.rows.nested_default = crate::app::prefs::state::NestedDefault::Expanded;
             }
+            // Reach hides a task area's zone and area (`*!`); Sapien sets them
+            // from its objectives frame, which this panel stands in for.
+            let reveal_task_areas = std::mem::replace(&mut edit.rows.reveal_task_areas, true);
             draw_struct_fields_inline(ui, *task, FieldScope { depth: 1, path_prefix: task_path }, edit);
+            edit.rows.reveal_task_areas = reveal_task_areas;
             edit.rows.nested_default = nested_default;
         },
     );

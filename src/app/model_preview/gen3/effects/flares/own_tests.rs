@@ -182,9 +182,7 @@ fn distant_flare(far_fade: [f32; 2]) -> Gen3FlareAt {
         scale: [1.0, 1.0],
     }));
     let flare = Gen3Flare {
-        cones: [0.0, 0.0],
-        near_fade: [0.0, 0.0],
-        far_fade,
+        fade: blam_sim::effects::lens_flares::FlareFade { far_fade, ..Default::default() },
         tests_occlusion: true,
         falloff: 0,
         occlusion_offset: 0.0,

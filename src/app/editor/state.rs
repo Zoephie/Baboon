@@ -842,6 +842,11 @@ pub(in crate::app) struct RowsView<'a> {
     /// Find's matches, marked along the pane's scroll bar while its box
     /// holds text (not while it filters the fields).
     pub(in crate::app) find_marks: Option<FindScrollMarks<'a>>,
+    /// Show and edit the task-area fields the definitions hide (Reach's
+    /// `zone_set_block_struct` zone and area), as Sapien's objectives frame
+    /// manages them. Set only by the objectives editor's task panel; Tag
+    /// Fields follows the definitions (shown in expert mode).
+    pub(in crate::app) reveal_task_areas: bool,
 }
 
 impl Default for RowsView<'_> {
@@ -855,6 +860,7 @@ impl Default for RowsView<'_> {
             nested_default: NestedDefault::default(),
             heights: None,
             find_marks: None,
+            reveal_task_areas: false,
         }
     }
 }

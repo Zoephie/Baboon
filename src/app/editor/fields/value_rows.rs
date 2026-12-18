@@ -369,6 +369,12 @@ pub(in crate::app) fn draw_foundation_value_row(
         edit.buffers.give_back_row_key(buffer_key);
         return;
     }
+    // App-wide on purpose: a long string named `script source` is only ever a
+    // HaloScript fragment (`script_fragment_block`, a task's activation
+    // script; H5's `SpeechScriptBlock` is the same shape), a fixed 256-byte
+    // field of at most 255 characters. The large script sources are other
+    // fields (`scenario_hs_source_file`'s `source*` data, the scenario's
+    // `script source*` reference block) and never reach this.
     if edit.can_edit(meta) && matches!(value, TagFieldData::LongString(_)) && is_script_source(path) {
         draw_script_source_row(ui, FieldRow { meta, depth, path }, &formatted, field_suffix(meta, type_name).as_str(), edit);
         return;

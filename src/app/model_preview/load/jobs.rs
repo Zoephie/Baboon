@@ -9,8 +9,6 @@ use crate::app::model_preview::state::ModelPreviewState;
 use crate::app::model_preview::state::ModelTagPanelTab;
 use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
 use crate::app::model_preview::selection::compute_variant_selection;
-use crate::app::model_preview::selection::default_variant_index;
-use crate::app::model_preview::selection::reset_model_preview_selection;
 use crate::app::TagEntry;
 use crate::app::TagSource;
 use crate::app::shell::WorkerMessage;
@@ -475,6 +473,10 @@ pub(in crate::app::model_preview) struct PreviewLoadSettings {
     /// every variant's, each drawn under the variants naming it, for the
     /// object view's variant picker.
     pub(in crate::app::model_preview) variant_children: Option<String>,
+    /// The variant picked in the panel while a unit holds a weapon, by name
+    /// ([`ModelPreviewState::weapon_variant`]): its held weapons attach
+    /// under it, before `variant_children`. `None`: none picked.
+    pub(in crate::app::model_preview) weapon_variant: Option<String>,
 }
 
 /// A load of everything, Game Shaders' share too, as a test reads it.
@@ -492,6 +494,7 @@ impl Default for PreviewLoadSettings {
             detail_level: None,
             decorator_layout: Default::default(),
             variant_children: None,
+            weapon_variant: None,
         }
     }
 }
@@ -526,6 +529,7 @@ impl PreviewLoadSettings {
             detail_level: state.detail_level,
             decorator_layout: state.decorator_layout,
             variant_children: None,
+            weapon_variant: state.weapon_variant(),
         }
     }
 }
@@ -615,6 +619,12 @@ impl Baboon {
         state.loaded.scenario_selection.clone_from(&settings.scenario_selection);
         state.loaded.weapon.clone_from(&settings.weapon);
         state.loaded.secondary_weapon.clone_from(&settings.secondary_weapon);
+        // A variant picked while a unit holds a weapon reloads it: its
+        // function inputs ride that reload too.
+        if same_model {
+            state.carry_inputs_through_variant_reload(settings.weapon_variant.as_deref());
+        }
+        state.loaded.weapon_variant.clone_from(&settings.weapon_variant);
         state.loaded.game_shaders = settings.game_shaders;
         state.loaded.detail_level = settings.detail_level;
         state.preview_load_id = Some(request_id);
@@ -748,14 +758,7 @@ impl Baboon {
             // The variant chosen before the reload, by name, else the canonical
             // one (named `default`, else the first), so both cards arrive in
             // one consistent state.
-            let remembered = state.variant_after_load.take();
-            let remembered = remembered.and_then(|name| {
-                data.variants
-                    .iter()
-                    .position(|variant| variant.name == name)
-            });
-            let variant = remembered.or_else(|| default_variant_index(data));
-            reset_model_preview_selection(state, data, variant);
+            state.choose_selection_after_load(data);
             // A weapon change only swaps what the unit holds; Game Shaders
             // only what it reads.
             if let Some((geometry_id, regions)) = state.reload_carry.take() {

@@ -608,6 +608,7 @@ pub(in crate::app) fn draw_tag_body(
                     generation: find.occurrences.generation(),
                     active: find.active,
                 }),
+            reveal_task_areas: false,
         },
         hud_message_usage,
         string_editor_tag: source.map(|source| crate::app::editor::fields::string_editors::EditedTag {

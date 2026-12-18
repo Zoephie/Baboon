@@ -12,6 +12,7 @@ use super::layout::PreviewPanel;
 use super::section::{
     ModelPreviewSectionPart, animation_extra_header_height, draw_model_preview_section,
 };
+use crate::app::audio::scene::{ClipMotion, ClipPlay};
 use eframe::egui;
 use eframe::egui::{FontId, RichText, Ui, Vec2};
 
@@ -398,8 +399,23 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
         controls_enabled,
         last_frame,
     } = *frames;
+    // The clip's frames for scene sound's cue crossings: where a looping
+    // clip continues from, or its end for one that does not loop.
+    let frame_count = pose_frames as f32;
+    let loop_frame = if state.animation.looped {
+        state.animation.pose.as_ref().map_or(0, |pose| pose.loop_frame).min(pose_frames.saturating_sub(1)) as f32
+    } else {
+        frame_count
+    };
+    // `reverse`: the clip travelled from `to` back to `from` (a scrub to an
+    // earlier frame; playback never runs backwards, its speed is clamped
+    // at 0). Contract 1: the cues carry the direction.
+    // `ended`: a clip that does not loop reached its end and stopped this
+    // pass; its terminal frames cross once (`ClipPlay::ended`).
+    let clip = |from: f32, to: f32, reverse: bool, ended: bool| ClipPlay { name: String::new(), from, to, frame_count, loop_frame, reverse, ended };
     ui.scope(|ui| {
         let mut scrub = animation_frame_position(&state.animation, pose_frames);
+        let scrubbed_from = scrub;
         ui.spacing_mut().slider_width = (ui.available_width() - 2.0).max(1.0);
         let mut slider = egui::Slider::new(&mut scrub, 0.0..=last_frame.max(1.0)).show_value(false);
         if !state.animation.interpolate {
@@ -423,11 +439,16 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
             state.animation.time = scrub / AUTHORED_TICK_RATE;
             state.animation.playing = false;
             state.animation.stopped = false;
+            // A scrub crosses no cue (spec §4.3) unless frame audition asks.
+            state.scene_sound.clip = ClipMotion::Scrubbed(clip(scrubbed_from.min(scrub), scrubbed_from.max(scrub), scrub < scrubbed_from, false));
         }
         if controls_enabled && state.animation.playing {
             let pass = crate::app::ui_kit::frame_pass(ui.ctx());
             let dt = ui.input(|input| input.stable_dt).min(0.1);
-            advance_playback_clock(&mut state.animation, pass, dt, pose_frames, last_frame);
+            if let Some((from, to)) = advance_playback_clock(&mut state.animation, pass, dt, pose_frames, last_frame) {
+                let ended = played_to_its_end(&state.animation);
+                state.scene_sound.clip = ClipMotion::Played(clip(from, to, false, ended));
+            }
             ui.ctx().request_repaint();
         }
     });
@@ -438,28 +459,515 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
 
 /// Move a playing animation's clock on by `dt`, once per egui pass however
 /// many panes draw it (they share the state), wrapping or stopping at the end.
+///
+/// Returns the frames the clip travelled, **unwrapped** (scene sound's cue
+/// crossings, spec `integration.md` "Object player"): from where it was to
+/// where it got before wrapping, so a step that wraps reports `to` past the
+/// clip's end and the crossings after the loop frame are found on the next
+/// lap. A clip that does not loop reports how far its time ran, and the
+/// advance that stops it at its end completes it ([`played_to_its_end`]):
+/// its terminal frames, the last one's cue among them, cross then, up to its
+/// frame count and no further (`ClipPlay::ended`). `None` when the clock
+/// had already moved this pass.
 pub(in crate::app::model_preview) fn advance_playback_clock(
     playback: &mut PreviewAnimationPlayback,
     pass: u64,
     dt: f32,
     frames: usize,
     last_frame: f32,
-) {
+) -> Option<(f32, f32)> {
     if playback.advanced_in_pass == Some(pass) {
-        return;
+        return None;
     }
     playback.advanced_in_pass = Some(pass);
+    let from = playback.time * AUTHORED_TICK_RATE;
     playback.time += dt * playback.speed.max(0.0);
+    let unwrapped = playback.time * AUTHORED_TICK_RATE;
     if playback.looped {
         // The clip's frame count as it is, not rebuilt from a duration.
         if frames > 0 {
-            let position = playback.time * AUTHORED_TICK_RATE;
             playback.time =
-                blam_sim::animations::animation_playback::looped_frame_position(playback, position, frames)
+                blam_sim::animations::animation_playback::looped_frame_position(playback, unwrapped, frames)
                     / AUTHORED_TICK_RATE;
         }
-    } else if playback.time * AUTHORED_TICK_RATE >= last_frame {
-        playback.time = last_frame / AUTHORED_TICK_RATE;
-        playback.playing = false;
+        Some((from, unwrapped))
+    } else {
+        if unwrapped >= last_frame {
+            playback.time = last_frame / AUTHORED_TICK_RATE;
+            playback.playing = false;
+        }
+        // The true travel, even past the end: the cue times map over it, and
+        // the completion's terminal crossings stop at the clip's end
+        // (`ClipPlay::ended`).
+        Some((from, unwrapped))
+    }
+}
+
+/// Whether the clock's advance just now completed the clip naturally: a clip
+/// that does not loop stops at its end ([`advance_playback_clock`]), and
+/// only that stop leaves it not playing after an advance (`ClipPlay::ended`:
+/// the terminal cue fires once, on that completion alone).
+pub(in crate::app::model_preview) fn played_to_its_end(playback: &PreviewAnimationPlayback) -> bool {
+    !playback.looped && !playback.playing
+}
+
+/// Scene sound for the object preview (unified sound engine spec §10.1, the
+/// object player): ask for the object's sound plan when the loaded object,
+/// its variant, the tab's language or a setting the plan is read with
+/// changed (read off the UI thread: the object at the origin, its selected
+/// variant's children, its graph's cues, its effect attachments); then step
+/// the object's world clock by the frame time (at most 0.1 s, the preview's
+/// hitch cap) and publish the step with the orbit camera as the listener
+/// and what the clip did: played over an unwrapped interval (its cues
+/// cross, on the standalone root), scrubbed (a seek: no cues, unless frame
+/// audition), or nothing (paused, stopped). Once a pass, however many panes
+/// draw the tab.
+///
+/// The world's time is not the clip's: a scrub marks the world clock's step
+/// a seek at its own tick (`WorldClock::seek` to `now`), so nothing that
+/// already happened replays, and the world's time never runs backwards.
+pub(in crate::app::model_preview) fn publish_object_sound(
+    ctx: &egui::Context,
+    panel: &PreviewPanel<'_>,
+    state: &mut ModelPreviewState,
+    group: Option<&str>,
+    edit: &crate::app::editor::FieldEditContext<'_>,
+) {
+    use crate::app::audio::scene::{self, KitRoots, PlaybackKey, Replace, SceneTick};
+    use blam_sim::sound::sound_commands::ListenerState;
+    use std::hash::{Hash, Hasher};
+    let clip = std::mem::take(&mut state.scene_sound.clip);
+    if !scene::enabled(ctx) {
+        state.scene_sound = Default::default();
+        return;
+    }
+    let (Some(kit), Some(game), Some(tags_root), Some(definitions_root), Some(group)) =
+        (edit.kit, panel.source_game, edit.tags_root, edit.definitions_root, group)
+    else {
+        return;
+    };
+    // Only an object has a sound world (a bare model, a render model or a
+    // structure has no gameplay owner, spec §5.1).
+    if blam_sim::objects::object_types::object_type_of_group(game, group).is_none() {
+        return;
+    }
+    let pass = crate::app::ui_kit::frame_pass(ctx);
+    if state.scene_sound.pass == Some(pass) {
+        return;
+    }
+    state.scene_sound.pass = Some(pass);
+    let key = PlaybackKey { kit, key: panel.entry.key.clone() };
+    let variant = state.selected_variant.and_then(|index| panel.data.variants.get(index)).map(|variant| variant.name.clone());
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    panel.data.geometry_id.hash(&mut hasher);
+    variant.hash(&mut hasher);
+    // The weapons the drawing holds: each is a sound owner of its own under
+    // the unit (blam-sim `sound_scene`, `PlannedOwner::held`). Halo CE's is
+    // the one `load_ce_object` hung in the hand (a biped's picked weapon,
+    // another unit's first); Halo 2 on, the picked primary and secondary
+    // the load attached (`attach_unit_weapons`).
+    let held: [Option<String>; 2] = if game == blam_tags::game::GameId::HaloCe {
+        [panel.data.object.ce.attached.first().map(|attached| attached.path.clone()), None]
+    } else {
+        [state.loaded.weapon.clone(), state.loaded.secondary_weapon.clone()]
+    };
+    held.hash(&mut hasher);
+    if let Some(stamp) = scene::wants_plan(ctx, &key, hasher.finish(), edit.sound.language) {
+        let roots = KitRoots { tags_root: tags_root.to_path_buf(), definitions_root: definitions_root.to_path_buf(), game };
+        let path = scene::tag_path_of(&panel.entry.display_path);
+        let source = scene::ObjectJobSource { group: group.to_owned(), path, document: panel.tag.clone(), loaded: panel.data.object.clone(), variant, held };
+        let job = scene::object_job(roots, source, scene::owner_functions_of(ctx, &key));
+        // One object, one root: a new load or variant reconciles (the root
+        // keeps its identity; changed children retire, new ones start).
+        scene::request_plan(ctx, key.clone(), stamp, Replace::Reconcile, edit.sound.language.map(str::to_owned), job);
+    }
+    // The listener: the orbit camera's eye, looking along its view.
+    let camera = crate::app::model_preview::viewport::camera::PreviewCamera::new(
+        panel.data,
+        state,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.0)),
+    );
+    let projection = camera.projection();
+    let position = blam_sim::camera::orbiting_camera::eye_position(&projection);
+    // A jump (a reset, a frame-all): farther than the orbit's diameter.
+    let orbit_radius = (0..3).map(|axis| (position[axis] - projection.center[axis]).powi(2)).sum::<f32>().sqrt();
+    let listener_teleported = scene::orbit_listener_jumped(state.scene_sound.listener, position, orbit_radius);
+    state.scene_sound.listener = Some(position);
+    let forward = blam_sim::camera::orbiting_camera::unrotate_view_vector(state.yaw, state.pitch, [0.0, 1.0, 0.0]);
+    let up = blam_sim::camera::orbiting_camera::unrotate_view_vector(state.yaw, state.pitch, [0.0, 0.0, 1.0]);
+    // The clip's name, for its cues.
+    let name = state
+        .animation
+        .selected
+        .and_then(|index| panel.data.animations.as_deref().and_then(|animations| animations.get(index)))
+        .map(|entry| entry.name.clone())
+        .unwrap_or_default();
+    let clip = match clip {
+        ClipMotion::Played(clip) if !name.is_empty() => ClipMotion::Played(ClipPlay { name, ..clip }),
+        ClipMotion::Scrubbed(clip) if !name.is_empty() => ClipMotion::Scrubbed(ClipPlay { name, ..clip }),
+        _ => ClipMotion::None,
+    };
+    let clock = state.scene_sound.clock.get_or_insert_with(|| blam_sim::game::world_clock::WorldClock::for_game(game));
+    if matches!(clip, ClipMotion::Scrubbed(_)) {
+        let now = clock.now();
+        clock.seek(now);
+    }
+    let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
+    let step = clock.accept(f64::from(dt), 0.1);
+    // The root's speed over what the clip played (`root_speed`), and
+    // whether it moved at all: a step the clip moved in sends the root's
+    // pose, so the speed it carries is this step's, never a stale one.
+    let speed = root_speed(&clip, state.animation.pose.as_deref(), state.animation.selected);
+    let moved = !matches!(clip, ClipMotion::None);
+    // Before the root's inputs: both read whether the plan's inputs are new.
+    let ancestor_functions = root_ancestor_inputs(ctx, &key, state);
+    let owners = root_inputs(ctx, &key, panel, state, speed, moved);
+    scene::publish(
+        ctx,
+        SceneTick {
+            key,
+            step,
+            listener: ListenerState { position, forward, up, velocity: [0.0; 3], scale: 1.0 },
+            listener_teleported,
+            listener_cluster: Default::default(),
+            // A standalone object has no level weather (readiness-reach.md:
+            // an isolated object supplies no scenario palette, weather or
+            // room).
+            weather: None,
+            // Nor rain: dry unless the card's Raining override says so.
+            raining: None,
+            owners,
+            // The variant children that answer their own children's names,
+            // by locator (`root_ancestor_inputs`).
+            ancestor_functions,
+            removed: Vec::new(),
+            // The opened object is refreshed every step: nothing hides it
+            // from the simulation.
+            skipped: Vec::new(),
+            clip,
+            paused: false,
+            focused: edit.sound.has_focus,
+        },
+    );
+}
+
+/// The standalone root's pose for its world when what the plan asks of it
+/// changed (`scene::owner_inputs_of`), then its variant children's: its
+/// markers where the animated pose puts them (`ce-moving-marker.md`: a
+/// marker follows its node; the first of each name among those the region
+/// selection shows, as the game finds a marker by name under the drawn
+/// permutations), and the object function values its loops read, from the
+/// panel's function inputs (an untouched input reads its idle value,
+/// `vehicle-inputs.md`). Halo CE's are the object's `A out` … `D out` as
+/// the CE panel's inputs and shots evaluate them (`object_states`, the
+/// opened object's), the magnitude whatever the active bit
+/// (`scene::ce_function_values`). The root stands at the origin. Empty when
+/// nothing changed since the last one sent.
+///
+/// The variant children hang from the root's posed markers
+/// (`scene::child_poses`, contract 6): each pose of the root sent moves
+/// them with the marker they are mounted on, so they follow its animation.
+///
+/// `speed` is the root's ground speed this step ([`root_speed`],
+/// `OwnerPose::speed`). The sound world keeps the speed of the last pose
+/// sent, so a step in which the clip `moved` (played or scrubbed) sends the
+/// pose whatever else changed: its foot contacts read this step's speed (or
+/// none, for a scrub or a clip without movement), not a previous clip's.
+fn root_inputs(
+    ctx: &egui::Context,
+    key: &crate::app::audio::scene::PlaybackKey,
+    panel: &PreviewPanel<'_>,
+    state: &mut ModelPreviewState,
+    speed: Option<f32>,
+    moved: bool,
+) -> Vec<blam_sim::sound::sound_world::OwnerPose> {
+    use blam_sim::sound::sound_world::{OwnerPose, OwnerRef};
+    let Some((inputs, revision)) = crate::app::audio::scene::owner_inputs_of(ctx, key) else { return Vec::new() };
+    let Some(root) = inputs.iter().find(|inputs| inputs.level_object.is_none()) else { return Vec::new() };
+    let data = panel.data;
+    let fresh = state.scene_sound.inputs_revision != Some(revision);
+    let markers = if root.markers { root_posed_markers(data, state) } else { Vec::new() };
+    // Node zero where the pose puts it, for an owner that places sound at
+    // markers: Halo 2, Halo 3 and ODST play a named marker the model lacks
+    // at node zero, not at the object point (`OwnerPose::node_zero`,
+    // family-lifetimes.md; blam-sim `sound_world.rs` reads it for those
+    // titles only).
+    let node_zero = if root.markers { root_node_zero(data, state) } else { None };
+    let time = ctx.input(|input| input.time % 3600.0) as f32;
+    let functions: Vec<(String, f32)> = if root.functions.is_empty() {
+        Vec::new()
+    } else if data.object.ce.functions.is_some() {
+        // Halo CE: the opened object's outputs (the first state).
+        let states = blam_sim::objects::objects_halo1::object_states(&data.object, data.geometry_id, &state.ce.function_inputs, &state.ce.shots, time);
+        states.first().map_or_else(Vec::new, |own| crate::app::audio::scene::ce_function_values(&root.functions, own.outputs))
+    } else {
+        match &data.object_functions {
+            Some(functions) => {
+                // An inactive function goes as NaN (the sound world's
+                // "inactive"): a looping attachment's gate is the active
+                // bit, not the value (`values_with_activity`).
+                functions
+                    .values_with_activity(&state.function_inputs, data.geometry_id, &root.functions, time, 0)
+                    .into_iter()
+                    .map(|(name, value, active)| (name, if active { value } else { f32::NAN }))
+                    .collect()
+            }
+            None => Vec::new(),
+        }
+    };
+    let sound = &mut state.scene_sound;
+    if !fresh && !moved && markers == sound.sent_markers && functions.len() == sound.sent_functions.len() && functions.iter().zip(&sound.sent_functions).all(|((an, av), (bn, bv))| an == bn && av.to_bits() == bv.to_bits()) && node_zero == sound.sent_node_zero {
+        return Vec::new();
+    }
+    sound.inputs_revision = Some(revision);
+    sound.sent_markers.clone_from(&markers);
+    sound.sent_functions.clone_from(&functions);
+    sound.sent_node_zero = node_zero;
+    let transform = blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
+    let mut poses = Vec::with_capacity(1 + root.children.len());
+    if !root.children.is_empty() {
+        // The rest markers, for a mount the plan did not find (the root
+        // not planned): the model's markers unanimated.
+        let rest = if root.children.iter().any(|mount| mount.frame == crate::app::audio::scene::MountFrame::Rest) { root_rest_markers(data, state) } else { Vec::new() };
+        poses.extend(crate::app::audio::scene::child_poses(&transform, &markers, &rest, &root.children, fresh));
+    }
+    poses.insert(0, OwnerPose { owner: OwnerRef::Root, transform, markers, functions, node_zero, teleported: fresh, speed });
+    poses
+}
+
+/// The standalone object's variant children that answer a name their own
+/// children read (`OwnerInputs::ancestors`, owners or not: a silent turret
+/// between the opened vehicle and its light), each name's value at rest at
+/// the preview's time by locator (`SceneTick::ancestor_functions`,
+/// `SoundWorld::set_ancestor_functions`; the game's parent walk stops at
+/// the first ancestor that answers, Halo 2 `object_get_function_value`
+/// `0x86F2F0`, Ares `objects.cpp:4076`). The preview keeps no object of
+/// their own (their drawing is folded into the root's), so each is the
+/// child's definition the plan's job read by the plan's walk
+/// (`scene::rest_functions_of`, `RestObject::values`: its functions at
+/// rest under the variant it is made as, an inactive one as NaN). The
+/// Object Functions card's inputs are the opened object's, not its
+/// children's (as a held weapon's functions run at rest,
+/// `frame::functions::attached_values`), so they do not reach these.
+/// Each is sent again only when its values change, or a new plan landed.
+fn root_ancestor_inputs(
+    ctx: &egui::Context,
+    key: &crate::app::audio::scene::PlaybackKey,
+    state: &mut ModelPreviewState,
+) -> Vec<(blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>)> {
+    let Some((inputs, revision)) = crate::app::audio::scene::owner_inputs_of(ctx, key) else { return Vec::new() };
+    let Some(root) = inputs.iter().find(|inputs| inputs.level_object.is_none()) else { return Vec::new() };
+    let sound = &mut state.scene_sound;
+    if sound.inputs_revision != Some(revision) {
+        sound.sent_ancestors.clear();
+    }
+    if root.ancestors.is_empty() {
+        return Vec::new();
+    }
+    let Some(table) = crate::app::audio::scene::rest_functions_of(ctx, key) else { return Vec::new() };
+    let time = ctx.input(|input| input.time % 3600.0) as f32;
+    let mut out = Vec::new();
+    for ancestor in &root.ancestors {
+        let Some(rest) = table.ancestors.get(&ancestor.locator) else { continue };
+        let values = rest.values(&ancestor.functions, time);
+        let unchanged = sound.sent_ancestors.get(&ancestor.locator).is_some_and(|sent| sent.len() == values.len() && sent.iter().zip(&values).all(|((an, av), (bn, bv))| an == bn && av.to_bits() == bv.to_bits()));
+        if unchanged {
+            continue;
+        }
+        sound.sent_ancestors.insert(ancestor.locator.clone(), values.clone());
+        out.push((ancestor.locator.clone(), values));
+    }
+    out
+}
+
+/// The root's ground speed over the step the clip played, world units per
+/// second (`OwnerPose::speed`, which `sound_scene::footstep_gait` compares
+/// with the game's gait rule: H2 on run above 1.5 world units a second,
+/// footfalls.md "Gait"): the clip's horizontal root movement over the
+/// frames the step crossed (the summed `dx`, `dy`, `RootMovement::
+/// horizontal_speed`) over the clip seconds they take at the authored 30
+/// frames a second, so the preview's playback rate does not change the
+/// gait.
+///
+/// **[inferred]**: the game reads the unit's physical speed; the preview
+/// plays the clip in place and has none, so the clip's authored root travel
+/// stands for it (a locomotion cycle's movement data is the speed it was
+/// made for). Horizontal only: whether the native speed counts the vertical
+/// was not traced.
+///
+/// `None` (the animation name stands in, labelled a preview override) for a
+/// step that did not play forward (paused, stopped, a scrub or seek), a
+/// pose that is not the selected clip's yet, or a clip with no movement
+/// data (an overlay or replacement, or Halo CE, whose gait byte and not a
+/// speed picks walk or run and whose decoder carries no movement).
+fn root_speed(
+    clip: &ClipMotion,
+    pose: Option<&blam_sim::animations::animation_pose::PreviewAnimationPose>,
+    selected: Option<usize>,
+) -> Option<f32> {
+    let ClipMotion::Played(play) = clip else { return None };
+    if play.reverse {
+        return None;
+    }
+    let pose = pose.filter(|pose| Some(pose.animation_index) == selected)?;
+    pose.movement.horizontal_speed(play.from, play.to, play.frame_count, play.loop_frame, AUTHORED_TICK_RATE)
+}
+
+/// The root's node zero in object space (the object stands at the origin)
+/// as the preview poses it: the animated and hand-posed node matrices
+/// (`posed_node_matrices`), else the animation's or the bind pose
+/// (`pose_beneath`). `None` for a model without nodes (or more than the
+/// preview skins), where the object point stands in.
+fn root_node_zero(data: &crate::app::model_preview::data::ModelPreviewData, state: &ModelPreviewState) -> Option<[f32; 12]> {
+    use crate::app::model_preview::animation::{pose_beneath, posed_node_matrices};
+    let matrices = posed_node_matrices(data, state).unwrap_or_else(|| pose_beneath(data, state));
+    matrices.first().map(node_frame)
+}
+
+/// A node's world matrix (`Matrix4`, rows) as the sound world's 3×4 frame
+/// (forward, left, up, then the position).
+fn node_frame(matrix: &blam_tags::math::matrix_math::Matrix4) -> [f32; 12] {
+    use blam_tags::math::matrix_math::{axis_of, frame, place_of};
+    frame([axis_of(matrix, 0), axis_of(matrix, 1), axis_of(matrix, 2)], place_of(matrix), 1.0)
+}
+
+/// The root's markers in object space at rest (no animation), the first of
+/// each name among those the region selection shows.
+fn root_rest_markers(data: &crate::app::model_preview::data::ModelPreviewData, state: &ModelPreviewState) -> Vec<(String, [f32; 12])> {
+    use crate::app::model_preview::viewport::{animated_marker_transform, marker_shown};
+    let mut out: Vec<(String, [f32; 12])> = Vec::new();
+    for marker in &data.model.markers {
+        if !marker_shown(marker, &state.region_selections) || out.iter().any(|(name, _)| name.eq_ignore_ascii_case(&marker.name)) {
+            continue;
+        }
+        let (position, axes) = animated_marker_transform(marker, None);
+        out.push((marker.name.clone(), blam_tags::math::matrix_math::frame(axes, position, 1.0)));
+    }
+    out
+}
+
+/// The root's markers in object space (the object stands at the origin)
+/// where the animated pose puts them: the first of each name among the
+/// markers the region selection shows.
+fn root_posed_markers(data: &crate::app::model_preview::data::ModelPreviewData, state: &ModelPreviewState) -> Vec<(String, [f32; 12])> {
+    use crate::app::model_preview::viewport::{animated_marker_transform, marker_shown};
+    let rows = crate::app::model_preview::animation::animation_skinning_rows(data, state);
+    let mut out: Vec<(String, [f32; 12])> = Vec::new();
+    for marker in &data.model.markers {
+        if !marker_shown(marker, &state.region_selections) || out.iter().any(|(name, _)| name.eq_ignore_ascii_case(&marker.name)) {
+            continue;
+        }
+        let (position, axes) = animated_marker_transform(marker, rows.as_deref());
+        out.push((marker.name.clone(), blam_tags::math::matrix_math::frame(axes, position, 1.0)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod root_speed_tests {
+    use super::root_speed;
+    use crate::app::audio::scene::{ClipMotion, ClipPlay};
+    use blam_sim::animations::animation_pose::{PreviewAnimationPose, RootMovement, RootMovementFrame};
+
+    /// A 20-frame clip whose root moves `dx` a frame, as the selected one.
+    fn pose(dx: f32) -> PreviewAnimationPose {
+        PreviewAnimationPose {
+            movement: RootMovement { frames: vec![RootMovementFrame { dx, dy: 0.0, dyaw: 0.0 }; 20] },
+            ..PreviewAnimationPose::new(3, vec![Vec::new(); 20], &[])
+        }
+    }
+
+    fn play(from: f32, to: f32) -> ClipPlay {
+        ClipPlay { name: "combat:rifle:move_front".to_owned(), from, to, frame_count: 20.0, loop_frame: 0.0, reverse: false, ended: false }
+    }
+
+    /// 0.075 world units a frame at 30 frames a second: 2.25 a second,
+    /// over a step of two frames or of half of one.
+    #[test]
+    fn a_played_step_reads_the_root_speed() {
+        let pose = pose(0.075);
+        for (from, to) in [(4.0, 6.0), (10.25, 10.75)] {
+            let speed = root_speed(&ClipMotion::Played(play(from, to)), Some(&pose), Some(3)).unwrap();
+            assert!((speed - 2.25).abs() < 1e-4, "{from}..{to}: {speed}");
+        }
+        // A step that wraps the loop.
+        let speed = root_speed(&ClipMotion::Played(play(19.0, 22.0)), Some(&pose), Some(3)).unwrap();
+        assert!((speed - 2.25).abs() < 1e-4, "{speed}");
+    }
+
+    /// No speed for a scrub, a backward step, a paused one, a pose that is
+    /// not the selected clip's, or a clip without movement.
+    #[test]
+    fn no_speed_without_a_forward_played_step_and_movement() {
+        let pose = pose(0.075);
+        assert_eq!(root_speed(&ClipMotion::Scrubbed(play(4.0, 6.0)), Some(&pose), Some(3)), None);
+        assert_eq!(root_speed(&ClipMotion::Played(ClipPlay { reverse: true, ..play(4.0, 6.0) }), Some(&pose), Some(3)), None);
+        assert_eq!(root_speed(&ClipMotion::Played(play(5.0, 5.0)), Some(&pose), Some(3)), None);
+        assert_eq!(root_speed(&ClipMotion::None, Some(&pose), Some(3)), None);
+        assert_eq!(root_speed(&ClipMotion::Played(play(4.0, 6.0)), Some(&pose), Some(4)), None, "a stale pose");
+        assert_eq!(root_speed(&ClipMotion::Played(play(4.0, 6.0)), None, Some(3)), None);
+        let still = PreviewAnimationPose::new(3, vec![Vec::new(); 20], &[]);
+        assert_eq!(root_speed(&ClipMotion::Played(play(4.0, 6.0)), Some(&still), Some(3)), None, "no movement data");
+    }
+
+    /// A walk cycle's travel walks and a run cycle's runs by the game's
+    /// rule (H2 on: run above 1.5 world units a second), with no preview
+    /// override.
+    #[test]
+    fn the_speed_picks_the_gait_by_the_game_rule() {
+        use blam_sim::sound::sound_scene::footstep_gait;
+        use blam_tags::game::GameId;
+        let walk = root_speed(&ClipMotion::Played(play(0.0, 3.0)), Some(&pose(0.04)), Some(3));
+        let run = root_speed(&ClipMotion::Played(play(0.0, 3.0)), Some(&pose(0.075)), Some(3));
+        let walked = footstep_gait(GameId::Halo3, "combat:rifle:move_front", walk);
+        let ran = footstep_gait(GameId::Halo3, "combat:rifle:move_front", run);
+        assert_eq!((walked.action, walked.preview_override), (0, false));
+        assert_eq!((ran.action, ran.preview_override), (1, false));
+    }
+}
+
+#[cfg(test)]
+mod root_node_zero_tests {
+    use super::root_node_zero;
+    use crate::app::model_preview::data::model_preview_data;
+    use crate::app::model_preview::state::ModelPreviewState;
+    use blam_sim::models::models::LoadedRenderModel;
+    use blam_sim::models::render_model_markers::RenderModelPreviewNode;
+
+    /// One node bound at `at` turned 90° about up (x, y, z, w), and a child
+    /// a unit forward of it.
+    fn model(at: [f32; 3]) -> crate::app::model_preview::data::ModelPreviewData {
+        let (s, c) = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
+        let node = |name: &str, parent: i16, rotation: [f32; 4], translation: [f32; 3], world: [f32; 3]| RenderModelPreviewNode {
+            name: name.to_owned(),
+            parent,
+            bind_rotation: rotation,
+            bind_translation: translation,
+            inverse_bind: [[1.0, 0.0, 0.0, -world[0]], [0.0, 1.0, 0.0, -world[1]], [0.0, 0.0, 1.0, -world[2]]],
+        };
+        let nodes = vec![node("root", -1, [0.0, 0.0, s, c], at, at), node("child", 0, [0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0], at)];
+        let preview = LoadedRenderModel { nodes, bounds_min: [-1.0; 3], bounds_max: [1.0; 3], ..Default::default() };
+        model_preview_data("test".into(), "test".into(), preview, vec![])
+    }
+
+    /// The object preview's node zero (`OwnerPose::node_zero`, the frame a
+    /// missed marker falls back to in Halo 2, 3 and ODST): node zero's
+    /// frame where the preview poses it (here at rest, the bind pose): its
+    /// position and its turned axes, not the object point; none for a model
+    /// without nodes.
+    #[test]
+    fn the_object_previews_node_zero_is_the_posed_root_node() {
+        let data = model([0.25, -0.5, 1.5]);
+        let state = ModelPreviewState::default();
+        let frame = root_node_zero(&data, &state).expect("a node zero");
+        let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(near(&frame[9..12], &[0.25, -0.5, 1.5]), "{frame:?}");
+        // Turned 90° about up: forward points left, left points back.
+        assert!(near(&frame[0..3], &[0.0, 1.0, 0.0]), "{frame:?}");
+        assert!(near(&frame[3..6], &[-1.0, 0.0, 0.0]), "{frame:?}");
+        assert!(near(&frame[6..9], &[0.0, 0.0, 1.0]), "{frame:?}");
+        // No nodes: the object point stands in (none sent).
+        let empty = model_preview_data("test".into(), "test".into(), LoadedRenderModel::default(), vec![]);
+        assert!(root_node_zero(&empty, &state).is_none());
     }
 }

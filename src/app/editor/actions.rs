@@ -473,6 +473,9 @@ impl Baboon {
             {
                 preview.selected_variant = None;
                 preview.invalidate_load();
+                // A deleted variant's picks are not the user's: start at the
+                // default, as before.
+                preview.regions_after_load = None;
             }
         }
     }

@@ -142,6 +142,11 @@ impl Baboon {
         // Each play carries its own tab's tags root; the active kit's would
         // be another kit's whenever a pane from a second kit is open.
         self.audio.process(ctx);
+        // Scene sound (docs/unified-sound-engine.md section 10): the previews
+        // published their steps while they drew; route them, the session's
+        // feedback and focus, and keep the Sound card's settings in the
+        // preferences. A closed tab's world went with `follow_tabs` above.
+        self.audio.process_scene(ctx, &mut self.model.prefs.scene_sound);
         // A bank rebuild leaves documents as they were, so the players'
         // per-revision "nothing to preview" sets would outlive it.
         if self.audio.banks_changed_for_players() {

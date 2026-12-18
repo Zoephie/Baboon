@@ -107,6 +107,10 @@ pub struct LivePatch {
     pub touched: Vec<u32>,
     pub retired: Vec<u32>,
     pub clusters: HashMap<u32, Vec<(u8, u16)>>,
+    /// Placements the edit deleted: Sapien deletes an object an edit leaves
+    /// on no active BSP (`creation_change`; their changes are
+    /// `PatchKind::Retire`). Scene sound retires their owners.
+    pub deleted: Vec<u32>,
 }
 
 /// A fallback reload in flight.
@@ -285,6 +289,7 @@ impl LiveSync {
             Ok(patched) => {
                 self.notes.extend(patched.notes);
                 let subjects = plan.changes.len();
+                let deleted = plan.changes.iter().filter(|c| matches!(c.kind, blam_sim::scenario::scenario_edit_sync::PatchKind::Retire)).map(|c| c.placement).collect();
                 self.patch = Some(Arc::new(LivePatch {
                     level: loaded.id,
                     scene: Arc::new(patched.scene),
@@ -293,6 +298,7 @@ impl LiveSync {
                     touched: patched.touched,
                     retired: patched.retired,
                     clusters: patched.clusters,
+                    deleted,
                 }));
                 SyncResponse::Patched { subjects }
             }

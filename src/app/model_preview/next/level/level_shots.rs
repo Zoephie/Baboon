@@ -370,6 +370,11 @@ mod level_shot {
         if std::env::var("BABOON_LEVEL_GAME_FOV").is_ok_and(|v| v == "1") {
             camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(game), None, size);
         }
+        // `BABOON_LEVEL_FOV_X=<radians>`: a horizontal field of view (as the
+        // game's camera files store it), converted at the view's aspect.
+        if let Some(fov_x) = std::env::var("BABOON_LEVEL_FOV_X").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
+            camera.fov_y = 2.0 * ((fov_x * 0.5).tan() * size[1] as f32 / size[0] as f32).atan();
+        }
         println!("camera {:?} yaw {} pitch {}", camera.position, camera.yaw, camera.pitch);
         use blam_render::render::render_layer_filter::Layer;
         use blam_render::render::render_layer_filter::LevelLayers;
@@ -531,6 +536,27 @@ mod level_shot {
             }
         }
         let view = camera.view(size);
+        // `BABOON_LEVEL_ORDER=<stage name>:<instance,…>`: where each listed
+        // instance's draws fall in that stage's planned order (of how many).
+        if let Ok(spec) = std::env::var("BABOON_LEVEL_ORDER") {
+            use blam_render::render::render_stages::{FrameDesc, TargetFormats};
+            let (name, list) = spec.split_once(':').expect("BABOON_LEVEL_ORDER=<stage>:<instances>");
+            let wanted: Vec<u32> = list.split(',').map(|n| n.trim().parse().expect("an instance")).collect();
+            let formats = TargetFormats {
+                hdr: wgpu::TextureFormat::Rgba16Float,
+                ldr: wgpu::TextureFormat::Rgba8Unorm,
+                depth: blam_render::rasterizer::rasterizer_render_targets::DEPTH_FORMAT,
+                frame: frame.targets.iter().map(|t| t.format).collect(),
+            };
+            for stage in frame.stages.iter().filter(|s| s.name == name) {
+                let plan = blam_render::render::render::plan_frame(&FrameDesc { stages: vec![stage.clone()], ..FrameDesc::default() }, &loaded.scene.scene, &visible.visible, &view, &formats);
+                let batches = &plan.stages[0].batches;
+                for &w in &wanted {
+                    let at: Vec<usize> = batches.iter().enumerate().filter(|(_, b)| b.instance == w).map(|(k, _)| k).collect();
+                    println!("order {name}: instance {w} (cluster {:?}) at {at:?} of {}", loaded.scene.scene.instances[w as usize].cluster, batches.len());
+                }
+            }
+        }
         // F18 diagnostic: the picked part's Halo 4 lit pass as the executor
         // draws it: the instance's lighting, each texture binding's key, the
         // block's lighting members; `BABOON_LEVEL_PICK_DUMP=<dir>` writes the
@@ -539,7 +565,11 @@ mod level_shot {
             use blam_render::render::views::render_player_view as halo3_level_frame;
             use blam_render::render::views::render_player_view_halo4 as halo4_level_frame;
             use blam_render::effects::decals_halo4::{H4_DECAL_ALBEDO, H4_DECAL_LIT};
-            if loaded.scene.halo4.is_some() {
+            if loaded.scene.reach.is_some() {
+                use blam_render::render::views::render_player_view_reach as reach_level_frame;
+                let entries = [(reach_level_frame::ALBEDO, "albedo"), (reach_level_frame::STATIC_LIGHTING, "static lighting")];
+                pick_lit_pass(&loaded.scene.scene, &view, instance, part, &entries);
+            } else if loaded.scene.halo4.is_some() {
                 let entries = [
                     (halo4_level_frame::ALBEDO, "albedo"),
                     (halo4_level_frame::STATIC_LIGHTING, "static lighting"),
@@ -1153,6 +1183,186 @@ mod start_stills {
         read_back_rgba8(gpu, &targets.ldr)
     }
 
+    /// m10's farm buildings from the user's cameras (`size`, the game's field
+    /// of view, every layer on but those in `off`), read back raw.
+    fn m10_still(gpu: &blam_render::rasterizer::rasterizer::Gpu, loaded: &blam_render::main::main_game::LoadedLevel, at: [f32; 5], off: &str, size: [u32; 2]) -> Vec<u8> {
+        let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloReach), None, size);
+        m10_still_at_fov(gpu, loaded, at, off, size, Some(fov_y))
+    }
+
+    /// [`m10_still`] at `fov_y`, or with the start camera's field of view
+    /// (the level shot's default) where `None`.
+    fn m10_still_at_fov(gpu: &blam_render::rasterizer::rasterizer::Gpu, loaded: &blam_render::main::main_game::LoadedLevel, at: [f32; 5], off: &str, size: [u32; 2], fov_y: Option<f32>) -> Vec<u8> {
+        let mut camera = loaded.start_camera();
+        (camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch) = (at[0], at[1], at[2], at[3], at[4]);
+        if let Some(fov_y) = fov_y {
+            camera.fov_y = fov_y;
+        }
+        let layers = if off.is_empty() { LevelLayers::ALL_ON } else { LevelLayers::parse_off(off).expect("layer keys") };
+        let mut walk = CameraClusterState::default();
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, false, &mut walk, layers);
+        advance_level(&loaded.scene, &camera, size, LevelMoment::still(0.0));
+        let scene = scene_at(&loaded.scene.scene, 0.0);
+        let frame = layered_frame(&loaded.scene, DebugColour::Game, layers);
+        let targets = SceneTargets::new(gpu, size);
+        let mut caches = ResourceCaches::new(gpu, Budget::default());
+        let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(size), &targets);
+        assert_eq!(stats.draws_waiting, 0, "every draw ready");
+        read_back_rgba8(gpu, &targets.ldr)
+    }
+
+    /// How many pixels two stills differ in by more than 8 in any channel,
+    /// and the box (min x, min y, max x, max y) of those differing by more
+    /// than 32.
+    fn flare_pixels(on: &[u8], off: &[u8], width: usize) -> (usize, Option<[usize; 4]>) {
+        let differ = |(a, b): (&[u8; 4], &[u8; 4])| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+        let diffs: Vec<u8> = on.as_chunks::<4>().0.iter().zip(off.as_chunks::<4>().0).map(differ).collect();
+        let changed = diffs.iter().filter(|&&d| d > 8).count();
+        let bright = diffs.iter().enumerate().filter(|&(_, &d)| d > 32).map(|(k, _)| (k % width, k / width));
+        let boxed = bright.fold(None, |b: Option<[usize; 4]>, (x, y)| Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)])));
+        (changed, boxed)
+    }
+
+    /// M10-LAMPS: the user's m10 shots showed the farm lamps' lens flares as
+    /// white discs ten times the lamps' size (2460 × 1568 from (149.05,
+    /// 56.43, 2.63), the lamps under the eave about 30 wu away). The level's
+    /// flares drew with none of `lens_flare_evaluate_parameters`' fades and
+    /// cone (reach_tag_test 0x14085B000) and at the header's exposure, not
+    /// `ILLUM_EXPOSURE`: the lamps' `flare_m10_large_a` is brightest at
+    /// `near fade distance` 3 and gone at `far fade distance` 12 (the
+    /// `small_a` at 2 and 6), so from that camera the game draws nothing of
+    /// them. The flares change 5 pixels there, where the old draw changed
+    /// 46,693.
+    ///
+    /// The control is a camera 2.5 wu in front of lamp 112 (`large_a`,
+    /// forward (0.5, 0.865, 0): the light's −up), inside its fades and cone:
+    /// the flare draws, and what it brightens by more than 32 stays inside
+    /// its quad, `radius` 0.1 scaled by distance, so 0.1 / tan(fov_y / 2) of
+    /// the half height on screen (`radius curve` at the light's scale 1.48).
+    /// The old draw brightened 173 × 459 px of a 1230 × 784 still there.
+    #[test]
+    fn m10_farm_lamp_flares_fade_out_with_distance() {
+        let scenario = "levels\\solo\\m10\\m10";
+        let file = crate::core::test_kits::kit_tags(GameId::HaloReach).join("levels/solo/m10/m10.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let Some(gpu) = blam_render::harness::device::gpu_for("m10_farm_lamp_flares_fade_out_with_distance") else { return };
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: crate::core::test_kits::kit_tags(GameId::HaloReach),
+            kit_root: None,
+            game: GameId::HaloReach,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("m10 loads");
+        let size = [1230, 784];
+        let far = [149.05, 56.43, 2.63, 2.424, 0.156];
+        let (changed, _) = flare_pixels(&m10_still(gpu, &loaded, far, "", size), &m10_still(gpu, &loaded, far, "flares", size), size[0] as usize);
+        println!("from 30 wu: the flares change {changed} px");
+        assert!(changed < 100, "the lamps' flares draw past their far fade distance: {changed} px");
+        let close = [143.14, 57.46, 1.2, 4.189, 0.0];
+        let (changed, bright) = flare_pixels(&m10_still(gpu, &loaded, close, "", size), &m10_still(gpu, &loaded, close, "flares", size), size[0] as usize);
+        let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloReach), None, size);
+        let quad = 2.0 * 0.1 / (fov_y * 0.5).tan() * size[1] as f32 * 0.5;
+        println!("2.5 wu before lamp 112: the flares change {changed} px, brightening {bright:?} by more than 32; its quad {quad:.0} px across");
+        let [x0, y0, x1, y1] = bright.expect("control: the near lamp's flare draws inside its fades and cone");
+        assert!(((x1 - x0) as f32) <= quad && ((y1 - y0) as f32) <= quad, "the flare brightens past its quad: {:?}", [x0, y0, x1, y1]);
+    }
+
+    /// M10-WILLOW: from (88.92, 76.30, 3.93) the vasewillow foliage drew a
+    /// solid near-black triangle (instance 4672 `tree_vasewillow_a_foliage102`,
+    /// BSP m10_020 mesh 388 triangle 170): the part drew two-pass, and where a
+    /// near card's albedo clipped its static-lighting pass still shaded the
+    /// farther card's albedo with the near card's back-face light. The game
+    /// draws every `rmfl` structure part single-pass only (the BSP's
+    /// postprocess sets `cannot render two pass` from the method's group, X
+    /// `0x82FEA690`; `render_structure_reach::cannot_render_two_pass`), so a
+    /// card's own alpha clip removes its lighting with it; a RenderDoc capture
+    /// of MCC Sapien shows one lit draw per willow instance.
+    ///
+    /// Measured: in the triangle's box (x 320–559, y 310–455 of 1280 × 720,
+    /// the start camera's field of view) 10,004 px read below 24 in every
+    /// channel before the fix. Control: more than 10,000 px of the box read
+    /// above 40 in some channel (the tree and what is behind it drew).
+    #[test]
+    fn m10_willow_foliage_draws_single_pass_without_the_black_triangle() {
+        let scenario = "levels\\solo\\m10\\m10";
+        let file = crate::core::test_kits::kit_tags(GameId::HaloReach).join("levels/solo/m10/m10.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let Some(gpu) = blam_render::harness::device::gpu_for("m10_willow_foliage_draws_single_pass_without_the_black_triangle") else { return };
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: crate::core::test_kits::kit_tags(GameId::HaloReach),
+            kit_root: None,
+            game: GameId::HaloReach,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("m10 loads");
+        // The level shot's default view (`level_shot::SIZE`), where the box was measured.
+        let size = [1280, 720];
+        let still = m10_still_at_fov(gpu, &loaded, [88.92, 76.30, 3.93, 3.304, -0.184], "", size, None);
+        let width = size[0] as usize;
+        let black = (310..456).flat_map(|y| (320..560).map(move |x| (x, y))).filter(|&(x, y)| still[(y * width + x) * 4..][..3].iter().all(|&c| c < 24)).count();
+        let drawn = (310..456).flat_map(|y| (320..560).map(move |x| (x, y))).filter(|&(x, y)| still[(y * width + x) * 4..][..3].iter().any(|&c| c > 40)).count();
+        println!("the willow box: {black} px near black, {drawn} px lit (10,004 near black before)");
+        assert!(drawn > 10_000, "control: the box shows the tree and what is behind it: {drawn} px");
+        assert!(black < 1_000, "the willow's two-pass black triangle: {black} px near black");
+    }
+
+    /// Object lights' flares (`light_submit_lens_flares`' object branch,
+    /// reach_tag_test 0x140D61250): dlc_invasion's two warning lights face
+    /// each other across a corridor, each a `warning_light` (`Lens Flare`
+    /// `flare_large_red`) at its `light` marker. Looking at each lamp from 4
+    /// wu in front of it (45 degrees off its forward, 1 wu above), the
+    /// flares layer changes pixels at the lamp, at the centre of the still,
+    /// and nowhere far from it. Before the object lights' flares were
+    /// submitted the layer changed 0 px from both cameras (about 780 and
+    /// 600 px after).
+    #[test]
+    fn dlc_invasion_warning_light_flares_draw_at_their_lamps() {
+        let scenario = "levels\\multi\\dlc\\dlc_invasion\\dlc_invasion";
+        let file = crate::core::test_kits::kit_tags(GameId::HaloReach).join("levels/multi/dlc/dlc_invasion/dlc_invasion.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let Some(gpu) = blam_render::harness::device::gpu_for("dlc_invasion_warning_light_flares_draw_at_their_lamps") else { return };
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: crate::core::test_kits::kit_tags(GameId::HaloReach),
+            kit_root: None,
+            game: GameId::HaloReach,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("dlc_invasion loads");
+        let size = [1230, 784];
+        // Lamp, and the bearing of the camera from it (radians): in front of
+        // each (its forward +y and −y), 45 degrees to the side.
+        for (lamp, bearing) in [([31.731, -0.789, -6.731], 3.0 * std::f32::consts::FRAC_PI_4), ([31.726, 2.819, -6.738], 5.0 * std::f32::consts::FRAC_PI_4)] {
+            let eye: [f32; 3] = [lamp[0] + 4.0 * bearing.cos(), lamp[1] + 4.0 * bearing.sin(), lamp[2] + 1.0];
+            let to: [f32; 3] = std::array::from_fn(|k| lamp[k] - eye[k]);
+            let at = [eye[0], eye[1], eye[2], to[1].atan2(to[0]), (to[2] / to[0].hypot(to[1])).atan()];
+            let (changed, bright) = flare_pixels(&m10_still(gpu, &loaded, at, "", size), &m10_still(gpu, &loaded, at, "flares", size), size[0] as usize);
+            println!("lamp {lamp:?} from {eye:?}: the flares change {changed} px, brightening {bright:?} by more than 32");
+            assert!(changed > 100, "the lamp's flare draws: {changed} px");
+            let [x0, y0, x1, y1] = bright.expect("the flare brightens the lamp");
+            let (cx, cy) = (size[0] as usize / 2, size[1] as usize / 2);
+            assert!(x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1, "at the lamp, the still's centre: {:?}", [x0, y0, x1, y1]);
+            assert!(x1 - x0 < 60 && y1 - y0 < 60, "nowhere far from it: {:?}", [x0, y0, x1, y1]);
+        }
+    }
+
     /// Halo 2's 03a and 06a, CE's a30, Halo 3's guardian, Reach's
     /// 30_settlement, Halo 4's z11_valhalla and H2AMP's ca_relic: each start still, as the app
     /// shows it ([`as_shown`]: opaque), is neither saturated nor blank.
@@ -1197,15 +1407,21 @@ mod start_stills {
     /// ca_zanzibar from the user's Sapien camera, (-16.24, -4.85, 6.37), at
     /// the game's field of view, upright as the app shows it.
     fn zanzibar_from_sapiens_camera(gpu: &blam_render::rasterizer::rasterizer::Gpu, loaded: &blam_render::main::main_game::LoadedLevel, yaw: f32, pitch: f32) -> Vec<[f32; 3]> {
+        zanzibar_from(gpu, loaded, [-16.24, -4.85, 6.37], yaw, pitch, LevelLayers::ALL_ON)
+    }
+
+    /// ca_zanzibar from `position`, `yaw` and `pitch` at the game's field of
+    /// view with `layers`, upright as the app shows it.
+    fn zanzibar_from(gpu: &blam_render::rasterizer::rasterizer::Gpu, loaded: &blam_render::main::main_game::LoadedLevel, position: [f32; 3], yaw: f32, pitch: f32, layers: LevelLayers) -> Vec<[f32; 3]> {
         let mut camera = loaded.start_camera();
-        (camera.position.x, camera.position.y, camera.position.z) = (-16.24, -4.85, 6.37);
+        (camera.position.x, camera.position.y, camera.position.z) = (position[0], position[1], position[2]);
         (camera.yaw, camera.pitch) = (yaw, pitch);
         camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::Halo2Amp), None, SIZE);
         let mut walk = CameraClusterState::default();
-        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk, LevelLayers::ALL_ON);
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk, layers);
         advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
         let scene = scene_at(&loaded.scene.scene, 0.0);
-        let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+        let frame = layered_frame(&loaded.scene, DebugColour::Game, layers);
         let targets = SceneTargets::new(gpu, SIZE);
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
@@ -1266,5 +1482,125 @@ mod start_stills {
         assert!(sky[2] > sky[0] + 10.0, "the sky away from the sun is not blue: {sky:?}");
         assert!(spread > 4.0, "the sky away from the sun is flat (no cloud detail): spread {spread:.1}");
         assert!(sun[0] - sun[2] > sky[0] - sky[2] + 10.0, "control: the fog light's glow is gone ({sun:?} against {sky:?})");
+    }
+
+    /// H2A-DECAL: the user's ca_zanzibar shot (camera (10.32, 14.55, 7.24)
+    /// facing +y) showed the "STATION 7" stencil (instance 1657,
+    /// `ca_zan_decal_station_01`, `srf_ca_special_blinn_tintable_alphamask_uv2`)
+    /// as a solid grey quad; MCC Sapien shows the letters with the wall
+    /// between them. Its material's `Transparent Shadow Policy` is `render as
+    /// decal (cheap)`: the game draws it in the albedo pass as entry 24
+    /// `single_pass_as_decal`, whose vertex shader keeps the second UV in
+    /// `texcoord.zw` for the alpha map. Baboon drew it among the sorted
+    /// transparents with `single_pass_per_pixel`, whose vertex shader puts
+    /// the lightmap UV there, so the mask read one texel everywhere. The
+    /// part must answer the as-decal entry and not the transparent one, and,
+    /// from the user's camera, what the decal adds over the wall (the frame
+    /// with transparent geometry against the frame without, upper part of
+    /// the picture where only the stencil is) must fill little of its own
+    /// bounds: letters, not a quad.
+    #[test]
+    fn ca_zanzibar_station_7_draws_its_letters_as_a_decal() {
+        use blam_render::render::render_layer_filter::Layer;
+        use blam_render::render::render_structure::InstanceOrigin;
+        use blam_render::render::views::render_player_view_halo4::{ALBEDO_AS_DECAL, TRANSPARENT};
+        use blam_render::render_methods::render_method_submit::VertexKind;
+        let scenario = "levels\\sway\\ca_zanzibar\\ca_zanzibar";
+        let file = crate::core::test_kits::kit_tags(GameId::Halo2Amp).join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let Some(gpu) = blam_render::harness::device::gpu_for("ca_zanzibar_station_7_draws_its_letters_as_a_decal") else { return };
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: crate::core::test_kits::kit_tags(GameId::Halo2Amp),
+            kit_root: None,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_zanzibar loads");
+        let scene = &loaded.scene.scene;
+        let index = loaded.scene.origins.iter().position(|o| matches!(o, InstanceOrigin::Instance { bsp: 0, index: 1657 })).expect("instance 1657 is in the scene");
+        let mesh = &scene.meshes[scene.instances[index].mesh.0 as usize].desc;
+        let passes = &scene.materials[mesh.parts[0].material.0 as usize].passes;
+        assert!(passes.pass(ALBEDO_AS_DECAL, VertexKind::Rigid).is_some(), "the stencil draws as a decal in the albedo");
+        assert!(passes.pass(TRANSPARENT, VertexKind::Rigid).is_none(), "and not among the sorted transparents");
+
+        let at = [10.32, 14.55, 7.24];
+        let shown = zanzibar_from(gpu, &loaded, at, std::f32::consts::FRAC_PI_2, 0.0, LevelLayers::ALL_ON);
+        let without = zanzibar_from(gpu, &loaded, at, std::f32::consts::FRAC_PI_2, 0.0, LevelLayers::ALL_ON.without(Layer::Transparents));
+        let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+        // The stencil's rows; the graffiti below starts past 0.75.
+        let rows = (h as f32 * 0.3) as usize..(h as f32 * 0.72) as usize;
+        let mut changed = Vec::new();
+        for y in rows {
+            for x in 0..w {
+                let (a, b) = (shown[y * w + x], without[y * w + x]);
+                if (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max) > 12.0 {
+                    changed.push((x, y));
+                }
+            }
+        }
+        assert!(changed.len() > 2000, "control: the stencil draws ({} pixels change)", changed.len());
+        let (x0, x1) = (changed.iter().map(|p| p.0).min().unwrap(), changed.iter().map(|p| p.0).max().unwrap());
+        let (y0, y1) = (changed.iter().map(|p| p.1).min().unwrap(), changed.iter().map(|p| p.1).max().unwrap());
+        let fill = changed.len() as f32 / ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32;
+        println!("{} pixels change in x {x0}..={x1}, y {y0}..={y1}: fill {fill:.2}", changed.len());
+        assert!(fill < 0.5, "the stencil covers its bounds as a quad (fill {fill:.2}), not as letters");
+    }
+
+    /// H2A-SHADOWED: ca_zanzibar's blended instances of `render with material
+    /// (expensive)` materials (`ca_zan_ground_sand_alpha`, the terrain
+    /// tracks, the ruins' dirt skirts, the vines) go to the shadowed
+    /// transparents: `c_structure_renderer::render_instance_part` (H2AMP
+    /// tag_test `0x140897800`) queues them with `AddShadowedElement`, and
+    /// `RenderShadowedTransparents(…, 7)` draws them as pass 20, entries
+    /// 31–33 (`single_pass_shadowed_no_fog_*`). The short bridge crate's
+    /// `ca_zan_decal_sheet_01` parts (`render as decal (cheap)`) take
+    /// `c_object_renderer::add_transparent_mesh_part` (`0x1408F1B90`) to the
+    /// as-decal list. None of them answers the sorted transparents' entry.
+    #[test]
+    fn ca_zanzibar_shadow_policies_leave_the_sorted_transparents() {
+        use blam_render::render::render_instance::DrawableTags;
+        use blam_render::render::views::render_player_view_halo4::{ALBEDO_AS_DECAL, SHADOWED_TRANSPARENT, TRANSPARENT};
+        use blam_render::render_methods::render_method_submit::VertexKind;
+        let scenario = "levels\\sway\\ca_zanzibar\\ca_zanzibar";
+        let file = crate::core::test_kits::kit_tags(GameId::Halo2Amp).join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let loaded = load_level(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: crate::core::test_kits::kit_tags(GameId::Halo2Amp),
+            kit_root: None,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_zanzibar loads");
+        let scene = &loaded.scene.scene;
+        let (mut shadowed, mut shadowed_sorted, mut decal_objects, mut decal_objects_sorted) = (0, 0, 0, 0);
+        for instance in &scene.instances {
+            for part in &scene.meshes[instance.mesh.0 as usize].desc.parts {
+                let passes = &scene.materials[part.material.0 as usize].passes;
+                if instance.tags.intersects(DrawableTags::INSTANCE) && passes.pass(SHADOWED_TRANSPARENT, VertexKind::Rigid).is_some() {
+                    shadowed += 1;
+                    shadowed_sorted += usize::from(passes.pass(TRANSPARENT, VertexKind::Rigid).is_some());
+                }
+                if instance.tags.intersects(DrawableTags::OBJECT) && passes.pass(ALBEDO_AS_DECAL, VertexKind::Skinned).is_some() {
+                    decal_objects += 1;
+                    decal_objects_sorted += usize::from(passes.pass(TRANSPARENT, VertexKind::Skinned).is_some());
+                }
+            }
+        }
+        println!("{shadowed} shadowed instance parts ({shadowed_sorted} also sorted), {decal_objects} as-decal object parts ({decal_objects_sorted} also sorted)");
+        assert!(shadowed > 0, "the expensive-policy instances draw among the shadowed transparents");
+        assert!(decal_objects > 0, "the short bridge's decal sheet draws as a decal");
+        assert_eq!((shadowed_sorted, decal_objects_sorted), (0, 0), "and not among the sorted transparents");
     }
 }

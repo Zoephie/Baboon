@@ -372,6 +372,10 @@ pub(in crate::app) struct GuiPrefs {
     /// being tuned) instead of their saved files. Shared by every tag pane
     /// and remembered across sessions; off by default.
     pub(in crate::app) model_preview_unsaved_edits: bool,
+    /// Scene sound in the previews (the unified sound engine): on or off
+    /// (on by default), its volume and mute, and its preview
+    /// inputs (H2 remastered, player controlled, footstep material).
+    pub(in crate::app) scene_sound: crate::app::audio::scene::SceneSoundPrefs,
     pub(in crate::app) bitmap_preview_view: BitmapPreviewViewSettings,
     pub(in crate::app) blender_path: Option<PathBuf>,
     pub(in crate::app) ek_folder_aliases: Vec<EkFolderAlias>,
@@ -463,6 +467,7 @@ impl Clone for GuiPrefs {
             model_preview_snapshot_scale: self.model_preview_snapshot_scale,
             model_preview_shading: self.model_preview_shading,
             model_preview_unsaved_edits: self.model_preview_unsaved_edits,
+            scene_sound: self.scene_sound.clone(),
             bitmap_preview_view: self.bitmap_preview_view,
             blender_path: self.blender_path.clone(),
             ek_folder_aliases: self.ek_folder_aliases.clone(),
@@ -569,6 +574,7 @@ impl Default for GuiPrefs {
             model_setup_width: DEFAULT_MODEL_SETUP_WIDTH,
             model_preview_perspective: true,
             model_preview_unsaved_edits: false,
+            scene_sound: crate::app::audio::scene::SceneSoundPrefs::default(),
             model_preview_background: crate::app::model_preview::ModelPreviewBackground::Theme,
             model_preview_snapshot_scale: 1.0,
             model_preview_shading: crate::app::model_preview::ModelShading::Textured,

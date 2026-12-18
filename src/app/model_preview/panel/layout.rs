@@ -270,6 +270,8 @@ pub(in crate::app) fn draw_model_preview_panel(
             in_rect(ui, rects.animation, "model_preview_animation_card", |ui| {
                 draw_animation_player(ui, &panel, state);
             });
+            // Scene sound: this pass's step, after the player moved the clip.
+            super::animation::publish_object_sound(ui.ctx(), &panel, state, names.name_for(entry.group_tag), &*edit);
         }
         // The old page settled: what was set for its geometry is read by nothing.
         if was_settling && settling.is_none() {
@@ -542,6 +544,15 @@ fn draw_setup_panel(
     edit: &mut FieldEditContext<'_>,
     requests: &mut SetupRequests,
 ) -> Vec<crate::app::ui_kit::dock::RailTab<crate::app::model_preview::state::SetupTab>> {
+    // An object's Scene Sound card (the same section the scenario's Sound
+    // card shows; a bare model, render model or structure has no sound
+    // owner, spec §5.1). Read before the cards borrow `edit`.
+    let scene_sound = match (panel.source_game, edit.kit) {
+        (Some(game), Some(kit)) if blam_sim::objects::object_types::object_type_from_group_tag(game, panel.entry.group_tag.to_be_bytes()).is_some() => {
+            Some((game, crate::app::audio::scene::PlaybackKey { kit, key: panel.entry.key.clone() }))
+        }
+        _ => None,
+    };
     // One bordered panel holds the cards, so they read as one sidebar, with
     // the same padding all round. The scroll area reaches the border at the
     // right, so its scroll bar, which floats and shows only while used,
@@ -576,6 +587,16 @@ fn draw_setup_panel(
                     tabs = draw_setup_body(ui, panel.data, state, materials, shown, &mut |ui, state| {
                         draw_setup_header_actions(ui, panel, state, edit, requests)
                     });
+                    // The Scene Sound card sits with the model's own cards,
+                    // under the first tab.
+                    if let Some((game, key)) = scene_sound.as_ref().filter(|_| state.setup_tab == crate::app::model_preview::state::SetupTab::Model) {
+                        ui.add_space(8.0 - ui.spacing().item_spacing.y);
+                        draw_model_preview_section(ui, SCENE_SOUND_TITLE, None, |ui, part| {
+                            if part == ModelPreviewSectionPart::Body {
+                                crate::app::audio::scene::draw_scene_sound(ui, Some(key), Some(*game));
+                            }
+                        });
+                    }
                 });
         });
         });
@@ -584,6 +605,9 @@ fn draw_setup_panel(
 
 /// The room between the setup panel's border and its cards.
 pub(in crate::app) const SETUP_PANEL_PADDING: f32 = 8.0;
+
+/// The object preview's Scene Sound card title.
+pub(in crate::app::model_preview) const SCENE_SOUND_TITLE: &str = "Scene Sound";
 
 /// How much of the Model Preview card's header a narrow card keeps, widest
 /// first: each step gives up more to fit.

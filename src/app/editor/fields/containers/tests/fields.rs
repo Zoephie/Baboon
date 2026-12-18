@@ -643,7 +643,7 @@ fn definition_sections_hold_their_fields_and_a_whole_struct_section_folds_away()
     let emitters = tag.root().field_path("events[0]/particle systems[0]/emitters").unwrap();
     let emitter = emitters.as_block().unwrap().element(0).unwrap();
     let entries = docs.entries_for_struct(&emitter);
-    let rows = planned(&plan_rows(&emitter, entries, None, None), entries);
+    let rows = planned(&plan_rows(&emitter, entries, None, None, false), entries);
     assert_eq!(rows[0], "emitter name", "{rows:#?}");
     let sections: Vec<&str> = rows[1..]
         .iter()
@@ -660,7 +660,7 @@ fn definition_sections_hold_their_fields_and_a_whole_struct_section_folds_away()
     );
     // A custom presentation's fields take no sections.
     let ordinals: Vec<usize> = emitter.fields_all().map(|field| field.ordinal()).collect();
-    let selected = plan_rows(&emitter, entries, None, Some(&ordinals));
+    let selected = plan_rows(&emitter, entries, None, Some(&ordinals), false);
     assert!(selected.iter().all(|row| matches!(row, PlannedRow::Field(..))));
 
     // A unit: `$$$ UNIT $$$` holds everything, so it folds away, and the
@@ -673,26 +673,56 @@ fn definition_sections_hold_their_fields_and_a_whole_struct_section_folds_away()
         .expect("a biped inherits a unit");
     let entries = docs.entries_for_struct(&unit);
     let parent = inherited_parent_field_name(unit);
-    let rows = planned(&plan_rows(&unit, entries, parent, None), entries);
+    let rows = planned(&plan_rows(&unit, entries, parent, None, false), entries);
     assert!(rows.iter().all(|row| !row.contains("UNIT")), "{rows:#?}");
     assert!(rows.iter().any(|row| row.starts_with("[pings Blue: ")), "{rows:#?}");
     assert!(rows.iter().any(|row| row.starts_with("[melee damage Blue: ")), "{rows:#?}");
     assert!(rows.iter().any(|row| !row.starts_with('[')), "fields outside sections stay plain: {rows:#?}");
 }
 
-/// Reach's task areas show their zone and area to pick by hand, as H3, ODST
-/// and H4 do, though the definitions mark them read-only and hidden.
+/// Reach's task areas: the definitions mark `zone^*!` and `area^*!` hidden
+/// and read-only. The objectives editor's task panel (`reveal_task_areas`)
+/// shows and edits them, to pick by hand as H3, ODST and H4 do; Tag Fields
+/// (the flag off) keeps the definitions' rule, so they stay hidden and
+/// read-only unless expert mode, as in Foundation. `yaw` is untouched by
+/// either.
 #[test]
-fn reach_task_areas_show_zone_and_area() {
-    let path = crate::core::test_kits::kit_tags(crate::core::game::GameId::HaloReach).join("levels/solo/m10/m10.scenario");
-    if !path.is_file() {
-        return;
+fn reach_task_areas_show_zone_and_area_only_in_the_objectives_editor() {
+    let defs = locate_definitions_root();
+    let mut tag = TagFile::new(defs.join("haloreach_mcc/scenario.json")).unwrap();
+    for path in ["ai objectives", "ai objectives[0]/tasks", "ai objectives[0]/tasks[0]/areas"] {
+        tag.root_mut().field_path_mut(path).unwrap().as_block_mut().unwrap().add_element();
     }
-    let tag = blam_tags::TagFile::read(&path).unwrap();
-    let objective = blam_tags::objectives::objective(&tag, 14).unwrap();
-    let tasks = objective.field("tasks").unwrap().as_block().unwrap();
-    let area = tasks.element(1).unwrap().field("areas").unwrap().as_block().unwrap().element(0).unwrap();
+    let docs = crate::app::help::build_def_docs(&defs, GameId::HaloReach, "scenario");
+    let areas = tag.root().field_path("ai objectives[0]/tasks[0]/areas").unwrap();
+    let area = areas.as_block().unwrap().element(0).unwrap();
     assert_eq!(area.name(), "zone_set_block_struct");
-    assert!(shown_despite_markup(area.name(), "zone") && shown_despite_markup(area.name(), "area"));
-    assert!(!shown_despite_markup(area.name(), "yaw"));
+    let entries = docs.entries_for_struct(&area);
+    let meta_of = |rows: &[PlannedRow<'_>], name: &str| -> FieldDisplayMeta {
+        rows.iter()
+            .find_map(|row| match row {
+                PlannedRow::Field(field, meta) if field.name() == name => Some(meta.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no planned row for `{name}`"))
+            .unwrap_or_else(|| panic!("`{name}` took no definition meta"))
+    };
+
+    // Tag Fields: hidden (`advanced`, shown only in expert mode) and
+    // read-only (editable only in expert mode), as the definitions say.
+    let tag_fields = plan_rows(&area, entries, None, None, false);
+    for name in ["zone", "area"] {
+        let meta = meta_of(&tag_fields, name);
+        assert!(meta.advanced && meta.read_only, "Tag Fields `{name}`: advanced {}, read-only {}", meta.advanced, meta.read_only);
+    }
+    // The objectives editor's task panel: shown and editable.
+    let task_panel = plan_rows(&area, entries, None, None, true);
+    for name in ["zone", "area"] {
+        let meta = meta_of(&task_panel, name);
+        assert!(!meta.advanced && !meta.read_only, "task panel `{name}`: advanced {}, read-only {}", meta.advanced, meta.read_only);
+    }
+    for rows in [&tag_fields, &task_panel] {
+        let yaw = meta_of(rows, "yaw");
+        assert!(!yaw.advanced && !yaw.read_only, "`yaw`: advanced {}, read-only {}", yaw.advanced, yaw.read_only);
+    }
 }

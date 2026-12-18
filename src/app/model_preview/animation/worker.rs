@@ -338,6 +338,8 @@ impl Baboon {
                 state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
                     loop_frame: decoded.loop_frame,
                     solvers: decoded.solvers,
+                    // The clip's root travel: the footstep gait's speed.
+                    movement: decoded.movement,
                     ..PreviewAnimationPose::new(animation_index, frames, &data.model.nodes)
                 }));
                 resume_or_start(&mut state.animation);

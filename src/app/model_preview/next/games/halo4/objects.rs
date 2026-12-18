@@ -130,7 +130,10 @@ mod tests {
             let stats = draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
             blam_render::render_methods::render_method_submit_halo4::OWN_REFLECTION.with(|c| c.set(false));
             assert_eq!(stats.draws_waiting, 0, "the frame drew whole");
-            read_back_rgba8(gpu, &targets.ldr)
+            // The read-back is bottom-up (the view's top is its last row);
+            // turn it upright, as the patches below are picked.
+            let raw = read_back_rgba8(gpu, &targets.ldr);
+            raw.as_chunks::<{ SIZE[0] as usize * 4 }>().0.iter().rev().flatten().copied().collect()
         };
         // Mean of the RGB over 17×17 patches: the hull's deck and treads,
         // and the ground right of the tank.

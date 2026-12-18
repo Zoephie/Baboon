@@ -56,17 +56,16 @@ pub(crate) fn instances() -> &'static TagInstances {
     })
 }
 
+/// The store switch is process-wide: every test that turns it holds this
+/// for its whole run, so tests reading through the store never see it off.
+#[cfg(test)]
+pub(crate) static TEST_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 /// Keep tags (on by default). Off, every read parses its file, as before,
 /// and what is kept goes (tests compare the two).
 pub(crate) fn set_enabled(enabled: bool) {
     instances().set_enabled(enabled);
-}
-
-/// What the table has done in this process (tests and measurements).
-#[cfg(test)]
-pub(crate) fn stats() -> blam_tags::tag_files::tag_groups::tag_instances::TagInstancesStats {
-    instances().stats()
 }
 
 thread_local! {
@@ -144,10 +143,8 @@ mod tests {
     use crate::core::game::GameId;
     use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
 
-    /// The switch is process-wide: the tests that turn it hold this.
-    static SWITCH: Mutex<()> = Mutex::new(());
+    use super::TEST_SWITCH as SWITCH;
 
     fn reach() -> Option<PathBuf> {
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);

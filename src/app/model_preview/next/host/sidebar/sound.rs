@@ -6,6 +6,12 @@
 //! (`editor::draw_sound_looping_player`, the player a `sound_looping` tag's
 //! own tab shows; it follows the default output device). Editing (height
 //! handle, import) is P4's; Enable acoustic is a P5 owner call.
+//!
+//! Scene sound (the unified sound engine, `crate::app::audio::scene`): its
+//! toggle and preview settings, and what the tab's playback world is doing
+//! (owners making sound, their tracks, live requests, the environment, the
+//! session's requests by state and recent outcomes with their reasons), and
+//! the selected placed object's animation audition (a preview override).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -54,8 +60,9 @@ fn start(cx: &CardCx<'_, '_>, force: bool) {
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     start(cx, true);
     overlay::card_toggles(ui, cx, CARD_SOUND);
+    draw_scene_sound(ui, cx);
     let Some(loaded) = cx.loaded.clone() else { return };
-    let Some(data) = sound::data(&loaded) else {
+    let Some(data) = sound::data(&cx.ctx, &loaded) else {
         if cx.edit.as_ref().and_then(|edit| edit.tags_root).is_none() {
             note(ui, "The sound scenery's sounds are read from the kit's tags folder, which this tab has none of.");
         } else {
@@ -64,6 +71,44 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
         return;
     };
     draw_data(ui, cx, &data);
+}
+
+/// The Scene sound section: the tab's playback world is keyed by its kit and
+/// tag (none in a headless view, which plays nothing).
+fn draw_scene_sound(ui: &mut egui::Ui, cx: &CardCx<'_, '_>) {
+    use crate::app::audio::scene;
+    ui.separator();
+    let key = cx.edit.as_ref().and_then(|edit| edit.kit).map(|kit| scene::PlaybackKey { kit, key: cx.tab_key.to_owned() });
+    scene::draw_scene_sound(ui, key.as_ref(), cx.game);
+    if let Some(key) = &key {
+        scene::draw_animation_audition(ui, key, selected_level_object(cx));
+    }
+    ui.separator();
+}
+
+/// The level object (`Level::objects` index) the selection's anchor is, if
+/// it is a placed object the level created.
+fn selected_level_object(cx: &CardCx<'_, '_>) -> Option<u32> {
+    let anchor = cx.tab_state::<EditorTabState, _>(|editor| editor.selection.anchor())?;
+    let SubjectRef::Placement { source, kind, block_index } = anchor else { return None };
+    let loaded = cx.loaded.as_ref()?;
+    let level = &loaded.level;
+    let index = level.objects.iter().position(|object| {
+        level.scenario.placements.get(object.placement as usize).is_some_and(|p| {
+            p.kind == kind && p.block_index == block_index && blam_sim::scenario::scenario_subjects::SubjectSource::from(p.source) == source
+        })
+    })?;
+    u32::try_from(index).ok()
+}
+
+/// A sound scenery's row text: its distances as the engine resolves them
+/// (`overlay::sound::resolve_scenery_distances`, class defaults included),
+/// so one with none resolved says so rather than "not read".
+fn scenery_summary(s: &SoundSceneryMarker) -> String {
+    if s.distance.is_none() && s.definition.is_some() {
+        return "no distance resolves (its sounds and classes give no maximum)".to_owned();
+    }
+    s.summary()
 }
 
 /// The sound scenery the selection's anchor is, if it is one.
@@ -81,7 +126,7 @@ fn draw_data(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, data: &Arc<SoundData>) 
             let index = s.subject.index().unwrap_or(0);
             let name = s.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("sound scenery {index}"));
             let definition = s.definition.as_deref().map_or(String::new(), |d| format!(" · {}", leaf(d)));
-            (s.subject, format!("{name}: {}{definition}", s.summary()), s.position)
+            (s.subject, format!("{name}: {}{definition}", scenery_summary(s)), s.position)
         })
         .collect();
     egui::CollapsingHeader::new("Sound scenery").id_salt(("scenario-sound-scenery", cx.tab_key)).default_open(true).show(ui, |ui| {

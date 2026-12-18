@@ -51,8 +51,8 @@ mod tests {
     /// the one whose children it gets: with no name and no object default,
     /// the model's first variant even when another is called `default`; the
     /// object's default when it names one; none for a name the model lacks.
-    /// The control: the preview's own pick (`default_variant_index`, which
-    /// a sky still uses) takes `default` over the first.
+    /// The preview's own pick (`default_variant_index`, which a sky still
+    /// uses) is the same rule with no name asked: the first, not `default`.
     #[test]
     fn a_placed_object_draws_the_variant_the_game_makes() {
         use crate::app::model_preview::data::model_preview_data; // TODO(h2): unresolved home
@@ -62,7 +62,7 @@ mod tests {
         let mut data = model_preview_data(String::new(), String::new(), LoadedRenderModel::default(), vec![variant("first"), variant("default"), variant("chosen")]);
         assert_eq!(level_variant_index(&data, None, true), Some(0), "no name: the first variant, not `default`");
         assert_eq!(level_variant_index(&data, Some(""), true), Some(0));
-        assert_eq!(level_variant_index(&data, None, false), Some(1), "the control: the preview's pick takes `default`");
+        assert_eq!(level_variant_index(&data, None, false), Some(0), "the preview's pick: the game's rule, the first");
         assert_eq!(level_variant_index(&data, Some("CHOSEN"), true), Some(2));
         assert_eq!(level_variant_index(&data, Some("missing"), true), None, "an unknown name is none in Halo 2");
         data.default_variant = Some("chosen".to_owned());
@@ -2252,6 +2252,8 @@ mod preview_memo {
 
     #[test]
     fn each_object_preview_is_read_once_per_load() {
+        // It turns the process-wide tag store off and on: hold its switch.
+        let _store_switch = crate::core::source::store::TEST_SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
         let file = tags.join("scenarios/solo/05a_deltaapproach/05a_deltaapproach.scenario");
         if !file.exists() {

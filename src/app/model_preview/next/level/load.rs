@@ -89,6 +89,12 @@ pub fn load_level_job_with_documents(ctx: &egui::Context, request: LevelRequest,
     LevelJob { rx: Mutex::new(rx), selection, cancel }
 }
 
+/// The shader translation cache's switch is process-wide: every test that
+/// turns it off holds this for its whole run, so a test measuring the memo
+/// never sees it off.
+#[cfg(test)]
+pub(crate) static TRANSLATION_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,6 +631,8 @@ use blam_render::render::render_visibility::visible_level;
     /// neither.
     #[test]
     fn the_program_memo_changes_no_shader() {
+        // It turns the process-wide translation cache off: hold its switch.
+        let _translation_switch = super::TRANSLATION_SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use blam_render::rasterizer::rasterizer_shader_definitions::ShaderStage;
         use blam_render::render::render_debug_structure::DebugColour;
         // The memo is what is measured: translations kept on disk would
@@ -1237,6 +1245,8 @@ mod tag_store_tests {
     /// cache off (the control). Prints the three times and the hits.
     #[test]
     fn a_level_loads_the_same_from_the_shader_cache() {
+        // It turns the process-wide translation cache off: hold its switch.
+        let _translation_switch = super::TRANSLATION_SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use blam_shade::translate::translation_cache;
         use blam_render::render::render_debug_structure::DebugColour;
         let folder = crate::core::test_kits::unique_temp_dir("level-shader-cache");
@@ -1308,6 +1318,8 @@ mod tag_store_tests {
     /// shared.
     #[test]
     fn a_level_loads_the_same_through_the_tag_store() {
+        // It turns the process-wide tag store off and on: hold its switch.
+        let _store_switch = crate::core::source::store::TEST_SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use blam_render::render::render_debug_structure::DebugColour;
         for (game, scenario) in [
             (GameId::Halo2, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa"),
@@ -1323,9 +1335,12 @@ mod tag_store_tests {
             }
             let run = |on: bool| {
                 store::set_enabled(on);
-                let before = store::stats();
+                // The load reads in a scope of its own, whose counts no
+                // other test reading the table at the same time can move
+                // (the table-wide `store::stats` could).
+                let pins = store::instances().load_scope();
                 let started = Instant::now();
-                let loaded = load_level_in_store(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
+                let loaded = store::within(&pins, || load_level_in_store(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
                     tags_root: tags.clone(),
                     kit_root: None,
                     game,
@@ -1334,14 +1349,14 @@ mod tag_store_tests {
                     document: None,
                     selection: None,
                 })
-                .expect("loads");
+                .expect("loads"));
                 let took = started.elapsed();
-                let after = store::stats();
+                let (parsed, shared) = pins.stats();
                 let shaders = match &loaded.scene.halo3 {
                     Some(halo3) => halo3.shaders.clone(),
                     None => loaded.scene.frame(DebugColour::Game).shaders,
                 };
-                (scene_print(&loaded.scene.scene), shaders, took, after.parsed - before.parsed, after.shared - before.shared)
+                (scene_print(&loaded.scene.scene), shaders, took, parsed, shared)
             };
             // A first load warms the machine for both (discarded); then the
             // store off and on twice each, alternating, the best of each

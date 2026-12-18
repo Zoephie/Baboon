@@ -29,6 +29,7 @@ use rodio::{DeviceTrait, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::app::kits::kit::KitId;
 
+pub(in crate::app) mod scene;
 mod waveform;
 pub(super) use waveform::{Waveform, channel_labels};
 
@@ -431,6 +432,22 @@ struct Engine {
     /// The name of the system default output device when this was opened,
     /// so a change of default is seen and the stream reopened on it.
     default_device: Option<String>,
+    /// The stream's channel count: the device's default output config,
+    /// which `OutputStream::try_from_device` opens the stream with. Scene
+    /// sound renders in the layout it picks (stereo, quad, 5.1 or 7.1;
+    /// research `device-output.md` #8); a sound played through a `Sink` is
+    /// converted by rodio as before.
+    channels: u16,
+}
+
+/// The channel count of the stream `OutputStream::try_from_device` opens on
+/// `device` (its default output config); stereo when the config cannot be
+/// read.
+fn stream_channels(device: &rodio::Device) -> u16 {
+    device
+        .default_output_config()
+        .map(|config| config.channels())
+        .unwrap_or(2)
 }
 
 impl Engine {
@@ -440,15 +457,16 @@ impl Engine {
     /// when there is no default and retries a default that just failed.
     /// The error is the last device's, for the status line.
     fn open(default: Option<&rodio::Device>, default_device: Option<&str>) -> Result<Self, String> {
-        let engine = |(stream, handle)| Self {
+        let engine = |(stream, handle), channels| Self {
             handle,
             _stream: stream,
             default_device: default_device.map(str::to_owned),
+            channels,
         };
         let mut last_error = None;
         if let Some(device) = default {
             match OutputStream::try_from_device(device) {
-                Ok(opened) => return Ok(engine(opened)),
+                Ok(opened) => return Ok(engine(opened, stream_channels(device))),
                 Err(error) => last_error = Some(error.to_string()),
             }
         }
@@ -461,7 +479,7 @@ impl Engine {
                 continue;
             }
             match OutputStream::try_from_device(&device) {
-                Ok(opened) => return Ok(engine(opened)),
+                Ok(opened) => return Ok(engine(opened, stream_channels(&device))),
                 Err(error) => last_error = Some(error.to_string()),
             }
         }
@@ -849,7 +867,13 @@ pub(super) struct AudioState {
     /// The tab the newest decode was started for, so closing it cancels the
     /// decode as well as the sound.
     decode_owner: Option<SoundOwner>,
+    /// Scene sound (the unified sound engine's playback, `scene`): its one
+    /// source plays on `engine`'s stream, apart from the audition's voice.
+    scene: scene::SceneAudio,
     engine: Option<Engine>,
+    /// Counts the output streams opened, so the scene source is played again
+    /// on each new one.
+    engine_generation: u64,
     /// Open an output device. Tests play to nothing unless they ask for
     /// one, and those that do run on `tests::on_the_audio_thread`.
     #[cfg(test)]
@@ -1664,23 +1688,40 @@ impl AudioState {
     /// finds no stream open yet, so a device plugged in later is used. The
     /// error says why no device opened.
     fn ensure_engine(&mut self) -> Result<&Engine, String> {
+        let (default, default_device) = self.default_output();
+        self.ensure_engine_on(default.as_ref(), default_device.as_deref())
+    }
+
+    /// The system default output device and its name (`None`, `None` in a
+    /// test that plays to nothing).
+    fn default_output(&self) -> (Option<rodio::Device>, Option<String>) {
+        #[cfg(test)]
+        if !self.output {
+            return (None, None);
+        }
+        let default = rodio::cpal::default_host().default_output_device();
+        let name = default.as_ref().and_then(|device| device.name().ok());
+        (default, name)
+    }
+
+    /// [`Self::ensure_engine`] with the default device already looked up.
+    fn ensure_engine_on(&mut self, default: Option<&rodio::Device>, default_device: Option<&str>) -> Result<&Engine, String> {
         #[cfg(test)]
         if !self.output {
             return Err("no audio output device".to_owned());
         }
-        let default = rodio::cpal::default_host().default_output_device();
-        let default_device = default.as_ref().and_then(|device| device.name().ok());
         let current = self
             .engine
             .as_ref()
-            .is_some_and(|engine| engine.default_device == default_device);
+            .is_some_and(|engine| engine.default_device.as_deref() == default_device);
         if !current {
             // A paused sound resumes where it is, on the new stream.
             if let Some(voice) = &mut self.voice {
                 voice.detach();
             }
             self.engine = None;
-            self.engine = Some(Engine::open(default.as_ref(), default_device.as_deref())?);
+            self.engine = Some(Engine::open(default, default_device)?);
+            self.engine_generation += 1;
         }
         self.engine
             .as_ref()
@@ -1773,6 +1814,56 @@ impl AudioState {
         {
             self.voice = None;
         }
+        // Scene sound: a closed tab's playback world retires (spec §10.2:
+        // close always retires).
+        self.scene.follow_tabs(|key| {
+            is_open(&SoundOwner {
+                kit: key.kit,
+                key: key.key.clone(),
+            })
+        });
+    }
+
+    /// Scene sound's update (`scene::SceneAudio::process`): opens the output
+    /// stream it plays on when scene sound is on (checked once a second, as
+    /// the default device may change), then routes feedback, plans, the
+    /// previews' steps and focus. `prefs` are the preferences' scene sound
+    /// settings; the Sound card's edits are written back into them.
+    ///
+    /// The output recovers by itself (audit g5:241, `wwise-reset.md`): a
+    /// stream that stopped reading or refused the scene's source is dropped
+    /// and reopened (`SceneAudio::output_stalled`; the reattachment tells
+    /// the session the endpoint changed), and a failed open is retried with
+    /// a growing wait until it gives up, which the card shows with a Retry;
+    /// a new default endpoint starts it again.
+    pub(super) fn process_scene(&mut self, ctx: &egui::Context, prefs: &mut scene::SceneSoundPrefs) {
+        let now = ctx.input(|input| input.time);
+        if self.scene.wants_output(ctx, now) {
+            let (default, endpoint) = self.default_output();
+            if self.scene.output_stalled(now, endpoint.as_deref()) && self.engine.is_some() {
+                // The stream is lost: the clip player's paused voice resumes
+                // on the reopened one, as on a change of default.
+                if let Some(voice) = &mut self.voice {
+                    voice.detach();
+                }
+                self.engine = None;
+            }
+            if self.scene.output_due(now, endpoint.as_deref())
+                && let Err(error) = self.ensure_engine_on(default.as_ref(), endpoint.as_deref())
+            {
+                self.scene.output_failed(now, &error, endpoint.as_deref());
+            }
+        }
+        // The stream's channel count picks scene sound's layout for the
+        // attachment (`SceneAudio::set_output_channels`).
+        if let Some(engine) = &self.engine {
+            self.scene.set_output_channels(engine.channels);
+        }
+        let output = self
+            .engine
+            .as_ref()
+            .map(|engine| (&engine.handle, self.engine_generation));
+        self.scene.process(ctx, prefs, output);
     }
 
     /// Whether the voice belongs to the tab this action came from: transport

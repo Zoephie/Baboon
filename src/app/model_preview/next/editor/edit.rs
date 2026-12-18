@@ -1454,6 +1454,13 @@ fn submit(cx: &mut CardCx<'_, '_>, batch: EditBatch) -> Result<(), String> {
         return Err(why);
     }
     with_tab_state::<EditorTabState, _>(&cx.ctx, cx.tab_key, |editor| apply_selection(editor, &after));
+    // Scene sound keeps each surviving owner's identity across the reload a
+    // delete brings: the rows after a deleted one move up.
+    if let SelectionAfter::Deleted(order) = &after {
+        use crate::app::model_preview::next::host::panel::{PlacementRowEdit, note_placement_row_edits};
+        let edits: Vec<PlacementRowEdit> = order.iter().cloned().map(PlacementRowEdit::Deleted).collect();
+        note_placement_row_edits(&cx.ctx, cx.tab_key, &edits);
+    }
     for why in &skipped {
         cx.log(LogLevel::Warning, format!("{label}: {why}"));
     }
