@@ -63,6 +63,7 @@ fn attached(tag: H4LightTag) -> H4Light {
     H4Light {
         object: 0,
         node: 0,
+        marker: String::new(),
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
         up: [0.0, 0.0, 1.0],
@@ -108,6 +109,8 @@ fn white_point() -> H4LightTag {
         diffuse: 1.0,
         first_person_only: false,
         always_on_for_weapon: false,
+        lens_flare: None,
+        never_priority_cull: false,
     }
 }
 

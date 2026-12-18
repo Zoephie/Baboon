@@ -29,7 +29,22 @@ mod tests {
         let built = reach_decorator_set_draw(&crate::app::model_preview::load::render_host::render_host(), &source, &frame).expect("a decorator set").expect("it builds");
         eprintln!("{} blocks, {} instances, notes {:?}", built.built.blocks, built.built.instances, built.built.notes);
         assert!(built.built.blocks > 0 && !built.scene.instances.is_empty(), "{:?}", built.built.notes);
-        assert_eq!(built.scene.materials.len(), built.scene.instances.len(), "a material per block and level");
+        // A material per block and level; under it, the block's types each
+        // drawn as an instanced call of their own (the game's per type:
+        // `c_decorator_lod_renderer::render_with_decimation` M `0x140832580`),
+        // so a block of several types has more instances than materials.
+        let scene = &built.scene;
+        let mut by_block: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, usize>> = std::collections::BTreeMap::new();
+        for instance in &scene.instances {
+            let material = scene.meshes[instance.mesh.0 as usize].desc.parts[0].material.0;
+            *by_block.entry(instance.pick.0).or_default().entry(material).or_default() += 1;
+        }
+        assert_eq!(by_block.len(), built.built.blocks, "an instance set per block");
+        let levels = by_block.values().next().map_or(0, std::collections::BTreeMap::len);
+        assert!(levels > 0 && by_block.values().all(|materials| materials.len() == levels), "every block draws the set's levels, each its own material: {by_block:?}");
+        let drawn: std::collections::BTreeSet<u32> = by_block.values().flat_map(|materials| materials.keys().copied()).collect();
+        assert_eq!(drawn.len(), scene.materials.len(), "a material per block and level, none shared between blocks or left undrawn");
+        assert_eq!(scene.materials.len(), built.built.blocks * levels, "a material per block and level");
         assert!(!built.built.stages.is_empty());
         let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), Some(&source), &frame, &[]).expect("the draws build");
         assert_eq!(draws[0].name(), "Reach decorators", "{notes:?}");

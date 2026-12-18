@@ -38,7 +38,17 @@ mod tests {
         let mut shaders = H4Shaders::new(&crate::app::model_preview::load::render_host::render_host(), &source);
         let (imposters, built) = h4_imposters_layer(&mut scene, &found, &source, &mut shaders);
         println!("ca_warhouse imposters: {:?}; notes {:?}", built.placed, built.notes);
-        assert!(built.placed.imposters > 100 && built.placed.notes.is_empty(), "{:?}", built.placed);
+        // The imposters of a group no cluster lists are left out, as the
+        // game's collector never reaches it (`AddInstanceGroupsToVisibilityViaFrusta`
+        // X 0x82AA1450, M 0x14077D4F0). ca_warhouse's rebuilt groups hold
+        // two such groups: prefab `ca_unsc_monitor_52`'s frame and screen (bsp 0, inside
+        // the wall's collision at x ≈ −11.4) and a `ca_skyship` part (bsp 1,
+        // z −26..−20, below the level), whose 125 sample points
+        // `add_instance_to_clusters` (X 0x82DE9440, M 0x140154F40) locates
+        // in no leaf (`bsp3d_test_point` −1 for each), so the game's
+        // rebuild lists them in no cluster either.
+        assert_eq!(built.placed.unreached, 2, "{:?}", built.placed);
+        assert!(built.placed.imposters > 100 && built.placed.notes.iter().all(|n| n.contains("no cluster's list")), "{:?}", built.placed);
         assert_eq!(built.placed.rainbow_boxes, 0);
         let bounds = scene.meshes.iter().fold(blam_tags::math::real_math::Aabb::EMPTY, |b, m| b.union(m.desc.bounds));
         let (centre, radius) = (bounds.center(), bounds.radius());

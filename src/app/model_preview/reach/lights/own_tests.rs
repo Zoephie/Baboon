@@ -68,6 +68,9 @@ fn white_light_tag() -> ReachLightTag {
         intensity: named(&one),
         intensity_scale: 1.0,
         destroy_after: 0.0,
+        lens_flare: None,
+        priority: (0, 0),
+        never_priority_cull: false,
     }
 }
 
@@ -80,6 +83,7 @@ fn a_scaled_light_without_a_change_colour_still_takes_its_scale() {
         forward: [1.0, 0.0, 0.0],
         up: [0.0, 0.0, 1.0],
         only_under: None,
+        marker: String::new(),
         scale_by: "power".to_owned(),
         change_color: None,
         tag: Arc::new(white_light_tag()),
@@ -113,6 +117,7 @@ fn a_light_gives_none_while_its_scale_reads_0() {
         forward: [1.0, 0.0, 0.0],
         up: [0.0, 0.0, 1.0],
         only_under: None,
+        marker: String::new(),
         scale_by: "power".to_owned(),
         change_color: None,
         tag: Arc::new(white_light_tag()),
@@ -168,6 +173,7 @@ fn kit_reach_forced_lights_are_dark_while_their_scale_reads_0() {
                 forward: [1.0, 0.0, 0.0],
                 up: [0.0, 0.0, 1.0],
                 only_under: None,
+                marker: String::new(),
                 scale_by: attachment.scale_by.clone(),
                 change_color: attachment.change_color,
                 tag: Arc::new(read_light_tag(&reader, &attachment.path)?),
@@ -222,6 +228,7 @@ fn a_frustum_with_no_angle_and_a_scaled_node_give_finite_unit_axes() {
         forward: [1.0, 0.0, 0.0],
         up: [0.0, 0.0, 1.0],
         only_under: None,
+        marker: String::new(),
         scale_by: String::new(),
         change_color: None,
         tag: Arc::new(ReachLightTag {
