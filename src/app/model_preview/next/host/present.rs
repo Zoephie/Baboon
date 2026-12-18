@@ -178,7 +178,7 @@ mod card_on_screen {
             self.time += 1.0 / 60.0;
             let input = egui::RawInput { screen_rect: Some(Self::page()), time: Some(self.time), focused: true, ..Default::default() };
             let output = self.ctx.run_ui(input, |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(Self::page()), |ui| draw_panel(ui, tag, None));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(Self::page()), |ui| draw_panel(ui, tag, None, None));
             });
             let texts = output
                 .shapes

@@ -40,6 +40,8 @@ use crate::app::model_preview::next::overlay::ai::{CUES, OBJECTIVE_FIRING_POINTS
 use crate::app::model_preview::next::overlay::{self, CARD_AI_OBJECTIVES, OverlayKind, count_line, with_overlay_state};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
 use crate::app::ui_kit::style::subtle_dark;
+use crate::app::editor::FieldEditContext;
+use crate::app::editor::objectives::ObjectivesViewState;
 use crate::app::ui_kit::{CheckboxUi as _, ValueComboBox};
 
 pub const CARD: CardDef = CardDef {
@@ -238,12 +240,43 @@ pub struct ObjectivesWindow {
     pub objective: usize,
     /// The highlighted task (its index in `tasks`).
     pub task: Option<usize>,
+    /// The objective last handed to the editor: a different `objective`
+    /// means the card's picker chose another.
+    pub synced: Option<usize>,
+    /// Asked from outside the window (a Hierarchy row): show this objective,
+    /// and select this task in it.
+    pub request: Option<(usize, Option<usize>)>,
 }
 
 /// Open the window for `tab_key` (the AI card's button, the hierarchy's
 /// `aiob` node through the card's reveal).
 pub fn open(ctx: &egui::Context, tab_key: &str) {
     with_tab_state::<ObjectivesWindow, _>(ctx, tab_key, |window| window.open = true);
+    ctx.request_repaint();
+}
+
+/// The window's area picking, per tab: while it is armed (the window open
+/// on a task, picking on, the tag editable), a click on an area in the view
+/// is kept in `clicks` for the window to add to or take from the task,
+/// rather than selecting what was clicked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AreaPicking {
+    /// The window's Pick areas box is cleared.
+    pub off: bool,
+    pub armed: bool,
+    /// The objective's zone: the only zone whose area volumes a click finds.
+    pub zone: Option<u32>,
+    /// `(zone, area)` of each area clicked since the window last drew.
+    pub clicks: Vec<(u16, u16)>,
+}
+
+/// Open the window for `tab_key` on `objective`, selecting `task` in it (a
+/// Hierarchy row of an objective or a task).
+pub fn show(ctx: &egui::Context, tab_key: &str, objective: usize, task: Option<usize>) {
+    with_tab_state::<ObjectivesWindow, _>(ctx, tab_key, |window| {
+        window.open = true;
+        window.request = Some((objective, task));
+    });
     ctx.request_repaint();
 }
 
@@ -320,12 +353,99 @@ fn render_check(ui: &mut egui::Ui, ctx: &egui::Context, tab_key: &str, game: Gam
 /// The AI Objectives window for the tab, while it is open. The panel calls
 /// it every frame (a lead line); it also keeps Render Firing Points'
 /// highlight in step with the window's objective and task.
-pub fn draw_window(ctx: &egui::Context, tab_key: &str, tag: &TagFile, game: Option<GameId>) {
+///
+/// With the scenario's AI Objectives page state and the tab's edit context
+/// (`page`, `edit`), the window is that page's editor, sharing its state
+/// with the page's own tab; without them (a scenario outside its own pane),
+/// the read-only task grid.
+pub fn draw_window(
+    ctx: &egui::Context,
+    tab_key: &str,
+    tag: &TagFile,
+    game: Option<GameId>,
+    edit: Option<&mut FieldEditContext<'_>>,
+    page: Option<&mut ObjectivesViewState>,
+) {
     let Some(game) = game.filter(|&game| GameSet::H3_ON.contains(game)) else { return };
     let mut window = with_tab_state::<ObjectivesWindow, _>(ctx, tab_key, |window| *window);
     let root = tag.root();
     let before = window;
-    if window.open {
+    if let (Some(edit), Some(page)) = (edit, page) {
+        follow_page(&mut window, page);
+        let mut picking = with_tab_state::<AreaPicking, _>(ctx, tab_key, std::mem::take);
+        take_area_clicks(root, page, edit, &picking.clicks);
+        picking.clicks.clear();
+        if window.open {
+            let mut open = true;
+            let name = blam_tags::objectives::objective(tag, page.objective)
+                .map(|objective| blam_tags::objectives::text_of(&objective, "name"))
+                .unwrap_or_default();
+            // Opens at about two thirds of the window's width and over half
+            // its height, so the task table and the task's fields fit side
+            // by side; never smaller than 900 x 460.
+            let screen = ctx.content_rect().size();
+            let size = egui::vec2((screen.x * 0.65).max(900.0), (screen.y * 0.55).max(460.0)).min(screen * 0.95);
+            egui::Window::new("AI Objectives")
+                .id(egui::Id::unique(("scenario-ai-objectives-editor", tab_key)))
+                .open(&mut open)
+                .resizable(true)
+                .default_size(size)
+                .min_size(egui::vec2(420.0, 240.0))
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(if name.is_empty() { "No objective" } else { name.as_str() }).strong())
+                            .on_hover_text("Pick the objective in the Hierarchy (Objectives), or in the AI Objectives card");
+                        ui.separator();
+                        for kind in [&OBJECTIVE_FIRING_POINTS, &CUES, &PERFORMANCES] {
+                            render_check(ui, ctx, tab_key, game, kind);
+                        }
+                        ui.separator();
+                        let mut on = !picking.off;
+                        ui.add_enabled(edit.editable, crate::app::ui_kit::ThemedCheckbox::new(&mut on, "Pick areas"))
+                            .on_hover_text("With a task selected, a click on an area in the view adds it to the task's areas, or takes it out if the task has it. Reach and Halo 4: click in the area's volume; Halo 3 and ODST: click one of its firing positions.");
+                        picking.off = !on;
+                    });
+                    ui.separator();
+                    crate::app::editor::objectives::draw_objectives_window(ui, tag, page, edit);
+                });
+            window.open = open;
+        }
+        window.objective = page.objective;
+        window.synced = Some(page.objective);
+        window.task = page.selected_task();
+        picking.armed = window.open && !picking.off && edit.editable && window.task.is_some();
+        picking.zone = block(root, "ai objectives")
+            .get(page.objective)
+            .and_then(|objective| u32::try_from(objective.read_block_index("zone index")).ok());
+        // While the window is open, the view draws only that zone's areas;
+        // while a task is selected in it, it draws them even with the area
+        // checkboxes off.
+        let shown = crate::app::model_preview::next::overlay::ai::AreaZoneFilter {
+            zone: picking.zone.filter(|_| window.open),
+            editing: window.open && window.task.is_some(),
+            firing_positions: crate::app::model_preview::next::overlay::ai::AreaZoneFilter::picks_by_firing_position(game),
+        };
+        with_tab_state::<crate::app::model_preview::next::overlay::ai::AreaZoneFilter, _>(ctx, tab_key, |filter| {
+            if *filter != shown {
+                *filter = shown;
+            }
+        });
+        // The edited task's areas colour the view's areas, as in Sapien.
+        let task_areas = crate::app::model_preview::next::overlay::ai::TaskAreaTypes {
+            editing: shown.editing,
+            areas: if shown.editing { task_area_types(root, page.objective, window.task) } else { Vec::new() },
+        };
+        with_tab_state::<crate::app::model_preview::next::overlay::ai::TaskAreaTypes, _>(ctx, tab_key, |kept| {
+            if *kept != task_areas {
+                *kept = task_areas;
+            }
+        });
+        with_tab_state::<AreaPicking, _>(ctx, tab_key, |kept| {
+            // Clicks made while this was out are kept for the next frame.
+            picking.clicks.append(&mut kept.clicks);
+            *kept = picking;
+        });
+    } else if window.open {
         let list = objectives(root);
         let mut open = true;
         egui::Window::new("AI Objectives")
@@ -361,6 +481,72 @@ pub fn draw_window(ctx: &egui::Context, tab_key: &str, tag: &TagFile, game: Opti
             highlight.areas = areas;
         }
     });
+}
+
+/// Task `task` of objective `objective`: each of its areas as `(zone, area)`
+/// with the area type it gives it.
+fn task_area_types(root: TagStruct<'_>, objective: usize, task: Option<usize>) -> Vec<((u16, u16), i16)> {
+    let Some(task) = task else { return Vec::new() };
+    let Some(task) = block(root, "ai objectives").get(objective).and_then(|o| o.field("tasks")?.as_block()?.element(task)) else {
+        return Vec::new();
+    };
+    let Some(areas) = task.field("areas").and_then(|f| f.as_block()) else { return Vec::new() };
+    areas
+        .iter()
+        .filter_map(|area| {
+            let zone = u16::try_from(area.read_block_index("zone")).ok()?;
+            let index = u16::try_from(area.read_block_index("area")).ok()?;
+            let kind = area.read_int_any("area type").and_then(|v| i16::try_from(v).ok()).unwrap_or(0);
+            Some(((zone, index), kind))
+        })
+        .collect()
+}
+
+/// Each area clicked in the view, added to or taken from the page's selected
+/// task. An area must be in its objective's zone, where Sapien's tasks take
+/// their areas from: one from another zone is refused with a note.
+fn take_area_clicks(root: TagStruct<'_>, page: &ObjectivesViewState, edit: &mut FieldEditContext<'_>, clicks: &[(u16, u16)]) {
+    let Some(task) = page.selected_task() else { return };
+    if clicks.is_empty() || !edit.editable {
+        return;
+    }
+    let objective = page.objective;
+    let own_zone = block(root, "ai objectives")
+        .get(objective)
+        .and_then(|objective| u16::try_from(objective.read_block_index("zone index")).ok());
+    let zones = block(root, "zones");
+    let zone_name = |zone: u16| zones.get(usize::from(zone)).and_then(|z| z.field("name").and_then(field_text)).unwrap_or_else(|| format!("zone {zone}"));
+    for &(zone, area) in clicks {
+        if own_zone != Some(zone) {
+            let said = match own_zone {
+                Some(own) => format!(
+                    "That area is in {}, not {}, the objective's zone: its tasks take their areas from there.",
+                    zone_name(zone),
+                    zone_name(own)
+                ),
+                None => "Set the objective's zone first: its tasks take their areas from there.".to_owned(),
+            };
+            if let Some(status) = edit.status.as_deref_mut() {
+                *status = crate::app::status::Status::error(said);
+            }
+            continue;
+        }
+        edit.ops.objective_ops.push(crate::core::document::ops::ObjectiveOp {
+            objective,
+            edit: crate::core::document::ops::ObjectiveEdit::ToggleArea { task, zone: usize::from(zone), area: usize::from(area) },
+        });
+    }
+}
+
+/// Bring the page to what was asked of the window since last frame: a
+/// Hierarchy row's objective and task, or another objective picked in the
+/// card.
+fn follow_page(window: &mut ObjectivesWindow, page: &mut ObjectivesViewState) {
+    if let Some((objective, task)) = window.request.take() {
+        page.show_task(objective, task);
+    } else if window.synced.is_some_and(|synced| synced != window.objective) {
+        page.show_task(window.objective, None);
+    }
 }
 
 /// The task grid: a header, then a row per task (indented by depth); a click
@@ -518,6 +704,7 @@ mod tests {
             (GameId::Halo3, "levels\\solo\\040_voi\\040_voi"),
             (GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100"),
             (GameId::HaloReach, "levels\\solo\\m60\\m60"),
+            (GameId::Halo4, "environments\\solo\\m40_invasion\\m40_chopper_design"),
         ] {
             let tags = crate::core::test_kits::kit_tags(game);
             if !tags.is_dir() {
@@ -538,6 +725,66 @@ mod tests {
             let rows: usize = (0..list.len()).map(|o| grid_rows(root, game, o).len()).sum();
             println!("{game:?} {path}: {} objectives, {tasks} tasks, {rows} rows", list.len());
             assert_eq!(rows, tasks);
+        }
+    }
+
+    /// Kit levels: tasks' areas read in every game with objectives (the
+    /// colours by task come from them), and each points at an area the AI
+    /// shapes draw. Prints each level's first task with areas, and where
+    /// they are, for a look on screen.
+    #[test]
+    fn kit_task_areas_read_in_every_game() {
+        use blam_sim::scenario::scenario_ai_shapes::read_ai_shapes;
+        for (game, path) in [
+            (GameId::Halo3, "levels\\solo\\030_outskirts\\030_outskirts"),
+            (GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100"),
+            (GameId::HaloReach, "levels\\solo\\m10\\m10"),
+            (GameId::Halo4, "environments\\solo\\m40_invasion\\m40_chopper_design"),
+        ] {
+            let tags = crate::core::test_kits::kit_tags(game);
+            if !tags.is_dir() {
+                println!("{game:?}: no kit, skipped");
+                continue;
+            }
+            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
+            let Ok(tag) = provider.read_tag("scenario", path) else {
+                println!("{game:?} {path}: skipped");
+                continue;
+            };
+            let root = tag.root();
+            let shapes = read_ai_shapes(root, game);
+            let mut with_areas = 0;
+            let mut printed = false;
+            for (o, objective) in objectives(root).iter().enumerate() {
+                for t in 0..objective.tasks {
+                    let areas = task_area_types(root, o, Some(t));
+                    if areas.is_empty() {
+                        continue;
+                    }
+                    with_areas += 1;
+                    for &((zone, area), _) in &areas {
+                        let found = shapes.zones.iter().find(|z| z.index == u32::from(zone)).and_then(|z| z.areas.iter().find(|a| a.index == u32::from(area)));
+                        assert!(found.is_some(), "{game:?} objective {o} task {t}: area ({zone}, {area}) not among the shapes");
+                    }
+                    if !printed {
+                        printed = true;
+                        let ((zone, area), _) = areas[0];
+                        let fps: Vec<_> = shapes
+                            .zones
+                            .iter()
+                            .filter(|z| z.index == u32::from(zone))
+                            .flat_map(|z| z.firing_positions.iter())
+                            .filter(|f| f.area == Some(area))
+                            .map(|f| f.point.position)
+                            .collect();
+                        let n = fps.len().max(1) as f32;
+                        let at = fps.iter().fold([0.0f32; 3], |s, p| [s[0] + p.x / n, s[1] + p.y / n, s[2] + p.z / n]);
+                        println!("{game:?}: objective {o} ({}) task {t}: areas {areas:?}; first area's points average {at:?}", objective.name);
+                    }
+                }
+            }
+            println!("{game:?} {path}: {with_areas} tasks with areas");
+            assert!(with_areas > 0, "{game:?}: no task's areas read");
         }
     }
 }

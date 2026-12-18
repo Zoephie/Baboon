@@ -369,6 +369,10 @@ pub(in crate::app) fn draw_foundation_value_row(
         edit.buffers.give_back_row_key(buffer_key);
         return;
     }
+    if edit.can_edit(meta) && matches!(value, TagFieldData::LongString(_)) && is_script_source(path) {
+        draw_script_source_row(ui, FieldRow { meta, depth, path }, &formatted, field_suffix(meta, type_name).as_str(), edit);
+        return;
+    }
     if edit.can_edit(meta) && is_text_editable_value(value) {
         draw_foundation_editable_text_row(
             ui,
@@ -831,6 +835,175 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
     });
     edit.buffers.give_back_row_key(buffer_key);
+}
+
+/// Whether `path` names a HaloScript fragment's source (an objective task's
+/// activation script, among others): its last field is `script source`.
+fn is_script_source(path: &str) -> bool {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    let name = last.split_once('[').map_or(last, |(name, _)| name);
+    name.split_once('#').map_or(name, |(name, _)| name) == "script source"
+}
+
+/// A script's source: the usual box, and on a click a larger editor that
+/// pops out below it, with room to read the whole script. Enter, or a click
+/// outside it, keeps what was typed; Shift+Enter starts a new line; Escape
+/// puts the old text back.
+fn draw_script_source_row(ui: &mut Ui, row: FieldRow<'_>, value: &str, suffix: &str, edit: &mut FieldEditContext<'_>) {
+    let FieldRow { meta, depth: _, path } = row;
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
+    let id = edit.widget_id(("text", &buffer_key));
+    let popout = id.with("script popout");
+    let editor_id = popout.with("text");
+    let draft = edit.buffers.draft_mut(&buffer_key, value);
+    let mut open: bool = ui.ctx().data(|data| data.get_temp(popout)).unwrap_or(false);
+    draw_foundation_cell_row_with_min_width(ui, meta, suffix, 300.0, |ui, available_width| {
+        let width = foundation_value_width(ui, &draft.text, available_width);
+        let response = foundation_value_cell(ui, &mut draft.text, width, id, true);
+        draft.note_response(&response);
+        // Where the click put the small box's cursor is where the editor's
+        // starts, so one click opens it ready to type there.
+        let mut start_at = None;
+        if !open && (response.gained_focus() || response.clicked()) {
+            open = true;
+            start_at = egui::TextEdit::load_state(ui.ctx(), id)
+                .and_then(|s| s.cursor.char_range())
+                .map(|range| range.primary.index.0);
+        }
+        // While the editor is out, the box below it never keeps the focus:
+        // typing goes to the editor alone.
+        if open && response.has_focus() {
+            response.surrender_focus();
+        }
+        if !open {
+            if draft.should_commit(ui, &response) {
+                edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
+            }
+            draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
+            return;
+        }
+        let (end, editor, _) = draw_script_popout(ui, popout, editor_id, response.rect, &mut draft.text, start_at);
+        draft.note_response(&editor);
+        match end {
+            ScriptPopoutEnd::Open => {}
+            ScriptPopoutEnd::Cancel => {
+                draft.restore_baseline();
+                draft.mark_committed();
+                open = false;
+            }
+            ScriptPopoutEnd::Keep => {
+                if draft.changed {
+                    edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
+                    draft.mark_committed();
+                }
+                open = false;
+            }
+        }
+        draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
+    });
+    ui.ctx().data_mut(|data| {
+        if open {
+            data.insert_temp(popout, true);
+        } else {
+            data.remove::<bool>(popout);
+        }
+    });
+    edit.buffers.give_back_row_key(buffer_key);
+}
+
+/// How a frame of [`draw_script_popout`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum ScriptPopoutEnd {
+    /// Still open.
+    Open,
+    /// Enter, or a click outside it and outside `cell`: keep the text.
+    Keep,
+    /// Escape: put the old text back.
+    Cancel,
+}
+
+/// The larger script editor that pops out below `cell`, a script's small box,
+/// editing `text`, with the focus. Enter, or a click outside it, keeps the
+/// text (Shift+Enter starts a new line); Escape cancels. The caller keeps
+/// whether it is open, under `popout`, passes `start_at` (the character the
+/// cursor starts at) on the frame it opens, and surrenders the small box's
+/// focus while it is open. Returns how the frame ended,
+/// the editor's response and where the pop-out is.
+pub(in crate::app) fn draw_script_popout(
+    ui: &Ui,
+    popout: egui::Id,
+    editor_id: egui::Id,
+    cell: egui::Rect,
+    text: &mut String,
+    start_at: Option<usize>,
+) -> (ScriptPopoutEnd, egui::Response, egui::Rect) {
+    // On the frame it opens: the cursor where the small box was clicked.
+    if let Some(at) = start_at {
+        let mut state = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+        let at = at.min(text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        state.store(ui.ctx(), editor_id);
+    }
+    let shown = egui::Area::new(popout)
+        .order(egui::Order::Foreground)
+        .fixed_pos(cell.left_bottom() + Vec2::new(0.0, 2.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                // Taken before the editor sees them: Enter keeps the text
+                // rather than starting a line, Escape puts it back.
+                let enter = ui.input_mut(|i| consume_bare_key(i, egui::Key::Enter));
+                let escape = ui.input_mut(|i| consume_bare_key(i, egui::Key::Escape));
+                let editor = ui.add(
+                    egui::TextEdit::multiline(text)
+                        .id(editor_id)
+                        .code_editor()
+                        .desired_width(cell.width().max(560.0))
+                        .desired_rows(6),
+                );
+                if !editor.has_focus() {
+                    editor.request_focus();
+                }
+                ui.label(
+                    RichText::new("Enter keeps it · Shift+Enter for a new line · Escape cancels")
+                        .small()
+                        .color(subtle_dark()),
+                );
+                (enter, escape, editor)
+            })
+            .inner
+        });
+    let (enter, escape, editor) = shown.inner;
+    let clicked_outside =
+        ui.input(|i| pressed_at(i).is_some_and(|p| !shown.response.rect.contains(p) && !cell.contains(p)));
+    let end = if escape {
+        ScriptPopoutEnd::Cancel
+    } else if enter || clicked_outside {
+        ScriptPopoutEnd::Keep
+    } else {
+        ScriptPopoutEnd::Open
+    };
+    (end, editor, shown.response.rect)
+}
+
+/// Where a mouse button went down this frame. Read from the events: a quick
+/// click, pressed and let go within one frame, leaves no press origin.
+pub(in crate::app) fn pressed_at(input: &egui::InputState) -> Option<egui::Pos2> {
+    input.events.iter().find_map(|event| match event {
+        egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
+        _ => None,
+    })
+}
+
+/// Take a press of `key` with no modifier held at all. egui's own
+/// `consume_key` ignores Shift, so it would take Shift+Enter, which starts a
+/// new line in the script editor, as a plain Enter.
+fn consume_bare_key(input: &mut egui::InputState, key: egui::Key) -> bool {
+    let before = input.events.len();
+    input.events.retain(|event| {
+        !matches!(event, egui::Event::Key { key: k, pressed: true, modifiers, .. }
+            if *k == key && modifiers.is_none())
+    });
+    input.events.len() != before
 }
 
 /// The game's data definitions, read once per definitions folder and game. A
@@ -1623,6 +1796,114 @@ pub(in crate::app) fn draw_foundation_flags_row(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn script_source_paths_are_recognised() {
+        assert!(is_script_source("ai objectives#191[2]/tasks#7[0]/activation script#30[0]/script source#1"));
+        assert!(is_script_source("script source"));
+        assert!(!is_script_source("ai objectives#191[2]/tasks#7[0]/activation script#30[0]/script name#0"));
+        assert!(!is_script_source("script sources"));
+    }
+
+    /// Draw a script source row for `frames` frames of `events` each and
+    /// return the edits it queued, and where its box was.
+    fn script_source_frames(frames: Vec<Vec<egui::Event>>) -> (Vec<crate::core::document::ops::PendingFieldEdit>, egui::Rect) {
+        let path = "ai objectives[0]/tasks[0]/activation script[0]/script source";
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        let mut cell = egui::Rect::NOTHING;
+        let mut pending = Vec::new();
+        super::with_test_edit_context(|edit| {
+            for (frame, events) in frames.into_iter().enumerate() {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                    time: Some(frame as f64 / 60.0),
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        draw_script_source_row(
+                            ui,
+                            FieldRow { meta: &field_display_meta("script source"), depth: 1, path },
+                            "(= 1 1)",
+                            "long string",
+                            edit,
+                        );
+                        if let Some(response) = ctx.read_response(edit.widget_id(("text", format!("{}|{path}", edit.tag_key)))) {
+                            cell = response.rect;
+                        }
+                    });
+                });
+            }
+            pending = edit.ops.pending.clone();
+        });
+        (pending, cell)
+    }
+
+    fn click_at(pos: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        vec![vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], Vec::new(), Vec::new()]
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// A click opens the larger editor; typing goes into it, and Enter
+    /// keeps the text as one edit of the field.
+    #[test]
+    fn the_script_source_pops_out_and_enter_keeps_it() {
+        let (_, cell) = script_source_frames(vec![Vec::new(); 2]);
+        let mut frames = vec![Vec::new()];
+        frames.extend(click_at(cell.center()));
+        frames.push(vec![key(egui::Key::End, egui::Modifiers::NONE), egui::Event::Text(" ; more".into())]);
+        frames.push(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        frames.push(Vec::new());
+        let (pending, _) = script_source_frames(frames);
+        let edits: Vec<_> = pending.iter().map(|edit| (edit.path.as_str(), edit.input.as_str())).collect();
+        assert_eq!(edits, vec![("ai objectives[0]/tasks[0]/activation script[0]/script source", "(= 1 1) ; more")]);
+    }
+
+    /// The editor's cursor starts where the click put the box's: one click
+    /// and the typing lands there, at the start or at the end.
+    #[test]
+    fn the_script_editor_starts_where_the_box_was_clicked() {
+        let (_, cell) = script_source_frames(vec![Vec::new(); 2]);
+        for (at, expect) in [(egui::pos2(cell.left() + 3.0, cell.center().y), "Z(= 1 1)"), (cell.right_center() - egui::vec2(3.0, 0.0), "(= 1 1)Z")] {
+            let mut frames = vec![Vec::new()];
+            frames.extend(click_at(at));
+            frames.push(vec![egui::Event::Text("Z".into())]);
+            frames.push(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+            frames.push(Vec::new());
+            let (pending, _) = script_source_frames(frames);
+            assert_eq!(pending.iter().map(|edit| edit.input.as_str()).collect::<Vec<_>>(), vec![expect], "click at {at:?}");
+        }
+    }
+
+    #[test]
+    fn shift_enter_starts_a_line_and_a_click_outside_keeps_the_text() {
+        let (_, cell) = script_source_frames(vec![Vec::new(); 2]);
+        let mut frames = vec![Vec::new()];
+        frames.extend(click_at(cell.center()));
+        frames.push(vec![key(egui::Key::End, egui::Modifiers::NONE), key(egui::Key::Enter, egui::Modifiers::SHIFT), egui::Event::Text("x".into())]);
+        frames.extend(click_at(egui::pos2(880.0, 580.0)));
+        let (pending, _) = script_source_frames(frames);
+        assert_eq!(pending.len(), 1, "one edit, on the click outside");
+        assert_eq!(pending[0].input, "(= 1 1)\nx");
+    }
+
+    #[test]
+    fn escape_closes_the_script_editor_without_an_edit() {
+        let (_, cell) = script_source_frames(vec![Vec::new(); 2]);
+        let mut frames = vec![Vec::new()];
+        frames.extend(click_at(cell.center()));
+        frames.push(vec![egui::Event::Text("junk".into())]);
+        frames.push(vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        frames.extend(click_at(egui::pos2(880.0, 580.0)));
+        let (pending, _) = script_source_frames(frames);
+        assert!(pending.is_empty());
+    }
+
     use super::*;
 
     /// Editing one box of a multi-box angle row keeps the other angles' stored bytes.

@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use blam_render::ai::ai_debug::*;
+pub use blam_render::ai::ai_debug::area_at;
 use blam_render::render::render_debug_commands::OverlayOut;
 use blam_sim::scenario::scenario_ai_shapes::{AiShapes, AreaKind};
 #[cfg(test)]
@@ -122,6 +123,56 @@ pub struct ObjectiveHighlight {
     pub areas: Vec<(u16, u16)>,
 }
 
+/// The task the AI Objectives window edits: its areas as `(zone, area)` and
+/// the area type it gives each. While `editing`, areas take their colour
+/// from it ([`task_area_colour`]). Written by the window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskAreaTypes {
+    pub editing: bool,
+    pub areas: Vec<((u16, u16), i16)>,
+}
+
+/// The one zone whose areas the area overlays draw, while the AI
+/// Objectives window is open on an objective with a zone (the zone its tasks
+/// take their areas from); `None` draws every zone's. Written by the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AreaZoneFilter {
+    pub zone: Option<u32>,
+    /// A task is being edited in the window: its areas are what it is
+    /// about, so the area kinds draw (and take clicks) whether or not their
+    /// checkboxes are on. The checkboxes are left as the user set them.
+    pub editing: bool,
+    /// Halo 3, whose areas have no outline: a click picks an area through
+    /// one of its firing positions, so while a task is edited those draw too.
+    pub firing_positions: bool,
+}
+
+impl AreaZoneFilter {
+    /// The area kinds, each game's: those [`Self::editing`] turns on.
+    pub const KINDS: [&'static OverlayKind; 4] = [&AREAS, &AREAS_GROUND, &AREAS_VEHICLE, &AREAS_AERIAL];
+
+    /// `state` with the area kinds on while a task is edited, and the
+    /// firing positions too where they are what a click picks.
+    pub fn applied(self, state: &super::OverlayState) -> super::OverlayState {
+        let mut state = state.clone();
+        if self.editing {
+            for kind in Self::KINDS {
+                state.set_on(kind, true);
+            }
+            if self.firing_positions {
+                state.set_on(&FIRING_POSITIONS, true);
+            }
+        }
+        state
+    }
+
+    /// Whether `game`'s areas are picked through their firing positions
+    /// (they have no outline to click): Halo 3's.
+    pub fn picks_by_firing_position(game: GameId) -> bool {
+        game == GameId::Halo3
+    }
+}
+
 /// The encounters the `M` labels show: those with a selected point, else the pinned one.
 pub fn label_encounters(selection: &Selection, pinned: Option<u32>) -> BTreeSet<u32> {
     let mut encounters = BTreeSet::new();
@@ -169,6 +220,8 @@ pub fn ai_input<'a>(
         hides_subject: Box::new(move |subject: &SubjectRef| catalog::row_of_subject(game, subject).is_some_and(|row| hides_node(row.key))),
         encounters: label_encounters(selection, encounter),
         objective_areas,
+        area_zone: None,
+        task_areas: None,
     }
 }
 
@@ -182,8 +235,11 @@ fn shapes<'a>(cx: &'a OverlayCx<'_>) -> Option<&'a AiShapes> {
 fn with_input(cx: &OverlayCx<'_>, f: impl FnOnce(&AiInput<'_>)) {
     let encounter = with_tab_state::<EncounterFocus, _>(cx.ctx, cx.tab_key, |focus| focus.encounter);
     let areas = with_tab_state::<ObjectiveHighlight, _>(cx.ctx, cx.tab_key, |highlight| highlight.areas.clone());
+    let task = with_tab_state::<TaskAreaTypes, _>(cx.ctx, cx.tab_key, |task| task.clone());
     let document = cx.document.map(|tag| tag.root());
-    let input = ai_input(cx.game, cx.subjects(), shapes(cx), document, cx.selection, cx.hidden_nodes, encounter, &areas);
+    let mut input = ai_input(cx.game, cx.subjects(), shapes(cx), document, cx.selection, cx.hidden_nodes, encounter, &areas);
+    input.area_zone = with_tab_state::<AreaZoneFilter, _>(cx.ctx, cx.tab_key, |filter| filter.zone);
+    input.task_areas = task.editing.then_some(task.areas.as_slice());
     f(&input);
 }
 
@@ -626,6 +682,81 @@ mod tests {
         assert!(CUES.games.contains(GameId::HaloReach) && CUES.games.contains(GameId::Halo2Amp) && !CUES.games.contains(GameId::Halo3Odst));
     }
 
+    #[test]
+    fn editing_a_task_turns_the_areas_on() {
+        let state = super::super::OverlayState::default();
+        assert!(!state.is_on(&AREAS_GROUND));
+        let idle = AreaZoneFilter { zone: Some(2), editing: false, firing_positions: true }.applied(&state);
+        assert!(!idle.is_on(&AREAS_GROUND) && !idle.is_on(&AREAS) && !idle.is_on(&FIRING_POSITIONS));
+        let editing = AreaZoneFilter { zone: Some(2), editing: true, firing_positions: false }.applied(&state);
+        for kind in AreaZoneFilter::KINDS {
+            assert!(editing.is_on(kind), "{:?}", kind.key);
+        }
+        assert!(!editing.is_on(&FIRING_POSITIONS), "Reach and ODST pick by outline");
+        // Halo 3 picks an area through a firing position: those draw too.
+        let h3 = AreaZoneFilter { zone: Some(2), editing: true, firing_positions: true }.applied(&state);
+        assert!(h3.is_on(&FIRING_POSITIONS));
+        assert!(AreaZoneFilter::picks_by_firing_position(GameId::Halo3));
+        assert!(!AreaZoneFilter::picks_by_firing_position(GameId::Halo3Odst) && !AreaZoneFilter::picks_by_firing_position(GameId::HaloReach));
+        // The user's own state is left alone.
+        assert!(!state.is_on(&AREAS_GROUND));
+    }
+
+    #[test]
+    fn task_areas_colour_as_in_sapien() {
+        assert_eq!(task_area_colour(None), colour::WHITE);
+        assert_eq!(task_area_colour(Some(0)), colour::GREEN);
+        assert_eq!(task_area_colour(Some(1)), colour::BLUE);
+        assert_eq!(task_area_colour(Some(2)), colour::RED);
+        // Two areas of zone 3: the task uses area 1 as search, not area 0.
+        use blam_sim::scenario::scenario::PlacementSource;
+        use blam_sim::scenario::scenario_ai_shapes::{AiArea, AiPoint, AiZone};
+        let point = |x: f32, y: f32| AiPoint { position: RealPoint3d { x, y, z: 0.0 }, reference_frame: None, bsp: None };
+        let square = |x: f32| vec![point(x, 0.0), point(x + 2.0, 0.0), point(x + 2.0, 2.0), point(x, 2.0)];
+        let area = |index: u32, x: f32| AiArea { index, name: format!("a{index}"), polygon: square(x), extrusion: 2.0, ..AiArea::default() };
+        let mut shapes = read_ai_shapes(fresh(GameId::HaloReach).root(), GameId::HaloReach);
+        shapes.zones = vec![AiZone { source: PlacementSource::Scenario, index: 3, areas: vec![area(0, 0.0), area(1, 10.0)], ..AiZone::default() }];
+        let task = TaskAreaTypes { editing: true, areas: vec![((3, 1), 1)] };
+        let selection = Selection::new();
+        let hidden = BTreeSet::new();
+        let colours = |task_areas: Option<&TaskAreaTypes>| {
+            let mut input = ai_input(GameId::HaloReach, None, Some(&shapes), None, &selection, &hidden, None, &[]);
+            input.task_areas = task_areas.map(|task| task.areas.as_slice());
+            let mut out = OverlayOut::default();
+            assert_eq!(draw_areas(&input, &mut out, &[AreaKind::Ground]), 2);
+            // The first area's lines come first: x < 5 is area 0.
+            let of = |left: bool| {
+                out.lines.vertices.iter().filter(|v| (v.position[0] < 5.0) == left).map(|v| v.colour).collect::<BTreeSet<_>>()
+            };
+            (of(true), of(false))
+        };
+        let one = |c: [u8; 4]| BTreeSet::from([c]);
+        assert_eq!(colours(Some(&task)), (one(colour::WHITE), one(colour::BLUE)));
+        // Not editing: each kind's own colour.
+        assert_eq!(colours(None), (one(area_colour(AreaKind::Ground)), one(area_colour(AreaKind::Ground))));
+    }
+
+    #[test]
+    fn an_area_on_a_slope_takes_the_click() {
+        // m10's zones_1stbowl/areas_32: its corners run from z 0.14 to 1.66.
+        // Clicked from above where the ground is at z 1.15, the ground hit
+        // (10.45 away) must not hide it.
+        let game = GameId::HaloReach;
+        let tags = crate::core::test_kits::kit_tags(game);
+        if !tags.is_dir() {
+            println!("no Reach kit, skipped");
+            return;
+        }
+        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
+        let Ok(tag) = provider.read_tag("scenario", "levels\\solo\\m10\\m10") else {
+            println!("no m10, skipped");
+            return;
+        };
+        let shapes = read_ai_shapes(tag.root(), game);
+        let kinds = [AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial];
+        assert_eq!(area_at(&shapes, None, [76.85, 76.80, 11.6], [0.0, 0.0, -1.0], Some(10.45), &kinds, Some(2)), Some((2, 30)));
+    }
+
     /// Kit levels: every firing position the subject table reads draws, and
     /// the AI shapes draw areas and hints (counts printed).
     #[test]
@@ -635,6 +766,7 @@ mod tests {
             (GameId::Halo3, "levels\\solo\\040_voi\\040_voi"),
             (GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100"),
             (GameId::HaloReach, "levels\\solo\\m60\\m60"),
+            (GameId::Halo4, "environments\\solo\\m40_invasion\\m40_chopper_design"),
         ];
         for (game, path) in levels {
             let tags = crate::core::test_kits::kit_tags(game);
@@ -673,5 +805,43 @@ mod tests {
                 assert_eq!(areas, shapes.zones.iter().map(|z| z.areas.iter().filter(|a| a.polygon.len() >= 2 || !a.firing_positions.is_empty()).count()).sum::<usize>());
             }
         }
+    }
+
+    /// A click picks the area of the firing position it is on, else the
+    /// nearest area volume in front of the level's meshes; a merged zone's
+    /// areas are not the scenario's.
+    #[test]
+    fn an_area_under_the_pointer() {
+        use blam_sim::scenario::scenario::PlacementSource;
+        use blam_sim::scenario::scenario_ai_shapes::{AiArea, AiFiringPosition, AiPoint, AiZone};
+        let point = |x: f32, y: f32| AiPoint { position: RealPoint3d { x, y, z: 0.0 }, reference_frame: None, bsp: None };
+        let square = |x: f32| vec![point(x, 0.0), point(x + 2.0, 0.0), point(x + 2.0, 2.0), point(x, 2.0)];
+        let area = |index: u32, x: f32| AiArea { index, name: format!("a{index}"), polygon: square(x), extrusion: 2.0, ..AiArea::default() };
+        let mut shapes = read_ai_shapes(fresh(GameId::HaloReach).root(), GameId::HaloReach);
+        shapes.zones = vec![
+            AiZone {
+                source: PlacementSource::Scenario,
+                index: 3,
+                firing_positions: vec![AiFiringPosition { index: 5, point: point(9.0, 9.0), area: Some(1) }],
+                areas: vec![area(0, 0.0), area(1, 10.0)],
+                ..AiZone::default()
+            },
+            AiZone { source: PlacementSource::Merged(0), index: 3, areas: vec![area(0, 20.0)], ..AiZone::default() },
+        ];
+        let down = [0.0, 0.0, -1.0];
+        let ground = [AreaKind::Ground];
+        // Straight down into area 0 of zone 3, and into area 1.
+        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, None, &ground, Some(3)), Some((3, 0)));
+        assert_eq!(area_at(&shapes, None, [11.0, 1.0, 10.0], down, None, &ground, Some(3)), Some((3, 1)));
+        // Behind a wall the ray meets first: nothing.
+        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, Some(5.0), &ground, Some(3)), None);
+        // Hidden kinds and other zones' volumes (not drawn) are passed over.
+        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, None, &[AreaKind::Aerial], Some(3)), None);
+        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, None, &ground, Some(4)), None);
+        // The merged zone's area is passed over.
+        assert_eq!(area_at(&shapes, None, [21.0, 1.0, 10.0], down, None, &ground, Some(3)), None);
+        // A firing position picked: its own area, wherever the ray goes.
+        let fp = SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::FiringPosition, ElementIndex::new(&[3, 5]));
+        assert_eq!(area_at(&shapes, Some(fp), [100.0, 100.0, 10.0], down, None, &[], None), Some((3, 1)));
     }
 }
