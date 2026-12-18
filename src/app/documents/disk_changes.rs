@@ -79,6 +79,15 @@ pub(in crate::app) struct DiskWatch {
     /// Baboon's own while it is written, and its document is left out of
     /// the checks against disk until the save lands and restamps it.
     pub(in crate::app) saving: HashMap<String, PathBuf>,
+    /// The OS watches on the kit's sound media folders beside its tags
+    /// folder (`Baboon::check_sound_folders`), while its scene sound is in
+    /// use.
+    pub(in crate::app) sound_folders: Vec<FolderWatch>,
+    /// The sound folder watches were started for the scene sound in use
+    /// (each folder that exists then; one that could not start is not
+    /// retried until scene sound stops and starts again, or the kit's
+    /// source is replaced).
+    pub(in crate::app) sound_watched: bool,
 }
 
 impl DiskWatch {
@@ -86,6 +95,13 @@ impl DiskWatch {
     /// relied on to report changes.
     pub(in crate::app) fn trusted(&self) -> bool {
         self.folder.as_ref().is_some_and(|folder| folder.heard_within(TRUSTED_WATCH))
+    }
+
+    /// Stop watching the sound media folders (scene sound no longer in use,
+    /// or another source loaded): the next use starts them again.
+    pub(in crate::app) fn stop_sound_watch(&mut self) {
+        self.sound_folders.clear();
+        self.sound_watched = false;
     }
 
     /// Baboon just wrote `path`: the watch's report of it is not a change.
@@ -140,6 +156,22 @@ impl DiskWatch {
     }
 }
 
+/// The settled bursts of the sound media folder watches, merged: every
+/// path once, and whether any watch lost events.
+fn sound_bursts(watches: &[FolderWatch]) -> (Vec<PathBuf>, bool) {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut incomplete = false;
+    for burst in watches.iter().filter_map(|watch| watch.settled(WATCH_QUIET)) {
+        incomplete |= burst.incomplete;
+        for path in burst.paths {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    (paths, incomplete)
+}
+
 impl Baboon {
     /// Check the open tags when the window comes back into focus: the user
     /// was most likely away changing files. A window whose focus is not
@@ -167,6 +199,7 @@ impl Baboon {
     /// open tags and refresh its browser.
     pub(in crate::app) fn check_open_tags_on_watch(&mut self, ctx: &egui::Context) {
         for index in 0..self.model.kits.len() {
+            self.check_sound_folders(index, ctx);
             let Some(burst) = self.model.kits[index]
                 .disk
                 .folder
@@ -196,7 +229,47 @@ impl Baboon {
             self.refresh_entry_index_soon(index, ctx);
             let changed = if burst.incomplete { Changed::Anything } else { Changed::Files(&paths) };
             self.reload_previews_reading(index, &changed, ctx);
+            // Scene sound: changed banks, packages and sound tags.
+            crate::app::audio::scene::files_changed(ctx, self.model.kits[index].id, &paths, burst.incomplete);
         }
+    }
+
+    /// The kit's sound media folders beside its tags folder (FMOD banks in
+    /// `<kit>/fmod/pc`, Wwise packages and banks in `<kit>/sound/pc`,
+    /// [`scene::sound_media_folders`](crate::app::audio::scene::sound_media_folders)):
+    /// outside the tags watch, so a bank or package rewritten there would
+    /// never reach scene sound (audit g1:91; `valhalla-package.md`: a
+    /// package change clears a terminal negative entry). They are watched
+    /// while the kit's scene sound is in use
+    /// ([`scene::kit_in_use`](crate::app::audio::scene::kit_in_use)) and
+    /// their settled bursts go to `scene::files_changed`, which sorts a
+    /// language bank from a change that invalidates the whole kit.
+    fn check_sound_folders(&mut self, index: usize, ctx: &egui::Context) {
+        let kit = &mut self.model.kits[index];
+        let Some(root) = kit.source.as_ref().and_then(|source| source.source.loose_root()).map(Path::to_path_buf) else {
+            kit.disk.stop_sound_watch();
+            return;
+        };
+        if !crate::app::audio::scene::kit_in_use(ctx, kit.id) {
+            kit.disk.stop_sound_watch();
+            return;
+        }
+        if !kit.disk.sound_watched {
+            kit.disk.sound_watched = true;
+            let wanted: Vec<PathBuf> = crate::app::audio::scene::sound_media_folders(&root).into_iter().filter(|folder| folder.is_dir()).collect();
+            for folder in wanted {
+                let ctx = ctx.clone();
+                if let Ok(watch) = FolderWatch::start(&folder, move |after| ctx.request_repaint_after(after)) {
+                    kit.disk.sound_folders.push(watch);
+                }
+            }
+        }
+        let (paths, incomplete) = sound_bursts(&kit.disk.sound_folders);
+        if paths.is_empty() && !incomplete {
+            return;
+        }
+        let paths: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        crate::app::audio::scene::files_changed(ctx, kit.id, &paths, incomplete);
     }
 
     /// The timed browser refresh found a change on disk that the folder
@@ -219,6 +292,9 @@ impl Baboon {
         };
         let ctx = self.egui_ctx.clone();
         kit.disk.folder = FolderWatch::start(root, move |after| ctx.request_repaint_after(after)).ok();
+        // The sound media folders belong to the source just replaced (or a
+        // watch that went silent): the next update starts them again.
+        kit.disk.stop_sound_watch();
     }
 
     /// Start a check of every open loose tag, in every kit, against its file.
@@ -566,6 +642,60 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "timed out; status: {}", app.model.status);
         }
         assert_eq!(app.model.status, "Reloaded warthog.model: changed on disk");
+    }
+
+    /// Audit g1:91: the kit's FMOD bank folder beside its tags folder is
+    /// watched while its scene sound is in use, and a bank changed there
+    /// reaches scene sound (`scene::files_changed`), which the tags folder's
+    /// own watch never sees; off, or with no preview of the kit asking,
+    /// nothing is watched.
+    #[test]
+    fn a_bank_changed_beside_the_tags_reaches_scene_sound_while_it_is_in_use() {
+        use crate::app::audio::scene;
+        let fixture = LooseKit::new("disk-sound-folders", "halo3_mcc");
+        let banks = fixture.root.parent().unwrap().join("fmod").join("pc");
+        fs::create_dir_all(&banks).unwrap();
+        let mut app = app();
+        fixture.install(&mut app);
+        let kit = app.model.kits[0].id;
+        let ctx = ctx();
+
+        // Scene sound off: no sound folder is watched.
+        app.check_open_tags_on_watch(&ctx);
+        assert!(app.model.kits[0].disk.sound_folders.is_empty(), "scene sound is off");
+        // On, but no preview of the kit asked for a plan: still none.
+        scene::edit_prefs(&ctx, |prefs| prefs.enabled = true);
+        app.check_open_tags_on_watch(&ctx);
+        assert!(app.model.kits[0].disk.sound_folders.is_empty(), "no preview of the kit uses scene sound");
+        // A preview asks: the bank folder (the one that exists) is watched.
+        scene::claim_plan_for_test(&ctx, scene::PlaybackKey { kit, key: "a preview".to_owned() });
+        app.check_open_tags_on_watch(&ctx);
+        assert_eq!(app.model.kits[0].disk.sound_folders.len(), 1, "the FMOD folder is watched; `sound/pc` does not exist");
+        // macOS's FSEvents can report the folder made just before the watch
+        // started a moment late: let it pass first.
+        std::thread::sleep(WATCH_QUIET * 3);
+        app.check_open_tags_on_watch(&ctx);
+        let _ = scene::take_changed_for_test(&ctx);
+
+        let bank = banks.join("german.fsb");
+        fs::write(&bank, b"bank").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let changed = loop {
+            app.check_open_tags_on_watch(&ctx);
+            let changed = scene::take_changed_for_test(&ctx);
+            if changed.iter().any(|(_, paths, _)| paths.iter().any(|path| path.file_name() == bank.file_name())) {
+                break changed;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for the bank change");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(changed.iter().all(|(changed_kit, _, _)| *changed_kit == kit), "{changed:?}");
+
+        // Scene sound off: the watches stop.
+        scene::edit_prefs(&ctx, |prefs| prefs.enabled = false);
+        app.check_open_tags_on_watch(&ctx);
+        assert!(app.model.kits[0].disk.sound_folders.is_empty(), "scene sound is off again");
+        assert!(!app.model.kits[0].disk.sound_watched);
     }
 
     /// A check that came while Baboon was moving files waits for the move,

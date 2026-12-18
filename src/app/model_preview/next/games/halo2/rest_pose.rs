@@ -111,7 +111,7 @@ fn sample_decoded(
         return Err(format!("{name}: no frames"));
     }
     let frame = frame_of(frames.len());
-    let pose = PreviewAnimationPose { loop_frame: decoded.loop_frame, solvers: decoded.solvers, ..PreviewAnimationPose::new(index, frames, nodes) };
+    let pose = PreviewAnimationPose { loop_frame: decoded.loop_frame, solvers: decoded.solvers, movement: decoded.movement, ..PreviewAnimationPose::new(index, frames, nodes) };
     let playback = &mut state.animation;
     playback.pose = Some(Arc::new(pose));
     playback.stopped = false;

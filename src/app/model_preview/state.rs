@@ -91,7 +91,8 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) weapons_pending: bool,
     /// What outlives the reload a weapon change or the Game Shaders toggle
     /// makes: the old geometry's id, for its function inputs, and the region
-    /// selections.
+    /// selections. A variant pick's reload (a unit holding a weapon) carries
+    /// the id alone ([`Self::carry_inputs_through_variant_reload`]).
     pub(in crate::app) reload_carry: Option<(u64, HashMap<String, ModelRegionSelection>)>,
     /// The clip selected before a reload, picked again by name once listed.
     pub(in crate::app) clip_after_load: Option<String>,
@@ -160,6 +161,9 @@ pub(in crate::app) struct ModelPreviewState {
     /// Animation playback (selection, clock, decoded pose) for `.model`
     /// previews.
     pub(in crate::app) animation: PreviewAnimationPlayback,
+    /// Scene sound's world clock and what the clip did since its last step
+    /// (`panel::animation::publish_object_sound`).
+    pub(in crate::app) scene_sound: crate::app::audio::scene::ObjectSoundState,
     /// Draw the world-unit ground grid at z = 0 under the geometry.
     pub(in crate::app) show_grid: bool,
     /// What the viewport is cleared to. The tag pane keeps it in step with
@@ -286,6 +290,7 @@ impl Default for ModelPreviewState {
             show_imposter: false,
             perspective: true,
             animation: PreviewAnimationPlayback::default(),
+            scene_sound: Default::default(),
             show_grid: true,
             background: ModelPreviewBackground::Theme,
             help_requested: false,
@@ -395,6 +400,46 @@ impl ModelPreviewState {
         }
     }
 
+    /// Before a load of the same model read with `weapon_variant`
+    /// ([`Self::weapon_variant`]): when that differs from the variant the
+    /// held weapons were last attached under (a variant picked while a unit
+    /// holds a weapon, which reloads it to attach them there again), the
+    /// page's function inputs ride the reload as a weapon change's do
+    /// ([`Self::reload_carry`], read when the load lands: Halo 2's
+    /// `function_inputs` are keyed by the geometry id each load makes new,
+    /// so without the carry the Object Functions card and the sound would
+    /// fall back to rest). No region selections are carried: the pick's own
+    /// stand. A carry already noted (a weapon change, the Game Shaders
+    /// toggle) is kept as it is.
+    pub(in crate::app) fn carry_inputs_through_variant_reload(&mut self, weapon_variant: Option<&str>) {
+        if self.reload_carry.is_some() || self.loaded.weapon_variant.as_deref() == weapon_variant {
+            return;
+        }
+        let Some(Ok(data)) = &self.data else {
+            return;
+        };
+        self.reload_carry = Some((data.geometry_id, HashMap::new()));
+    }
+
+    /// The variant a held weapon is attached under: the picked variant's
+    /// name (`""` for the base selection, which the attach takes as the
+    /// object's default), while a weapon is held; `None` while none is.
+    /// The hand marker is found among that variant's markers, as the sound
+    /// plan finds it for the same pick, so a variant picked after the load
+    /// asks for a load that attaches the weapons there again
+    /// (`ObjectLoad::attach_unit_weapons`). While no loaded page is in
+    /// `data` (a load in flight) the last load's answer stands, so the
+    /// request is not asked for twice.
+    pub(in crate::app) fn weapon_variant(&self) -> Option<String> {
+        if self.weapon.is_none() && self.secondary_weapon.is_none() {
+            return None;
+        }
+        match &self.data {
+            Some(Ok(data)) => Some(self.selected_variant.and_then(|index| Some(data.variants.get(index)?.name.clone())).unwrap_or_default()),
+            _ => self.loaded.weapon_variant.clone(),
+        }
+    }
+
     /// Whether the cached preview no longer matches what the panel should
     /// show — a different tag, or a load-affecting setting that changed.
     /// One predicate for the panel's spinner gate and the loader's early
@@ -436,6 +481,9 @@ pub(in crate::app) struct LoadSettings {
     pub(in crate::app) game_shaders: bool,
     pub(in crate::app) detail_level: Option<usize>,
     pub(in crate::app) scenario_selection: std::collections::BTreeSet<usize>,
+    /// The variant the held weapons were attached under
+    /// ([`ModelPreviewState::weapon_variant`]); `None` while none is held.
+    pub(in crate::app) weapon_variant: Option<String>,
 }
 
 impl LoadSettings {
@@ -443,6 +491,7 @@ impl LoadSettings {
     pub(in crate::app) fn is_requested_by(&self, state: &ModelPreviewState) -> bool {
         self.weapon == state.weapon
             && self.secondary_weapon == state.secondary_weapon
+            && self.weapon_variant == state.weapon_variant()
             && self.game_shaders == state.game_shaders
             && self.detail_level == state.detail_level
             && self.scenario_selection == state.scenario_bsp_selection

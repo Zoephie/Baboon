@@ -11,21 +11,20 @@ use crate::app::model_preview::load::PHYSICS_REGION;
 use std::collections::HashMap;
 pub(super) use blam_sim::models::models::{default_permutation_of, region_choice, selection_of};
 
-/// The variant to select on load: the one an object names, else one literally
-/// named `default`, else the first (the canonical entry — `chief`, `minor`,
-/// `minor_scl`). `None` for models with no variants (CE gbxmodels), which fall
-/// back to base permutations.
+/// The variant to select on load: the one the object is made as with no
+/// variant asked for, by the game's one rule
+/// ([`blam_sim::models::models::choose_variant_index`] with an empty name:
+/// the object's `default model variant`, else the model's first;
+/// `object_lookup_variant_index_from_name`, Ares `objects.cpp:3804`, and
+/// `model_find_variant_by_name`, Ares `models.cpp:141`). A default the
+/// model lacks finds none (the base selection), whatever the game: the
+/// Reach / Halo 4 / H2AMP retry repeats that same default. A `.model`
+/// previewed alone has no object default and takes the first. `None` also
+/// for models with no variants (CE gbxmodels), which fall back to base
+/// permutations.
+/// The engine's `LoadedObject::default_variant_index` is the same rule.
 pub(super) fn default_variant_index(data: &ModelPreviewData) -> Option<usize> {
-    let named = |name: &str| {
-        data.variants
-            .iter()
-            .position(|v| v.name.eq_ignore_ascii_case(name))
-    };
-    data.default_variant
-        .as_deref()
-        .and_then(named)
-        .or_else(|| named("default"))
-        .or((!data.variants.is_empty()).then_some(0))
+    data.object.default_variant_index()
 }
 
 pub(super) fn reset_model_preview_selection(
@@ -236,13 +235,16 @@ mod tests {
             LoadedRenderModel::default(),
             vec![variant("first"), variant("default"), variant("chosen")],
         );
-        assert_eq!(default_variant_index(&data), Some(1));
-        data.default_variant = Some("chosen".to_owned());
-        assert_eq!(default_variant_index(&data), Some(2));
-        data.default_variant = Some("gone".to_owned());
-        assert_eq!(default_variant_index(&data), Some(1));
-        data.variants.remove(1);
+        // No object default (a `.model` alone): the first, never a variant
+        // merely named `default` (`model_find_variant_by_name` with an empty
+        // name).
         assert_eq!(default_variant_index(&data), Some(0));
+        data.default_variant = Some("Chosen".to_owned());
+        assert_eq!(default_variant_index(&data), Some(2), "the object's default, letter case ignored");
+        // A default the model lacks finds none: the base selection.
+        data.default_variant = Some("gone".to_owned());
+        assert_eq!(default_variant_index(&data), None);
+        data.default_variant = None;
         data.variants.clear();
         assert_eq!(default_variant_index(&data), None);
     }

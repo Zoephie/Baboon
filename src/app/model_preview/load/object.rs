@@ -46,7 +46,13 @@ pub(super) fn load_object(
             secondary: settings.secondary_weapon.as_deref(),
             equippable: settings.equippable.as_deref(),
         };
-        object.attach_unit_weapons(&mut data.object, &mut notes, &held);
+        // The variant the unit is made as: the one picked in the panel
+        // (`weapon_variant`: a pick after the load asks for this load
+        // again), else a placed object's (`variant_children`), else its
+        // default (`""`), the preview's first selection; the hand marker is
+        // found among that variant's markers, as the sound plan finds it.
+        let variant = settings.weapon_variant.as_deref().or(settings.variant_children.as_deref()).unwrap_or_default();
+        object.attach_unit_weapons(&mut data.object, &mut notes, &held, variant);
         object.attach_variant_children(&mut data.object, &mut notes, settings.variant_children.as_deref());
     }
     data.notes = notes;

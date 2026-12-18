@@ -10,16 +10,29 @@
 //!   type`, `height` and `override distance bounds`. A pill draws as the
 //!   cylinder with spheres at its ends **[inferred: Ares' pill branch was
 //!   not read]**.
-//! - **The distances.** The element's override when its upper bound is
-//!   above zero; else the definition's: the `sound_scenery` tag's `lsnd`
-//!   attachments, their tracks' and detail sounds' `sound` tags, each
-//!   sound's `minimum distance` / `maximum distance` (Halo 3: `playback/…`,
-//!   Reach: `playback/distance parameters/…`), the smallest minimum and the
-//!   largest maximum **[inferred: the looping sound's `runtime distance
-//!   bounds` are tool-computed and zero in loose tags; their rule was not
-//!   read]**. A sound whose distances are all zero takes its sound class's
-//!   defaults in the engine: **[U]** (not read), so it draws its marker and
-//!   no sphere.
+//! - **The distances** are the engine's, game-aware
+//!   ([`resolve_scenery_distances`]; native.md §1 "Consequence": the
+//!   overlay's former all-reference min/max is replaced by the shared
+//!   resolver). Each of the `sound_scenery` tag's `lsnd` attachments gives
+//!   its loop's aggregate bounds (`game_sound_spatialization::
+//!   loop_distance_bounds`: `in`/`loop`/`out`/`alt loop`/`alt out` reach
+//!   the maximum, `loop`/`alt loop` the minimum, details both; each sound's
+//!   own bounds with its class's defaults and the class-distance flags,
+//!   `sound_distance_bounds`; the tool-computed `runtime distance bounds`
+//!   when no sound contributes). The spheres span the loops' smallest
+//!   minimum and largest maximum. The element's `override distance bounds`
+//!   (`SoundSceneryMarker::override_bounds`, as authored) then applies as
+//!   `sound_distance_bounds` applies a placement override: from Halo 3 on
+//!   each positive bound replaces its own (a lone minimum included; Ares
+//!   `game_sound.cpp:3094–3151`, spatial.md), Halo 2 takes it only when its
+//!   maximum is positive, the positive minimum then too; the minimum is
+//!   clamped to the maximum ([`scenery_distance`], blam-sim's
+//!   `placement_distance`). Halo 2 resolves with the classes of the edition
+//!   scene sound plays (`SoundClasses::read_for_edition` with the "H2
+//!   remastered" preference: MCC's `sound_globals` names a legacy and a
+//!   remastered table); the read is kept per edition ([`store_key`]).
+//!   Bounds that resolve to no positive maximum draw the marker and no
+//!   sphere.
 //! - **Acoustic spaces** (Halo 3, ODST): the trigger volume's box from its
 //!   corner along forward, left (up × forward), up (P1-E's reading; the up
 //!   the row does not read is world up made perpendicular); an ODST sector
@@ -38,6 +51,12 @@
 //! (`blam_render::sound::sound_manager_debug`); here are the kinds and the
 //! read store.
 //!
+//! - **Scene sound owners** (every game; scene sound on): the tab's playback
+//!   world's owners that are making sound, a diamond and a label (their
+//!   roles and first track's state) at each, bright while the world is
+//!   audible. From the world's snapshot (`crate::app::audio::scene`),
+//!   refreshed a few times a second.
+//!
 //! Audition is the card's (`host::sidebar::sound`): the selected sound
 //! scenery's looping sound through Baboon's sound player. The data is read
 //! as `lights` reads its own ([`start_read`], [`read_now`], [`data`]).
@@ -51,6 +70,9 @@ use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_subjects::SubjectBlockId;
 use blam_sim::sound::sound_acoustics_definitions::AcousticKind;
 use blam_sim::sound::sound_scenery::{SoundData, read_sound};
+#[cfg(test)]
+use blam_sim::sound::sound_scenery::DistanceSource;
+use blam_sim::tag_files::BackendTags;
 use blam_tags::game::GameId;
 use eframe::egui;
 
@@ -68,6 +90,7 @@ pub const ACOUSTIC_SECTORS: OverlayKey = OverlayKey("acoustic_sectors");
 pub const ACOUSTIC_TRANSITIONS: OverlayKey = OverlayKey("acoustic_transitions");
 pub const ATMOSPHERE_DUMPLINGS: OverlayKey = OverlayKey("atmosphere_dumplings");
 pub const WEATHER_DUMPLINGS: OverlayKey = OverlayKey("weather_dumplings");
+pub const SCENE_SOUND_OWNERS: OverlayKey = OverlayKey("scene_sound_owners");
 
 /// Halo 3 and ODST (acoustic spaces).
 pub const SPACE_GAMES: GameSet = GameSet::from_games(&[GameId::Halo3, GameId::Halo3Odst]);
@@ -87,29 +110,99 @@ pub const KINDS: &[OverlayKind] = &[
     kind(ACOUSTIC_TRANSITIONS, "Acoustic transitions", SECTOR_GAMES, |cx, out| build(Part::Transitions, cx, out)),
     kind(ATMOSPHERE_DUMPLINGS, "Atmosphere dumplings", SECTOR_GAMES, |cx, out| build(Part::Volumes(AcousticKind::AtmosphereDumpling), cx, out)),
     kind(WEATHER_DUMPLINGS, "Weather dumplings", SECTOR_GAMES, |cx, out| build(Part::Volumes(AcousticKind::WeatherDumpling), cx, out)),
+    kind(SCENE_SOUND_OWNERS, "Scene sound owners", GameSet::ALL, build_scene_owners),
 ];
 
 
-/// `loaded`'s sound markers, read through a provider over `request`'s kit.
+/// `loaded`'s sound markers, read through a provider over `request`'s kit,
+/// their distances resolved as the engine resolves them
+/// ([`resolve_scenery_distances`]), Halo 2 with its legacy classes.
+#[cfg(test)]
 pub fn read_sound_for(request: &LevelRequest, loaded: &LoadedLevel) -> SoundData {
+    read_sound_for_edition(request, loaded, false)
+}
+
+/// [`read_sound_for`], Halo 2's distances with its remastered classes when
+/// `h2_remastered`.
+pub fn read_sound_for_edition(request: &LevelRequest, loaded: &LoadedLevel, h2_remastered: bool) -> SoundData {
     let provider = provider_for(request);
-    with_subjects(loaded, &provider, |table, p| read_sound(&loaded.level, table, p))
-        .unwrap_or_else(|error| SoundData { warnings: vec![format!("the scenario's subjects did not read: {error}")], ..SoundData::default() })
+    with_subjects(loaded, &provider, |table, p| {
+        let mut data = read_sound(&loaded.level, table, p);
+        resolve_scenery_distances(&mut data, p, &request.tags_root, h2_remastered);
+        data
+    })
+    .unwrap_or_else(|error| SoundData { warnings: vec![format!("the scenario's subjects did not read: {error}")], ..SoundData::default() })
+}
+
+/// A sound scenery's drawn distances from its loops' resolved bounds
+/// (`loops`: the smallest minimum and largest maximum) and its element's
+/// authored override (`over`: `SoundSceneryMarker::override_bounds`), and
+/// where they came from: the voices' own rule,
+/// `game_sound_spatialization::placement_distance` (Halo 3 on replace each
+/// positive bound independently, Ares `game_sound.cpp:3094–3151`, Reach
+/// `0x140263140`; Halo 2 takes the override only with a positive maximum;
+/// the minimum is clamped to the maximum). `None` without a positive
+/// maximum.
+#[cfg(test)]
+pub fn scenery_distance(game: GameId, loops: Option<(f32, f32)>, over: Option<(f32, f32)>) -> (Option<(f32, f32)>, Option<DistanceSource>) {
+    match blam_sim::sound::game_sound_spatialization::placement_distance(game, loops, over) {
+        Some((bounds, true)) => (Some(bounds), Some(DistanceSource::Override)),
+        Some((bounds, false)) => (Some(bounds), Some(DistanceSource::Definition)),
+        None => (None, None),
+    }
+}
+
+/// Every sound scenery's distances as the engine resolves them (module
+/// doc), through blam-sim's shared resolver
+/// (`sound_scenery::resolve_scenery_distances`: each looping sound's
+/// `loop_distance_bounds`, then the element's override by
+/// [`scenery_distance`]'s rule), with the game's sound classes of the
+/// edition scene sound plays (Halo 2: the `h2_remastered` edition's,
+/// `SoundClasses::read_for_edition`).
+pub fn resolve_scenery_distances(data: &mut SoundData, p: &BackendTags, tags_root: &std::path::Path, h2_remastered: bool) {
+    use blam_sim::sound::sound_classes::SoundClasses;
+    use blam_sim::sound::sound_definitions::SoundReadOptions;
+    if data.scenery.is_empty() {
+        return;
+    }
+    let classes = SoundClasses::read_for_edition(p, h2_remastered);
+    let options = SoundReadOptions { tags_root: tags_root.to_path_buf(), h2_remastered, ..SoundReadOptions::default() };
+    blam_sim::sound::sound_scenery::resolve_scenery_distances(data, p, &classes, &options);
 }
 
 static SOUND: ReadStore<SoundData> = ReadStore::new();
 
+/// The read store's key for `level` read with `game`'s classes of the
+/// `h2_remastered` edition: the level's id, except a Halo 2 level read with
+/// its remastered classes, kept apart (its distances differ). Other games
+/// have one class table, so the setting does not split their reads.
+pub fn store_key(level: u64, game: GameId, h2_remastered: bool) -> u64 {
+    if game == GameId::Halo2 && h2_remastered {
+        // A fixed mix keeps it apart from the ids levels take.
+        level ^ 0x9E37_79B9_7F4A_7C15
+    } else {
+        level
+    }
+}
+
+/// The Halo 2 edition scene sound plays (its "H2 remastered" preference).
+fn h2_remastered(ctx: &egui::Context) -> bool {
+    crate::app::audio::scene::prefs(ctx).h2_remastered
+}
+
 /// Start reading `loaded`'s sound markers in the background when `force`
 /// (the card is open) or one of its kinds is on, and `request` gives the
-/// kit. Once per level.
+/// kit. Once per level (and Halo 2 edition).
 pub fn start_read(ctx: &egui::Context, tab_key: &str, loaded: &Arc<LoadedLevel>, force: bool, request: impl FnOnce() -> Option<LevelRequest>) {
-    if SOUND.started(loaded.id) || !(force || any_on(ctx, tab_key, KINDS)) {
+    let remastered = h2_remastered(ctx);
+    let key = store_key(loaded.id, loaded.level.scenario.game, remastered);
+    if SOUND.started(key) || !(force || any_on(ctx, tab_key, KINDS)) {
         return;
     }
     let level = Arc::clone(loaded);
-    SOUND.start(loaded.id, ctx, move || {
+    SOUND.start(key, ctx, move || {
         let request = request()?;
-        Some(Box::new(move || read_sound_for(&request, &level)) as Box<dyn FnOnce() -> SoundData + Send>)
+        Some(Box::new(move || read_sound_for_edition(&request, &level, remastered)) as Box<dyn FnOnce() -> SoundData + Send>)
     });
 }
 
@@ -120,13 +213,14 @@ pub fn read_now(loaded: &LoadedLevel, request: &LevelRequest) -> Arc<SoundData> 
     SOUND.put(loaded.id, read_sound_for(request, loaded))
 }
 
-/// `loaded`'s sound markers, once read.
-pub fn data(loaded: &LoadedLevel) -> Option<Arc<SoundData>> {
-    SOUND.get(loaded.id)
+/// `loaded`'s sound markers, once read (for the Halo 2 edition scene sound
+/// plays).
+pub fn data(ctx: &egui::Context, loaded: &LoadedLevel) -> Option<Arc<SoundData>> {
+    SOUND.get(store_key(loaded.id, loaded.level.scenario.game, h2_remastered(ctx)))
 }
 
 fn build(part: Part, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    let Some(data) = data(cx.loaded) else { return };
+    let Some(data) = data(cx.ctx, cx.loaded) else { return };
     let (key, block) = match part {
         Part::Scenery => (SOUND_SCENERY, Some(SubjectBlockId::Object(ObjectType::SoundScenery))),
         Part::Radii => (SOUND_RADII, Some(SubjectBlockId::Object(ObjectType::SoundScenery))),
@@ -148,13 +242,67 @@ fn build(part: Part, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     out.extend((*built).clone());
 }
 
+/// The scene sound world's owners that make sound (module doc): built every
+/// frame (the kind is dynamic), from the snapshot the scene last published.
+fn build_scene_owners(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    use blam_render::render::render_debug_commands::{LabelRole, glyph_diamond};
+    let Some(view) = crate::app::audio::scene::view_for_tab(cx.ctx, cx.tab_key) else { return };
+    let colour = if view.audible && !view.paused { [255, 196, 64, 255] } else { [150, 150, 150, 255] };
+    for owner in view.snapshot.owners.iter().filter(|owner| !owner.roles.is_empty()) {
+        glyph_diamond(&mut out.lines, owner.position, 0.3, colour);
+        let name = owner.definition.as_deref().map_or("owner", |path| path.rsplit(['\\', '/']).next().unwrap_or(path));
+        let roles: Vec<String> = owner
+            .roles
+            .iter()
+            .map(|role| {
+                let state = role.tracks.first().map_or("idle", |track| track.state);
+                format!("{} {state}", role.role.producer.label())
+            })
+            .collect();
+        out.label(owner.position, format!("{name}: {}", roles.join(", ")), colour, LabelRole::Name, None);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_sim::sound::sound_scenery::DistanceSource;
+
+    /// native.md §1: the override's maximum wins and its minimum when
+    /// positive; a zero override minimum keeps the loops'; the minimum is
+    /// clamped to the maximum; without an override the loops'
+    /// bounds stand, and nothing positive draws nothing.
+    #[test]
+    fn the_override_and_the_loops_resolve_as_the_engine_does() {
+        let loops = Some((2.0, 30.0));
+        assert_eq!(scenery_distance(GameId::Halo3, loops, Some((5.0, 10.0))), (Some((5.0, 10.0)), Some(DistanceSource::Override)));
+        assert_eq!(scenery_distance(GameId::Halo3, loops, Some((0.0, 10.0))), (Some((2.0, 10.0)), Some(DistanceSource::Override)));
+        assert_eq!(scenery_distance(GameId::HaloReach, Some((20.0, 30.0)), Some((0.0, 10.0))), (Some((10.0, 10.0)), Some(DistanceSource::Override)));
+        assert_eq!(scenery_distance(GameId::Halo3, loops, None), (Some((2.0, 30.0)), Some(DistanceSource::Definition)));
+        // Halo 3 takes a lone positive minimum too (Ares `game_sound.cpp:
+        // 3094–3151`: each positive bound independently); Halo 2 does not.
+        assert_eq!(scenery_distance(GameId::Halo3, loops, Some((1.0, 0.0))), (Some((1.0, 30.0)), Some(DistanceSource::Override)));
+        assert_eq!(scenery_distance(GameId::Halo2, loops, Some((1.0, 0.0))), (Some((2.0, 30.0)), Some(DistanceSource::Definition)), "an override with no upper bound does not apply in Halo 2");
+        assert_eq!(scenery_distance(GameId::Halo2, Some((0.0, 0.0)), None), (None, None));
+        // Reach applies a lone minimum (spatial.md, `0x140263140`), clamped
+        // to the maximum.
+        assert_eq!(scenery_distance(GameId::HaloReach, loops, Some((5.0, 0.0))), (Some((5.0, 30.0)), Some(DistanceSource::Override)));
+        assert_eq!(scenery_distance(GameId::HaloReach, loops, Some((40.0, 0.0))), (Some((30.0, 30.0)), Some(DistanceSource::Override)));
+        assert_eq!(scenery_distance(GameId::HaloReach, None, Some((5.0, 0.0))), (None, None), "a lone minimum draws no sphere without a maximum");
+        assert_eq!(scenery_distance(GameId::HaloCe, None, None), (None, None));
+    }
+
+    /// The Halo 2 remastered read is kept apart; every other game's (and
+    /// Halo 2's legacy) is the level's own.
+    #[test]
+    fn only_halo_2_reads_split_by_edition() {
+        assert_eq!(store_key(7, GameId::Halo2, false), 7);
+        assert_ne!(store_key(7, GameId::Halo2, true), 7);
+        assert_eq!(store_key(7, GameId::Halo3, true), 7);
+        assert_eq!(store_key(7, GameId::HaloCe, true), 7);
+    }
 
     /// Kit: 040_voi's sound scenery read distances (each from its override
     /// or its definition's sounds, every minimum ≤ maximum), and m60's

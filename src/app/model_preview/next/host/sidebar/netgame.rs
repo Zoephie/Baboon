@@ -4,9 +4,11 @@
 //! profiles, the game-mode filter (the engine's `GameModeFilter`: the level
 //! loads again with it) and Halo 4's Infinity mission.
 //!
-//! - The game-mode filter is off by default, as Sapien's editor path is:
-//!   every placement is created. On, the engine creates only the placements
-//!   a game of the chosen mode would (`allowed_by_game_mode`); the engines
+//! - The game-mode filter is off by default: the placements Sapien creates
+//!   (every one up to ODST; Reach on, those its own campaign game allows,
+//!   `SAPIEN_GAME`: game-mode objects included, `asymmetric` ones not). On,
+//!   the engine creates only the placements a game of the chosen mode would
+//!   (`allowed_by_game_mode`); the engines
 //!   offered are the ones the game's placements can name (the reader's maps
 //!   in `scenario.rs`: Halo CE vehicles' spawn flags, Halo 2 scenery's
 //!   valid games, Halo 3 / ODST `global_game_engine_type_flags`, Reach and
@@ -100,7 +102,7 @@ fn filter_controls(ui: &mut egui::Ui, cx: &CardCx<'_, '_>, game: GameId, current
     let mut next = current.clone();
     let offered = engines(game);
     let mut on = next.game_mode.is_some();
-    if ui.baboon_checkbox(&mut on, "Filter placements by game mode").on_hover_text("Off: every placement is created, as in Sapien. On: only the placements a game of this mode creates. The level loads again.").changed() {
+    if ui.baboon_checkbox(&mut on, "Filter placements by game mode").on_hover_text("Off: the placements Sapien creates. On: only the placements a game of this mode creates. The level loads again.").changed() {
         next.game_mode = on.then(|| GameModeFilter { engine: offered.first().copied().unwrap_or_default(), ..GameModeFilter::default() });
     }
     if let Some(filter) = next.game_mode.as_mut() {

@@ -358,6 +358,7 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .get("model_preview_unsaved_edits")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        scene_sound: crate::app::audio::scene::SceneSoundPrefs::from_json(value.get("scene_sound")),
         model_preview_background: value
             .get("model_preview_background")
             .and_then(Value::as_str)
@@ -1076,6 +1077,7 @@ fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
     value["model_preview_snapshot_scale"] = json!(prefs.model_preview_snapshot_scale);
     value["model_preview_shading"] = json!(prefs.model_preview_shading.as_str());
     value["model_preview_unsaved_edits"] = json!(prefs.model_preview_unsaved_edits);
+    value["scene_sound"] = prefs.scene_sound.to_json();
     let view = &prefs.bitmap_preview_view;
     value["bitmap_preview_sidebar_width"] = json!(view.sidebar_width);
     value["bitmap_sprites_show_all"] = json!(view.sprites.show_all);
@@ -2066,6 +2068,19 @@ mod tests {
         prefs.model_preview_snapshot_scale = 2.5;
         prefs.model_preview_shading = ModelShading::Wireframe;
         prefs.model_preview_unsaved_edits = !prefs.model_preview_unsaved_edits;
+        prefs.scene_sound = crate::app::audio::scene::SceneSoundPrefs {
+            enabled: true,
+            h2_remastered: true,
+            player_controlled: true,
+            footstep_material: Some("dirt".to_owned()),
+            volume: 0.5,
+            muted: true,
+            frame_audition: true,
+            listener_underwater: crate::app::audio::scene::PreviewOverride::On,
+            raining: crate::app::audio::scene::PreviewOverride::Off,
+            first_person: true,
+            first_person_arm: blam_sim::sound::sound_commands::FirstPersonArm::Primary,
+        };
         let view = &mut prefs.bitmap_preview_view;
         view.bg = BitmapPreviewBg::Magenta;
         view.show_checkerboard = !view.show_checkerboard;
@@ -2142,6 +2157,7 @@ mod tests {
             model_preview_snapshot_scale: _,
             model_preview_shading: _,
             model_preview_unsaved_edits: _,
+            scene_sound: _,
             bitmap_preview_view: _,
             blender_path: _,
             // custom_editing_kit_profiles_round_trip_in_creation_order and
