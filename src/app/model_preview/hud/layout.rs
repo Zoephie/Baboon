@@ -193,80 +193,58 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
         "gren. brute" => [curvature.grenade_spacing * 2.0, 0.0],
         "gren. fire" => [curvature.grenade_spacing * 3.0, 0.0],
         "d-damge" => anchor_point("crosshair", curvature),
-        // ODST's sit low on the left, 0.78 down (measured; no globals field).
+        // ODST's backpack and equipment sit low on the left, 0.78 down
+        // (measured; no globals field); Halo 3's and Reach's, and Reach's
+        // one grenade anchor, at the top left.
         "backpack weapon" | "equipment" if curvature.pda.is_some() => [left, height * 0.78],
-        "backpack weapon" | "equipment" => [left, top],
+        "backpack weapon" | "equipment" | "grenade" => [left, top],
         // ODST's center2 is its pda message's point; Halo 3's the centre.
         "pda message" | "center2" if curvature.pda.is_some() => curvature.pda.map_or([0.0; 2], |[x, y]| [width * x, height * y]),
-        _ => match gen3_anchor_share(anchor) {
-            Some([x, y]) => {
-                // The globals say how far down the message anchors sit
-                // (Halo 3's bottom primary a whole screen above the top,
-                // found with a ring target); otherwise Halo 3's measured
-                // places stand in.
-                let down = curvature.message_downs.and_then(|[state, bottom_state, bottom_primary, messaging]| match anchor {
-                    "state msg left" | "state msg right" => Some(state),
-                    "msg bottom state" => Some(bottom_state),
-                    "msg bottom prim" => Some(bottom_primary),
-                    "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => Some(messaging),
-                    _ => None,
-                });
-                let odst = curvature.pda.is_some();
-                let x = match anchor {
-                    // Halo 3's messaging, at 0, sat 25 virtual pixels in;
-                    // ODST's at 1 sits on the right edge.
-                    "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => {
-                        curvature.message_across.filter(|across| *across > 0.0).unwrap_or(x)
-                    }
-                    "state msg left" if odst => 0.0,
-                    "state msg right" if odst => 1.0,
-                    _ => x,
-                };
-                // ODST's scoreboard: friendly on the corner, enemy one
-                // `scoreboard spacing size` (26) above, score offsets on them.
-                let y = match anchor {
-                    "s.b. friendly" | "s.b. friendly score offset" if odst => 1.0,
-                    "s.b. enemy" | "s.b. enemy score offset" if odst => 1.0 - 26.0 / height,
-                    _ => down.unwrap_or(y),
-                };
-                // ODST's metagame (Firefight's score) hangs from the top-right
-                // corner, its players about 29 apart down it (measured).
-                let y = match anchor {
-                    "metagame bar" | "metagame p1" if odst => 0.0,
-                    "metagame p2" if odst => 30.0 / height,
-                    "metagame p3" if odst => 57.0 / height,
-                    "metagame p4" if odst => 87.0 / height,
-                    _ => y,
-                };
-                let x = if odst && (anchor.starts_with("s.b.") || anchor.starts_with("metagame")) { 1.0 } else { x };
-                [width * x, height * y]
-            }
+        "state msg fireteam" => curvature.fireteam.map_or([width * 0.5, height * 0.5], |[x, y]| [width * x, height * y]),
+        _ => match gen3_anchor_share(anchor, curvature) {
+            Some([x, y]) => [width * x, height * y],
             None => [width * 0.5, height * 0.5],
         },
     }
 }
 
-/// Where Halo 3's message, territory, scoreboard and metagame anchors sit,
-/// as shares of the virtual screen, measured in game with test markers
-/// (17 and 18 Dec 2026; the globals' message offsets replace the heights
-/// where they're read, and agree within about 10 virtual pixels): the messages down the top centre and sides, territories
-/// and messaging on the left, the scoreboard and metagame anchors around
-/// the bottom-right corner (the metagame players running down past it).
-fn gen3_anchor_share(anchor: &str) -> Option<[f32; 2]> {
+/// Where Halo 3's, ODST's and Reach's message, territory, scoreboard and
+/// metagame anchors sit, as shares of the virtual screen, measured in Tag
+/// Test with anchor markers (17 and 18 Dec 2026). How far down the
+/// messages sit comes from the globals' curvature info, which every game's
+/// shots matched (Halo 3's bottom primary a whole screen above the top,
+/// found with a ring target); messaging sits `message anchor h. offset`
+/// across, the side state messages on the edges. The scoreboard and
+/// metagame anchors hang from the bottom-right corner, the metagame
+/// players running down past it, except ODST's metagame (Firefight's
+/// score), which hangs from the top-right corner.
+fn gen3_anchor_share(anchor: &str, curvature: &Curvature) -> Option<[f32; 2]> {
+    let height = curvature.virtual_size[1];
+    let odst = curvature.pda.is_some();
+    let [state, bottom_state, bottom_primary, messaging] = curvature.message_downs.unwrap_or([0.15, 0.07, -1.0, 0.72]);
+    let across = curvature.message_across.unwrap_or(0.0);
+    // So many virtual pixels below the bottom-right corner (above, if negative).
+    let corner = |below: f32| [1.0, 1.0 + below / height];
     Some(match anchor {
+        // Reach's (the game with fireteams) at the top left.
+        "top center savedfilm" if curvature.fireteam.is_some() => [0.0, 0.0],
         "top center savedfilm" => [0.5, 0.06],
-        "msg bottom state" => [0.5, 0.086],
-        "msg bottom prim" => [0.5, -1.0],
-        "state msg left" => [0.0125, 0.161],
-        "state msg right" => [0.9875, 0.161],
-        "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => [0.0195, 0.708],
-        "s.b. friendly" | "s.b. friendly score offset" => [0.99, 0.996],
-        "s.b. enemy" | "s.b. enemy score offset" => [0.981, 0.956],
-        "metagame bar" => [0.9875, 0.936],
-        "metagame p1" => [0.994, 0.988],
-        "metagame p2" => [1.0, 1.028],
-        "metagame p3" => [1.005, 1.071],
-        "metagame p4" => [1.008, 1.106],
+        "msg bottom state" => [0.5, bottom_state],
+        "msg bottom prim" => [0.5, bottom_primary],
+        "state msg left" => [0.0, state],
+        "state msg right" => [1.0, state],
+        "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => [across, messaging],
+        "s.b. friendly" | "s.b. friendly score offset" => corner(0.0),
+        "s.b. enemy" | "s.b. enemy score offset" => corner(if odst { -26.0 } else { -30.0 }),
+        "metagame bar" | "metagame p1" if odst => [1.0, 0.0],
+        "metagame p2" if odst => [1.0, 30.0 / height],
+        "metagame p3" if odst => [1.0, 57.0 / height],
+        "metagame p4" if odst => [1.0, 87.0 / height],
+        "metagame bar" => corner(-35.0),
+        "metagame p1" => corner(0.0),
+        "metagame p2" => corner(24.0),
+        "metagame p3" => corner(50.0),
+        "metagame p4" => corner(77.0),
         _ => return None,
     })
 }
@@ -1196,15 +1174,32 @@ mod tests {
         assert_eq!(anchor_point("d-damge", &lowered), anchor_point("crosshair", &lowered));
         assert_eq!(anchor_point("equipment", &lowered), [0.0, 0.0]);
         let [x, y] = anchor_point("state msg left", &lowered);
-        assert!((x - 16.0).abs() < 0.5 && (y - 115.9).abs() < 0.5);
-        let [x, y] = anchor_point("territory 3", &lowered);
-        assert!((x - 25.0).abs() < 0.5 && (y - 509.8).abs() < 0.5);
+        assert!(x.abs() < 0.01 && (y - 108.0).abs() < 0.01);
+        let [x, y] = anchor_point("s.b. enemy", &lowered);
+        assert!((x - 1280.0).abs() < 0.01 && (y - 690.0).abs() < 0.01);
+        let [x, y] = anchor_point("metagame p3", &lowered);
+        assert!((x - 1280.0).abs() < 0.01 && (y - 770.0).abs() < 0.01);
         assert_eq!(anchor_point("weapon target", &lowered), [640.0, 360.0]);
         let globals = Curvature { message_downs: Some([0.15, 0.07, -1.0, 0.72]), ..Curvature::flat() };
         assert_eq!(anchor_point("msg bottom prim", &globals), [640.0, -720.0]);
         let [x, y] = anchor_point("state msg right", &globals);
-        assert!((x - 1264.0).abs() < 0.01 && (y - 108.0).abs() < 0.01);
+        assert!((x - 1280.0).abs() < 0.01 && (y - 108.0).abs() < 0.01);
         assert!((anchor_point("territory 2", &globals)[1] - 518.4).abs() < 0.01);
+    }
+
+    /// Reach's globals add a fireteam point; its saved-film anchor and
+    /// grenade sit at the top left, and d-damage has no tilt.
+    #[test]
+    fn reachs_anchors_follow_its_globals_and_tag_test() {
+        let reach = Curvature { message_downs: Some([0.18, 0.07, -1.0, 0.78]), message_across: Some(0.0), fireteam: Some([0.5, 0.1]), ..Curvature::flat() };
+        let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+        assert!(close(anchor_point("state msg fireteam", &reach), [640.0, 72.0]));
+        assert!(close(anchor_point("messaging", &reach), [0.0, 561.6]));
+        assert!(close(anchor_point("state msg right", &reach), [1280.0, 129.6]));
+        assert!(close(anchor_point("top center savedfilm", &reach), [0.0, 0.0]));
+        assert!(close(anchor_point("grenade", &reach), [0.0, 0.0]));
+        assert!(close(anchor_point("metagame bar", &reach), [1280.0, 685.0]));
+        assert_eq!(tilt_of("d-damge", &reach), None);
     }
 
     /// ODST's globals move messaging to the right and the pda message
