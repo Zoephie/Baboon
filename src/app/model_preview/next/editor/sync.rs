@@ -31,7 +31,12 @@
 //!
 //! **The fallback reload** keeps the camera and the level clock
 //! ([`LiveSync::begin_reload`] / [`LiveSync::adopt`]); the selection is the
-//! tab's editor state, which no load touches.
+//! tab's editor state, which no load touches. ODST placement edits need a
+//! reload that agrees with the refresh's creation result; the normal
+//! startup/zone walks can otherwise bring back a retired placement.
+//! ODST commits also enqueue the open document versions immediately. The
+//! order matters even before a fallback starts: a later invalid edit may
+//! retain the pose established by an earlier edit that the panel never drew.
 //!
 //! **Drag preview.** [`LiveSync::set_override`] holds a pose per subject
 //! while a gizmo drag is in flight; [`LiveSync::frame_scene`] draws them on
@@ -42,14 +47,14 @@
 //! before the commit lands, and dropping the preview then drew the object
 //! back at its old place until the commit's patch came (round 16).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use blam_sim::objects::object_placement::CreationOptions;
-use blam_sim::scenario::scenario::Placement;
+use blam_sim::scenario::scenario::{Placement, ScenarioModel};
 use blam_sim::scenario::scenario_edit_sync::same_debug;
 use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
-use blam_sim::tag_files::BackendTags;
+use blam_sim::tag_files::{BackendTags, normalize_tag_path};
 
 use blam_render::render::render_picking_placements::PlacementIndex;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
@@ -58,12 +63,75 @@ use blam_render::render::render_layer_filter::{LayerFilter, LevelLayers};
 use blam_render::render::render::LevelClock;
 use blam_render::render::render_visibility::VisibleLevel;
 use blam_render::main::main_game::LoadedLevel;
-use blam_render::render::render_scene_patch::{ObjectBuilder, PlacementPose, fix_visible, object_placements, override_scene, patch_level};
-use blam_sim::scenario::scenario_edit_sync::{plan_sync, read_document_model};
+use blam_render::render::render_objects_halo4::H4ReflectionEdits;
+use blam_render::render::render_scene_patch::{ObjectBuilder, PlacementPose, fix_visible, object_placements, override_scene, patch_level_with_reflections};
+use blam_sim::scenario::scenario_edit_sync::{OdstPlacementRefresh, plan_sync_from, read_document_model};
 use blam_render::render::render_scene::Scene;
+use blam_tags::{TagFile, game::GameId};
+
+mod commits;
+
+use crate::app::editor::shader::OpenTags;
+use crate::app::model_preview::next::level::load::{initial_resource_documents, referenced_resource_documents};
 
 /// A document's `(id, edit revision)`: `FieldEditContext::document_revision`.
 pub type DocumentStamp = (u64, u64);
+
+/// The open tag versions for one ODST revision waiting to be applied.
+/// Adjacent revisions share unchanged tags; the queue owns no loaded levels.
+pub(in crate::app::model_preview::next) struct QueuedRevision {
+    pub stamp: DocumentStamp,
+    scenario_revision: DocumentStamp,
+    pub scenario: Arc<TagFile>,
+    resources: Vec<QueuedResource>,
+    /// Captured before the new document's first merge log was available.
+    before_merge: bool,
+}
+
+struct QueuedResource {
+    version: ResourceVersion,
+    tag: Arc<TagFile>,
+}
+
+struct ResourceVersion {
+    group: String,
+    path: String,
+    revision: DocumentStamp,
+}
+
+struct InitialLoad {
+    scenario_revision: DocumentStamp,
+    resources: Vec<ResourceVersion>,
+}
+
+/// Translate the referenced resources at capture time to the merge ordinals
+/// of the level that will apply them. Use the same inputs as `edit::level_stamp`.
+fn merged_revision_stamp<'a>(
+    scenario: DocumentStamp, loaded: &LoadedLevel, resources: impl Iterator<Item = &'a ResourceVersion>,
+) -> DocumentStamp {
+    let resources: HashMap<_, _> = resources.map(|resource| {
+        ((resource.group.as_str(), normalize_tag_path(&resource.path)), resource.revision)
+    }).collect();
+    let merged = super::edit::merge_inputs(loaded).filter_map(|(source, group, path)| {
+        let revision = resources.get(&(group, normalize_tag_path(path)))?;
+        Some((source, *revision))
+    });
+    super::edit::level_stamp_for_sources(scenario, merged)
+}
+
+impl QueuedRevision {
+    pub(in crate::app::model_preview::next) fn provider(&self, mut provider: BackendTags, scenario: &str) -> BackendTags {
+        provider = provider.with_shared_document("scenario", scenario, Arc::clone(&self.scenario));
+        for resource in &self.resources {
+            provider = provider.with_shared_document(&resource.version.group, &resource.version.path, Arc::clone(&resource.tag));
+        }
+        provider
+    }
+
+    pub(in crate::app::model_preview::next) fn load_documents(&self) -> Vec<(String, String, TagFile)> {
+        self.resources.iter().map(|res| (res.version.group.clone(), res.version.path.clone(), (*res.tag).clone())).collect()
+    }
+}
 
 /// Whether two subject tables hold the same: their elements compared as
 /// values (they are `PartialEq`), the rest (rows, merges, misses: small) by
@@ -102,6 +170,7 @@ pub enum SyncResponse {
 pub struct LivePatch {
     pub level: u64,
     pub scene: Arc<Scene>,
+    reflections: H4ReflectionEdits,
     pub index: Arc<PlacementIndex>,
     pub placements: Vec<Placement>,
     pub touched: Vec<u32>,
@@ -136,6 +205,7 @@ struct DragFrame {
     level: u64,
     generation: u64,
     scene: Arc<Scene>,
+    reflections: H4ReflectionEdits,
     touched: Vec<u32>,
 }
 
@@ -144,12 +214,23 @@ struct DragFrame {
 pub struct LiveSync {
     /// The level and the document stamp the view reflects.
     reflected: Option<(u64, DocumentStamp)>,
+    /// The document actually used by the loaded level, before live patches.
+    loaded_document: Option<(u64, DocumentStamp)>,
+    /// The document's rows can address this level and its live patch.
+    rows_current: bool,
     /// The stamp the load in flight was started from.
     loading: Option<DocumentStamp>,
+    /// The actual inputs of a first load, or of a replacement document.
+    initial_load: Option<InitialLoad>,
+    failed_load: Option<DocumentStamp>,
     reloading: Option<Reloading>,
     carry: Option<Carry>,
     base: Option<Base>,
     patch: Option<Arc<LivePatch>>,
+    odst: Option<(u64, OdstPlacementRefresh)>,
+    /// Authored rows for the edit load, whose composed level may retain older poses.
+    reload_document: Option<ScenarioModel>,
+    queued: VecDeque<QueuedRevision>,
     /// The subject table re-read after a change, by level.
     subjects: Option<(u64, Arc<SubjectTable>)>,
     overrides: HashMap<SubjectRef, PlacementPose>,
@@ -166,7 +247,95 @@ impl LiveSync {
     /// A load of the document as it stands at `stamp` started (the tab's
     /// first, or a zone-set change): the level it brings reflects `stamp`.
     pub fn load_started(&mut self, stamp: Option<DocumentStamp>) {
+        if stamp.is_some_and(|stamp| self.document_replaced(stamp)) {
+            self.rows_current = false;
+        }
         self.loading = stamp;
+        self.initial_load = None;
+        self.failed_load = None;
+        self.reloading = None;
+        self.carry = None;
+        self.reload_document = None;
+        self.queued.clear();
+    }
+
+    /// Register the initial worker's inputs and return its resource copies.
+    /// Before ODST has a merge log, commits use the authored references. The
+    /// worker's baseline and the pending commits get real ordinals on adoption.
+    pub(in crate::app::model_preview::next) fn initial_load_started(
+        &mut self, stamp: Option<DocumentStamp>, scenario_revision: Option<DocumentStamp>,
+        open: Option<&dyn OpenTags>, scenario: &TagFile, game: GameId,
+    ) -> Vec<(String, String, TagFile)> {
+        self.load_started(stamp);
+        let Some(scenario_revision) = scenario_revision.filter(|revision| {
+            game == GameId::Halo3Odst && stamp.is_some_and(|stamp| stamp.0 == revision.0)
+        }) else {
+            return initial_resource_documents(open, scenario, game);
+        };
+        let mut versions = Vec::new();
+        let documents = referenced_resource_documents(open, scenario, game).into_iter().map(|(group, path, document)| {
+            versions.push(ResourceVersion { group: group.clone(), path: path.clone(), revision: document.revision });
+            (group, path, document.tag.clone())
+        }).collect();
+        self.initial_load = Some(InitialLoad { scenario_revision, resources: versions });
+        documents
+    }
+
+    pub(in crate::app::model_preview::next) fn document_replaced(&self, stamp: DocumentStamp) -> bool {
+        self.loading.or_else(|| self.reflected.map(|(_, stamp)| stamp)).is_some_and(|old| old.0 != stamp.0)
+    }
+
+    pub(in crate::app::model_preview::next) fn should_load_replacement(&self, stamp: DocumentStamp) -> bool {
+        self.document_replaced(stamp) && self.failed_load != Some(stamp)
+    }
+
+    fn latest_revision(&self) -> Option<DocumentStamp> {
+        self.queued.back().map(|revision| revision.stamp)
+            .or(self.loading)
+            .or_else(|| self.reflected.map(|(_, stamp)| stamp))
+    }
+
+    /// Save every distinct revision seen while an ODST edit load is
+    /// pending, including a new revision on the frame the worker finishes.
+    pub(in crate::app::model_preview::next) fn observe_revision(
+        &mut self, loaded: &LoadedLevel, stamp: DocumentStamp, scenario_revision: DocumentStamp, scenario: &TagFile,
+        merged: &[super::edit::MergedDocument<'_>],
+    ) {
+        if loaded.level.scenario.game != GameId::Halo3Odst
+            || self.initial_load.is_some()
+            || (self.reloading.as_ref().is_none_or(|reload| reload.from_level != loaded.id) && self.queued.is_empty())
+            || self.latest_revision() == Some(stamp)
+        {
+            return;
+        }
+        let last = self.queued.back();
+        let scenario = last.filter(|last| last.scenario_revision == scenario_revision)
+            .map_or_else(|| Arc::new(scenario.clone()), |last| Arc::clone(&last.scenario));
+        let resources = merged.iter().map(|doc| {
+            let cached = last.and_then(|last| last.resources.iter().find(|resource| {
+                resource.version.revision == doc.revision && resource.version.group == doc.group && resource.version.path == doc.path
+            }));
+            QueuedResource {
+                version: ResourceVersion { group: doc.group.clone(), path: doc.path.clone(), revision: doc.revision },
+                tag: cached.map_or_else(|| Arc::new(doc.tag.clone()), |cached| Arc::clone(&cached.tag)),
+            }
+        }).collect();
+        self.queued.push_back(QueuedRevision { stamp, scenario_revision, scenario, resources, before_merge: false });
+    }
+
+    pub(in crate::app::model_preview::next) fn pop_revision(&mut self) -> Option<QueuedRevision> {
+        self.queued.pop_front()
+    }
+
+    pub(in crate::app::model_preview::next) fn has_queued_revisions(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
+    /// ODST's editor refresh depends on the objects alive just before the
+    /// change, including any retirements made by an earlier in-place patch.
+    pub fn placement_refresh(&self, loaded: &LoadedLevel) -> Option<OdstPlacementRefresh> {
+        self.odst.as_ref().filter(|(id, _)| *id == loaded.id).map(|(_, state)| state.clone())
+            .or_else(|| OdstPlacementRefresh::capture(&loaded.level, None))
     }
 
     /// A fallback reload from `from_level` of the document at `stamp`
@@ -183,19 +352,49 @@ impl LiveSync {
     pub fn adopt(&mut self, level: u64) -> Option<(Option<FlyingCamera>, LevelClock)> {
         self.reloading = None;
         self.patch = None;
+        self.odst = None;
         self.base = None;
         self.subjects = None;
         self.drag = None;
         self.overrides.clear();
         self.generation = self.generation.wrapping_add(1);
-        self.reflected = self.loading.take().map(|stamp| (level, stamp));
+        self.loaded_document = self.loading.take().map(|stamp| (level, stamp));
+        self.reflected = self.loaded_document;
+        self.rows_current = true;
         self.carry.take().map(|carry| (carry.camera, carry.clock))
+    }
+
+    pub(in crate::app::model_preview::next) fn adopt_loaded(&mut self, loaded: &LoadedLevel) -> Option<(Option<FlyingCamera>, LevelClock)> {
+        if let Some(initial) = self.initial_load.take() {
+            self.loading = Some(merged_revision_stamp(initial.scenario_revision, loaded, initial.resources.iter()));
+        }
+        for revision in self.queued.iter_mut().filter(|revision| revision.before_merge) {
+            revision.stamp = merged_revision_stamp(revision.scenario_revision, loaded, revision.resources.iter().map(|resource| &resource.version));
+        }
+        let carried = self.adopt(loaded.id);
+        if let Some(document) = self.reload_document.take() {
+            self.odst = OdstPlacementRefresh::capture_document(&loaded.level, &document).map(|state| (loaded.id, state));
+        }
+        carried
+    }
+
+    pub fn loaded_document(&self, level: u64) -> Option<DocumentStamp> {
+        self.loaded_document.filter(|(id, _)| *id == level).map(|(_, stamp)| stamp)
+    }
+
+    pub fn rows_current(&self) -> bool {
+        self.rows_current
     }
 
     /// A load failed; the view keeps `level` (if it has one) at the stamp
     /// the reload was asked for, so it is not asked again every frame.
     pub fn load_failed(&mut self, level: Option<u64>) {
+        self.reload_document = None;
+        if self.initial_load.take().is_some() {
+            self.queued.clear();
+        }
         let stamp = self.loading.take();
+        self.failed_load = stamp;
         if self.reloading.take().is_some() {
             // A settled preview kept for the reload ([`Self::settle_overrides`]) goes with it.
             self.clear_overrides();
@@ -253,6 +452,7 @@ impl LiveSync {
             since = std::time::Instant::now();
         };
         self.reflected = Some((loaded.id, stamp));
+        self.rows_current = false;
         let Some(provider) = provider() else {
             return SyncResponse::Failed("no tag provider for the scenario's kit".to_owned());
         };
@@ -265,14 +465,29 @@ impl LiveSync {
             }
         };
         step(&mut self.timings, "document read");
-        let overlays = self.refresh_subjects(loaded, &provider, &mut step);
-        let plan = plan_sync(level, &document, creation);
+        let subjects = self.refreshed_subjects(loaded, &provider, &mut step);
+        // The marker table can contain extra resources beyond the model's
+        // list. Send an owner change through the same adoption/remap path
+        // as a placement-resource change, even when the geometry is equal.
+        let changed_owners = subjects.as_ref().is_some_and(|table| {
+            matches!(level.scenario.game, GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach)
+                && !super::edit::same_owners(super::edit::subject_merges(loaded), &table.merges)
+        });
+        let previous = self.odst.as_ref().filter(|(id, _)| *id == loaded.id).map(|(_, state)| state);
+        let plan = plan_sync_from(level, &document, creation, previous, Some(&provider));
         self.timings.extend(plan.timings.iter().copied());
         step(&mut self.timings, "plan_sync (all)");
-        if let Some(why) = plan.reload {
+        if let Some(why) = plan.reload.or_else(|| changed_owners.then(|| "the scenario's marker resources changed".to_owned())) {
+            self.reload_document = (level.scenario.game == GameId::Halo3Odst).then_some(document);
             return SyncResponse::Reload { why };
         }
         if plan.changes.is_empty() {
+            let overlays = subjects.is_some();
+            if let Some(table) = subjects {
+                self.subjects = Some((loaded.id, table));
+            }
+            self.rows_current = true;
+            self.odst = plan.odst_state.map(|state| (loaded.id, state));
             if self.patch.take().is_some() {
                 return SyncResponse::Patched { subjects: 0 };
             }
@@ -280,19 +495,25 @@ impl LiveSync {
         }
         let (index, by_placement) = self.base(loaded);
         step(&mut self.timings, "base index (once a level)");
-        let patched = patch_level(loaded, &index, &by_placement, &plan.changes, &plan.created, builder);
+        let previous = self.patch(loaded).map(|patch| &patch.reflections);
+        let patched = patch_level_with_reflections(loaded, &index, &by_placement, &plan.changes, &plan.created, builder, previous);
         if let Ok(patched) = &patched {
             self.timings.extend(patched.timings.iter().copied());
         }
         step(&mut self.timings, "patch_level (all)");
         match patched {
             Ok(patched) => {
+                if let Some(table) = subjects {
+                    self.subjects = Some((loaded.id, table));
+                }
+                self.rows_current = true;
                 self.notes.extend(patched.notes);
                 let subjects = plan.changes.len();
                 let deleted = plan.changes.iter().filter(|c| matches!(c.kind, blam_sim::scenario::scenario_edit_sync::PatchKind::Retire)).map(|c| c.placement).collect();
                 self.patch = Some(Arc::new(LivePatch {
                     level: loaded.id,
                     scene: Arc::new(patched.scene),
+                    reflections: patched.reflections,
                     index: Arc::new(patched.index),
                     placements: patched.placements,
                     touched: patched.touched,
@@ -300,31 +521,31 @@ impl LiveSync {
                     clusters: patched.clusters,
                     deleted,
                 }));
+                self.odst = plan.odst_state.map(|state| (loaded.id, state));
                 SyncResponse::Patched { subjects }
             }
-            Err(why) => SyncResponse::Reload { why },
+            Err(why) => {
+                self.reload_document = (level.scenario.game == GameId::Halo3Odst).then_some(document);
+                SyncResponse::Reload { why }
+            }
         }
     }
 
-    /// Re-read the merged subject table; whether it changed from the one
-    /// shown. `step` records the read's and the comparison's time.
-    fn refresh_subjects(
+    /// Stage the edited table. Publish it only when its matching scene
+    /// is ready; a failed or pending reload still shows the old geometry.
+    fn refreshed_subjects(
         &mut self,
         loaded: &LoadedLevel,
         provider: &BackendTags,
         step: &mut impl FnMut(&mut Vec<(&'static str, std::time::Duration)>, &'static str),
-    ) -> bool {
+    ) -> Option<Arc<SubjectTable>> {
         let read = read_subjects_merged(provider, &loaded.level.scenario.path);
         step(&mut self.timings, "subjects read");
-        let Ok(table) = read else { return false };
+        let table = read.ok()?;
         let shown = self.subjects(loaded);
         let same = shown.as_deref().is_some_and(|shown| same_subjects(shown, &table));
         step(&mut self.timings, "subjects compared");
-        if same {
-            return false;
-        }
-        self.subjects = Some((loaded.id, Arc::new(table)));
-        true
+        (!same).then(|| Arc::new(table))
     }
 
     /// The subject table the overlays read: the one re-read after an edit,
@@ -402,12 +623,15 @@ impl LiveSync {
         }
         let (index, _) = self.base(loaded);
         let game = loaded.level.scenario.game;
-        let (scene, touched) = match &patch {
+        let (mut scene, touched) = match &patch {
             Some(p) => override_scene(game, &p.scene, &p.index, &p.placements, &self.overrides),
             None => override_scene(game, &loaded.scene.scene, &index, &loaded.level.scenario.placements, &self.overrides),
         };
+        let previous = self.drag.as_ref().filter(|d| d.level == loaded.id).map(|d| &d.reflections)
+            .or_else(|| patch.as_ref().map(|p| &p.reflections));
+        let reflections = H4ReflectionEdits::for_scene(loaded, &mut scene, &touched, previous);
         let scene = Arc::new(scene);
-        self.drag = Some(DragFrame { level: loaded.id, generation: self.generation, scene: Arc::clone(&scene), touched });
+        self.drag = Some(DragFrame { level: loaded.id, generation: self.generation, scene: Arc::clone(&scene), reflections, touched });
         Some(scene)
     }
 
@@ -794,6 +1018,314 @@ mod tests {
         #[test]
         fn sc100_follows_the_document() {
             gate(GameId::Halo3Odst, "BLAM_TEST_ODSTEK", "levels\\atlas\\sc100\\sc100");
+        }
+
+        #[test]
+        fn sc130_replays_observed_edits_during_an_odst_fallback_load() {
+            use blam_render::main::main_game::load_level_through_refresh;
+            use blam_sim::objects::object_placement::ObjectType;
+            use blam_sim::scenario::scenario_edit::placement_paths;
+            use blam_sim::scenario::scenario_zone_sets::BspSelection;
+            use blam_tags::TagFieldData;
+            use std::sync::atomic::AtomicBool;
+
+            let game = GameId::Halo3Odst;
+            let tags = crate::core::test_kits::kit_tags(game);
+            let scenario = r"levels\atlas\sc130\sc130";
+            let resource_path = r"levels\atlas\sc130\resources\sc130";
+            let group = "scenario_effect_scenery_resource";
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_ODSTEK", &file);
+                return;
+            }
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let provider = || crate::core::source::store::loose_tags(&tags, game, &definitions);
+            let root = provider().read_tag("scenario", scenario).unwrap();
+            let mut resource = provider().read_tag(group, resource_path).unwrap();
+            let paths = placement_paths(resource.root().definition(), game, ObjectType::EffectScenery, TagRole::Resource(group)).unwrap();
+            let request = LevelRequest {
+                host: crate::app::model_preview::load::render_host::render_host(),
+                tags_root: tags.clone(),
+                kit_root: None,
+                game,
+                definitions_root: definitions.clone(),
+                scenario: scenario.into(),
+                document: None,
+                selection: Some(BspSelection::ZoneSet(0)),
+            };
+            let options = CreationOptions::default();
+            let loaded = load_level(request.clone()).unwrap();
+            let model = &loaded.level.scenario;
+            let source = model.merges.sources.iter().position(|s| s.group == group && s.path == resource_path).unwrap() as u16;
+            let placement = |row| model.placements.iter().position(|p| {
+                p.source == PlacementSource::Merged(source) && p.kind == ObjectType::EffectScenery && p.block_index == row
+            }).unwrap();
+            let (waterfall, smoke, neighbor) = (placement(0), placement(2), placement(3));
+            let original = model.placements[waterfall].position;
+            let inside = model.placements[neighbor].position;
+            let smoke_origin = model.placements[smoke].position;
+            assert_ne!(original, inside);
+            let set_position = |tag: &mut TagFile, row, point| {
+                tag.root_mut().field_path_mut(&paths.field_path(row, paths.position)).unwrap().set(TagFieldData::RealPoint3d(point)).unwrap();
+            };
+
+            let mut live = LiveSync::default();
+            live.load_started(Some((1, 0)));
+            live.adopt_loaded(&loaded);
+            set_position(&mut resource, 2, inside);
+            let first_provider = || provider().with_document("scenario", scenario, root.clone()).with_document(group, resource_path, resource.clone());
+            assert!(matches!(live.sync(&loaded, (1, 1), &options, || Some(first_provider()), None), SyncResponse::Reload { .. }));
+            let first_refresh = live.placement_refresh(&loaded).unwrap();
+            let first_documents = first_provider();
+            live.begin_reload(loaded.id, (1, 1), None, LevelClock::default());
+
+            // The worker is held at the first revision while three more arrive.
+            let outside = RealPoint3d { x: 100_000.0, y: 100_000.0, z: 100_000.0 };
+            for (revision, row, point) in [(2, 0, inside), (3, 0, outside), (4, 3, smoke_origin)] {
+                set_position(&mut resource, row, point);
+                let merged = [crate::app::model_preview::next::editor::edit::MergedDocument {
+                    source: Some(source), group: group.into(), path: resource_path.into(), key: resource_path.into(), tag: &resource,
+                    revision: (2, revision), layout: Default::default(),
+                }];
+                live.observe_revision(&loaded, (1, revision), (1, 0), &root, &merged);
+                live.observe_revision(&loaded, (1, revision), (1, 0), &root, &merged);
+            }
+            assert_eq!(live.queued.len(), 3);
+            assert!(Arc::ptr_eq(&live.queued[0].scenario, &live.queued[2].scenario));
+
+            let reload = |tags, refresh: &OdstPlacementRefresh| {
+                load_level_through_refresh(request.clone(), &options, &AtomicBool::new(false), tags, true, Some(refresh)).unwrap()
+            };
+            let mut loaded = reload(first_documents, &first_refresh);
+            live.adopt_loaded(&loaded);
+            assert_eq!(loaded.level.scenario.placements[waterfall].position, original);
+            for revision in 2..=4 {
+                let queued = live.pop_revision().unwrap();
+                assert_eq!(queued.stamp, (1, revision));
+                let response = live.sync(&loaded, queued.stamp, &options, || Some(queued.provider(provider(), scenario)), None);
+                if revision == 3 {
+                    assert!(matches!(response, SyncResponse::Unchanged | SyncResponse::Overlays), "{response:?}");
+                } else {
+                    assert!(matches!(response, SyncResponse::Reload { .. }), "{response:?}");
+                    let refresh = live.placement_refresh(&loaded).unwrap();
+                    live.begin_reload(loaded.id, queued.stamp, None, LevelClock::default());
+                    loaded = reload(queued.provider(provider(), scenario), &refresh);
+                    live.adopt_loaded(&loaded);
+                }
+                assert_eq!(loaded.level.scenario.placements[waterfall].position, inside);
+                assert!(loaded.level.objects.iter().any(|object| object.placement as usize == waterfall));
+            }
+            assert!(!live.has_queued_revisions());
+            live.begin_reload(loaded.id, (1, 5), None, LevelClock::default());
+            live.observe_revision(&loaded, (1, 6), (1, 6), &root, &[]);
+            assert!(live.has_queued_revisions());
+            live.load_started(Some((1, 6))); // A zone selection supersedes the edit job.
+            assert!(!live.has_queued_revisions());
+            assert!(live.document_replaced((2, 0)));
+            live.load_started(Some((2, 0)));
+            live.observe_revision(&loaded, (2, 1), (2, 1), &root, &[]);
+            assert!(!live.has_queued_revisions(), "a reset is a fresh load, not an edit replay");
+        }
+
+        #[test]
+        fn sc130_replays_resource_commits_while_its_tab_is_hidden() {
+            sc130_replays_resource_commits(false);
+        }
+
+        #[test]
+        fn sc130_replays_resource_commits_during_initial_load() {
+            sc130_replays_resource_commits(true);
+        }
+
+        fn sc130_replays_resource_commits(initial: bool) {
+            use blam_render::main::main_game::load_level_through_refresh;
+            use blam_sim::scenario::scenario_edit::placement_paths;
+            use blam_sim::scenario::scenario_zone_sets::BspSelection;
+            use crate::app::editor::shader::OpenDocuments;
+            use crate::app::model_preview::next::editor::edit::{level_stamp, merged_documents};
+            use crate::app::model_preview::next::host::{panel::LevelView, state::with_tab_state};
+            use crate::app::model_preview::next::level::load::load_level_cancellable_with;
+            use crate::core::document::apply::UndoStep;
+            use crate::core::source::{LoadedSourceData, TagSource, path_spelled_on_disk};
+            use crate::core::tag_key::file_entry_key;
+            use std::sync::atomic::AtomicBool;
+
+            let game = GameId::Halo3Odst;
+            let tags = crate::core::test_kits::kit_tags(game);
+            let scenario = r"levels\atlas\sc130\sc130";
+            let resource_path = r"levels\atlas\sc130\resources\sc130";
+            let group = "scenario_effect_scenery_resource";
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_ODSTEK", &file);
+                return;
+            }
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let provider = || crate::core::source::store::loose_tags(&tags, game, &definitions);
+            let root = provider().read_tag("scenario", scenario).unwrap();
+            let resource = provider().read_tag(group, resource_path).unwrap();
+            let paths = placement_paths(resource.root().definition(), game, ObjectType::EffectScenery, TagRole::Resource(group)).unwrap();
+            let field = paths.field_path(0, paths.position);
+            let request = LevelRequest {
+                host: crate::app::model_preview::load::render_host::render_host(),
+                tags_root: tags.clone(),
+                kit_root: None,
+                game,
+                definitions_root: definitions.clone(),
+                scenario: scenario.into(),
+                document: Some(root.clone()),
+                selection: Some(BspSelection::ZoneSet(0)),
+            };
+            let loaded = load_level(request.clone()).unwrap();
+            let model = &loaded.level.scenario;
+            let source = model.merges.sources.iter().position(|s| s.group == group && s.path == resource_path).unwrap() as u16;
+            let placement = |row| model.placements.iter().position(|p| {
+                p.source == PlacementSource::Merged(source) && p.kind == ObjectType::EffectScenery && p.block_index == row
+            }).unwrap();
+            let waterfall = placement(0);
+            let inside = model.placements[placement(3)].position;
+            assert_ne!(model.placements[waterfall].position, inside);
+
+            let mut app = crate::app::Baboon::for_test();
+            let scenario_key = file_entry_key(&path_spelled_on_disk(&tags, &file));
+            let resource_file = blam_tags::paths::resolve_tag_path(&tags, resource_path, group);
+            let resource_key = file_entry_key(&path_spelled_on_disk(&tags, &resource_file));
+            let kit = &mut app.model.kits[0];
+            kit.source = Some(LoadedSourceData {
+                game: Some(game),
+                ..LoadedSourceData::for_test(TagSource::LooseFolder {
+                    root: tags.clone(), game: Some(game), definitions_root: definitions.clone(),
+                }, Vec::new())
+            });
+            let root = TagDocument::clean(root);
+            let scenario_revision = (root.id, root.dirty.revision());
+            kit.parsed_tags.insert(scenario_key.clone(), root);
+            kit.parsed_tags.insert(resource_key.clone(), TagDocument::clean(resource));
+            let open = OpenDocuments { documents: &kit.parsed_tags, root: &tags };
+            let merged = merged_documents(Some(&open), Some(&loaded));
+            assert!(merged.iter().any(|doc| doc.key == resource_key));
+            let initial_stamp = level_stamp(scenario_revision, &merged);
+            app.kit_and_view(0).open_tag_pane(&scenario_key);
+            let view = with_tab_state::<LevelView, _>(&app.egui_ctx, &scenario_key, |view| view.clone());
+            let initial_documents = {
+                let mut view = view.0.lock().unwrap();
+                if initial {
+                    let kit = &app.model.kits[0];
+                    let open = OpenDocuments { documents: &kit.parsed_tags, root: &tags };
+                    let documents = view.live.initial_load_started(
+                        Some(scenario_revision), Some(scenario_revision), Some(&open), kit.parsed_tags[&scenario_key].tag(), game,
+                    );
+                    assert!(documents.iter().any(|(kind, path, _)| kind == group && path == resource_path));
+                    Some(documents)
+                } else {
+                    view.live.load_started(Some(initial_stamp));
+                    view.live.adopt_loaded(&loaded);
+                    view.loaded = Some(Arc::clone(&loaded));
+                    None
+                }
+            };
+            app.kit_and_view(0).open_tag_pane(&resource_key);
+            assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(resource_key.as_str()));
+
+            // The two commits arrive without any scenario draw or fallback
+            // worker between them, and share one typing undo step.
+            let outside = RealPoint3d { x: 100_000.0, y: 100_000.0, z: 100_000.0 };
+            let commit = |app: &mut crate::app::Baboon, point: RealPoint3d| {
+                let ops = DeferredOps {
+                    pending: vec![PendingFieldEdit { path: field.clone(), input: format!("{}, {}, {}", point.x, point.y, point.z) }],
+                    ..DeferredOps::default()
+                };
+                let applied = app.apply_doc_ops(0, &resource_key, "Move", ops, UndoStep::Coalesce).unwrap();
+                assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()), "{:?}", applied.status);
+            };
+            for point in [inside, outside] {
+                commit(&mut app, point);
+            }
+            assert_eq!(app.model.kits[0].parsed_tags[&resource_key].journal.stacks().0.len(), 1);
+
+            {
+                let mut view = view.0.lock().unwrap();
+                let live = &mut view.live;
+                let options = CreationOptions::default();
+                let cancel = AtomicBool::new(false);
+                assert_eq!(live.queued.len(), 2, "both commits must be captured before drawing or adopting");
+                let loaded = if let Some(documents) = initial_documents {
+                    let first = load_level_cancellable_with(request.clone(), &options, &cancel, documents, None).unwrap();
+                    live.adopt_loaded(&first);
+                    assert_eq!(live.loaded_document(first.id), Some(initial_stamp));
+                    first
+                } else {
+                    Arc::clone(&loaded)
+                };
+                let kit = &app.model.kits[0];
+                let open = OpenDocuments { documents: &kit.parsed_tags, root: &tags };
+                let merged = merged_documents(Some(&open), Some(&loaded));
+                let current = level_stamp(scenario_revision, &merged);
+                live.observe_revision(&loaded, current, scenario_revision, kit.parsed_tags[&scenario_key].tag(), &merged);
+                assert_eq!(live.queued.len(), 2, "the first draw must not add a duplicate");
+                let valid = live.pop_revision().unwrap();
+                assert_ne!(valid.stamp, current);
+                assert!(matches!(live.sync(&loaded, valid.stamp, &options, || Some(valid.provider(provider(), scenario)), None), SyncResponse::Reload { .. }));
+                let refresh = live.placement_refresh(&loaded).unwrap();
+                live.begin_reload(loaded.id, valid.stamp, None, LevelClock::default());
+                let reloaded = load_level_through_refresh(request, &options, &cancel, valid.provider(provider(), scenario), true, Some(&refresh)).unwrap();
+                live.adopt_loaded(&reloaded);
+                let invalid = live.pop_revision().unwrap();
+                assert_eq!(invalid.stamp, current);
+                let response = live.sync(&reloaded, invalid.stamp, &options, || Some(invalid.provider(provider(), scenario)), None);
+                assert!(matches!(response, SyncResponse::Unchanged | SyncResponse::Overlays), "{response:?}");
+                assert_eq!(reloaded.level.scenario.placements[waterfall].position, inside);
+                assert!(reloaded.level.objects.iter().any(|object| object.placement as usize == waterfall));
+                assert!(!live.has_queued_revisions());
+                view.loaded = Some(reloaded);
+            }
+
+            app.undo_current_tag();
+            app.redo_current_tag();
+            {
+                let view = view.0.lock().unwrap();
+                let revisions: Vec<_> = view.live.queued.iter().map(|revision| {
+                    let resource = revision.resources.iter().find(|resource| resource.version.group == group && resource.version.path == resource_path).unwrap();
+                    resource.tag.root().field_path(&field).unwrap().value().unwrap()
+                }).collect();
+                assert!(matches!(revisions.as_slice(), [blam_tags::TagFieldData::RealPoint3d(undo), blam_tags::TagFieldData::RealPoint3d(redo)]
+                    if *undo == model.placements[waterfall].position && *redo == outside));
+            }
+
+            if initial {
+                use crate::app::model_preview::next::host::state::free_tab;
+
+                let root = TagDocument::clean(provider().read_tag("scenario", scenario).unwrap());
+                let replacement = (root.id, root.dirty.revision());
+                app.model.kits[0].parsed_tags.insert(scenario_key.clone(), root);
+                commit(&mut app, inside);
+                assert_eq!(view.0.lock().unwrap().live.queued.len(), 2, "an older level must not capture the replacement's commits");
+                let start_replacement = |app: &crate::app::Baboon| {
+                    let kit = &app.model.kits[0];
+                    let open = OpenDocuments { documents: &kit.parsed_tags, root: &tags };
+                    view.0.lock().unwrap().live.initial_load_started(
+                        Some(replacement), Some(replacement), Some(&open), kit.parsed_tags[&scenario_key].tag(), game,
+                    );
+                };
+                start_replacement(&app);
+                commit(&mut app, outside);
+                {
+                    let mut view = view.0.lock().unwrap();
+                    assert_eq!(view.live.queued.len(), 1);
+                    let old_level = view.loaded.as_ref().unwrap().id;
+                    view.live.load_failed(Some(old_level));
+                    assert!(!view.live.has_queued_revisions());
+                }
+                commit(&mut app, inside);
+                assert!(!view.0.lock().unwrap().live.has_queued_revisions(), "a failed replacement is no longer in flight");
+
+                start_replacement(&app);
+                app.kit_and_view(0).close_tag_pane(&scenario_key);
+                assert!(free_tab(&app.egui_ctx, &scenario_key));
+                commit(&mut app, outside);
+                assert!(!view.0.lock().unwrap().live.has_queued_revisions(), "a closed preview does not capture commits");
+            }
         }
 
         #[test]

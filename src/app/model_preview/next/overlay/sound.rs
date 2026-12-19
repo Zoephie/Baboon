@@ -251,8 +251,12 @@ fn build(part: Part, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 /// The scene sound world's owners that make sound (module doc): built every
 /// frame (the kind is dynamic), from the snapshot the scene last published.
 fn build_scene_owners(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    draw_scene_owners(cx.ctx, cx.tab_key, cx.loaded.id, out);
+}
+
+fn draw_scene_owners(ctx: &egui::Context, tab_key: &str, level_id: u64, out: &mut OverlayOut) {
     use blam_render::render::render_debug_commands::{LabelRole, glyph_diamond};
-    let Some(view) = crate::app::audio::scene::view_for_tab(cx.ctx, cx.tab_key) else { return };
+    let Some(view) = crate::app::audio::scene::view_for_level(ctx, tab_key, level_id) else { return };
     let colour = if view.audible && !view.paused { [255, 196, 64, 255] } else { [150, 150, 150, 255] };
     for owner in view.snapshot.owners.iter().filter(|owner| !owner.roles.is_empty()) {
         glyph_diamond(&mut out.lines, owner.position, 0.3, colour);
@@ -275,6 +279,54 @@ fn build_scene_owners(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_sound_owner_overlay_waits_for_the_drawn_levels_plan() {
+        use crate::app::audio::scene::{PlaybackKey, test_publish_level_view};
+        use crate::app::kits::kit::KitId;
+        use blam_sim::sound::sound_ids::{OwnerId, ProducerKind, RoleId};
+        use blam_sim::sound::sound_scene::OwnerLocator;
+        use blam_sim::sound::sound_world::{OwnerSnapshot, RoleSnapshot, WorldSnapshot};
+
+        let ctx = egui::Context::default();
+        let key = PlaybackKey { kit: KitId(1), key: "scenario".into() };
+        let snapshot = |definition: &str, position| {
+            let owner = OwnerId::default();
+            WorldSnapshot {
+                owners: vec![OwnerSnapshot {
+                    owner,
+                    locator: OwnerLocator::Placement { source: "resource".into(), kind: ObjectType::Machine.into(), block_index: 0 },
+                    definition: Some(definition.into()),
+                    position,
+                    roles: vec![RoleSnapshot {
+                        role: RoleId { owner, producer: ProducerKind::Device, ordinal: 0, part: 0 },
+                        looping: String::new(),
+                        tracks: Vec::new(),
+                    }],
+                }],
+                ..WorldSnapshot::default()
+            }
+        };
+        let old_position = [1.0, 2.0, 3.0];
+        test_publish_level_view(&ctx, key.clone(), 10, snapshot("objects\\old_door", old_position));
+        let mut old = OverlayOut::default();
+        draw_scene_owners(&ctx, &key.key, 10, &mut old);
+        assert!(!old.lines.is_empty());
+        assert_eq!(old.labels.len(), 1);
+        assert_eq!((old.labels[0].text.as_str(), old.labels[0].at), ("old_door: device idle", old_position));
+
+        let mut replacement = OverlayOut::default();
+        draw_scene_owners(&ctx, &key.key, 11, &mut replacement);
+        assert!(replacement.is_empty(), "the old plan cannot draw on the replacement level");
+
+        let new_position = [4.0, 5.0, 6.0];
+        test_publish_level_view(&ctx, PlaybackKey { kit: KitId(2), key: key.key.clone() }, 12, snapshot("other_kit", [7.0; 3]));
+        test_publish_level_view(&ctx, key.clone(), 11, snapshot("objects\\new_door", new_position));
+        draw_scene_owners(&ctx, &key.key, 11, &mut replacement);
+        assert!(!replacement.lines.is_empty());
+        assert_eq!(replacement.labels.len(), 1);
+        assert_eq!((replacement.labels[0].text.as_str(), replacement.labels[0].at), ("new_door: device idle", new_position));
+    }
 
     /// native.md §1: the override's maximum wins and its minimum when
     /// positive; a zero override minimum keeps the loops'; the minimum is

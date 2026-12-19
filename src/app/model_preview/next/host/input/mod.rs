@@ -247,6 +247,17 @@ pub struct ViewportState {
     pub fov_degrees: Option<f32>,
 }
 
+/// Drop the old picture's hit, including a press whose release could
+/// otherwise arrive after a replacement has already been presented.
+pub(super) fn cancel_picking(ctx: &egui::Context, tab_key: &str) {
+    with_viewport_state(ctx, tab_key, |state| {
+        state.gestures.cancel_picking();
+        state.menu = None;
+        state.probed_at = None;
+        state.pointer_world = None;
+    });
+}
+
 /// The level camera's vertical field of view (radians) for `game` in a view
 /// `size` pixels: the Camera card's horizontal field of view (else the
 /// game's default) as the game builds its render camera

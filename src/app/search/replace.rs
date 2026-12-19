@@ -733,6 +733,9 @@ impl Baboon {
             self.views[kit].edit_buffers.forget_tag(&key);
             self.invalidate_tag_caches_in(index, &key);
         }
+        if !link.history.documents.is_empty() {
+            self.record_scenario_commit(index, |key| link.history.documents.iter().any(|(_, changed, _)| changed == key));
+        }
         for draft in &drafts { draft.apply(&mut self.views[kit].edit_buffers); }
         if let Some(run) = &mut self.search.find.replace_run {
             for captured in &mut run.documents {

@@ -80,8 +80,14 @@ fn draw_scene_sound(ui: &mut egui::Ui, cx: &CardCx<'_, '_>) {
     ui.separator();
     let key = cx.edit.as_ref().and_then(|edit| edit.kit).map(|kit| scene::PlaybackKey { kit, key: cx.tab_key.to_owned() });
     scene::draw_scene_sound(ui, key.as_ref(), cx.game);
-    if let Some(key) = &key {
-        scene::draw_animation_audition(ui, key, selected_level_object(cx));
+    if let (Some(key), Some(loaded)) = (&key, &cx.loaded) {
+        let rows_ready = cx.view.rows_ready() && !super::super::panel::placement_rows_pending(&cx.ctx, cx.tab_key);
+        let object = if rows_ready { selected_level_object(cx) } else { None };
+        let pose_stamp = cx.edit.as_ref().and_then(|edit| {
+            let game = cx.game.filter(|&game| game == blam_tags::game::GameId::Halo2)?;
+            Some(scene::PoseDocuments::of(game, edit.tags_root?, edit.sound.pose_documents).stamp(0))
+        });
+        scene::draw_animation_audition(ui, key, object, rows_ready.then_some(loaded.id), pose_stamp);
     }
     ui.separator();
 }
@@ -98,6 +104,14 @@ fn selected_level_object(cx: &CardCx<'_, '_>) -> Option<u32> {
             p.kind == kind && p.block_index == block_index && blam_sim::scenario::scenario_subjects::SubjectSource::from(p.source) == source
         })
     })?;
+    if let Some(patch) = cx.view.live.patch(loaded) {
+        let placement = level.objects[index].placement;
+        let original = level.scenario.placements.get(placement as usize)?;
+        let edited = patch.placements.get(placement as usize)?;
+        if patch.deleted.contains(&placement) || original.definition != edited.definition || original.variant != edited.variant {
+            return None;
+        }
+    }
     u32::try_from(index).ok()
 }
 

@@ -578,6 +578,7 @@ impl Baboon {
             if !commit_table_document(&table, doc)? {
                 return Ok(());
             }
+            self.record_scenario_commit(kit_index, |key| key == table.tag_key);
             // Indexed drafts cannot survive moving entries to different paths.
             self.views[table.kit].edit_buffers.forget_tag(&table.tag_key);
             let selected = table

@@ -34,9 +34,9 @@
 //!   is not the same level reloaded starts a fresh world.
 //! - **One update per frame** (spec §4.2): the session's feedback first,
 //!   into the world each request belongs to (`SoundWorld::feedback`); then
-//!   the plans that landed; then each host's published step
-//!   (`SoundWorld::advance`, with the effect onsets of the world's
-//!   `EffectClock` and the playing clip's cue crossings); then focus.
+//!   level steps against the plans they were built for, new plans, standalone
+//!   steps, and focus. Each step supplies the effect onsets and the playing
+//!   clip's cue crossings to `SoundWorld::advance`.
 //! - **Focus** (§10.2): one focused scene is audible. The tab whose pane has
 //!   keyboard focus claims it when it publishes; a world that stops
 //!   publishing (its tab hidden) loses it after [`FOCUS_LINGER_SECONDS`].
@@ -76,23 +76,32 @@ use blam_sim::effects::effect_step_events::{EDGE_RUN_ORDINAL, EffectClock, Effec
 use blam_sim::effects::effects::times::EffectTimes;
 use blam_sim::game::world_clock::{AnimationCueTable, Discontinuity, Step, StepEvent, StepEventKind, StepEvents, Tick, TickTime, WorldClock, device_motion_edge};
 use blam_sim::objects::object_marker_table::ObjectMarkerTable;
+use blam_sim::scenario::scenario::{MergeLog, Placement};
+use blam_sim::scenario::scenario_edit::{EditTag, PlacementAddress, address_of};
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::game::game_time::AUTHORED_TICK_RATE;
 use blam_sim::sound::game_sound::{AnimationClip, AnimationSoundCue, AnimationSounds, cue_occurrences, footstep_materials};
 use blam_sim::sound::sound_commands::{BatchScope, Bus, FirstPersonArm, ListenerState, PlaybackFeedback, SoundBatch, SoundOp, SoundSettings};
 use blam_sim::sound::sound_environment_definitions::ListenerCluster;
-use blam_sim::sound::sound_ids::{RequestId, WorldId};
+use blam_sim::sound::sound_ids::{OwnerId, RequestId, WorldId};
 use blam_sim::sound::sound_scene::{ObjectSceneInput, OwnerLocator, PrepareOptions, PreparedSoundScene, SceneInput, SoundPlan, prepare_sound_scene};
 use blam_sim::sound::sound_world::{DeviceEffectRequest, OwnerPose, OwnerRef, RowEdit, SoundStep, SoundWorld, WORLD_RETIRE_FADE_MS, WorldSnapshot};
+use blam_sim::tag_files::normalize_tag_path;
 use blam_render::main::main_game::LoadedLevel;
 use blam_tags::TagFile;
 use blam_tags::game::GameId;
+use blam_tags_definitions::runtime::TagReference;
 use eframe::egui;
 use rodio::{OutputStreamHandle, Source};
 
 use crate::app::kits::kit::KitId;
 use crate::app::shell::worker::spawn_worker;
 use crate::app::ui_kit::CheckboxUi as _;
+
+mod row_history;
+mod scripted_pose;
+pub(in crate::app) use row_history::LevelRowTransition;
+use row_history::LevelRows;
 
 /// How long a focused world that stopped publishing (its tab hidden) keeps
 /// the focus, seconds.
@@ -448,9 +457,25 @@ pub(in crate::app) enum ClipMotion {
     Scrubbed(ClipPlay),
 }
 
+/// The accepted plan that gives meaning to a level's transient row indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct LevelPlanStamp {
+    world: WorldId,
+    level_id: u64,
+    pub(in crate::app) revision: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) enum SceneTickSource {
+    Standalone,
+    /// While a level awaits its plan, its host only publishes focus and pause.
+    Level(Option<LevelPlanStamp>),
+}
+
 /// One preview's step for its world, published after its clock ticked.
 pub(in crate::app) struct SceneTick {
     pub(in crate::app) key: PlaybackKey,
+    pub(in crate::app) source: SceneTickSource,
     pub(in crate::app) step: Step,
     /// The preview camera.
     pub(in crate::app) listener: ListenerState,
@@ -541,6 +566,10 @@ pub(in crate::app) struct PreparedScene {
     /// variant children. `None` where the host has its own (Halo 3 on
     /// levels) or none applies (Halo CE).
     pub(in crate::app) rest_functions: Option<Arc<RestFunctionTable>>,
+    /// The loaded level and its audition inputs, prepared together.
+    level_animations: Option<(u64, HashMap<u32, ObjectClips>)>,
+    level_rows: Option<LevelRows>,
+    level_owners: LevelSoundOwners,
 }
 
 /// A preparation job: reads the plan with the options the scene sets.
@@ -561,15 +590,15 @@ struct PrepareRequest {
     replace: Replace,
     language: Option<String>,
     job: PrepareJob,
-    /// The placement row edits the plan's level has over the one the world
-    /// was planned from ([`request_plan_with_edits`]).
-    edits: Vec<RowEdit>,
+    history: Vec<LevelRowTransition>,
+    pose_stamp: Option<u64>,
 }
 
 /// What a card shows of one world (refreshed a few times a second).
 #[derive(Clone, Default)]
 pub(in crate::app) struct SceneView {
     pub(in crate::app) world: Option<WorldId>,
+    level_id: Option<u64>,
     pub(in crate::app) game: Option<GameId>,
     pub(in crate::app) snapshot: WorldSnapshot,
     /// The session's counts by state, and its latest peak.
@@ -587,7 +616,7 @@ pub(in crate::app) struct SceneView {
     pub(in crate::app) inputs_revision: u64,
     /// The function values the host last sent each owner
     /// ([`OwnerFunctions`]), for a new plan's effect clock to start from.
-    pub(in crate::app) functions: Arc<OwnerFunctions>,
+    functions: OwnerFunctionSnapshot,
     /// The plan's devices, for the card's audition.
     pub(in crate::app) devices: Vec<DeviceEntry>,
     /// This world holds the pinned listener.
@@ -603,10 +632,18 @@ pub(in crate::app) struct SceneView {
     /// The placed objects whose animation graph has cues, by level object,
     /// for the card's animation audition ([`object_clips`]).
     pub(in crate::app) object_clips: Arc<HashMap<u32, ObjectClips>>,
+    animation_owners: Arc<HashMap<u32, OwnerId>>,
+    ready_pose_stamp: Option<u64>,
     /// The animation auditions playing: their object and clip.
     pub(in crate::app) animation_auditions: Vec<(u32, String)>,
     /// The listener is underwater this step (`SoundWorld::listener_is_underwater`).
     pub(in crate::app) underwater: bool,
+}
+
+impl SceneView {
+    fn level_plan(&self) -> Option<LevelPlanStamp> {
+        Some(LevelPlanStamp { world: self.world?, level_id: self.level_id?, revision: self.inputs_revision })
+    }
 }
 
 /// A placed object's animation graph and its clips that have a cue (a
@@ -614,7 +651,21 @@ pub(in crate::app) struct SceneView {
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) struct ObjectClips {
     pub(in crate::app) graph: String,
-    pub(in crate::app) clips: Vec<AnimationClip>,
+    pub(in crate::app) clips: Arc<[AnimationClip]>,
+    /// This unit's impulse tracker distinguishes scripted animation.
+    scripted_location: bool,
+    variant: Option<String>,
+    scripted_source: Option<Arc<scripted_pose::Source>>,
+}
+
+impl ObjectClips {
+    fn contains_audition(&self, audition: &AnimationAudition) -> bool {
+        audition.scripted.as_ref().is_none_or(|pose| {
+            self.scripted_location && pose.variant == self.variant && pose.source == self.scripted_source
+        })
+            && self.graph.eq_ignore_ascii_case(&audition.graph)
+            && self.clips.contains(&audition.clip)
+    }
 }
 
 /// The plan's placed objects that can audition a clip: each level object
@@ -623,27 +674,41 @@ pub(in crate::app) struct ObjectClips {
 /// are left out.
 pub(in crate::app) fn object_clips(plan: &SoundPlan) -> HashMap<u32, ObjectClips> {
     let mut out = HashMap::new();
+    let mut by_graph = HashMap::<String, Arc<[AnimationClip]>>::new();
     for owner in &plan.owners {
         let (Some(object), Some(graph)) = (owner.level_object, owner.animation_graph.as_ref()) else { continue };
         if !matches!(owner.locator, OwnerLocator::Placement { .. }) {
             continue;
         }
-        let Some(sounds) = plan.animation_sounds.get(&graph.to_ascii_lowercase()) else { continue };
-        let clips: Vec<AnimationClip> = sounds.cued_clips().cloned().collect();
+        let key = graph.to_ascii_lowercase();
+        let Some(sounds) = plan.animation_sounds.get(&key) else { continue };
+        let clips = by_graph.entry(key).or_insert_with(|| sounds.cued_clips().cloned().collect());
         if !clips.is_empty() {
-            out.insert(object, ObjectClips { graph: graph.clone(), clips });
+            out.insert(object, ObjectClips {
+                graph: graph.clone(), clips: Arc::clone(clips), scripted_location: owner.supports_user_animation_location(plan.game),
+                variant: owner.variant.clone(), scripted_source: None,
+            });
         }
     }
     out
 }
 
 /// What the card asks of a world's animation auditions.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(in crate::app) enum AnimationRequest {
     /// Play this audition (replacing the object's current one).
     Play(AnimationAudition),
     /// Stop the object's audition.
     Stop(u32),
+}
+
+impl AnimationRequest {
+    fn owner(&self) -> u32 {
+        match self {
+            Self::Play(audition) => audition.owner,
+            Self::Stop(owner) => *owner,
+        }
+    }
 }
 
 /// A placed object's clip played through its cues: the card's "Audition
@@ -655,12 +720,15 @@ pub(in crate::app) enum AnimationRequest {
 /// markers the ones the host poses on it). A looping clip wraps to its loop
 /// frame and plays until stopped; one that does not loop crosses its
 /// terminal frames once and ends ([`ClipPlay::ended`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(in crate::app) struct AnimationAudition {
     pub(in crate::app) owner: u32,
     pub(in crate::app) graph: String,
     pub(in crate::app) clip: AnimationClip,
     pub(in crate::app) looping: bool,
+    /// Explicit Halo 2 `user_animation` audition. Only this clip is
+    /// decoded, on a worker, before its first cue can fire.
+    scripted: Option<Box<scripted_pose::Playback>>,
     /// Where the clip is, frames (wrapped into the clip).
     position: f32,
     done: bool,
@@ -668,7 +736,7 @@ pub(in crate::app) struct AnimationAudition {
 
 impl AnimationAudition {
     pub(in crate::app) fn new(owner: u32, graph: String, clip: AnimationClip, looping: bool) -> Self {
-        Self { owner, graph, clip, looping, position: 0.0, done: false }
+        Self { owner, graph, clip, looping, scripted: None, position: 0.0, done: false }
     }
 
     /// It played to its end (a clip that does not loop).
@@ -709,6 +777,7 @@ impl AnimationAudition {
 struct FilesChanged {
     kit: KitId,
     paths: Vec<PathBuf>,
+    pose_inputs: bool,
     /// The watch lost events: anything may have changed.
     anything: bool,
 }
@@ -729,9 +798,9 @@ struct HubInner {
     /// The card pinned (`Some(Some)`) or unpinned (`Some(None)`) a world.
     pin: Option<Option<PlaybackKey>>,
     /// Device auditions the card asked for.
-    auditions: Vec<(PlaybackKey, DeviceAudition)>,
+    auditions: Vec<(PlaybackKey, WorldId, u64, DeviceAudition)>,
     /// Animation auditions the card asked for or stopped.
-    animation_requests: Vec<(PlaybackKey, AnimationRequest)>,
+    animation_requests: Vec<(PlaybackKey, LevelPlanStamp, OwnerId, AnimationRequest)>,
     /// Kit files that changed (`files_changed`).
     changed: Vec<FilesChanged>,
     /// The card's Retry asked to reopen the output after recovery gave up.
@@ -805,20 +874,19 @@ pub(in crate::app) fn wants_plan(ctx: &egui::Context, key: &PlaybackKey, source:
 
 /// Ask for a plan at `stamp` (from [`wants_plan`]), read by `job`.
 pub(in crate::app) fn request_plan(ctx: &egui::Context, key: PlaybackKey, stamp: u64, replace: Replace, language: Option<String>, job: PrepareJob) {
-    request_plan_with_edits(ctx, key, stamp, replace, language, job, Vec::new());
+    request_level_plan(ctx, key, stamp, replace, language, job, Vec::new(), None);
 }
 
-/// [`request_plan`] for a plan whose level holds placement rows the editor
-/// deleted or inserted since the world's plan was read (a fallback reload
-/// after a structural edit): the world reconciles with them
-/// (`SoundWorld::reconcile_with_edits`; host-owners.md #1: a shifted peer
-/// keeps its identity by the known deletion, not a guess from names).
-/// Edits of a request superseded before its plan landed carry to the next
-/// one; a [`Replace::Fresh`] world drops them.
-pub(in crate::app) fn request_plan_with_edits(ctx: &egui::Context, key: PlaybackKey, stamp: u64, replace: Replace, language: Option<String>, job: PrepareJob, edits: Vec<RowEdit>) {
+/// The level's latest history is resolved against the accepted plan when
+/// this request lands, never against a superseded request.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn request_level_plan(
+    ctx: &egui::Context, key: PlaybackKey, stamp: u64, replace: Replace, language: Option<String>,
+    job: PrepareJob, history: Vec<LevelRowTransition>, pose_stamp: Option<u64>,
+) {
     hub(ctx).with(|hub| {
         hub.stamps.insert(key.clone(), stamp);
-        hub.prepares.push(PrepareRequest { key, replace, language, job, edits });
+        hub.prepares.push(PrepareRequest { key, replace, language, job, history, pose_stamp });
     });
     ctx.request_repaint();
 }
@@ -837,14 +905,23 @@ pub(in crate::app) fn view(ctx: &egui::Context, key: &PlaybackKey) -> Option<Sce
 /// ([`OwnerFunctions`]; empty before any), for [`level_job`] and
 /// [`object_job`]: the effect clock they build starts its attachment runs
 /// at the host's A scales.
-pub(in crate::app) fn owner_functions_of(ctx: &egui::Context, key: &PlaybackKey) -> Arc<OwnerFunctions> {
-    hub(ctx).with(|hub| hub.views.get(key).map(|view| Arc::clone(&view.functions)).unwrap_or_default())
+pub(in crate::app) fn owner_functions_of(ctx: &egui::Context, key: &PlaybackKey) -> OwnerFunctionSnapshot {
+    hub(ctx).with(|hub| hub.views.get(key).map(|view| view.functions.clone()).unwrap_or_default())
 }
 
 /// What `key`'s plan asks its host to supply each step, and the plan's
 /// revision (it moves when a new plan landed). Cheap: no snapshot copy.
 pub(in crate::app) fn owner_inputs_of(ctx: &egui::Context, key: &PlaybackKey) -> Option<(Arc<Vec<OwnerInputs>>, u64)> {
     hub(ctx).with(|hub| hub.views.get(key).map(|view| (Arc::clone(&view.inputs), view.inputs_revision)))
+}
+
+/// The accepted row layout and the host inputs built against it.
+pub(in crate::app) fn level_owner_inputs(ctx: &egui::Context, key: &PlaybackKey, level_id: u64) -> Option<(LevelPlanStamp, Arc<Vec<OwnerInputs>>)> {
+    hub(ctx).with(|hub| {
+        let view = hub.views.get(key)?;
+        let plan = view.level_plan().filter(|plan| plan.level_id == level_id)?;
+        Some((plan, Arc::clone(&view.inputs)))
+    })
 }
 
 /// The weather `key`'s plan was read with, for a Reach level
@@ -866,10 +943,17 @@ pub(in crate::app) fn object_markers_of(ctx: &egui::Context, key: &PlaybackKey) 
     hub(ctx).with(|hub| hub.views.get(key).and_then(|view| view.markers.clone()))
 }
 
-/// The view of the world of the tab `tab_key`, in any kit (the overlays know
-/// the tab but not its kit).
-pub(in crate::app) fn view_for_tab(ctx: &egui::Context, tab_key: &str) -> Option<SceneView> {
-    hub(ctx).with(|hub| hub.views.iter().find(|(key, _)| key.key == tab_key).map(|(_, view)| view.clone()))
+/// The accepted sound plan for the level the viewport is drawing. Level IDs
+/// also distinguish tabs with the same tag key in different kits.
+pub(in crate::app) fn view_for_level(ctx: &egui::Context, tab_key: &str, level_id: u64) -> Option<SceneView> {
+    hub(ctx).with(|hub| hub.views.iter()
+        .find(|(key, view)| key.key == tab_key && view.level_id == Some(level_id))
+        .map(|(_, view)| view.clone()))
+}
+
+#[cfg(test)]
+pub(in crate::app) fn test_publish_level_view(ctx: &egui::Context, key: PlaybackKey, level_id: u64, snapshot: WorldSnapshot) {
+    hub(ctx).with(|hub| hub.views.insert(key, SceneView { level_id: Some(level_id), snapshot, ..SceneView::default() }));
 }
 
 /// The scene's status line, if it has one.
@@ -884,24 +968,24 @@ pub(in crate::app) fn set_pinned(ctx: &egui::Context, key: &PlaybackKey, pinned:
     ctx.request_repaint();
 }
 
-/// Audition a device of `key`'s world: the edges an open (or close) would
-/// make, from the next step (a preview override; [`DeviceAudition`]).
-pub(in crate::app) fn audition_device(ctx: &egui::Context, key: &PlaybackKey, device: &DeviceEntry, open: bool) {
+/// Audition a device of the displayed plan: the edges an open (or close)
+/// would make, from the next step (a preview override; [`DeviceAudition`]).
+fn audition_device(ctx: &egui::Context, key: &PlaybackKey, view: &SceneView, device: &DeviceEntry, open: bool) {
+    let Some(world) = view.world else { return };
     let wait = device_wait_seconds(device.delay_s, device.delay);
     let audition = DeviceAudition::new(device.owner, device.child.clone(), open, wait).with_travel(device.travel_seconds());
-    hub(ctx).with(|hub| hub.auditions.push((key.clone(), audition)));
+    hub(ctx).with(|hub| hub.auditions.push((key.clone(), world, view.inputs_revision, audition)));
     ctx.request_repaint();
 }
 
-/// Play `audition` in `key`'s world (the card's "Audition animation"),
-/// replacing what its object was auditioning.
-pub(in crate::app) fn audition_animation(ctx: &egui::Context, key: &PlaybackKey, audition: AnimationAudition) {
-    hub(ctx).with(|hub| hub.animation_requests.push((key.clone(), AnimationRequest::Play(audition))));
-}
-
-/// Stop the animation audition of level object `owner` in `key`'s world.
-pub(in crate::app) fn stop_animation_audition(ctx: &egui::Context, key: &PlaybackKey, owner: u32) {
-    hub(ctx).with(|hub| hub.animation_requests.push((key.clone(), AnimationRequest::Stop(owner))));
+/// The card addresses objects from the plan it displayed.
+fn request_animation(ctx: &egui::Context, key: &PlaybackKey, view: &SceneView, level_id: u64, request: AnimationRequest) {
+    if let Some(plan) = view.level_plan().filter(|plan| plan.level_id == level_id)
+        && let Some(&owner) = view.animation_owners.get(&request.owner())
+    {
+        hub(ctx).with(|hub| hub.animation_requests.push((key.clone(), plan, owner, request)));
+        ctx.request_repaint();
+    }
 }
 
 /// Whether `kit`'s scene sound is in use: scene sound is on and a preview of
@@ -952,25 +1036,34 @@ pub(in crate::app) fn take_changed_for_test(ctx: &egui::Context) -> Vec<(KitId, 
 }
 
 /// Files under `kit` changed on disk (the folder watch's settled burst;
-/// `anything` when it lost events). Sound banks, packages and sound tags
-/// among them are invalidated in the session's media cache and the kit's
-/// worlds are prepared again (FIXES.md tier 2: a live transport needs an
-/// invalidate and remount path; `valhalla-package.md`: a package change
-/// clears a terminal negative entry). The workspace calls this from
+/// `anything` when it lost events). Media changes invalidate the session
+/// cache and request new plans. Halo 2 pose input changes request new plans
+/// without flushing media. The workspace calls this from
 /// `check_open_tags_on_watch` with the burst's paths: the tags folder's,
 /// and the kit's sound media folders' ([`sound_media_folders`], watched
 /// while [`kit_in_use`]), whose banks and packages lie outside it.
 pub(in crate::app) fn files_changed(ctx: &egui::Context, kit: KitId, paths: &[&std::path::Path], anything: bool) {
+    let pose_inputs = paths.iter().any(|path| is_pose_source(path));
     let paths: Vec<PathBuf> = paths.iter().filter(|path| is_sound_source(path)).map(|path| path.to_path_buf()).collect();
-    if paths.is_empty() && !anything {
+    if paths.is_empty() && !anything && !pose_inputs {
         return;
     }
     hub(ctx).with(|hub| {
         if hub.prefs.enabled {
-            hub.changed.push(FilesChanged { kit, paths, anything });
+            hub.changed.push(FilesChanged { kit, paths, pose_inputs, anything });
         }
     });
     ctx.request_repaint();
+}
+
+/// An editor commit can land after the level drew but before its audio
+/// tick is consumed. Invalidate that prepared pose in the same pump.
+pub(in crate::app) fn pose_document_edited(ctx: &egui::Context, kit: KitId, key: &str) {
+    if let Some(path) = crate::core::tag_key::file_key_path(key)
+        && is_pose_source(path)
+    {
+        files_changed(ctx, kit, &[path], false);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1419,6 +1512,7 @@ pub(in crate::app) struct DeviceEntry {
     /// root) and the child path under it.
     pub(in crate::app) owner: u32,
     pub(in crate::app) child: Vec<u16>,
+    definition: Option<String>,
     pub(in crate::app) label: String,
     /// It names a `delay effect` sound.
     pub(in crate::app) delay: bool,
@@ -1476,7 +1570,7 @@ pub(in crate::app) fn device_entries(plan: &SoundPlan, silent: &SilentRoots, tra
             // The engine reads both times with `delay time`; the host's own
             // read stands in for a plan made without them.
             let travel_s = device.transition_s.or_else(|| owner.definition.as_deref().and_then(|d| travel.get(&d.trim().to_ascii_lowercase())).copied());
-            Some(DeviceEntry { owner: root, child, label, delay: device.delay.as_deref().is_some_and(|d| !d.trim().is_empty()), delay_s: device.delay_s, travel_s, acceleration_s: device.acceleration_s, game: plan.game })
+            Some(DeviceEntry { owner: root, child, definition: owner.definition.as_deref().map(normalize_tag_path), label, delay: device.delay.as_deref().is_some_and(|d| !d.trim().is_empty()), delay_s: device.delay_s, travel_s, acceleration_s: device.acceleration_s, game: plan.game })
         })
         .collect()
 }
@@ -1755,6 +1849,51 @@ pub(in crate::app) struct KitRoots {
     pub(in crate::app) game: GameId,
 }
 
+fn is_pose_source(path: &std::path::Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        ["biped", "vehicle", "model", "render_model", "model_animation_graph"].iter().any(|group| ext.eq_ignore_ascii_case(group))
+    })
+}
+
+/// Unsaved object, model and animation inputs for a scripted unit. Only
+/// document revisions enter the per-frame comparison. If they change, the
+/// worker receives the exact shared tags those revisions described.
+#[derive(Default)]
+pub(in crate::app) struct PoseDocuments<'a>(Vec<(&'a std::path::Path, &'a crate::core::document::TagDocument)>);
+
+impl<'a> PoseDocuments<'a> {
+    pub(in crate::app) fn of(
+        game: GameId,
+        tags: &std::path::Path,
+        documents: Option<&'a HashMap<String, crate::core::document::TagDocument>>,
+    ) -> Self {
+        let Some(documents) = documents.filter(|_| game == GameId::Halo2) else { return Self::default() };
+        let mut inputs: Vec<_> = documents.iter().filter(|(_, doc)| doc.dirty.is_set()).filter_map(|(key, doc)| {
+            let file = crate::core::tag_key::file_key_path(key)?.strip_prefix(tags).ok()?;
+            is_pose_source(file).then_some((file, doc))
+        }).collect();
+        inputs.sort_unstable_by_key(|(file, _)| *file);
+        Self(inputs)
+    }
+
+    pub(in crate::app) fn stamp(&self, level: u64) -> u64 {
+        if self.0.is_empty() { return level; }
+        let mut state = DefaultHasher::new();
+        level.hash(&mut state);
+        for (path, document) in &self.0 {
+            (path, document.content_stamp()).hash(&mut state);
+        }
+        state.finish()
+    }
+
+    pub(in crate::app) fn snapshot(&self) -> Vec<(String, String, Arc<TagFile>)> {
+        self.0.iter().map(|(file, document)| {
+            let group = file.extension().expect("a pose tag").to_string_lossy().to_ascii_lowercase();
+            (group, tag_path_of(&file.to_string_lossy()), document.share().0)
+        }).collect()
+    }
+}
+
 /// A loaded level's plan, through the kit's tag view with the editor's copy
 /// of the scenario (`scenario`, its tag path) and of its open merged tags
 /// (`documents`: group, path, tag) first. `deleted` are the level objects
@@ -1763,28 +1902,60 @@ pub(in crate::app) struct KitRoots {
 /// `EffectClock::cancel_owner`), so a reconcile retires them. A Halo CE or
 /// Halo 2 level's object markers are read here too
 /// ([`PreparedScene::markers`]).
+#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn level_job(
     kit: KitRoots,
     loaded: Arc<LoadedLevel>,
     scenario: String,
     document: TagFile,
-    documents: Vec<(String, String, TagFile)>,
+    documents: Vec<(String, String, Arc<TagFile>)>,
     deleted: Vec<u32>,
-    functions: Arc<OwnerFunctions>,
+    functions: OwnerFunctionSnapshot,
+    document_stamp: Option<(u64, u64)>,
 ) -> PrepareJob {
     Box::new(move |options| {
+        use blam_sim::objects::object_placement::ObjectType;
+
         let mut tags = crate::core::source::store::loose_tags(&kit.tags_root, kit.game, &kit.definitions_root).with_document("scenario", &scenario, document);
         for (group, path, tag) in documents {
-            tags = tags.with_document(&group, &path, tag);
+            tags = tags.with_shared_document(&group, &path, tag);
         }
         let level: &Level = &loaded.level;
+        let level_owners = level.objects.iter().map(|object| {
+            let placement = level.scenario.placements.get(object.placement as usize)?;
+            LevelSoundOwner::of(placement, &level.scenario.merges)
+        }).collect::<LevelSoundOwners>();
+        let functions = functions.for_owners(&level_owners);
+        let mut scripted_sources = HashMap::new();
+        if kit.game == GameId::Halo2 {
+            let mut sources = scripted_pose::Sources::default();
+            for (index, object) in level.objects.iter().enumerate() {
+                let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
+                let index = index as u32;
+                if matches!(placement.kind, ObjectType::Biped | ObjectType::Vehicle)
+                    && !deleted.contains(&index)
+                    && let Some(definition) = &placement.definition
+                {
+                    scripted_sources.insert(index, sources.capture(&tags, definition));
+                }
+            }
+            tags = sources.overlay(tags);
+        }
         let plan = prepare_sound_scene(&tags, SceneInput::Level(level), &options).map_err(|error| error.to_string()).map(|mut prepared| {
             if !deleted.is_empty() {
                 // The deleted roots' children resolve their roots as the
                 // inputs do, a silent root's included (found before the
                 // drop: its children are what make it one).
                 let silent = silent_roots(level, &prepared.plan);
-                drop_level_objects(Arc::make_mut(&mut prepared.plan), &silent, &deleted);
+                let plan = Arc::make_mut(&mut prepared.plan);
+                if kit.game == GameId::Halo2
+                    && let Some(obstruction) = &mut plan.obstruction
+                {
+                    // The live machine loses access to its old assignment.
+                    // Sapien only selects owners when the BSP activates.
+                    Arc::get_mut(obstruction).expect("fresh level obstruction world").exclude_h2_door_activation_objects(&deleted);
+                }
+                drop_level_objects(plan, &silent, &deleted);
             }
             prepared
         });
@@ -1813,7 +1984,15 @@ pub(in crate::app) fn level_job(
             (Ok(prepared), GameId::Halo2) => Some(Arc::new(level_rest_functions(&tags, level, &prepared.plan, &silent_roots, &effects))),
             _ => None,
         };
-        PreparedScene { plan, effects, notes, footstep_materials, markers, reach_weather, deleted, device_effects, device_travel, silent_roots, rest_functions }
+        let level_animations = plan.as_ref().ok().map(|prepared| {
+            let mut clips = object_clips(&prepared.plan);
+            for (&index, item) in &mut clips {
+                item.scripted_source = scripted_sources.remove(&index);
+            }
+            (loaded.id, clips)
+        });
+        let level_rows = document_stamp.map(|stamp| LevelRows::capture(stamp, &level.scenario));
+        PreparedScene { plan, effects, notes, footstep_materials, markers, reach_weather, deleted, device_effects, device_travel, silent_roots, rest_functions, level_animations, level_rows, level_owners }
     })
 }
 
@@ -2034,6 +2213,81 @@ fn object_rest_functions(tags: &blam_sim::tag_files::BackendTags, group: &str, p
 /// value is an inactive function (`OwnerPose::functions`).
 pub(in crate::app) type OwnerFunctions = HashMap<(u32, Vec<u16>), Vec<(String, f32)>>;
 
+/// What an effect-clock row refers to, including roots without a sound-plan
+/// owner. A resource's merge ordinal is local to one level load.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LevelSoundOwner {
+    address: PlacementAddress,
+    definition: Option<TagReference>,
+    variant: Option<String>,
+    unique_id: u32,
+}
+
+impl LevelSoundOwner {
+    fn of(placement: &Placement, merges: &MergeLog) -> Option<Self> {
+        let mut address = address_of(placement, merges)?;
+        if let EditTag::Merged { path, .. } = &mut address.tag {
+            *path = normalize_tag_path(path);
+        }
+        let definition = placement.definition.as_ref().map(|reference| TagReference {
+            group: reference.group,
+            path: normalize_tag_path(&reference.path),
+        });
+        Some(Self { address, definition, variant: placement.variant.clone(), unique_id: placement.unique_id })
+    }
+}
+
+type LevelSoundOwners = Arc<[Option<LevelSoundOwner>]>;
+
+/// Old level-object index to new index. An absent or ambiguous owner does
+/// not transfer state. `None` for the whole map means the layout is unchanged.
+fn level_owner_remap(before: &[Option<LevelSoundOwner>], after: &[Option<LevelSoundOwner>]) -> Option<Vec<Option<u32>>> {
+    fn unique_rows(owners: &[Option<LevelSoundOwner>]) -> HashMap<&LevelSoundOwner, Option<u32>> {
+        let mut rows = HashMap::new();
+        for (index, owner) in owners.iter().enumerate() {
+            if let Some(owner) = owner {
+                rows.entry(owner).and_modify(|row| *row = None).or_insert(u32::try_from(index).ok());
+            }
+        }
+        rows
+    }
+
+    if before == after {
+        return None;
+    }
+    let old_rows = unique_rows(before);
+    let new_rows = unique_rows(after);
+    Some(before.iter().map(|owner| {
+        let owner = owner.as_ref()?;
+        old_rows.get(owner).copied().flatten()?;
+        new_rows.get(owner).copied().flatten()
+    }).collect())
+}
+
+#[derive(Clone, Default)]
+pub(in crate::app) struct OwnerFunctionSnapshot {
+    values: Arc<OwnerFunctions>,
+    level_owners: LevelSoundOwners,
+}
+
+impl OwnerFunctionSnapshot {
+    fn for_owners(&self, owners: &[Option<LevelSoundOwner>]) -> Arc<OwnerFunctions> {
+        reindex_owner_functions(&self.values, level_owner_remap(&self.level_owners, owners).as_deref())
+    }
+}
+
+fn reindex_owner_functions(values: &Arc<OwnerFunctions>, remap: Option<&[Option<u32>]>) -> Arc<OwnerFunctions> {
+    let Some(remap) = remap else { return Arc::clone(values) };
+    Arc::new(values.iter().filter_map(|((row, child), values)| {
+        let row = remapped_owner(*row, remap)?;
+        Some(((row, child.clone()), values.clone()))
+    }).collect())
+}
+
+fn remapped_owner(row: u32, remap: &[Option<u32>]) -> Option<u32> {
+    remap.get(row as usize).copied().flatten()
+}
+
 /// An attachment run's A scale from the host's values (`EffectClock`'s
 /// `ScaleOf`): its `primary scale` function's value when the host sent it
 /// active; `None` (the value at rest) when it sent none or sent it
@@ -2126,7 +2380,7 @@ pub(in crate::app) struct ObjectJobSource {
 
 /// A standalone object's plan: `source`'s object at the origin, its
 /// functions read from the host (`functions`).
-pub(in crate::app) fn object_job(kit: KitRoots, source: ObjectJobSource, functions: Arc<OwnerFunctions>) -> PrepareJob {
+pub(in crate::app) fn object_job(kit: KitRoots, source: ObjectJobSource, functions: OwnerFunctionSnapshot) -> PrepareJob {
     let ObjectJobSource { group, path, document, loaded, variant, held } = source;
     Box::new(move |options| {
         let tags = crate::core::source::store::loose_tags(&kit.tags_root, kit.game, &kit.definitions_root).with_document(&group, &path, document);
@@ -2134,7 +2388,7 @@ pub(in crate::app) fn object_job(kit: KitRoots, source: ObjectJobSource, functio
         let input = ObjectSceneInput { group: &group, path: &path, loaded: Some(&loaded), variant: variant.as_deref(), animation_graph: None, held_weapons };
         let plan = prepare_sound_scene(&tags, SceneInput::Object(input), &options).map_err(|error| error.to_string());
         let is_a = |group: u32, ancestor: u32| group == ancestor;
-        let scale_of = |owner: u32, child: &[u16], _: u16, primary: Option<&str>| host_scale(&functions, owner, child, primary);
+        let scale_of = |owner: u32, child: &[u16], _: u16, primary: Option<&str>| host_scale(&functions.values, owner, child, primary);
         let (mut effects, mut notes) = EffectClock::for_object_scaled(&tags, &group, &path, Some(&loaded), &is_a, &scale_of);
         // The held weapons the plan made owners run their own effect
         // attachments, under their slot (`held_weapon_effects`).
@@ -2155,7 +2409,7 @@ pub(in crate::app) fn object_job(kit: KitRoots, source: ObjectJobSource, functio
             Ok(prepared) if kit.game != GameId::HaloCe => Some(Arc::new(object_rest_functions(&tags, &group, &path, variant.as_deref().unwrap_or_default(), &prepared.plan))),
             _ => None,
         };
-        PreparedScene { plan, effects, notes, footstep_materials, markers: None, reach_weather: None, deleted: Vec::new(), device_effects, device_travel, silent_roots: SilentRoots::new(), rest_functions }
+        PreparedScene { plan, effects, notes, footstep_materials, markers: None, reach_weather: None, deleted: Vec::new(), device_effects, device_travel, silent_roots: SilentRoots::new(), rest_functions, level_animations: None, level_rows: None, level_owners: Default::default() }
     })
 }
 
@@ -2430,8 +2684,25 @@ pub(in crate::app) fn host_clip_cues(
 /// through the same crossings as the object preview's.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn clip_cues_for(owner: u32, sounds: &AnimationSounds, graph: &str, clip: &ClipPlay, step: &Step, start: Option<TickTime>, game: GameId, out: &mut StepEvents) {
-    table_cues(owner, &sounds.cues, AnimationCueTable::Sound, graph, clip, step, start, game, out);
-    table_cues(owner, &sounds.effect_cues, AnimationCueTable::Effect, graph, clip, step, start, game, out);
+    clip_cues_matching(owner, sounds, graph, clip, step, start, game, out, |cue| cue.animation_name.eq_ignore_ascii_case(&clip.name));
+}
+
+/// A scripted audition decodes a specific graph-local row; its cues must
+/// come from that same row, even when another row has the same display name.
+#[allow(clippy::too_many_arguments)]
+fn clip_cues_exact(owner: u32, sounds: &AnimationSounds, selected: &AnimationClip, clip: &ClipPlay, step: &Step, start: TickTime, game: GameId, out: &mut StepEvents) {
+    use blam_sim::tag_files::normalize_tag_path;
+
+    let graph = normalize_tag_path(&selected.graph);
+    clip_cues_matching(owner, sounds, &selected.graph, clip, step, Some(start), game, out, |cue| {
+        cue.animation == selected.animation && (cue.graph.eq_ignore_ascii_case(&graph) || normalize_tag_path(&cue.graph) == graph)
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clip_cues_matching(owner: u32, sounds: &AnimationSounds, graph: &str, clip: &ClipPlay, step: &Step, start: Option<TickTime>, game: GameId, out: &mut StepEvents, matches: impl Fn(&AnimationSoundCue) -> bool) {
+    table_cues(owner, &sounds.cues, AnimationCueTable::Sound, graph, clip, step, start, game, out, &matches);
+    table_cues(owner, &sounds.effect_cues, AnimationCueTable::Effect, graph, clip, step, start, game, out, &matches);
 }
 
 /// `frame` (unwrapped, between `from` and `to`) as a moment between the
@@ -2477,8 +2748,8 @@ impl CueClock {
 
 /// [`clip_cues_from`] for one cue table.
 #[allow(clippy::too_many_arguments)]
-fn table_cues(owner: u32, all: &[AnimationSoundCue], table: AnimationCueTable, graph: &str, clip: &ClipPlay, step: &Step, start: Option<TickTime>, game: GameId, out: &mut StepEvents) {
-    let cues: Vec<&AnimationSoundCue> = all.iter().filter(|cue| cue.animation_name.eq_ignore_ascii_case(&clip.name)).collect();
+fn table_cues(owner: u32, all: &[AnimationSoundCue], table: AnimationCueTable, graph: &str, clip: &ClipPlay, step: &Step, start: Option<TickTime>, game: GameId, out: &mut StepEvents, matches: &impl Fn(&AnimationSoundCue) -> bool) {
+    let cues: Vec<&AnimationSoundCue> = all.iter().filter(|cue| matches(cue)).collect();
     // A natural completion crosses the terminal interval too: up to the
     // clip's end, its frames past `to` at the step's end (the times below
     // map over the travel `[from, to)` and clamp there).
@@ -3105,15 +3376,47 @@ struct PrepareDone {
     result: Result<PreparedScene, String>,
 }
 
+/// An old clock's final events still carry its level's object indices.
+struct EndingEffects {
+    clock: EffectClock,
+    level_owners: LevelSoundOwners,
+    placed_owners: HashMap<u32, OwnerId>,
+}
+
+impl EndingEffects {
+    fn events(mut self, step: &Step, world: &SoundWorld, level_owners: &[Option<LevelSoundOwner>], out: &mut StepEvents) {
+        let first = out.events.len();
+        self.clock.events(step, out);
+        if out.events.len() == first {
+            return;
+        }
+        let placed: HashMap<_, _> = world.placed_owner_ids().map(|(row, id)| (id, row)).collect();
+        let remap = level_owner_remap(&self.level_owners, level_owners);
+        for event in &mut out.events[first..] {
+            // Follow the reconciled world owner where it exists. A vanished
+            // owner's detached run still uses the last row that world saw.
+            let row = match self.placed_owners.get(&event.owner) {
+                Some(id) => placed.get(id).copied(),
+                None => remap.as_deref().and_then(|remap| remapped_owner(event.owner, remap)),
+            };
+            if let Some(row) = row {
+                event.owner = row;
+            }
+        }
+    }
+}
+
 /// One playback instance.
 #[derive(Default)]
 struct PlaybackWorld {
     world: Option<SoundWorld>,
+    level_id: Option<u64>,
+    level_owners: LevelSoundOwners,
     effects: EffectClock,
     /// The clock a reconciled plan replaced, every run on it cancelled: its
     /// next step reports their ends (`EffectEnded { cancelled: true }`),
     /// then it goes ([`replace_effects`]).
-    ending: Option<EffectClock>,
+    ending: Option<EndingEffects>,
     /// The `(owner, child)` of the runs `effects` silenced because the
     /// world had already ended them ([`forget_unanswered_effect_runs`]):
     /// a plan that holds one of those owners again restarts the clock
@@ -3136,12 +3439,16 @@ struct PlaybackWorld {
     /// The current plan's device effect times
     /// ([`PreparedScene::device_effects`]).
     device_effects: HashMap<String, OnceEffect>,
-    /// Placement row edits asked with plans not yet reconciled
-    /// ([`request_plan_with_edits`]), in order.
-    pending_edits: Vec<RowEdit>,
+    level_rows: Option<LevelRows>,
+    requested_history: Vec<LevelRowTransition>,
+    requested_pose_stamp: Option<u64>,
+    accepted_pose_stamp: Option<u64>,
+    pose_invalidated: bool,
     game: Option<GameId>,
-    /// The revision of the newest plan asked for, and how it replaces.
-    revision: u64,
+    /// A world switch still requires a fresh install if a later settings
+    /// change or tag edit supersedes the first preparation.
+    fresh_pending: bool,
+    /// The newest accepted preparation request and how it replaces.
     requested: Option<(u64, Replace)>,
     /// When the host last published (UI time).
     last_seen: f64,
@@ -3168,10 +3475,128 @@ struct PlaybackWorld {
     auditions: Vec<DeviceAudition>,
     /// Placed objects' clips playing through their cues.
     animation_auditions: Vec<AnimationAudition>,
+    /// Restore the last animated markers once after Stop or natural completion.
+    posed_units: Vec<OwnerId>,
     /// The plan's placed objects with cued clips ([`object_clips`]).
     object_clips: Arc<HashMap<u32, ObjectClips>>,
     /// Where the host's steps began, for the clip's cue times.
     cues: CueClock,
+}
+
+impl PlaybackWorld {
+    fn pose_pending(&self) -> bool {
+        self.pose_invalidated || self.requested_pose_stamp != self.accepted_pose_stamp
+    }
+
+    fn ready_pose_stamp(&self) -> Option<u64> {
+        self.accepted_pose_stamp.filter(|_| !self.pose_pending())
+    }
+
+    fn level_plan(&self) -> Option<LevelPlanStamp> {
+        Some(LevelPlanStamp { world: self.world.as_ref()?.id(), level_id: self.level_id?, revision: self.inputs_revision })
+    }
+
+    fn accepts_tick(&self, source: SceneTickSource) -> bool {
+        match source {
+            SceneTickSource::Standalone => self.level_id.is_none(),
+            SceneTickSource::Level(plan) => plan.is_some() && plan == self.level_plan(),
+        }
+    }
+
+    fn accept_device_audition(&mut self, world: WorldId, revision: u64, audition: DeviceAudition) {
+        if self.world.as_ref().is_some_and(|current| current.id() == world) && self.inputs_revision == revision {
+            self.auditions.push(audition);
+        }
+    }
+
+    fn reconcile_device_auditions(&mut self, devices: &[DeviceEntry], remap: Option<&[Option<u32>]>) {
+        self.auditions.retain_mut(|audition| {
+            let owner = match remap {
+                Some(remap) => remapped_owner(audition.owner, remap),
+                None => Some(audition.owner),
+            };
+            let Some(owner) = owner else { return false };
+            let Some(old) = self.devices.iter().find(|device| device.owner == audition.owner && device.child == audition.child) else {
+                return false;
+            };
+            if !devices.iter().any(|device| device.owner == owner && device.child == audition.child && device.definition == old.definition) {
+                return false;
+            }
+            audition.owner = owner;
+            true
+        });
+    }
+
+    fn apply_animation_request(&mut self, plan: LevelPlanStamp, owner: OwnerId, request: AnimationRequest) -> Option<SoundBatch> {
+        if self.level_plan() != Some(plan) {
+            return None;
+        }
+        let pose_pending = self.pose_pending();
+        let world = self.world.as_mut()?;
+        let object = request.owner();
+        if !world.placed_owner_ids().any(|(row, id)| row == object && id == owner) {
+            return None;
+        }
+        if let AnimationRequest::Play(audition) = &request
+            && ((audition.scripted.is_some() && pose_pending)
+                || !self.object_clips.get(&object).is_some_and(|clips| clips.contains_audition(audition)))
+        {
+            return None;
+        }
+        self.animation_auditions.retain(|audition| audition.owner != object);
+        if let AnimationRequest::Play(audition) = request {
+            self.animation_auditions.push(audition);
+        }
+        Some(world.interrupt_placed_animations([owner]))
+    }
+
+    fn remove_animation_auditions(&mut self, removed: &[OwnerRef]) -> Option<SoundBatch> {
+        if removed.is_empty() || self.animation_auditions.is_empty() {
+            return None;
+        }
+        let world = self.world.as_mut()?;
+        let owners: HashMap<_, _> = world.placed_owner_ids().collect();
+        let mut interrupted = Vec::new();
+        self.animation_auditions.retain(|audition| {
+            if !removed.contains(&OwnerRef::LevelObject(audition.owner)) {
+                return true;
+            }
+            interrupted.extend(owners.get(&audition.owner).copied());
+            false
+        });
+        (!interrupted.is_empty()).then(|| world.interrupt_placed_animations(interrupted))
+    }
+}
+
+/// The indices on either plan are transient. Follow the owner's matched ID,
+/// and keep travel only if the new plan still describes this audition.
+fn reconcile_animation_auditions(
+    auditions: &mut Vec<AnimationAudition>,
+    old_owners: &HashMap<u32, OwnerId>,
+    world: &mut SoundWorld,
+    clips: &HashMap<u32, ObjectClips>,
+    reload_edits: Option<&[RowEdit]>,
+) -> SoundBatch {
+    let new_indices: HashMap<_, _> = world.placed_owner_ids().map(|(index, id)| (id, index)).collect();
+    let mut interrupted = Vec::new();
+    auditions.retain_mut(|audition| {
+        let Some(&id) = old_owners.get(&audition.owner) else { return false };
+        if let Some(&index) = new_indices.get(&id)
+            // SoundWorld requires both the exact remapped row and the same
+            // definition for a block with known edits. Other matches may
+            // use a name or position, insufficient to transfer a user action.
+            && reload_edits.is_none_or(|edits| world.plan().owners.iter().any(|owner| {
+                owner.level_object == Some(index) && edits.iter().any(|edit| edit.touches(&owner.locator))
+            }))
+            && clips.get(&index).is_some_and(|clips| clips.contains_audition(audition))
+        {
+            audition.owner = index;
+            return true;
+        }
+        interrupted.push(id);
+        false
+    });
+    world.interrupt_placed_animations(interrupted)
 }
 
 /// See the module documentation. Owned by [`super::AudioState`].
@@ -3182,6 +3607,9 @@ pub(in crate::app) struct SceneAudio {
     slots: WorldSlots,
     focus: Option<PlaybackKey>,
     jobs: Option<(Sender<PrepareDone>, Receiver<PrepareDone>)>,
+    /// Job identities outlive the tab. Reopening a key while an old worker
+    /// finishes must never allow that result into the new world.
+    next_plan_revision: u64,
     /// Every batch on its way to the session, in order ([`Outbox`]).
     outbox: Outbox,
     /// Worlds whose retirement waits for their last batches to be sent
@@ -3497,48 +3925,54 @@ impl SceneAudio {
         if let Some(pin) = pin {
             self.pinned = pin.filter(|key| self.worlds.contains_key(key));
         }
-        for (key, audition) in auditions {
+        for (key, world, revision, audition) in auditions {
             if let Some(entry) = self.worlds.get_mut(&key) {
-                entry.auditions.push(audition);
+                entry.accept_device_audition(world, revision, audition);
             }
         }
-        for (key, request) in animation_requests {
-            let Some(entry) = self.worlds.get_mut(&key) else { continue };
-            match request {
-                AnimationRequest::Play(audition) => {
-                    entry.animation_auditions.retain(|a| a.owner != audition.owner);
-                    entry.animation_auditions.push(audition);
-                }
-                AnimationRequest::Stop(owner) => entry.animation_auditions.retain(|a| a.owner != owner),
-            }
-        }
-        for change in changed {
-            self.sources_changed(&hub, &change);
-        }
-        // 1. Feedback, in order, into the world each record belongs to.
-        self.route_feedback();
-        // 2. Plans that landed, if still current.
-        self.take_plans();
-        // 3. Plans asked for.
+        // Mark new requests before draining replies. A result for an
+        // earlier document revision can arrive in this very pump.
         for request in prepares {
             self.start_prepare(ctx, prefs, request);
         }
-        // 4. Each host's step.
-        let mut claimed: Option<PlaybackKey> = None;
-        for tick in &ticks {
-            if tick.focused {
-                claimed = Some(tick.key.clone());
+        for change in changed {
+            self.sources_changed(&hub, &change);
+            ctx.request_repaint();
+        }
+        // New pose inputs gate scripted starts before feedback or ticks.
+        // Stop and ordinary Play still withdraw interrupted cues immediately.
+        for (key, plan, owner, request) in animation_requests {
+            if let Some(batch) = self.worlds.get_mut(&key).and_then(|entry| entry.apply_animation_request(plan, owner, request)) {
+                self.submit(batch);
             }
-            self.advance(tick, now, prefs);
+        }
+        // 1. Feedback, in order, into the world each record belongs to.
+        self.route_feedback();
+        // Consume level deltas against the plan the host drew. Installing a
+        // replacement first would lose poses and removals already sent once.
+        for tick in ticks.iter().filter(|tick| matches!(tick.source, SceneTickSource::Level(_))) {
+            self.advance_tick(tick, now, prefs);
+        }
+        // 2. Plans that landed, if still current.
+        self.take_plans();
+        // 3. Standalone inputs have no level rows; keep their cue ordering.
+        for tick in ticks.iter().filter(|tick| matches!(tick.source, SceneTickSource::Standalone)) {
+            self.advance_tick(tick, now, prefs);
         }
         // 5. Focus, pause and gain.
+        let claimed = ticks.iter().rfind(|tick| tick.focused).map(|tick| tick.key.clone());
         let current_alive = self.focus.as_ref().and_then(|key| self.worlds.get(key)).is_some_and(|entry| now - entry.last_seen <= FOCUS_LINGER_SECONDS);
         let pinned = self.pinned.as_ref().filter(|key| self.worlds.contains_key(*key)).cloned();
         self.focus = route_focus(self.focus.as_ref(), claimed.as_ref(), current_alive, pinned.as_ref());
         self.apply_controls(prefs);
         self.flush();
         // 6. What the cards show.
-        if now - self.last_view >= VIEW_INTERVAL_SECONDS || now < self.last_view {
+        let level_plan_changed = hub.with(|hub| self.worlds.iter().any(|(key, entry)| {
+            let previous = hub.views.get(key);
+            entry.level_plan() != previous.and_then(SceneView::level_plan)
+                || entry.ready_pose_stamp() != previous.and_then(|view| view.ready_pose_stamp)
+        }));
+        if level_plan_changed || now - self.last_view >= VIEW_INTERVAL_SECONDS || now < self.last_view {
             self.last_view = now;
             self.publish_views(&hub);
         }
@@ -3551,7 +3985,11 @@ impl SceneAudio {
     /// cached of them, and the kit's worlds are prepared again (their hosts
     /// see a stale stamp and ask; the new plan reconciles).
     fn sources_changed(&mut self, hub: &SceneAudioHub, change: &FilesChanged) {
-        let keys: Vec<PlaybackKey> = self.worlds.keys().filter(|key| key.kit == change.kit).cloned().collect();
+        let keys: Vec<PlaybackKey> = self.worlds.iter().filter_map(|(key, entry)| {
+            let level_pose = change.pose_inputs
+                && entry.game.is_none_or(|game| game == GameId::Halo2 && entry.level_id.is_some());
+            (key.kit == change.kit && (change.anything || !change.paths.is_empty() || level_pose)).then(|| key.clone())
+        }).collect();
         // The kit's tags folders (the media stamps' source), by its worlds'
         // plans.
         let mut roots: Vec<PathBuf> = Vec::new();
@@ -3574,6 +4012,15 @@ impl SceneAudio {
         hub.with(|hub| {
             for key in &keys {
                 hub.stamps.remove(key);
+                if let Some(world) = self.worlds.get_mut(key) {
+                    // Ignore a late result built from pre-change tag data.
+                    world.requested = None;
+                    if (change.pose_inputs || change.anything)
+                        && (world.accepted_pose_stamp.is_some() || world.requested_pose_stamp.is_some())
+                    {
+                        world.pose_invalidated = true;
+                    }
+                }
             }
         });
     }
@@ -3605,14 +4052,16 @@ impl SceneAudio {
     }
 
     fn start_prepare(&mut self, ctx: &egui::Context, prefs: &SceneSoundPrefs, request: PrepareRequest) {
-        let PrepareRequest { key, replace, language, job, edits } = request;
+        let PrepareRequest { key, replace, language, job, history, pose_stamp } = request;
         let entry = self.worlds.entry(key.clone()).or_default();
         if replace == Replace::Fresh {
-            entry.pending_edits.clear();
+            entry.fresh_pending = true;
         }
-        entry.pending_edits.extend(edits);
-        entry.revision += 1;
-        let revision = entry.revision;
+        entry.requested_history = history;
+        entry.requested_pose_stamp = pose_stamp;
+        self.next_plan_revision = self.next_plan_revision.wrapping_add(1);
+        let revision = self.next_plan_revision;
+        let replace = if entry.fresh_pending { Replace::Fresh } else { replace };
         entry.requested = Some((revision, replace));
         let options = PrepareOptions { settings: prefs.settings(language), revision };
         let (tx, _) = self.jobs.get_or_insert_with(std::sync::mpsc::channel);
@@ -3620,7 +4069,7 @@ impl SceneAudio {
         spawn_worker(
             tx,
             ctx,
-            move || PrepareDone { key, revision, result: Ok(job(options)) },
+            move || PrepareDone { key, revision, result: Ok(crate::core::source::store::scope(|| job(options))) },
             move |panic| PrepareDone { key: panic_key, revision, result: Err(format!("the sound plan's preparation failed: {panic}")) },
         );
     }
@@ -3634,7 +4083,7 @@ impl SceneAudio {
             let Some((_, replace)) = entry.requested.filter(|(wanted, _)| *wanted == revision) else { continue };
             entry.requested = None;
             let prepared = match result.and_then(|prepared| match prepared.plan {
-                Ok(plan) => Ok((plan, prepared.effects, prepared.notes, prepared.footstep_materials, prepared.markers, prepared.reach_weather, prepared.deleted, prepared.device_effects, prepared.device_travel, prepared.silent_roots, prepared.rest_functions)),
+                Ok(plan) => Ok((plan, prepared.effects, prepared.notes, prepared.footstep_materials, prepared.markers, prepared.reach_weather, prepared.deleted, prepared.device_effects, prepared.device_travel, prepared.silent_roots, prepared.rest_functions, prepared.level_animations, prepared.level_rows, prepared.level_owners)),
                 Err(error) => Err(error),
             }) {
                 Ok(prepared) => prepared,
@@ -3645,7 +4094,10 @@ impl SceneAudio {
                     continue;
                 }
             };
-            let (plan, effects, notes, materials, markers, reach_weather, deleted, device_effects, device_travel, silent_roots, rest_functions) = prepared;
+            let (plan, effects, notes, materials, markers, reach_weather, deleted, device_effects, device_travel, silent_roots, rest_functions, level_animations, level_rows, level_owners) = prepared;
+            entry.accepted_pose_stamp = entry.requested_pose_stamp;
+            entry.pose_invalidated = false;
+            entry.fresh_pending = false;
             entry.device_effects = device_effects;
             entry.error = None;
             entry.notes = notes;
@@ -3653,6 +4105,10 @@ impl SceneAudio {
             entry.markers = markers;
             entry.reach_weather = reach_weather;
             entry.rest_functions = rest_functions;
+            let old_level_owners = std::mem::replace(&mut entry.level_owners, level_owners);
+            let remap = level_owner_remap(&old_level_owners, &entry.level_owners);
+            entry.functions_seen = reindex_owner_functions(&entry.functions_seen, remap.as_deref());
+            let devices = device_entries(&plan.plan, &silent_roots, &device_travel);
             // Whether the world's effect clock goes on: then, after the
             // world's reconcile, a run detached from a removed owner whose
             // end no clock will report is ended by the world
@@ -3665,10 +4121,21 @@ impl SceneAudio {
                 // keeps go on too; the others end.
                 (true, Replace::Reconcile) => {
                     let old = std::mem::take(&mut entry.effects);
-                    // An owner of a run the kept clock silenced is back:
-                    // a new clock restarts its attachment.
-                    let restart = forgotten_owner_returned(&plan.plan, &silent_roots, &entry.forgotten_runs);
-                    let (kept, ending) = replace_effects(old, effects, &entry.deleted, &deleted, restart);
+                    let changed_effect_owner = remap.as_ref().is_some_and(|remap| old.attachments().any(|(owner, ..)| {
+                        remapped_owner(owner, remap) != Some(owner)
+                    }));
+                    let deleted_before = remap.as_ref().map(|remap| {
+                        entry.forgotten_runs.retain_mut(|(row, _)| {
+                            let Some(owner) = remapped_owner(*row, remap) else { return false };
+                            *row = owner;
+                            true
+                        });
+                        entry.deleted.iter().filter_map(|&row| remapped_owner(row, remap)).collect::<Vec<_>>()
+                    });
+                    // Rebuild if the old clock would address a different
+                    // owner or if an owner of a silenced run came back.
+                    let restart = changed_effect_owner || forgotten_owner_returned(&plan.plan, &silent_roots, &entry.forgotten_runs);
+                    let (kept, ending) = replace_effects(old, effects, deleted_before.as_deref().unwrap_or(&entry.deleted), &deleted, restart);
                     clock_kept = ending.is_none();
                     if !clock_kept {
                         entry.forgotten_runs.clear();
@@ -3676,15 +4143,18 @@ impl SceneAudio {
                     entry.effects = kept;
                     // An ending clock not yet stepped holds the runs that
                     // started; the one just replaced never stepped since.
-                    if entry.ending.is_none() {
-                        entry.ending = ending;
+                    if entry.ending.is_none() && let Some(clock) = ending {
+                        let placed_owners = entry.world.iter().flat_map(|world| world.placed_owner_ids()).collect();
+                        entry.ending = Some(EndingEffects { clock, level_owners: old_level_owners, placed_owners });
                     }
+                    entry.reconcile_device_auditions(&devices, remap.as_deref());
                 }
                 // A fresh world: the old one's retirement ends everything.
                 _ => {
                     entry.effects = effects;
                     entry.ending = None;
                     entry.forgotten_runs.clear();
+                    entry.auditions.clear();
                 }
             }
             entry.deleted = deleted;
@@ -3699,14 +4169,23 @@ impl SceneAudio {
             add_effect_scale_functions(&mut inputs, &entry.effects, standalone);
             entry.inputs = Arc::new(inputs);
             entry.inputs_revision += 1;
-            entry.devices = device_entries(&plan.plan, &silent_roots, &device_travel);
+            entry.devices = devices;
             entry.silent_roots = silent_roots;
-            entry.object_clips = Arc::new(object_clips(&plan.plan));
-            // The row edits this plan's level has over the world's (none:
-            // plain `reconcile`).
-            let edits = std::mem::take(&mut entry.pending_edits);
+            let (level_id, clips) = level_animations.map_or_else(|| (None, HashMap::new()), |(id, clips)| (Some(id), clips));
+            let level_changed = level_id != entry.level_id;
+            entry.level_id = level_id;
+            entry.object_clips = Arc::new(clips);
+            let history = std::mem::take(&mut entry.requested_history);
+            let edits = if level_changed && replace == Replace::Reconcile {
+                entry.level_rows.as_ref().zip(level_rows.as_ref())
+                    .map_or_else(Vec::new, |(old, new)| old.edits_to(new, &history))
+            } else {
+                Vec::new()
+            };
+            entry.level_rows = level_rows;
             match (entry.world.take(), replace) {
                 (Some(mut world), Replace::Reconcile) => {
+                    let audition_owners = (!entry.animation_auditions.is_empty()).then(|| world.placed_owner_ids().collect());
                     let batch = world.reconcile_with_edits(Arc::clone(&plan.plan), &edits);
                     // The kept clock will not report the end of a run it
                     // was never told lost its owner (an owner the plan
@@ -3715,14 +4194,24 @@ impl SceneAudio {
                     // loops stop now instead of playing forever, and the
                     // clock silences the run (no `InvalidOwner` noise).
                     let mut forgotten = None;
+                    let mut interrupted = None;
                     if let Some(entry) = self.worlds.get_mut(&key) {
+                        if let Some(owners) = audition_owners {
+                            interrupted = Some(reconcile_animation_auditions(
+                                &mut entry.animation_auditions, &owners, &mut world, &entry.object_clips,
+                                level_changed.then_some(edits.as_slice()),
+                            ));
+                        }
                         if clock_kept {
                             let PlaybackWorld { effects, ending, forgotten_runs, .. } = &mut *entry;
-                            forgotten = Some(forget_unanswered_effect_runs(&mut world, effects, ending.as_ref(), forgotten_runs));
+                            forgotten = Some(forget_unanswered_effect_runs(&mut world, effects, ending.as_ref().map(|end| &end.clock), forgotten_runs));
                         }
                         entry.world = Some(world);
                     }
                     self.submit(batch);
+                    if let Some(interrupted) = interrupted {
+                        self.submit(interrupted);
+                    }
                     if let Some(forgotten) = forgotten {
                         self.submit(forgotten);
                     }
@@ -3740,6 +4229,7 @@ impl SceneAudio {
                         entry.world = Some(SoundWorld::new(id, Arc::clone(&plan.plan)));
                         // Another scene's objects: their auditions are moot.
                         entry.animation_auditions.clear();
+                        entry.posed_units.clear();
                         // The new world takes the current pause and gain.
                         entry.installed = false;
                         entry.applied_pause = None;
@@ -3758,16 +4248,32 @@ impl SceneAudio {
         }
     }
 
-    fn advance(&mut self, tick: &SceneTick, now: f64, prefs: &SceneSoundPrefs) {
+    fn advance_tick(&mut self, tick: &SceneTick, now: f64, prefs: &SceneSoundPrefs) {
         let Some(entry) = self.worlds.get_mut(&tick.key) else { return };
+        if !entry.accepts_tick(tick.source) {
+            if matches!(tick.source, SceneTickSource::Level(None)) {
+                entry.last_seen = now;
+                entry.explicit_pause = true;
+            }
+            return;
+        }
         entry.last_seen = now;
         entry.explicit_pause = tick.paused;
+        if let Some(batch) = entry.remove_animation_auditions(&tick.removed) {
+            self.submit(batch);
+        }
+        self.advance(tick, prefs);
+    }
+
+    fn advance(&mut self, tick: &SceneTick, prefs: &SceneSoundPrefs) {
+        let Some(entry) = self.worlds.get_mut(&tick.key) else { return };
+        let pose_pending = entry.pose_pending();
         let Some(world) = entry.world.as_mut() else { return };
         let mut events = StepEvents::default();
         // A replaced clock's cancelled runs end first (their instances may
         // be the new clock's too: the end goes before a start).
-        if let Some(mut ending) = entry.ending.take() {
-            ending.events(&tick.step, &mut events);
+        if let Some(ending) = entry.ending.take() {
+            ending.events(&tick.step, world, &entry.level_owners, &mut events);
         }
         // Owners the host deleted this step: their effect runs stop, or
         // under Halo 4 / H2AMP detach (`EffectClock::remove_owner`, a
@@ -3810,16 +4316,47 @@ impl SceneAudio {
         };
         // Placed objects' animation auditions (preview overrides): each
         // clip's travel this step, its cues on its own object.
-        if !tick.paused && !entry.animation_auditions.is_empty() {
+        if !entry.animation_auditions.is_empty() {
             let plan = Arc::clone(world.plan());
             for audition in &mut entry.animation_auditions {
+                if let Some(pose) = &mut audition.scripted {
+                    if pose_pending {
+                        pose.hold();
+                        continue;
+                    }
+                    match pose.ready() {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            let note = format!("{}: scripted animation unavailable: {error}", audition.clip.name);
+                            if !entry.notes.contains(&note) {
+                                entry.notes.push(note);
+                            }
+                            audition.done = true;
+                            continue;
+                        }
+                    }
+                }
+                if tick.paused {
+                    continue;
+                }
                 let Some(clip) = audition.travel(tick.step.seconds()) else { continue };
+                let before = events.events.len();
                 if let Some(sounds) = plan.animation_sounds.get(&audition.graph.to_ascii_lowercase()) {
-                    clip_cues_for(audition.owner, sounds, &audition.graph, &clip, &tick.step, Some(start), plan.game, &mut events);
+                    if audition.scripted.is_some() {
+                        clip_cues_exact(audition.owner, sounds, &audition.clip, &clip, &tick.step, start, plan.game, &mut events);
+                    } else {
+                        clip_cues_for(audition.owner, sounds, &audition.graph, &clip, &tick.step, Some(start), plan.game, &mut events);
+                    }
+                }
+                if let Some(pose) = &mut audition.scripted {
+                    pose.advanced(&clip, events.events.len() != before);
                 }
             }
-            entry.animation_auditions.retain(|audition| !audition.done());
         }
+        // A terminating audition still supplies the pose for its final cues.
+        let poses = scripted_pose::poses(world, &entry.inputs, &entry.animation_auditions, &mut entry.posed_units, &tick.owners);
+        entry.animation_auditions.retain(|audition| !audition.done());
         events.sort();
         // Answering ancestors' values (a silent intermediate variant
         // child's included), read at this step's function resolution.
@@ -3840,7 +4377,7 @@ impl SceneAudio {
             // The listener's medium: the card's override, else the world
             // finds it in the level's water (`listener_underwater`).
             underwater: prefs.listener_underwater.resolve(None),
-            owners: &tick.owners,
+            owners: &poses,
             removed: &tick.removed,
             // What the host stopped refreshing (`SceneTick::skipped`): the
             // preview simulates no object activation or listener
@@ -3928,6 +4465,7 @@ impl SceneAudio {
                 let audible = self.focus.as_ref() == Some(key);
                 let view = SceneView {
                     world: entry.world.as_ref().map(SoundWorld::id),
+                    level_id: entry.level_id,
                     game: entry.game,
                     snapshot: entry.world.as_ref().map(SoundWorld::snapshot).unwrap_or_default(),
                     counts: session.as_ref().map(|s| s.counts),
@@ -3940,14 +4478,24 @@ impl SceneAudio {
                     footstep_materials: entry.footstep_materials.clone(),
                     inputs: Arc::clone(&entry.inputs),
                     inputs_revision: entry.inputs_revision,
-                    functions: Arc::clone(&entry.functions_seen),
+                    functions: OwnerFunctionSnapshot { values: Arc::clone(&entry.functions_seen), level_owners: Arc::clone(&entry.level_owners) },
                     devices: entry.devices.clone(),
                     pinned: self.pinned.as_ref() == Some(key),
                     markers: entry.markers.clone(),
                     reach_weather: entry.reach_weather.clone(),
                     rest_functions: entry.rest_functions.clone(),
                     object_clips: Arc::clone(&entry.object_clips),
-                    animation_auditions: entry.animation_auditions.iter().map(|a| (a.owner, a.clip.name.clone())).collect(),
+                    animation_owners: Arc::new(entry.world.iter().flat_map(|world| world.placed_owner_ids())
+                        .filter(|(row, _)| entry.object_clips.contains_key(row)).collect()),
+                    ready_pose_stamp: entry.ready_pose_stamp(),
+                    animation_auditions: entry.animation_auditions.iter().map(|a| {
+                        let action = match &a.scripted {
+                            Some(pose) if pose.loading() => "Loading",
+                            Some(_) => "Playing as scripted:",
+                            None => "Playing",
+                        };
+                        (a.owner, format!("{action} {}", a.clip.name))
+                    }).collect(),
                     underwater: entry.world.as_ref().is_some_and(SoundWorld::listener_is_underwater),
                 };
                 (key.clone(), view)
@@ -4076,10 +4624,10 @@ pub(in crate::app) fn draw_scene_sound(ui: &mut egui::Ui, key: Option<&PlaybackK
                     ui.horizontal(|ui| {
                         ui.push_id(("scene-sound-device", index), |ui| {
                             if ui.small_button("Open").clicked() {
-                                audition_device(&ctx, key, device, true);
+                                audition_device(&ctx, key, &view, device, true);
                             }
                             if ui.small_button("Close").clicked() {
-                                audition_device(&ctx, key, device, false);
+                                audition_device(&ctx, key, &view, device, false);
                             }
                             let wait = device_wait_seconds(device.delay_s, device.delay);
                             let delay = match (wait > 0.0, device.delay) {
@@ -4164,51 +4712,91 @@ fn override_combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut PreviewO
 /// index) whose animation graph has cues, pick a clip and play it through
 /// its cues in `key`'s world ([`AnimationAudition`]); the level itself
 /// plays no clip.
-pub(in crate::app) fn draw_animation_audition(ui: &mut egui::Ui, key: &PlaybackKey, object: Option<u32>) {
+pub(in crate::app) fn draw_animation_audition(
+    ui: &mut egui::Ui, key: &PlaybackKey, object: Option<u32>, level_id: Option<u64>, pose_stamp: Option<u64>,
+) {
     let ctx = ui.ctx().clone();
     if !prefs(&ctx).enabled {
         return;
     }
     let Some(view) = view(&ctx, key) else { return };
+    let scripted_ready = pose_stamp.is_some() && view.ready_pose_stamp == pose_stamp
+        && !hub(&ctx).with(|hub| hub.changed.iter().any(|change| change.kit == key.kit && (change.pose_inputs || change.anything)));
     let small = |ui: &mut egui::Ui, text: &str| {
         ui.label(egui::RichText::new(text).small().weak());
     };
     egui::CollapsingHeader::new("Audition animation").id_salt(("scene-sound-animation", key.key.as_str())).show(ui, |ui| {
         small(ui, "Preview override: plays a clip of the selected object's animation graph through its sound and effect cues (the level plays no clip by itself).");
+        let Some(level_id) = level_id.filter(|&id| view.level_id == Some(id)) else {
+            small(ui, "Awaiting the sound plan for this level.");
+            return;
+        };
         let Some(object) = object else {
             small(ui, "Select a placed object to audition its clips.");
             return;
         };
-        let Some(clips) = view.object_clips.get(&object) else {
+        let Some((clips, owner)) = view.object_clips.get(&object).zip(view.animation_owners.get(&object)) else {
             small(ui, "The selected object's animation graph has no sound, effect or footstep cue (or it has no graph).");
             return;
         };
-        let id = egui::Id::unique(("scene-sound-animation-clip", key.key.as_str(), object));
-        let (mut chosen, mut looping) = ui.ctx().data(|data| data.get_temp::<(usize, bool)>(id)).unwrap_or((0, false));
-        chosen = chosen.min(clips.clips.len().saturating_sub(1));
+        let id = egui::Id::unique(("scene-sound-animation-clip", key.key.as_str(), view.world, owner));
+        let (selection, mut looping) = ui.ctx().data(|data| data.get_temp::<(Option<ClipChoice>, bool)>(id)).unwrap_or_default();
+        let mut chosen = selection.as_ref().and_then(|selection| selection.index(&clips.clips)).unwrap_or(0);
         let shown = clips.clips.get(chosen).map_or_else(String::new, |clip| format!("{} ({} frames)", clip.name, clip.frame_count));
-        egui::ComboBox::from_id_salt(("scene-sound-animation-pick", key.key.as_str(), object)).selected_text(shown).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(("scene-sound-animation-pick", id)).selected_text(shown).show_ui(ui, |ui| {
             for (index, clip) in clips.clips.iter().enumerate().take(500) {
                 ui.selectable_value(&mut chosen, index, format!("{} ({} frames)", clip.name, clip.frame_count));
             }
         });
         ui.baboon_checkbox(&mut looping, "Loop");
-        ui.ctx().data_mut(|data| data.insert_temp(id, (chosen, looping)));
+        let selection = clips.clips.get(chosen).map(ClipChoice::from);
+        ui.ctx().data_mut(|data| data.insert_temp(id, (selection, looping)));
         let playing = view.animation_auditions.iter().find(|(owner, _)| *owner == object).map(|(_, clip)| clip.clone());
-        ui.horizontal(|ui| {
-            if ui.small_button("Play").clicked()
+        ui.horizontal_wrapped(|ui| {
+            let play = ui.small_button("Play").clicked();
+            let scripted = clips.scripted_location && clips.scripted_source.is_some()
+                && ui.add_enabled(scripted_ready, egui::Button::new("Play as scripted").small())
+                    .on_disabled_hover_text("Awaiting the sound plan for the current animation inputs.")
+                    .on_hover_text("Sample this unit's sound markers in Halo 2's user_animation state. The visible model stays in its level pose.")
+                    .clicked();
+            if (play || scripted)
                 && let Some(clip) = clips.clips.get(chosen)
             {
-                audition_animation(&ctx, key, AnimationAudition::new(object, clips.graph.clone(), clip.clone(), looping));
+                let mut audition = AnimationAudition::new(object, clips.graph.clone(), clip.clone(), looping);
+                if scripted && let Some(source) = &clips.scripted_source {
+                    audition.scripted = Some(Box::new(scripted_pose::Playback::start(&ctx, Arc::clone(source), clips.variant.clone(), clip.clone())));
+                }
+                request_animation(&ctx, key, &view, level_id, AnimationRequest::Play(audition));
             }
             if playing.is_some() && ui.small_button("Stop").clicked() {
-                stop_animation_audition(&ctx, key, object);
+                request_animation(&ctx, key, &view, level_id, AnimationRequest::Stop(object));
             }
         });
         if let Some(clip) = playing {
-            small(ui, &format!("Playing {clip}"));
+            small(ui, &clip);
         }
     });
+}
+
+/// A display index only identifies a clip within one plan's filtered list.
+#[derive(Clone)]
+struct ClipChoice {
+    graph: String,
+    animation: u16,
+    name: String,
+}
+
+impl From<&AnimationClip> for ClipChoice {
+    fn from(clip: &AnimationClip) -> Self {
+        Self { graph: clip.graph.clone(), animation: clip.animation, name: clip.name.clone() }
+    }
+}
+
+impl ClipChoice {
+    fn index(&self, clips: &[AnimationClip]) -> Option<usize> {
+        clips.iter().position(|clip| clip.animation == self.animation
+            && clip.name == self.name && clip.graph.eq_ignore_ascii_case(&self.graph))
+    }
 }
 
 /// One thing the session forgets ([`invalidation_targets`]).
@@ -4610,6 +5198,763 @@ mod tests {
         let five = &clips[&5];
         assert_eq!(five.graph, graph);
         assert_eq!(five.clips.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["idle"], "walk has no cue");
+        assert!(!five.scripted_location);
+
+        use blam_sim::objects::object_placement::ObjectType;
+        plan.owners[0].kind = Some(ObjectType::Biped.into());
+        assert!(!object_clips(&plan)[&5].scripted_location, "only Halo 2 has this tracker branch");
+        plan.game = GameId::Halo2;
+        assert!(object_clips(&plan)[&5].scripted_location);
+        plan.owners[0].kind = Some(ObjectType::Vehicle.into());
+        assert!(object_clips(&plan)[&5].scripted_location);
+        plan.owners[0].kind = Some(ObjectType::Machine.into());
+        assert!(!object_clips(&plan)[&5].scripted_location);
+    }
+
+    fn halo2_audition_plan() -> (SoundPlan, AnimationClip) {
+        use blam_sim::objects::object_placement::ObjectType;
+
+        let clip = audition_clip(10, 0);
+        let mut plan = SoundPlan::empty(GameId::Halo2);
+        plan.animation_sounds.insert(clip.graph.clone(), Arc::new(AnimationSounds { cues: vec![cue("idle", 9, 0)], clips: vec![clip.clone()], ..AnimationSounds::default() }));
+        for row in 0..4 {
+            let locator = OwnerLocator::Placement { source: "scenario".to_owned(), kind: ObjectType::Biped.into(), block_index: row };
+            let mut owner = planned(locator, Some(row));
+            owner.kind = Some(ObjectType::Biped.into());
+            owner.animation_graph = Some(clip.graph.clone());
+            owner.transform[9] = row as f32;
+            plan.owners.push(owner);
+        }
+        (plan, clip)
+    }
+
+    fn prepared_level(plan: SoundPlan, level: u64, rows: LevelRows) -> PreparedScene {
+        let clips = object_clips(&plan);
+        PreparedScene {
+            plan: Ok(PreparedSoundScene { plan: Arc::new(plan) }), effects: EffectClock::default(),
+            notes: Vec::new(), footstep_materials: Vec::new(), markers: None, reach_weather: None,
+            deleted: Vec::new(), device_effects: HashMap::new(), device_travel: HashMap::new(),
+            silent_roots: SilentRoots::new(), rest_functions: None,
+            level_animations: Some((level, clips)), level_rows: Some(rows), level_owners: Default::default(),
+        }
+    }
+
+    fn split_device_sound_owners(paths: &[&str]) -> LevelSoundOwners {
+        use blam_sim::objects::object_placement::ObjectType;
+        use blam_sim::scenario::scenario::{MergeSource, PlacementSource};
+
+        let merges = MergeLog {
+            sources: paths.iter().map(|path| MergeSource {
+                group: "scenario_devices_resource".into(),
+                path: (*path).into(),
+                blocks: Vec::new(),
+            }).collect(),
+            ..MergeLog::default()
+        };
+        // Each resource holds row 0 of the same machine tag, with no authored
+        // unique ID. The merged owner is what distinguishes the placements.
+        (0..paths.len()).map(|ordinal| LevelSoundOwner::of(&Placement {
+            source: PlacementSource::Merged(ordinal as u16),
+            kind: ObjectType::Machine,
+            block_index: 0,
+            definition: Some(TagReference { group: Some(u32::from_be_bytes(*b"mach")), path: "objects\\door".into() }),
+            variant: None,
+            unique_id: 0,
+            name: None,
+            position: Default::default(),
+            rotation: Default::default(),
+            scale: 1.0,
+            flags: Default::default(),
+            stored_can_attach: Default::default(),
+            manual_bsps: Default::default(),
+            origin_bsp: None,
+            editor_folder: None,
+            parent: None,
+            change_colors: None,
+            device: None,
+            multiplayer: None,
+            id_source: None,
+            bsp_policy: Default::default(),
+            bounds: None,
+        }, &merges)).collect()
+    }
+
+    fn split_device_plan(owners: &LevelSoundOwners, level: u64) -> PreparedScene {
+        use blam_sim::sound::game_sound::DeviceSounds;
+
+        let mut plan = SoundPlan::empty(GameId::Halo3Odst);
+        for (index, owner) in owners.iter().enumerate() {
+            let owner = owner.as_ref().unwrap();
+            let EditTag::Merged { path, .. } = &owner.address.tag else { panic!("a split device") };
+            let locator = OwnerLocator::Placement { source: path.clone(), kind: owner.address.kind.into(), block_index: owner.address.index };
+            let mut device = planned(locator, Some(index as u32));
+            device.definition = owner.definition.as_ref().map(|tag| tag.path.clone());
+            device.device = Some(DeviceSounds::default());
+            plan.owners.push(device);
+        }
+        let mut prepared = prepared_level(plan, level, LevelRows::test_bipeds((1, level), &[]));
+        prepared.level_owners = Arc::clone(owners);
+        prepared
+    }
+
+    fn accept_split_device_plan(scene: &mut SceneAudio, key: &PlaybackKey, revision: u64, prepared: PreparedScene) {
+        scene.worlds.entry(key.clone()).or_default().requested = Some((revision, Replace::Reconcile));
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(PrepareDone { key: key.clone(), revision, result: Ok(prepared) }).unwrap();
+        scene.jobs = Some((tx, rx));
+        scene.take_plans();
+    }
+
+    #[test]
+    fn device_auditions_follow_surviving_split_resource_owners_and_reject_old_plan_clicks() {
+        let ctx = egui::Context::default();
+        let key = PlaybackKey { kit: KitId(1), key: "scenario".into() };
+        let mut scene = SceneAudio::default();
+        let old = split_device_sound_owners(&["resources\\gone", "Resources/Kept"]);
+        accept_split_device_plan(&mut scene, &key, 1, split_device_plan(&old, 10));
+        scene.publish_views(&hub(&ctx));
+        let old_view = view(&ctx, &key).unwrap();
+
+        audition_device(&ctx, &key, &old_view, &old_view.devices[0], true);
+        audition_device(&ctx, &key, &old_view, &old_view.devices[1], false);
+        let clicks = hub(&ctx).with(|hub| std::mem::take(&mut hub.auditions));
+        let entry = scene.worlds.get_mut(&key).unwrap();
+        for (_, world, revision, audition) in clicks {
+            entry.accept_device_audition(world, revision, audition);
+        }
+        assert_eq!(entry.auditions.len(), 2);
+        assert_eq!(edges(&mut entry.auditions[1], &device_step(3, 4)).len(), 1, "the surviving door began moving");
+
+        audition_device(&ctx, &key, &old_view, &old_view.devices[0], false);
+        let [(_, world, revision, stale)] = <[_; 1]>::try_from(hub(&ctx).with(|hub| std::mem::take(&mut hub.auditions))).unwrap();
+        let new = split_device_sound_owners(&["resources\\kept", "resources\\replacement"]);
+        accept_split_device_plan(&mut scene, &key, 2, split_device_plan(&new, 11));
+        let entry = scene.worlds.get_mut(&key).unwrap();
+        assert_eq!(entry.world.as_ref().unwrap().id(), world, "the sound world was reconciled");
+        entry.accept_device_audition(world, revision, stale);
+        let [survivor] = entry.auditions.as_slice() else { panic!("only the surviving door's motion carries over") };
+        assert_eq!((survivor.owner, survivor.open, survivor.start, survivor.emitted), (0, false, Some(3.0), 1));
+
+        scene.publish_views(&hub(&ctx));
+        let new_view = view(&ctx, &key).unwrap();
+        audition_device(&ctx, &key, &new_view, &new_view.devices[1], true);
+        let [(_, world, revision, current)] = <[_; 1]>::try_from(hub(&ctx).with(|hub| std::mem::take(&mut hub.auditions))).unwrap();
+        scene.worlds.get_mut(&key).unwrap().accept_device_audition(world, revision, current);
+        accept_split_device_plan(&mut scene, &key, 3, split_device_plan(&new, 11));
+        let auditions = &scene.worlds[&key].auditions;
+        assert_eq!(auditions.iter().map(|a| (a.owner, a.open, a.emitted)).collect::<Vec<_>>(), [(0, false, 1), (1, true, 0)]);
+    }
+
+    #[test]
+    fn identical_effect_clock_rows_do_not_transfer_to_replaced_split_resource_owners() {
+        let ctx = egui::Context::default();
+        let key = PlaybackKey { kit: KitId(1), key: "scenario".into() };
+        let mut scene = SceneAudio::default();
+        let old = split_device_sound_owners(&["resources\\gone", "Resources/Kept"]);
+        let new = split_device_sound_owners(&["resources\\kept", "resources\\replacement"]);
+        let effects = |values: &OwnerFunctions| {
+            let mut effects = EffectClock::default();
+            for row in 0..2 {
+                let running = blam_sim::effects::effects::times::EffectTimes::of_events(&[([0.0, 0.0], [5.0, 5.0])], false);
+                effects.push_scaled_by(row, Vec::new(), "effects\\hum", 0, running, host_scale(values, row, &[], Some("hum")).or(Some(0.25)), "hum");
+            }
+            effects
+        };
+        let mut initial = split_device_plan(&old, 10);
+        initial.effects = effects(&OwnerFunctions::new());
+        accept_split_device_plan(&mut scene, &key, 1, initial);
+        let entry = scene.worlds.get_mut(&key).unwrap();
+        let world = entry.world.as_mut().unwrap();
+        world.install(TickTime::at(Tick(0)));
+        let old_owners: HashMap<_, _> = world.placed_owner_ids().collect();
+        entry.functions_seen = Arc::new([
+            ((0, Vec::new()), vec![("hum".into(), 0.5)]),
+            ((1, Vec::new()), vec![("hum".into(), 0.75)]),
+        ].into());
+        let mut clock = WorldClock::new(60.0);
+        let mut started = StepEvents::default();
+        entry.effects.events(&clock.advance_ticks(2), &mut started);
+        assert_eq!(started.events.iter().filter(|event| matches!(event.kind, StepEventKind::EffectStarted { .. })).count(), 2);
+        scene.publish_views(&hub(&ctx));
+
+        let seed = owner_functions_of(&ctx, &key).for_owners(&new);
+        assert_eq!(host_scale(&seed, 0, &[], Some("hum")), Some(0.75));
+        assert_eq!(host_scale(&seed, 1, &[], Some("hum")), None);
+        let mut replacement = split_device_plan(&new, 11);
+        replacement.effects = effects(&seed);
+        let entry = scene.worlds.get_mut(&key).unwrap();
+        assert!(entry.effects.attachments().eq(replacement.effects.attachments()), "identical clock addresses alone cannot prove ownership");
+        Arc::make_mut(&mut entry.functions_seen).get_mut(&(1, Vec::new())).unwrap()[0].1 = 0.875;
+        accept_split_device_plan(&mut scene, &key, 2, replacement);
+
+        let entry = scene.worlds.get_mut(&key).unwrap();
+        let world = entry.world.as_ref().unwrap();
+        let new_owners: HashMap<_, _> = world.placed_owner_ids().collect();
+        assert_eq!(new_owners[&0], old_owners[&1], "reconciliation retained the moved door's owner ID");
+        assert_ne!(new_owners[&1], old_owners[&0], "the replacement door has a new owner ID");
+        assert_eq!(host_scale(&entry.functions_seen, 0, &[], Some("hum")), Some(0.875), "the latest value follows the surviving owner");
+        assert_eq!(host_scale(&entry.functions_seen, 1, &[], Some("hum")), None);
+        let step = clock.advance_ticks(2);
+        let mut ended = StepEvents::default();
+        entry.ending.take().expect("the stale clock must end").events(&step, world, &entry.level_owners, &mut ended);
+        assert!(ended.events.iter().any(|event| event.owner == 0 && matches!(event.kind, StepEventKind::EffectEnded { instance: 1, cancelled: true, .. })), "the survivor's old run ends at its new address");
+        let mut started = StepEvents::default();
+        entry.effects.events(&step, &mut started);
+        assert_eq!(started.events.iter().filter_map(|event| match &event.kind {
+            StepEventKind::EffectStarted { scale, .. } => Some((event.owner, *scale)),
+            _ => None,
+        }).collect::<Vec<_>>(), [(0, Some(0.875)), (1, Some(0.25))]);
+
+        entry.effects.start_effect_with(0, Vec::new(), "effects\\edge", times(), TickTime::at(Tick(4)), 60.0);
+        let added = split_device_sound_owners(&["resources\\kept", "resources\\replacement", "resources\\unrelated"]);
+        let mut compatible = split_device_plan(&added, 12);
+        compatible.effects = effects(&OwnerFunctions::new());
+        accept_split_device_plan(&mut scene, &key, 3, compatible);
+        let entry = &scene.worlds[&key];
+        assert!(entry.ending.is_none(), "the attachment owners still address the same rows");
+        assert!(entry.effects.attachments().any(|(_, _, effect, _)| effect == "effects\\edge"), "the compatible clock kept the live edge run");
+    }
+
+    #[test]
+    fn delete_undo_with_a_superseded_plan_keeps_the_audition_on_its_unit() {
+        use blam_sim::objects::object_placement::ObjectType;
+
+        let (mut plan, clip) = halo2_audition_plan();
+        plan.owners.truncate(2);
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan.clone()));
+        world.install(TickTime::at(Tick(0)));
+        let owners: HashMap<_, _> = world.placed_owner_ids().collect();
+        assert_ne!(owners[&0], owners[&1], "two placements of the same biped");
+        let kind = ObjectType::Biped.into();
+        let deleted = RowEdit::Deleted { source: "scenario".into(), kind, block_index: 0 };
+        let inserted = RowEdit::Inserted { source: "scenario".into(), kind, block_index: 0 };
+        let history = vec![
+            LevelRowTransition { before: (1, 1), after: (1, 2), edits: vec![deleted.clone()] },
+            LevelRowTransition { before: (1, 2), after: (1, 3), edits: vec![inserted.clone()] },
+        ];
+        let original = LevelRows::test_bipeds((1, 1), &[10, 11]);
+        let intermediate = LevelRows::test_bipeds((1, 2), &[11]);
+        let restored = LevelRows::test_bipeds((1, 3), &[10, 11]);
+        assert_eq!(original.edits_to(&intermediate, &history), [deleted]);
+        assert_eq!(intermediate.edits_to(&restored, &history), [inserted]);
+        assert!(original.edits_to(&restored, &history[..1]).is_empty(), "an unrecorded undo cannot complete the remap");
+        let wrong_row = LevelRows::test_bipeds((1, 2), &[10]);
+        assert!(original.edits_to(&wrong_row, &history).is_empty(), "the survivor must also match the loaded row identity");
+
+        let (pose_tx, pose_rx) = std::sync::mpsc::channel();
+        let mut audition = AnimationAudition::new(1, clip.graph.clone(), clip, true);
+        audition.scripted = Some(Box::new(scripted_pose::Playback::waiting(None, None, pose_rx)));
+        let key = PlaybackKey { kit: KitId(1), key: "scenario".into() };
+        let mut scene = SceneAudio::default();
+        scene.worlds.insert(key.clone(), PlaybackWorld {
+            world: Some(world), level_id: Some(10), level_rows: Some(original),
+            animation_auditions: vec![audition], requested: Some((3, Replace::Reconcile)),
+            requested_history: history, ..PlaybackWorld::default()
+        });
+        let mut intermediate_plan = plan.clone();
+        intermediate_plan.owners.remove(0);
+        intermediate_plan.owners[0].locator = OwnerLocator::Placement { source: "scenario".into(), kind, block_index: 0 };
+        intermediate_plan.owners[0].level_object = Some(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(PrepareDone { key: key.clone(), revision: 2, result: Ok(prepared_level(intermediate_plan, 11, intermediate)) }).unwrap();
+        tx.send(PrepareDone { key: key.clone(), revision: 3, result: Ok(prepared_level(plan, 12, restored)) }).unwrap();
+        scene.jobs = Some((tx, rx));
+        scene.take_plans();
+        let entry = &scene.worlds[&key];
+        assert!(entry.error.is_none());
+        assert_eq!(entry.level_id, Some(12));
+        assert_eq!(entry.inputs_revision, 1, "the superseded plan never landed");
+        let [survivor] = entry.animation_auditions.as_slice() else { panic!("the surviving unit's audition must continue") };
+        assert_eq!(survivor.owner, 1);
+        assert_eq!(entry.world.as_ref().unwrap().placed_owner_ids().find(|(row, _)| *row == 1), Some((1, owners[&1])));
+        assert!(survivor.scripted.is_some() && pose_tx.send(Err("still owns its worker".into())).is_ok());
+    }
+
+    #[test]
+    fn accepted_placement_delete_then_undo_never_transfers_the_deleted_scripted_audition() {
+        use blam_sim::objects::object_placement::ObjectType;
+
+        let (mut plan, clip) = halo2_audition_plan();
+        plan.owners.truncate(2);
+        // Either row could play the same clip at the same position.
+        plan.owners[1].transform = plan.owners[0].transform;
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan.clone()));
+        world.install(TickTime::at(Tick(0)));
+        let owners: HashMap<_, _> = world.placed_owner_ids().collect();
+        assert_ne!(owners[&0], owners[&1]);
+        let scripted = |row| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut audition = AnimationAudition::new(row, clip.graph.clone(), clip.clone(), true);
+            audition.scripted = Some(Box::new(scripted_pose::Playback::waiting(None, None, rx)));
+            (audition, tx)
+        };
+        let (deleted_audition, deleted_worker) = scripted(0);
+        let (surviving_audition, surviving_worker) = scripted(1);
+        let key = PlaybackKey { kit: KitId(1), key: "scenario".into() };
+        let mut scene = SceneAudio::default();
+        let mut entry = PlaybackWorld {
+            world: Some(world), level_id: Some(10), level_rows: Some(LevelRows::test_bipeds((1, 1), &[10, 11])),
+            object_clips: Arc::new(object_clips(&plan)), ..PlaybackWorld::default()
+        };
+        let stamp = entry.level_plan().unwrap();
+        assert!(entry.apply_animation_request(stamp, owners[&0], AnimationRequest::Play(deleted_audition)).is_some());
+        assert!(entry.apply_animation_request(stamp, owners[&1], AnimationRequest::Play(surviving_audition)).is_some());
+        scene.worlds.insert(key.clone(), entry);
+
+        let kind = ObjectType::Biped.into();
+        let mut after_delete = plan.clone();
+        after_delete.owners.remove(0);
+        after_delete.owners[0].locator = OwnerLocator::Placement { source: "scenario".into(), kind, block_index: 0 };
+        after_delete.owners[0].level_object = Some(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        scene.jobs = Some((tx.clone(), rx));
+        let accept = |scene: &mut SceneAudio, revision, ids: &[u32], edit, plan, survivor_row| {
+            let level = revision + 9;
+            let entry = scene.worlds.get_mut(&key).unwrap();
+            entry.requested = Some((revision, Replace::Reconcile));
+            entry.requested_history = vec![LevelRowTransition { before: (1, revision - 1), after: (1, revision), edits: vec![edit] }];
+            let rows = LevelRows::test_bipeds((1, revision), ids);
+            tx.send(PrepareDone { key: key.clone(), revision, result: Ok(prepared_level(plan, level, rows)) }).unwrap();
+            scene.take_plans();
+
+            let entry = &scene.worlds[&key];
+            assert_eq!(entry.level_id, Some(level));
+            let [audition] = entry.animation_auditions.as_slice() else { panic!("only the surviving placement should have an audition") };
+            assert_eq!(audition.owner, survivor_row);
+            assert!(audition.scripted.is_some());
+            let live: HashMap<_, _> = entry.world.as_ref().unwrap().placed_owner_ids().collect();
+            assert_eq!(live.len(), ids.len());
+            assert_eq!(live[&survivor_row], owners[&1]);
+            assert!(!live.values().any(|id| *id == owners[&0]), "the deleted owner must stay retired");
+        };
+        accept(&mut scene, 2, &[11], RowEdit::Deleted { source: "scenario".into(), kind, block_index: 0 }, after_delete, 0);
+        assert!(deleted_worker.send(Err("deleted worker finished late".into())).is_err());
+        accept(&mut scene, 3, &[10, 11], RowEdit::Inserted { source: "scenario".into(), kind, block_index: 0 }, plan, 1);
+        assert!(surviving_worker.send(Err("surviving worker finished".into())).is_ok());
+    }
+
+    #[test]
+    fn placed_auditions_reconcile_by_matched_owner_after_mixed_edits() {
+        use blam_sim::objects::object_placement::ObjectType;
+
+        let (mut plan, clip) = halo2_audition_plan();
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan.clone()));
+        world.install(TickTime::at(Tick(0)));
+        let old_owners = world.placed_owner_ids().collect();
+        let mut auditions: Vec<_> = (0..4).map(|owner| {
+            let mut audition = AnimationAudition::new(owner, clip.graph.clone(), clip.clone(), false);
+            audition.scripted = Some(Box::new(scripted_pose::Playback::waiting(None, None, std::sync::mpsc::channel().1)));
+            audition.travel(0.2).unwrap();
+            audition
+        }).collect();
+        let position = auditions[1].position;
+
+        let kind = ObjectType::Biped.into();
+        let edits = [
+            RowEdit::Deleted { source: "scenario".to_owned(), kind, block_index: 0 },
+            RowEdit::Inserted { source: "scenario".to_owned(), kind, block_index: 1 },
+            RowEdit::Replaced { source: "scenario".to_owned(), kind, block_index: 3 },
+        ];
+        plan.owners[0].transform = plan.owners[1].transform;
+        plan.owners[1].transform[9] = 10.0;
+        plan.owners[2].animation_graph = Some("replacement".to_owned());
+        plan.animation_sounds.insert("replacement".to_owned(), Arc::clone(&plan.animation_sounds[&clip.graph]));
+        let updated_clips = object_clips(&plan);
+        world.reconcile_with_edits(Arc::new(plan), &edits);
+        reconcile_animation_auditions(&mut auditions, &old_owners, &mut world, &updated_clips, Some(&edits));
+
+        let [survivor] = auditions.as_mut_slice() else { panic!("only the shifted owner with the same clip should continue") };
+        assert_eq!(survivor.owner, 0);
+        assert_eq!(survivor.position, position);
+        assert!(survivor.scripted.is_some());
+        let last = survivor.travel(1.0).unwrap();
+        let mut events = StepEvents::default();
+        clip_cues_for(survivor.owner, &world.plan().animation_sounds[&clip.graph], &clip.graph, &last, &step(0, 30), None, GameId::Halo2, &mut events);
+        assert!(survivor.done());
+        assert!(matches!(events.events.as_slice(), [StepEvent { owner: 0, kind: StepEventKind::AnimationCue { frame: 9, .. }, .. }]), "natural completion still emits the last frame on the matched owner");
+    }
+
+    #[test]
+    fn a_level_reload_without_row_history_does_not_transfer_user_auditions() {
+        let (plan, clip) = halo2_audition_plan();
+        let clips = object_clips(&plan);
+        assert!(Arc::ptr_eq(&clips[&0].clips, &clips[&1].clips), "one cued clip list per graph");
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan.clone()));
+        world.install(TickTime::at(Tick(0)));
+        let old = world.placed_owner_ids().collect();
+        let mut auditions = vec![AnimationAudition::new(0, clip.graph.clone(), clip, true)];
+        world.reconcile(Arc::new(plan));
+        reconcile_animation_auditions(&mut auditions, &old, &mut world, &clips, None);
+        assert_eq!(auditions.len(), 1, "a replan of the same level keeps playback");
+        reconcile_animation_auditions(&mut auditions, &old, &mut world, &clips, Some(&[]));
+        assert!(auditions.is_empty(), "same name and transform alone cannot authorize a transfer");
+    }
+
+    #[test]
+    fn placed_audition_play_and_stop_require_the_displayed_plan_and_live_owner() {
+        let (plan, clip) = halo2_audition_plan();
+        let world_id = WorldId { slot: 1, generation: 2 };
+        let level_id = 20;
+        let revision = 3;
+        let mut entry = PlaybackWorld {
+            level_id: Some(level_id),
+            inputs_revision: revision,
+            object_clips: Arc::new(object_clips(&plan)),
+            world: Some(SoundWorld::new(world_id, Arc::new(plan))),
+            ..PlaybackWorld::default()
+        };
+        let ctx = egui::Context::default();
+        let key = PlaybackKey { kit: KitId(1), key: "tab".to_owned() };
+        entry.world.as_mut().unwrap().install(TickTime::at(Tick(0)));
+        let owners: HashMap<_, _> = entry.world.as_ref().unwrap().placed_owner_ids().collect();
+        let view = SceneView {
+            world: Some(world_id), level_id: Some(level_id), inputs_revision: revision,
+            animation_owners: Arc::new(owners.clone()), ..SceneView::default()
+        };
+        let stamp = view.level_plan().unwrap();
+        let play = |owner, scripted: bool| {
+            let mut audition = AnimationAudition::new(owner, clip.graph.clone(), clip.clone(), true);
+            audition.scripted = scripted.then(|| Box::new(scripted_pose::Playback::waiting(None, None, std::sync::mpsc::channel().1)));
+            AnimationRequest::Play(audition)
+        };
+        let reloaded = level_id + 1;
+        request_animation(&ctx, &key, &view, reloaded, play(0, false));
+        request_animation(&ctx, &key, &view, reloaded, AnimationRequest::Stop(0));
+        assert!(hub(&ctx).with(|hub| hub.animation_requests.is_empty()), "the level reloaded before its sound plan");
+        request_animation(&ctx, &key, &view, level_id, play(0, true));
+        let (_, displayed, owner, request) = hub(&ctx).with(|hub| hub.animation_requests.pop()).unwrap();
+        assert!(entry.apply_animation_request(displayed, owner, request).is_some());
+        assert!(entry.apply_animation_request(stamp, owners[&1], play(1, true)).is_some());
+        entry.animation_auditions[0].travel(0.2).unwrap();
+        let stale_world = WorldId { generation: 1, ..world_id };
+        assert!(entry.apply_animation_request(LevelPlanStamp { world: stale_world, ..stamp }, owner, AnimationRequest::Stop(0)).is_none());
+        assert!(entry.apply_animation_request(LevelPlanStamp { revision: revision - 1, ..stamp }, owner, play(0, false)).is_none());
+        assert!(entry.apply_animation_request(LevelPlanStamp { level_id: reloaded, ..stamp }, owner, AnimationRequest::Stop(0)).is_none());
+        assert!(entry.apply_animation_request(stamp, owners[&1], play(0, false)).is_none());
+        assert!(entry.apply_animation_request(stamp, owners[&1], AnimationRequest::Stop(0)).is_none());
+        assert!(entry.animation_auditions[0].scripted.is_some() && entry.animation_auditions[0].position > 0.0);
+
+        assert!(entry.apply_animation_request(stamp, owner, play(0, false)).is_some());
+        let replay = entry.animation_auditions.iter().find(|audition| audition.owner == 0).unwrap();
+        assert!(replay.scripted.is_none());
+        assert_eq!(replay.position, 0.0);
+        assert!(entry.apply_animation_request(stamp, owner, AnimationRequest::Stop(0)).is_some());
+        assert_eq!(entry.animation_auditions.iter().map(|audition| (audition.owner, audition.scripted.is_some())).collect::<Vec<_>>(), [(1, true)]);
+        assert!(entry.remove_animation_auditions(&[OwnerRef::LevelObject(1)]).is_some());
+        assert!(entry.animation_auditions.is_empty());
+    }
+
+    #[test]
+    fn only_the_current_level_tick_can_remove_an_audition() {
+        let (plan, clip) = halo2_audition_plan();
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan));
+        world.install(TickTime::at(Tick(0)));
+        assert!(world.placed_owner_ids().any(|(row, _)| row == 0), "installed control owns row 0 before any tick");
+        let entry = PlaybackWorld {
+            level_id: Some(20),
+            inputs_revision: 3,
+            world: Some(world),
+            animation_auditions: vec![AnimationAudition::new(0, clip.graph.clone(), clip, true)],
+            ..PlaybackWorld::default()
+        };
+        let stamp = entry.level_plan().unwrap();
+        let key = PlaybackKey { kit: KitId(1), key: "tab".into() };
+        let mut scene = SceneAudio::default();
+        scene.worlds.insert(key.clone(), entry);
+        let mut tick = SceneTick {
+            key: key.clone(), source: SceneTickSource::Level(None), step: step(0, 2),
+            listener: ListenerState::default(), listener_teleported: false, listener_cluster: Default::default(),
+            weather: None, raining: None, owners: Vec::new(), ancestor_functions: Vec::new(),
+            removed: vec![OwnerRef::LevelObject(0)], skipped: Vec::new(), clip: ClipMotion::None,
+            paused: false, focused: true,
+        };
+        let prefs = SceneSoundPrefs::default();
+        for source in [
+            SceneTickSource::Level(None),
+            SceneTickSource::Level(Some(LevelPlanStamp { revision: stamp.revision - 1, ..stamp })),
+            SceneTickSource::Level(Some(LevelPlanStamp { level_id: stamp.level_id - 1, ..stamp })),
+        ] {
+            tick.source = source;
+            scene.advance_tick(&tick, 1.0, &prefs);
+            assert_eq!(scene.worlds[&key].animation_auditions[0].position, 0.0);
+            assert!(scene.worlds[&key].world.as_ref().unwrap().placed_owner_ids().any(|(row, _)| row == 0));
+        }
+        tick.source = SceneTickSource::Level(Some(stamp));
+        scene.advance_tick(&tick, 1.0, &prefs);
+        assert!(scene.worlds[&key].animation_auditions.is_empty());
+        assert!(!scene.worlds[&key].world.as_ref().unwrap().placed_owner_ids().any(|(row, _)| row == 0));
+    }
+
+    #[test]
+    fn pending_pose_inputs_hold_scripted_workers_but_apply_live_level_deltas() {
+        let (mut plan, clip) = halo2_audition_plan();
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan.clone()));
+        world.install(TickTime::at(Tick(0)));
+        let (pose_tx, pose_rx) = std::sync::mpsc::channel();
+        let mut scripted = AnimationAudition::new(0, clip.graph.clone(), clip.clone(), true);
+        scripted.scripted = Some(Box::new(scripted_pose::Playback::waiting(None, None, pose_rx)));
+        let ordinary = AnimationAudition::new(1, clip.graph.clone(), clip, true);
+        pose_tx.send(Err("completed old pose worker".into())).unwrap();
+        let key = PlaybackKey { kit: KitId(1), key: "scenario".into() };
+        let entry = PlaybackWorld {
+            world: Some(world), level_id: Some(10), accepted_pose_stamp: Some(1), requested_pose_stamp: Some(2),
+            requested: Some((2, Replace::Reconcile)), animation_auditions: vec![scripted, ordinary], ..PlaybackWorld::default()
+        };
+        let source = SceneTickSource::Level(entry.level_plan());
+        let mut scene = SceneAudio::default();
+        scene.worlds.insert(key.clone(), entry);
+        plan.animation_sounds.clear();
+        plan.owners.retain(|owner| owner.level_object != Some(2));
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(PrepareDone {
+            key: key.clone(), revision: 2, result: Ok(prepared_level(plan, 10, LevelRows::test_bipeds((1, 1), &[10, 11, 12, 13]))),
+        }).unwrap();
+        scene.jobs = Some((tx, rx));
+        let mut transform = blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
+        transform[9] = 6.0;
+        let tick = SceneTick {
+            key: key.clone(), source, step: step(0, 4),
+            listener: ListenerState::default(), listener_teleported: false, listener_cluster: Default::default(),
+            weather: None, raining: None, ancestor_functions: Vec::new(), paused: false, focused: true,
+            owners: vec![OwnerPose {
+                owner: OwnerRef::LevelObject(0), transform, markers: Vec::new(), functions: Vec::new(),
+                node_zero: None, teleported: true, speed: None,
+            }],
+            removed: vec![OwnerRef::LevelObject(2)], skipped: Vec::new(), clip: ClipMotion::None,
+        };
+        // In the audio pump this tick is consumed before the prepared reply.
+        scene.advance_tick(&tick, 1.0, &SceneSoundPrefs::default());
+        let entry = &scene.worlds[&key];
+        assert!(entry.notes.is_empty(), "the completed worker for the old graph was not read");
+        assert_eq!(entry.animation_auditions[0].position, 0.0);
+        assert!(entry.animation_auditions[0].scripted.as_ref().unwrap().loading());
+        assert!(entry.animation_auditions[1].position > 0.0, "ordinary playback did not pause");
+        let world = entry.world.as_ref().unwrap();
+        assert_eq!(world.placed_transform(0), Some(transform));
+        assert!(!world.placed_owner_ids().any(|(row, _)| row == 2));
+        scene.take_plans();
+        let entry = &scene.worlds[&key];
+        assert_eq!(entry.ready_pose_stamp(), Some(2));
+        assert!(entry.animation_auditions.is_empty(), "the emptied graph retired the old auditions");
+    }
+
+    #[test]
+    fn removing_another_clips_only_cue_keeps_the_selected_animation() {
+        let (mut plan, first) = halo2_audition_plan();
+        let second = AnimationClip { animation: first.animation + 1, name: "second".into(), ..first.clone() };
+        let third = AnimationClip { animation: first.animation + 2, name: "third".into(), ..first.clone() };
+        let sound = |clip: &AnimationClip| AnimationSoundCue { animation: clip.animation, ..cue(&clip.name, 1, 0) };
+        let graph = first.graph.clone();
+        let sounds = AnimationSounds {
+            cues: vec![sound(&first), sound(&second), sound(&third)],
+            clips: vec![first, second.clone(), third],
+            ..AnimationSounds::default()
+        };
+        plan.animation_sounds.insert(graph.clone(), Arc::new(sounds));
+        let clips = object_clips(&plan);
+        let choice = ClipChoice::from(&clips[&0].clips[1]);
+        assert_eq!(choice.index(&clips[&0].clips), Some(1));
+        Arc::make_mut(plan.animation_sounds.get_mut(&graph).unwrap()).cues.remove(0);
+        let clips = object_clips(&plan);
+        assert_eq!(choice.index(&clips[&0].clips).map(|index| &clips[&0].clips[index]), Some(&second));
+    }
+
+    #[test]
+    fn only_the_current_halo2_pose_documents_move_the_sound_plan_stamp() {
+        use crate::core::document::TagDocument;
+        use crate::core::tag_key::file_entry_key;
+        use std::path::Path;
+        let root = Path::new("kit/tags");
+        let file = |path: &str| file_entry_key(&root.join(path));
+        let model = TagFile::new(crate::core::bundled::definitions_root().join("halo2_mcc/model.json")).unwrap();
+        let mut documents = HashMap::from([
+            (file("a.model"), TagDocument::clean(model.clone())),
+            (file("unrelated.bitmap"), TagDocument::modified(model.clone())),
+            (file_entry_key(Path::new("other/tags/a.model")), TagDocument::modified(model)),
+        ]);
+        let stamp = |docs: &HashMap<String, TagDocument>| PoseDocuments::of(GameId::Halo2, root, Some(docs)).stamp(5);
+        assert_eq!(stamp(&documents), 5);
+        documents.get_mut(&file("a.model")).unwrap().dirty.touch();
+        let first = stamp(&documents);
+        assert_ne!(first, 5);
+        assert_eq!(PoseDocuments::of(GameId::Halo2, root, None).stamp(5), 5);
+        assert_eq!(PoseDocuments::of(GameId::Halo3, root, Some(&documents)).stamp(5), 5);
+        let snapshot = PoseDocuments::of(GameId::Halo2, root, Some(&documents)).snapshot();
+        let [(group, path, tag)] = snapshot.as_slice() else { panic!("expected only a.model") };
+        assert_eq!((group.as_str(), path.as_str()), ("model", "a"));
+        assert!(Arc::ptr_eq(tag, &documents[&file("a.model")].share().0));
+        documents.get_mut(&file("a.model")).unwrap().dirty.touch();
+        assert_ne!(stamp(&documents), first);
+        documents.get_mut(&file("a.model")).unwrap().dirty.clear();
+        assert_eq!(stamp(&documents), 5);
+    }
+
+    #[test]
+    fn changed_pose_inputs_discard_an_in_flight_level_preparation() {
+        let ctx = egui::Context::default();
+        let key = PlaybackKey { kit: KitId(1), key: "scenario".into() };
+        let mut scene = SceneAudio::default();
+        let entry = PlaybackWorld {
+            game: Some(GameId::Halo2), level_id: Some(7),
+            requested: Some((1, Replace::Fresh)), fresh_pending: true, ..Default::default()
+        };
+        scene.worlds.insert(key.clone(), entry);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(PrepareDone { key: key.clone(), revision: 1, result: Err("old result".to_owned()) }).unwrap();
+        scene.jobs = Some((tx, rx));
+        let hub = hub(&ctx);
+        hub.with(|h| h.stamps.insert(key.clone(), 123));
+        scene.sources_changed(&hub, &FilesChanged { kit: key.kit, paths: vec![], anything: false, pose_inputs: true });
+        scene.take_plans();
+        assert!(!hub.with(|h| h.stamps.contains_key(&key)));
+        let entry = &scene.worlds[&key];
+        assert!(entry.error.is_none() && entry.requested.is_none() && entry.fresh_pending);
+    }
+
+    #[test]
+    fn scripted_auditions_pin_plan_overlays_and_drop_on_same_graph_dependency_edit() {
+        use blam_sim::tag_files::BackendTags;
+        use blam_tags::{TagFieldData, TagReferenceData};
+        use blam_tags_definitions::runtime::TagReference;
+
+        let (plan, clip) = halo2_audition_plan();
+        let schemas = crate::core::bundled::definitions_root().join("halo2_mcc");
+        let tag = |group| TagFile::new(schemas.join(format!("{group}.json"))).unwrap();
+        let reference = |group: [u8; 4], path: &str| TagReference { group: Some(u32::from_be_bytes(group)), path: path.to_owned() };
+        let set_reference = |tag: &mut TagFile, field, group: [u8; 4], path: &str| {
+            tag.root_mut().field_path_mut(field).unwrap().set(TagFieldData::TagReference(TagReferenceData {
+                group_tag_and_name: Some((u32::from_be_bytes(group), path.to_owned())),
+            })).unwrap();
+        };
+        let unit = reference(*b"bipd", "unit");
+        let mut object = tag("biped");
+        set_reference(&mut object, "unit/object/model", *b"hlmt", "model");
+        let mut model = tag("model");
+        set_reference(&mut model, "animation", *b"jmad", &clip.graph);
+        let mut graph = tag("model_animation_graph");
+        let parent_path = "parent";
+        set_reference(&mut graph, "resources/parent animation graph", *b"jmad", parent_path);
+        let codec = "resources/animation codec pack";
+        let mut parent = tag("model_animation_graph");
+        parent.root_mut().field_path_mut(codec).unwrap().set(TagFieldData::ShortInteger(0)).unwrap();
+        let tags = |parent: TagFile| BackendTags::documents_only(GameId::Halo2)
+            .with_document("biped", &unit.path, object.clone())
+            .with_document("model", "model", model.clone())
+            .with_document("model_animation_graph", &clip.graph, graph.clone())
+            .with_document("model_animation_graph", parent_path, parent);
+        let capture = |tags: &BackendTags| scripted_pose::Sources::default().capture(tags, &unit);
+        let old = capture(&tags(parent.clone()));
+        let same = capture(&tags(parent.clone()));
+        assert_eq!(old, same, "an unchanged overlay in a separate preparation has the same revision");
+        let mut changed_parent = parent;
+        changed_parent.root_mut().field_path_mut(codec).unwrap().set(TagFieldData::ShortInteger(1)).unwrap();
+        let changed = capture(&tags(changed_parent));
+        let codec_of = |source: &scripted_pose::Source| source.tags().read_tag_shared("model_animation_graph", parent_path).unwrap().root().field_path(codec).unwrap().value();
+        assert_eq!(codec_of(&old), Some(TagFieldData::ShortInteger(0)), "the old decoder still sees the accepted overlay");
+        assert_eq!(codec_of(&changed), Some(TagFieldData::ShortInteger(1)), "the new decoder sees the edited parent");
+
+        let plan = Arc::new(plan);
+        let mut world = SoundWorld::new(WorldId::default(), Arc::clone(&plan));
+        world.install(TickTime::at(Tick(0)));
+        let owners = world.placed_owner_ids().collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut scripted = AnimationAudition::new(0, clip.graph.clone(), clip.clone(), true);
+        scripted.scripted = Some(Box::new(scripted_pose::Playback::waiting(None, Some(old), rx)));
+        let ordinary = AnimationAudition::new(1, clip.graph.clone(), clip, true);
+        let mut auditions = vec![scripted, ordinary];
+        let mut clips = object_clips(&plan);
+        clips.get_mut(&0).unwrap().scripted_source = Some(same);
+        reconcile_animation_auditions(&mut auditions, &owners, &mut world, &clips, None);
+        assert_eq!(auditions.len(), 2, "unchanged pose dependencies keep the pending audition");
+        clips.get_mut(&0).unwrap().scripted_source = Some(changed);
+        reconcile_animation_auditions(&mut auditions, &owners, &mut world, &clips, None);
+        assert_eq!(auditions.iter().map(|audition| audition.owner).collect::<Vec<_>>(), [1]);
+        assert!(tx.send(Err("late old decode".to_owned())).is_err());
+    }
+
+    #[test]
+    #[ignore = "read-only Halo 2 editing kit (BLAM_TEST_H2EK)"]
+    fn a_pinned_halo2_audition_decodes_its_plan_without_reopening_the_kit() {
+        use blam_sim::animations::animation_sound_pose::AnimationSoundPose;
+        use blam_sim::sound::game_sound::read_animation_sounds;
+        use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
+        use blam_tags_definitions::runtime::TagReference;
+
+        let elite = r"objects\characters\elite\elite";
+        let definition = TagReference { group: Some(u32::from_be_bytes(*b"bipd")), path: elite.to_owned() };
+        let source = {
+            let tags = crate::core::source::store::loose_tags(
+                &crate::core::test_kits::kit_tags(GameId::Halo2), GameId::Halo2, &crate::core::bundled::locate_definitions_root(),
+            );
+            scripted_pose::Sources::default().capture(&tags, &definition)
+        };
+        // Documents only, without a backend, the way the worker receives it.
+        let tags = source.tags();
+        let sounds = read_animation_sounds(&tags, elite);
+        let clip = sounds.cued_clips().find(|c| c.name == "combat:sword:melee:var0").expect("the pinned graph lists the melee");
+        let pose = AnimationSoundPose::load(&tags, &definition, "", clip).expect("the pinned tags suffice for animation and markers");
+        let mut audition = AnimationAudition::new(0, clip.graph.clone(), clip.clone(), false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(pose)).unwrap();
+        let mut playback = scripted_pose::Playback::waiting(None, Some(source), rx);
+        assert!(playback.ready().unwrap());
+        let play = audition.travel(10.0 / f64::from(AUTHORED_TICK_RATE)).unwrap();
+        let mut cues = StepEvents::default();
+        clip_cues_for(0, &sounds, elite, &play, &step(0, 10), None, GameId::Halo2, &mut cues);
+        for frame in [1, 9] {
+            assert!(cues.events.iter().any(|e| matches!(e.kind, StepEventKind::AnimationCue { frame: at, table: AnimationCueTable::Sound, .. } if at == frame)));
+        }
+        playback.advanced(&play, true);
+        audition.scripted = Some(Box::new(playback));
+        let (mut plan, _) = halo2_audition_plan();
+        plan.owners.truncate(1);
+        plan.owners[0].transform = IDENTITY_TRANSFORM;
+        let inputs = owner_inputs(&plan);
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan));
+        world.install(TickTime::at(Tick(0)));
+        let mut posed = Vec::new();
+        let owners = scripted_pose::poses(&mut world, &inputs, &[audition], &mut posed, &[]);
+        assert_eq!(owners.len(), 1);
+        assert!(owners[0].node_zero.is_some());
+        assert!(owners[0].markers.iter().any(|(name, frame)| name == "right_hand_elite" && frame.iter().all(|v| v.is_finite())));
+        assert_eq!(posed.len(), 1);
+    }
+
+    #[test]
+    fn scripted_audition_waits_for_decode_and_restores_a_moved_units_markers_once() {
+        use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
+        let (mut plan, clip) = halo2_audition_plan();
+        let mut marker = IDENTITY_TRANSFORM;
+        marker[11] = 3.0;
+        plan.owners[1].markers.push(("head".to_owned(), marker));
+        plan.owners[1].node_zero = Some(IDENTITY_TRANSFORM);
+        let mut world = SoundWorld::new(WorldId::default(), Arc::new(plan));
+        world.install(TickTime::at(Tick(0)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut audition = AnimationAudition::new(1, clip.graph.clone(), clip, true);
+        audition.scripted = Some(Box::new(scripted_pose::Playback::waiting(None, None, rx)));
+        assert!(!audition.scripted.as_mut().unwrap().ready().unwrap());
+        let mut prior = Vec::new();
+        let inputs = owner_inputs(world.plan());
+        let waiting = scripted_pose::poses(&mut world, &inputs, std::slice::from_ref(&audition), &mut prior, &[]);
+        assert!(waiting.is_empty() && prior.is_empty());
+        tx.send(Err("missing clip".to_owned())).unwrap();
+        assert_eq!(audition.scripted.as_mut().unwrap().ready(), Err("missing clip".to_owned()));
+        assert_eq!(audition.position, 0.0);
+        let mut moved = IDENTITY_TRANSFORM;
+        moved[9] = 29.0;
+        let host = [OwnerPose {
+            owner: OwnerRef::LevelObject(1), transform: moved, node_zero: None, markers: Vec::new(),
+            functions: vec![("sensor".into(), 0.5)], teleported: true, speed: None,
+        }];
+        prior.push(world.placed_owner_ids().find(|(index, _)| *index == 1).unwrap().1);
+        let restored = scripted_pose::poses(&mut world, &inputs, &[], &mut prior, &host);
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0].teleported);
+        assert_eq!(restored[0].functions, host[0].functions);
+        assert_eq!(restored[0].node_zero, Some(moved));
+        assert_eq!(restored[0].markers[0].1[9..], [29.0, 0.0, 3.0]);
+        assert!(scripted_pose::poses(&mut world, &inputs, &[], &mut prior, &[]).is_empty());
     }
 
     /// `device-edges.md`: leaving rest, then arriving, as two edges in
@@ -5378,6 +6723,31 @@ mod tests {
             flags: Vec::new(),
             footstep: false,
         }
+    }
+
+    #[test]
+    fn scripted_cues_match_the_supplying_graph_and_local_animation_row() {
+        let mut selected = audition_clip(10, 0);
+        selected.graph = "Objects/Thing/Thing".into();
+        let other_graph = AnimationSoundCue { graph: "parent".into(), ..cue("idle", 2, 1) };
+        let other_row = AnimationSoundCue { animation: selected.animation + 1, ..cue("idle", 3, 2) };
+        let sounds = AnimationSounds {
+            cues: vec![cue("idle", 1, 0), other_graph.clone(), other_row.clone()],
+            effect_cues: vec![cue("idle", 4, 3), other_graph, other_row],
+            ..AnimationSounds::default()
+        };
+        let clip = AnimationAudition::new(7, selected.graph.clone(), selected.clone(), false).travel(0.2).unwrap();
+        let step = step(0, 12);
+        let mut exact = StepEvents::default();
+        clip_cues_exact(7, &sounds, &selected, &clip, &step, TickTime::at(step.from), GameId::Halo2, &mut exact);
+        exact.sort();
+        assert!(matches!(exact.events.as_slice(), [
+            StepEvent { owner: 7, kind: StepEventKind::AnimationCue { table: AnimationCueTable::Sound, index: 0, .. }, .. },
+            StepEvent { owner: 7, kind: StepEventKind::AnimationCue { table: AnimationCueTable::Effect, index: 3, .. }, .. },
+        ]));
+        let mut ordinary = StepEvents::default();
+        clip_cues_for(7, &sounds, &selected.graph, &clip, &step, None, GameId::Halo2, &mut ordinary);
+        assert_eq!(ordinary.events.len(), 6);
     }
 
     /// The clip wraps inside one step: the unwrapped interval crosses the

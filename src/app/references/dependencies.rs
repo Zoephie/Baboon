@@ -76,6 +76,7 @@ impl Baboon {
             // back when committed; and previews drawn from the old references
             // go.
             let (index, kit_id) = (self.model.active, self.model.kits[self.model.active].id);
+            self.record_scenario_commit(index, |changed| changed == key);
             self.views[kit_id].edit_buffers.forget_tag(&key);
             self.invalidate_tag_caches_in(index, &key);
         }

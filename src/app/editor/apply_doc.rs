@@ -76,9 +76,15 @@ impl Baboon {
         // in an H3 kit means H3's `rmsh` and not whichever game's `_meta.json`
         // happened to be read first when the app started.
         let game = kit.source.as_ref().and_then(|source| source.game);
+        let watch_pose = game == Some(blam_tags::game::GameId::Halo2) && self.model.prefs.model_preview_unsaved_edits;
         let view = &mut self.views[kit.id];
         let doc = kit.parsed_tags.get_mut(tag_key)?;
+        let before = doc.content_stamp();
         let applied = apply_deferred_ops(doc, ops, label, game);
+        let changed = doc.content_stamp() != before;
+        if watch_pose && changed {
+            crate::app::audio::scene::pose_document_edited(&self.egui_ctx, kit_id, tag_key);
+        }
         if step == UndoStep::Own {
             doc.journal.end_edit_window();
         }
@@ -91,6 +97,9 @@ impl Baboon {
             && let Some(preview) = view.caches.model_previews.get_mut(tag_key)
         {
             preview.invalidate_load();
+        }
+        if changed && game == Some(blam_tags::game::GameId::Halo3Odst) {
+            self.record_scenario_commit(kit_index, |key| key == tag_key);
         }
         if let Some(status) = &applied.status {
             self.model.info(status.clone());

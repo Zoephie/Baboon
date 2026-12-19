@@ -45,6 +45,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
+use blam_sim::scenario::scenario_edit_sync::OdstPlacementRefresh;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::visibility::visibility_collection::CameraClusterState;
 use blam_tags::TagFile;
@@ -179,10 +180,29 @@ pub struct LevelViewInner {
 
 impl LevelViewInner {
     /// The loaded level's gate as its last frame left it (`present`).
-    #[cfg(test)]
     pub fn gate_report(&self) -> Option<blam_render::render::views::render_view_present::GateReport> {
         let loaded = self.loaded.as_ref()?;
         (self.gate.0 == loaded.id).then(|| *self.gate.1.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// A fallback reload leaves the previous scene on the screen. Its
+    /// block indices must never address the newer document's placements.
+    pub(super) fn rows_ready(&self) -> bool {
+        self.job.is_none() && self.live.rows_current() && !self.live.has_queued_revisions()
+    }
+
+    fn suspend_picking(&mut self, ctx: &egui::Context, key: &str) {
+        self.picked = None;
+        super::input::cancel_picking(ctx, key);
+        let dragging = with_tab_state::<super::gizmo::GizmoState, _>(ctx, key, |state| {
+            state.hover = None;
+            state.drag.take().is_some()
+        });
+        // A committed transform keeps its preview during the reload.
+        // Only an unfinished drag has been cancelled.
+        if dragging {
+            self.live.clear_overrides();
+        }
     }
 }
 
@@ -197,24 +217,28 @@ fn same_functions(a: &[(String, f32)], b: &[(String, f32)]) -> bool {
 pub struct LevelView(pub Arc<Mutex<LevelViewInner>>);
 
 impl LevelViewInner {
-    fn start(&mut self, ctx: &egui::Context, request: LevelRequest, creation: blam_sim::objects::object_placement::CreationOptions) {
-        self.start_with(ctx, request, creation, Vec::new());
-    }
-
-    /// [`Self::start`], reading the editor's copies of the scenario's open
-    /// resource tags (`edit::load_documents`) instead of their files.
-    fn start_with(&mut self, ctx: &egui::Context, request: LevelRequest, creation: blam_sim::objects::object_placement::CreationOptions, documents: Vec<(String, String, blam_tags::TagFile)>) {
+    /// Start a load with the editor's copies of open resource tags.
+    fn start_with(
+        &mut self, ctx: &egui::Context, request: LevelRequest, creation: blam_sim::objects::object_placement::CreationOptions,
+        documents: Vec<(String, String, blam_tags::TagFile)>, refresh: Option<OdstPlacementRefresh>,
+    ) {
         self.started = true;
-        self.job = Some(crate::app::model_preview::next::level::load::load_level_job_with_documents(ctx, request, creation, documents));
+        self.job = Some(crate::app::model_preview::next::level::load::load_level_job_with_documents(ctx, request, creation, documents, refresh));
     }
 
     /// Take a finished load: a new level resets the camera and the pick.
     /// What finished, for the log.
-    fn poll(&mut self, game: Option<GameId>) -> Option<Result<Arc<LoadedLevel>, String>> {
+    fn poll(&mut self, ctx: &egui::Context, tag: &PanelTag<'_>) -> Option<Result<Arc<LoadedLevel>, String>> {
         let result = self.job.as_ref().and_then(LevelJob::poll)?;
         self.job = None;
         match &result {
             Ok(loaded) => {
+                use crate::app::model_preview::next::editor::edit::{remap_merged_subjects, subject_merges};
+                if let Some(previous) = &self.loaded
+                    && remap_merged_subjects(ctx, tag.key, subject_merges(previous), subject_merges(loaded))
+                {
+                    sidebar::log::push(ctx, tag.key, LogLevel::Warning, "The resource owners changed. The queued edit was cancelled.");
+                }
                 self.loaded = Some(Arc::clone(loaded));
                 self.error = None;
                 self.picked = None;
@@ -222,7 +246,7 @@ impl LevelViewInner {
                 self.cluster_state = CameraClusterState::default();
                 // At the game's tick rate (Halo CE 30, the MCC games 60): the
                 // picture and the sound step on one tick count.
-                self.clock = game.map_or_else(LevelClock::default, LevelClock::for_game);
+                self.clock = tag.game.map_or_else(LevelClock::default, LevelClock::for_game);
             }
             Err(error) => self.error = Some(error.clone()),
         }
@@ -302,8 +326,13 @@ fn draw_page(
     // The scenario's open resource tags (F15: the moves of the placements
     // they hold are written there): the view's stamp, sync and reloads read
     // them as they read the scenario's document.
-    let merged_docs = crate::app::model_preview::next::editor::edit::merged_documents(edit.as_ref().and_then(|edit| edit.open_tags), inner.loaded.as_deref());
-    let stamp = edit.as_ref().map(|edit| crate::app::model_preview::next::editor::edit::level_stamp(edit.document_revision, &merged_docs));
+    let merge_inputs = |loaded: Option<&LoadedLevel>| {
+        use crate::app::model_preview::next::editor::edit::{level_stamp, merged_documents};
+        let documents = merged_documents(edit.as_ref().and_then(|edit| edit.open_tags), loaded);
+        let stamp = edit.as_ref().map(|edit| level_stamp(edit.document_revision, &documents));
+        (documents, stamp)
+    };
+    let (merged_docs, stamp) = merge_inputs(inner.loaded.as_deref());
     let request = |selection: Option<BspSelection>| -> Option<LevelRequest> {
         Some(LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
             tags_root: tag.tags_root?.to_path_buf(),
@@ -318,8 +347,20 @@ fn draw_page(
     if !inner.started {
         match request(None) {
             Some(request) => {
-                inner.live.load_started(stamp);
-                inner.start(ui.ctx(), request, crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key));
+                let documents = inner.live.initial_load_started(
+                    stamp,
+                    edit.as_ref().map(|edit| edit.document_revision),
+                    edit.as_ref().and_then(|edit| edit.open_tags),
+                    tag.tag,
+                    request.game,
+                );
+                inner.start_with(
+                    ui.ctx(),
+                    request,
+                    crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
+                    documents,
+                    None,
+                );
             }
             None => {
                 inner.started = true;
@@ -328,14 +369,37 @@ fn draw_page(
             }
         }
     }
-    if let Some(finished) = inner.poll(tag.game) {
+    if let (Some(stamp), Some(edit)) = (stamp, edit.as_ref()) {
+        if inner.live.should_load_replacement(stamp) {
+            let selection = inner.job.as_ref().map(|job| job.selection)
+                .unwrap_or_else(|| inner.loaded.as_ref().and_then(|loaded| loaded.selection));
+            if let Some(request) = request(selection) {
+                let documents = if request.game == GameId::Halo3Odst {
+                    inner.live.initial_load_started(Some(stamp), Some(edit.document_revision), edit.open_tags, tag.tag, request.game)
+                } else {
+                    inner.live.load_started(Some(stamp));
+                    crate::app::model_preview::next::editor::edit::load_documents(&merged_docs)
+                };
+                inner.start_with(
+                    ui.ctx(), request, crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
+                    documents, None,
+                );
+            }
+        } else if !inner.live.document_replaced(stamp)
+            && let Some(loaded) = inner.loaded.clone()
+        {
+            inner.live.observe_revision(&loaded, stamp, edit.document_revision, tag.tag, &merged_docs);
+        }
+    }
+    let before_poll = inner.loaded.as_ref().map(|loaded| loaded.id);
+    if let Some(finished) = inner.poll(ui.ctx(), tag) {
         match &finished {
             Ok(loaded) => {
                 // A later load of this tab's scenario (another zone set or
                 // BSP) keeps the camera where the user left it; only the
                 // first load starts at the level's start camera.
                 inner.camera = carried_camera(inner.camera, loaded.id);
-                if let Some((camera, clock)) = inner.live.adopt(loaded.id) {
+                if let Some((camera, clock)) = inner.live.adopt_loaded(loaded) {
                     if let Some(camera) = camera {
                         inner.camera = Some((loaded.id, camera));
                     }
@@ -354,14 +418,36 @@ fn draw_page(
         }
         log_load(ui.ctx(), tag.key, &finished);
     }
+    // A new merge log defines the actual source ordinals. Fold in the
+    // open resources again before comparing the worker and editor stamps.
+    let (merged_docs, stamp) = if let Some(loaded) = inner.loaded.clone()
+        && Some(loaded.id) != before_poll
+    {
+        let (documents, stamp) = merge_inputs(Some(&loaded));
+        if let (Some(edit), Some(stamp)) = (edit.as_ref(), stamp) {
+            inner.live.observe_revision(&loaded, stamp, edit.document_revision, tag.tag, &documents);
+        }
+        (documents, stamp)
+    } else {
+        (merged_docs, stamp)
+    };
     // P3-C: follow the document (patch, or the fallback reload keeping the camera and selection).
-    if let (Some(loaded), Some(stamp)) = (inner.loaded.clone(), stamp) {
+    if let (Some(loaded), Some(stamp)) = (inner.loaded.clone(), stamp)
+        && inner.job.is_none()
+        && !inner.live.document_replaced(stamp)
+    {
         use crate::app::model_preview::next::editor::sync::SyncResponse;
         let creation = crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key);
         let mut builder = blam_render::render::render_scene_patch::object_builder(&loaded);
+        let queued = inner.live.pop_revision();
+        let stamp = queued.as_ref().map_or(stamp, |revision| revision.stamp);
         let provider = || {
-            let mut provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
-                .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
+            let provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?);
+            let scenario = scenario_path(tag.display_path);
+            if let Some(revision) = &queued {
+                return Some(revision.provider(provider, &scenario));
+            }
+            let mut provider = provider.with_document("scenario", &scenario, tag.tag.clone());
             for (group, path, document) in crate::app::model_preview::next::editor::edit::load_documents(&merged_docs) {
                 provider = provider.with_document(&group, &path, document);
             }
@@ -374,11 +460,18 @@ fn draw_page(
                 inner.visible = None;
             }
             SyncResponse::Reload { why } => {
-                if let Some(request) = request(loaded.selection) {
+                if let Some(mut request) = request(loaded.selection) {
+                    let documents = if let Some(revision) = &queued {
+                        request.document = Some((*revision.scenario).clone());
+                        revision.load_documents()
+                    } else {
+                        crate::app::model_preview::next::editor::edit::load_documents(&merged_docs)
+                    };
                     let camera = inner.camera.filter(|(id, _)| *id == loaded.id).map(|(_, camera)| camera);
                     let clock = inner.clock;
+                    let refresh = inner.live.placement_refresh(&loaded);
                     inner.live.begin_reload(loaded.id, stamp, camera, clock);
-                    inner.start_with(ui.ctx(), request, creation, crate::app::model_preview::next::editor::edit::load_documents(&merged_docs));
+                    inner.start_with(ui.ctx(), request, creation, documents, refresh);
                     sidebar::log::push(ui.ctx(), tag.key, LogLevel::Info, format!("reloaded: {why}"));
                 }
             }
@@ -387,6 +480,9 @@ fn draw_page(
         }
         for note in std::mem::take(&mut inner.live.notes) {
             sidebar::log::push(ui.ctx(), tag.key, LogLevel::Warning, note);
+        }
+        if inner.job.is_none() && inner.live.has_queued_revisions() {
+            ui.ctx().request_repaint();
         }
     }
     // The structure overlays' kit reads (P2-C): CE/H2 palettes and
@@ -402,20 +498,27 @@ fn draw_page(
     // whether its pane has focus and its language; taken before the cards
     // take the edit context. None in a headless view.
     let scene_sound = edit.as_ref().and_then(|edit| {
-        Some(ScenarioSoundCx { kit: edit.kit?, focused: edit.sound.has_focus, language: edit.sound.language.map(str::to_owned) })
+        Some(ScenarioSoundCx {
+            kit: edit.kit?, focused: edit.sound.has_focus, language: edit.sound.language.map(str::to_owned),
+            pose_documents: edit.sound.pose_documents,
+        })
     });
     // The toolbar and the cards draw before the view, so what they change
     // shows this frame, and a flyout's Esc is taken before the view hears it.
     let mut requests = PanelRequests::default();
+    let rows_ready = stamp.is_none() || inner.loaded.is_none() || inner.rows_ready();
+    if !rows_ready && crate::app::model_preview::next::editor::edit::discard_stale_requests(ui.ctx(), tag.key) {
+        sidebar::log::push(ui.ctx(), tag.key, LogLevel::Warning, "The placement rows changed. The queued edit was cancelled.");
+    }
     {
         let mut cx = CardCx {
             ctx: ui.ctx().clone(),
             tab_key: tag.key,
             game: tag.game,
             tag: tag.tag,
-            loaded: inner.loaded.clone(),
+            loaded: inner.loaded.clone().filter(|_| rows_ready),
             view: &mut inner,
-            edit: edit.as_deref_mut(),
+            edit: edit.as_deref_mut().filter(|_| rows_ready),
             revealed: false,
             in_flyout: false,
             requests: &mut requests,
@@ -433,6 +536,7 @@ fn draw_page(
             request,
             crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
             crate::app::model_preview::next::editor::edit::load_documents(&merged_docs),
+            None,
         );
     }
     // The lighting and sound overlays' reads (P2-D): when a kind is on but
@@ -469,7 +573,7 @@ fn draw_page(
             game: tag.game?,
         })
     });
-    draw_level_view(ui, view, tag.key, tag.game, tag.tag, &loaded, &mut inner);
+    draw_level_view(ui, view, tag, &loaded, &mut inner, rows_ready);
     if let Some(scene_sound) = &scene_sound {
         publish_scene_sound(ui.ctx(), tag, scene_sound, &loaded, &mut inner, &merged_docs);
     }
@@ -477,10 +581,11 @@ fn draw_page(
 }
 
 /// What scene sound needs of the tab's editor.
-struct ScenarioSoundCx {
+struct ScenarioSoundCx<'a> {
     kit: crate::app::kits::kit::KitId,
     focused: bool,
     language: Option<String>,
+    pose_documents: Option<&'a std::collections::HashMap<String, crate::core::document::TagDocument>>,
 }
 
 /// A placement row the editor deleted or inserted: what the scenario's
@@ -501,6 +606,10 @@ pub enum PlacementRowEdit {
 /// ([`note_placement_row_edits`]).
 #[derive(Debug, Clone, Default)]
 struct PendingRowEdits(Vec<PlacementRowEdit>);
+
+pub(super) fn placement_rows_pending(ctx: &egui::Context, tab_key: &str) -> bool {
+    with_tab_state::<PendingRowEdits, _>(ctx, tab_key, |pending| !pending.0.is_empty())
+}
 
 /// Note placement row edits the editor applied to the tab's document, in
 /// the order they applied (a batch's deletions highest index first per
@@ -549,6 +658,11 @@ pub struct ScenarioSoundState {
     picture_time: Option<(u64, f32)>,
     /// The last step published (a frame that did not tick publishes none).
     last_sequence: Option<(u64, u32)>,
+    /// The plan and level the published row deltas were addressed to.
+    tick_plan: Option<crate::app::audio::scene::LevelPlanStamp>,
+    row_level: Option<u64>,
+    /// The reload's clock boundary can arrive before its sound plan.
+    pending_reload: bool,
     /// Where the listener was, for a jump.
     listener: Option<[f32; 3]>,
     /// The listener's cluster, looked up once per camera move, with the
@@ -674,7 +788,8 @@ pub struct ScenarioSoundState {
 /// clip (`ClipMotion::None`); the card's animation audition plays a placed
 /// object's clip through its cues (`scene::AnimationAudition`).
 fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSoundCx, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner, merged: &[crate::app::model_preview::next::editor::edit::MergedDocument<'_>]) {
-    use crate::app::audio::scene::{self, ClipMotion, KitRoots, PlaybackKey, Replace, SceneTick};
+    use crate::app::audio::scene::{self, ClipMotion, KitRoots, PlaybackKey, Replace, SceneTick, SceneTickSource};
+    use blam_sim::game::world_clock::Discontinuity;
     use blam_sim::sound::sound_commands::ListenerState;
     use blam_sim::sound::sound_world::{OwnerPose, OwnerRef};
     if !scene::enabled(ctx) {
@@ -683,59 +798,121 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     }
     let (Some(game), Some(tags_root), Some(definitions_root)) = (tag.game, tag.tags_root, tag.definitions_root) else { return };
     let key = PlaybackKey { kit: cx.kit, key: tag.key.to_owned() };
+    let rows_ready = inner.rows_ready();
+    if rows_ready && placement_rows_pending(ctx, tag.key) {
+        with_tab_state::<PendingRowEdits, _>(ctx, tag.key, |pending| pending.0.clear());
+        ctx.request_repaint();
+    }
     // The owners the editor deleted or replaced, once per live patch: each
     // goes to the world as removed (its effect runs stop with it), and the
     // plan is read without them, so one put back is planned again.
     let live_patch = inner.live.patch(loaded).cloned();
-    {
+    let newly_deleted = {
         let state = &mut inner.scene_sound;
+        if state.row_level != Some(loaded.id) {
+            state.row_level = Some(loaded.id);
+            state.deleted.clear();
+            state.pending_removed.clear();
+            state.deleted_patch = None;
+            state.patch = None;
+            state.moved.clear();
+            state.last_sequence = None;
+            state.pending_reload = false;
+        }
         if state.deleted_patch.as_ref().map(Arc::as_ptr) != live_patch.as_ref().map(Arc::as_ptr) {
             let deleted = replaced_owners(&loaded.level, live_patch.as_deref());
-            state.pending_removed.extend(newly_removed(&state.deleted, &deleted));
+            state.pending_removed.retain(|row| deleted.contains(row));
+            let added = newly_removed(&state.deleted, &deleted);
             state.deleted = deleted;
             state.deleted_patch = live_patch;
+            added
+        } else {
+            Vec::new()
         }
-    }
+    };
     // The plan: a new level, a reload of this one, a deletion, or a setting
     // changed.
-    if let Some(stamp) = scene::wants_plan(ctx, &key, plan_source(loaded.id, &inner.scene_sound.deleted), cx.language.as_deref()) {
+    let edits = scene::PoseDocuments::of(game, tags_root, cx.pose_documents);
+    let source = edits.stamp(plan_source(loaded.id, &inner.scene_sound.deleted));
+    // During revision replay the editor supplies the latest open tags
+    // while the loaded level still addresses an intermediate set of
+    // placements. Never build an audio plan by mixing the two versions.
+    // The last accepted plan can still receive its own listener updates.
+    if rows_ready && let Some(stamp) = scene::wants_plan(ctx, &key, source, cx.language.as_deref()) {
         let state = &mut inner.scene_sound;
         let replace = if state.level.is_none_or(|level| level == loaded.id) || state.reloaded { Replace::Reconcile } else { Replace::Fresh };
         if replace == Replace::Fresh {
             // Another level's world: its removals are moot.
             state.pending_removed.clear();
         }
-        // The placement rows the editor deleted or inserted before this
-        // level reloaded: the world keeps each shifted placement's sound
-        // by them. Taken only with the reload's plan (the plan of a level
-        // already planned holds the rows it had); another level drops them.
-        let row_edits: Vec<blam_sim::sound::sound_world::RowEdit> = if state.reloaded || replace == Replace::Fresh {
-            let pending = with_tab_state::<PendingRowEdits, _>(ctx, tag.key, |pending| std::mem::take(&mut pending.0));
-            let scenario = &loaded.level.scenario;
-            if replace == Replace::Fresh { Vec::new() } else { pending.iter().filter_map(|edit| row_edit_of(edit, &scenario.path, &scenario.merges)).collect() }
-        } else {
-            Vec::new()
-        };
+        let document = inner.live.loaded_document(loaded.id);
+        let history = placement_history(ctx, tag.key, document, &loaded.level.scenario, merged);
         state.level = Some(loaded.id);
         state.reloaded = false;
         let kit = KitRoots { tags_root: tags_root.to_path_buf(), definitions_root: definitions_root.to_path_buf(), game };
-        let documents = crate::app::model_preview::next::editor::edit::load_documents(merged);
-        let job = scene::level_job(kit, Arc::clone(loaded), scenario_path(tag.display_path), tag.tag.clone(), documents, state.deleted.clone(), scene::owner_functions_of(ctx, &key));
-        scene::request_plan_with_edits(ctx, key.clone(), stamp, replace, cx.language.clone(), job, row_edits);
+        let mut documents = edits.snapshot();
+        documents.extend(merged.iter().map(|doc| (doc.group.clone(), doc.path.clone(), Arc::new(doc.tag.clone()))));
+        let job = scene::level_job(kit, Arc::clone(loaded), scenario_path(tag.display_path), tag.tag.clone(), documents, state.deleted.clone(), scene::owner_functions_of(ctx, &key), document);
+        scene::request_level_plan(ctx, key.clone(), stamp, replace, cx.language.clone(), job, history, (game == GameId::Halo2).then(|| edits.stamp(0)));
     }
-    // The step the view's clock accepted this frame (none twice).
-    let Some(step) = inner.clock.step() else { return };
-    if inner.scene_sound.last_sequence == Some((step.sequence, step.epoch)) {
-        return;
+    let state = &mut inner.scene_sound;
+    state.pending_removed.extend(newly_deleted);
+    let Some(mut step) = inner.clock.step() else { return };
+    let sequence = (step.sequence, step.epoch);
+    if state.last_sequence != Some(sequence) && step.discontinuity == Some(Discontinuity::Reload) {
+        state.pending_reload = true;
     }
     let Some((_, camera)) = inner.camera.filter(|(id, _)| *id == loaded.id) else { return };
-    inner.scene_sound.last_sequence = Some((step.sequence, step.epoch));
     let position = [camera.position.x, camera.position.y, camera.position.z];
+    let listener = ListenerState { position, forward: camera.forward(), up: camera.up(), velocity: [0.0; 3], scale: 1.0 };
+    let plan_inputs = scene::level_owner_inputs(ctx, &key, loaded.id);
+    let mut tick = SceneTick {
+        key,
+        source: SceneTickSource::Level(plan_inputs.as_ref().map(|(plan, _)| *plan)),
+        step,
+        listener,
+        listener_teleported: false,
+        listener_cluster: Default::default(),
+        weather: None,
+        raining: None,
+        owners: Vec::new(),
+        ancestor_functions: Vec::new(),
+        removed: Vec::new(),
+        skipped: Vec::new(),
+        clip: ClipMotion::None,
+        paused: inner.paused,
+        focused: cx.focused,
+    };
+    let Some((plan, inputs)) = plan_inputs else {
+        // Keep focus and pause current. Leave the dirty inputs and removals
+        // for the first step that can address the accepted level's rows.
+        scene::publish(ctx, tick);
+        return;
+    };
+    let fresh_plan = state.tick_plan != Some(plan);
+    if state.last_sequence == Some(sequence) {
+        if !fresh_plan && !state.pending_reload && state.pending_removed.is_empty()
+            && state.patch.as_ref().map(Arc::as_ptr) == inner.live.patch(loaded).map(Arc::as_ptr)
+        {
+            return;
+        }
+        // A paused redraw can still owe initial poses or removals. It must
+        // not travel the already-consumed animation interval a second time.
+        step.from = step.to;
+        step.discontinuity = None;
+    }
+    if std::mem::take(&mut state.pending_reload) {
+        step.discontinuity = Some(Discontinuity::Reload);
+    }
+    state.last_sequence = Some(sequence);
+    state.tick_plan = Some(plan);
+    if fresh_plan {
+        state.inputs_revision = None;
+    }
     // A jump: farther than the camera could fly this frame at forty times
     // its speed (Shift and Ctrl held), twice over.
     let dt = ctx.input(|input| input.stable_dt).max(1.0 / 30.0);
     let reach = camera.speed.max(1.0) * 40.0 * dt * 2.0 + 1.0;
-    let state = &mut inner.scene_sound;
     let listener_teleported = state.listener.is_some_and(|previous| {
         let d: f32 = (0..3).map(|axis| (previous[axis] - position[axis]).powi(2)).sum();
         d.sqrt() > reach
@@ -744,9 +921,8 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     let listener_cluster = listener_cluster_for(&mut state.cluster, loaded.id, position, || blam_sim::sound::sound_environment_definitions::listener_cluster(&loaded.level, position));
     // Owners the live patch moved (or put back), once per patch.
     let patch = inner.live.patch(loaded).cloned();
-    let state = &mut inner.scene_sound;
     let mut ancestor_functions: Vec<(blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>)> = Vec::new();
-    let mut owners: Vec<OwnerPose> = if state.patch.as_ref().map(Arc::as_ptr) != patch.as_ref().map(Arc::as_ptr) {
+    let mut owners: Vec<OwnerPose> = if fresh_plan || state.patch.as_ref().map(Arc::as_ptr) != patch.as_ref().map(Arc::as_ptr) {
         let poses = patched_poses(&loaded.level, patch.as_deref(), &mut state.moved)
             .into_iter()
             .map(|(owner, transform)| OwnerPose { owner: OwnerRef::LevelObject(owner), transform, markers: Vec::new(), functions: Vec::new(), node_zero: None, teleported: true, speed: None })
@@ -758,7 +934,8 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     };
     // The plan's markers and functions, for the owners that read them,
     // then the variant children of every root posed this step.
-    if let Some((inputs, revision)) = scene::owner_inputs_of(ctx, &key) {
+    {
+        let revision = plan.revision;
         let time = step.to.0 as f32 / step.tick_rate.max(1.0);
         let patch = state.patch.clone();
         if let Some(table) = level_object_table(loaded) {
@@ -784,11 +961,11 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
             // Halo 2: its roots' and answering children's functions at
             // rest, from the definitions the plan's job read.
             if game == GameId::Halo2
-                && let Some(table) = scene::rest_functions_of(ctx, &key)
+                && let Some(table) = scene::rest_functions_of(ctx, &tick.key)
             {
                 supply_rest_functions(&loaded.level, &table, patch.as_deref(), inputs.as_slice(), fresh, time, state, &mut owners, &mut ancestor_functions);
             }
-            if let Some(markers) = scene::object_markers_of(ctx, &key) {
+            if let Some(markers) = scene::object_markers_of(ctx, &tick.key) {
                 supply_table_markers(&loaded.level, &markers, patch.as_deref(), inputs.as_slice(), fresh, &mut owners);
                 // Halo 2 places a named marker that cannot supply a
                 // transform at node zero (family-lifetimes.md, "Native
@@ -813,7 +990,7 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
                 state.rain = Default::default();
                 state.rain_level = Some(loaded.id);
             }
-            scene::reach_weather_of(ctx, &key).map(|weather| state.rain.update(&weather, position, step.ticks() > 0))
+            scene::reach_weather_of(ctx, &tick.key).map(|weather| state.rain.update(&weather, position, step.ticks() > 0))
         }
         _ => None,
     };
@@ -832,25 +1009,97 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     } else {
         Vec::new()
     };
-    scene::publish(
-        ctx,
-        SceneTick {
-            key,
-            step,
-            listener: ListenerState { position, forward: camera.forward(), up: camera.up(), velocity: [0.0; 3], scale: 1.0 },
-            listener_teleported,
-            listener_cluster,
-            weather,
-            raining,
-            owners,
-            ancestor_functions,
-            removed,
-            skipped,
-            clip: ClipMotion::None,
-            paused: inner.paused,
-            focused: cx.focused,
-        },
-    );
+    tick.step = step;
+    tick.listener_teleported = listener_teleported;
+    tick.listener_cluster = listener_cluster;
+    tick.weather = weather;
+    tick.raining = raining;
+    tick.owners = owners;
+    tick.ancestor_functions = ancestor_functions;
+    tick.removed = removed;
+    tick.skipped = skipped;
+    scene::publish(ctx, tick);
+}
+
+use crate::core::document::ContentStamp;
+
+#[derive(Clone)]
+struct PlacementChange {
+    step: Option<u64>,
+    before: ContentStamp,
+    after: ContentStamp,
+    edits: Vec<PlacementRowEdit>,
+}
+
+#[derive(Clone, Default)]
+struct PlacementHistory(std::collections::VecDeque<PlacementChange>);
+
+pub(in crate::app) fn commit_placement_deletion(
+    ctx: &egui::Context, key: &str, step: Option<u64>, before: ContentStamp, after: ContentStamp, deleted: Vec<SubjectRef>,
+) {
+    use crate::app::model_preview::next::editor::edit::{SelectionAfter, apply_selection};
+
+    let edits = deleted.iter().copied().filter(|subject| matches!(subject, SubjectRef::Placement { .. }))
+        .map(PlacementRowEdit::Deleted).collect();
+    with_tab_state::<EditorTabState, _>(ctx, key, |editor| apply_selection(editor, &SelectionAfter::Deleted(deleted)));
+    record_placement_change(ctx, key, PlacementChange { step, before, after, edits });
+}
+
+pub(in crate::app) fn restore_placement_deletion(
+    ctx: &egui::Context, key: &str, step: u64, before: ContentStamp, after: ContentStamp, redo: bool,
+) {
+    let Some(mut edits) = with_tab_state::<PlacementHistory, _>(ctx, key, |history| history.0.iter()
+        .find(|change| change.step == Some(step) && change.before.document == before.document)
+        .map(|change| change.edits.clone())) else { return };
+    // Undo takes the steps in reverse order. An inverse is recorded only
+    // for an actual journal step, with the revisions it really joined.
+    let forward = matches!(edits.first(), Some(PlacementRowEdit::Deleted(_)));
+    if forward != redo {
+        edits.reverse();
+        for edit in &mut edits {
+            *edit = match *edit {
+                PlacementRowEdit::Deleted(subject) => PlacementRowEdit::Inserted(subject),
+                PlacementRowEdit::Inserted(subject) => PlacementRowEdit::Deleted(subject),
+            };
+        }
+    }
+    with_tab_state::<EditorTabState, _>(ctx, key, |editor| {
+        for edit in &edits {
+            match edit {
+                PlacementRowEdit::Deleted(subject) => editor.remap(|selected| selected.after_delete(subject)),
+                PlacementRowEdit::Inserted(subject) => editor.remap(|selected| Some(selected.after_insert(subject))),
+            }
+        }
+    });
+    record_placement_change(ctx, key, PlacementChange { step: Some(step), before, after, edits });
+}
+
+fn record_placement_change(ctx: &egui::Context, key: &str, change: PlacementChange) {
+    if change.edits.is_empty() || change.before == change.after { return; }
+    note_placement_row_edits(ctx, key, &change.edits);
+    with_tab_state::<PlacementHistory, _>(ctx, key, |history| {
+        // Beyond this window a missing link is unknown, never a row guess.
+        const MAX_TRANSITIONS: usize = 128;
+        if history.0.len() == MAX_TRANSITIONS { let _ = history.0.pop_front(); }
+        history.0.push_back(change);
+    });
+}
+
+fn placement_history(
+    ctx: &egui::Context, key: &str, document: Option<(u64, u64)>, scenario: &blam_sim::scenario::scenario::ScenarioModel,
+    merged: &[crate::app::model_preview::next::editor::edit::MergedDocument<'_>],
+) -> Vec<crate::app::audio::scene::LevelRowTransition> {
+    use crate::app::audio::scene::LevelRowTransition;
+    use crate::app::model_preview::next::editor::edit::level_stamp;
+    let Some((document, _)) = document else { return Vec::new() };
+    let stamp = |content: ContentStamp| level_stamp((content.document, content.revision), merged);
+    with_tab_state::<PlacementHistory, _>(ctx, key, |history| history.0.iter()
+        .filter(|change| change.before.document == document)
+        .filter_map(|change| Some(LevelRowTransition {
+            before: stamp(change.before),
+            after: stamp(change.after),
+            edits: change.edits.iter().map(|edit| row_edit_of(edit, &scenario.path, &scenario.merges)).collect::<Option<_>>()?,
+        })).collect())
 }
 
 /// The level objects (by `Level::objects` index) the preview stops
@@ -1575,7 +1824,11 @@ fn shown_area_kinds(ctx: &egui::Context, key: &str) -> Vec<blam_sim::scenario::s
     })
 }
 
-fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<GameId>, document: &TagFile, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner) {
+fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner, rows_ready: bool) {
+    let (key, game, document) = (tag.key, tag.game, tag.tag);
+    // Adoption precedes presentation: the old picture is held until the
+    // first complete frame with the new pick indices actually appeared.
+    let picking = rows_ready && inner.job.is_none() && inner.gate_report().is_some_and(|report| report.shown);
     // Lock aspect ratio (C5, View menu): the view keeps 16:9 inside its rect.
     let rect = view_rect(ui.ctx(), key, rect);
     let response = level_response(ui, rect, key);
@@ -1597,7 +1850,13 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let drawn_scene = inner.live.frame_scene(loaded);
     let scene: &blam_render::render::render_scene::Scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
     let live_subjects = inner.live.subjects(loaded);
-    let editor = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.clone());
+    let gizmo_ctx = ui.ctx().clone();
+    let editor_for_frame = || if rows_ready {
+        with_tab_state::<EditorTabState, _>(&gizmo_ctx, key, |editor| editor.clone())
+    } else {
+        EditorTabState::default()
+    };
+    let editor = editor_for_frame();
     // The overlays (P2), built before the input so their markers are click and band candidates.
     let markers_frame = crate::app::model_preview::next::overlay::frame_overlay(
         ui.ctx(),
@@ -1616,6 +1875,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let walked = inner.visible.as_ref().map(|(_, visible)| Arc::clone(visible));
     let drawn = |walked: &Option<Arc<VisibleLevel>>| walked.as_ref().map(|visible| visible.instance_indices()).unwrap_or_default();
     let mut probe = |origin: [f32; 3], direction: [f32; 3]| {
+        if !picking { return None; }
         let hit = pick_subject_in(&loaded.scene, scene, &drawn(&walked), &index, markers, origin, direction);
         let point = hit.point()?;
         let object = hit.subject().and_then(|subject| index.world_box(scene, &subject)).map(|b| b.center());
@@ -1633,17 +1893,15 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         space_claim,
         focus,
         probe: &mut probe,
-        menu_items: Some(&mut edit_items),
+        menu_items: if picking { Some(&mut edit_items) } else { None },
     };
     let output = level_input(ui, &response, rect, &mut camera, &mut input);
-    crate::app::model_preview::next::editor::edit::read_shortcuts(ui.ctx(), &response, key, game);
     // What the input asks of the selection (P1-C's model, through its history).
     let view = camera.view(size);
     // The gizmo and the placement tools (P3-D) take their intents first.
-    let gizmo_ctx = ui.ctx().clone();
     let mut gizmo_out = Vec::new();
-    let gizmo_lines;
-    {
+    let gizmo_lines = if picking {
+        crate::app::model_preview::next::editor::edit::read_shortcuts(ui.ctx(), &response, key, game);
         use crate::app::model_preview::next::host::gizmo;
         let family = loaded.level.scenario.family;
         let collision = gizmo::level_collision(&loaded.level);
@@ -1734,8 +1992,11 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
             }
         }
         gizmo::frame(&mut gizmo_cx, &mut gizmo_out);
-        gizmo_lines = gizmo::overlay_lines(&gizmo_cx);
-    }
+        gizmo::overlay_lines(&gizmo_cx)
+    } else {
+        inner.suspend_picking(ui.ctx(), key);
+        Default::default()
+    };
     // The drag's preview (P3-C's overrides).
     for out in gizmo_out {
         match out {
@@ -1771,7 +2032,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     }
     // The selection's boxes (P1-C's overlay stage), from the selection as
     // the intents above left it.
-    let editor = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.clone());
+    let editor = editor_for_frame();
     let frame_overlay =
         crate::app::model_preview::next::overlay::frame_overlay(ui.ctx(), key, Some(document), loaded, &index, &editor, &camera.view(size), live_subjects);
     let mut overlay = crate::app::model_preview::next::overlay::compose(
@@ -1912,6 +2173,126 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_held_level_cannot_queue_delete_for_a_shifted_placement() {
+        use crate::app::model_preview::next::editor::edit;
+        use blam_sim::scenario::scenario_subjects::SubjectSource;
+        let game = GameId::HaloCe;
+        let tags = crate::core::test_kits::kit_tags(game);
+        let key = "levels/test/beavercreek/beavercreek.scenario";
+        let file = tags.join(key);
+        if !file.exists() {
+            blam_tags::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let document = crate::core::source::store::loose_tags(&tags, game, &definitions).read_tag("scenario", &scenario_path(key)).expect("Beaver Creek");
+        let loaded = crate::app::model_preview::next::level::load::load_level_in_store(LevelRequest {
+            host: crate::app::model_preview::load::render_host::render_host(),
+            tags_root: tags.clone(), kit_root: None, game, definitions_root: definitions.clone(),
+            scenario: scenario_path(key), document: Some(document.clone()), selection: None,
+        }).expect("Beaver Creek loads");
+        let tag = PanelTag {
+            key, display_path: key, group_tag: u32::from_be_bytes(*b"scnr"), group_name: Some("scenario"),
+            game: Some(game), tag: &document, tags_root: Some(&tags), kit_root: None, definitions_root: Some(&definitions),
+        };
+        let ctx = egui::Context::default();
+        let mut view = LevelViewInner { started: true, loaded: Some(Arc::clone(&loaded)), paused: true, ..Default::default() };
+        view.live.load_started(Some((1, 0)));
+        view.live.adopt_loaded(&loaded);
+        view.gate.0 = loaded.id;
+        let kind = loaded.level.scenario.placements.iter().find(|p| {
+            SubjectSource::from(p.source) == SubjectSource::Scenario && p.block_index == 2
+        }).expect("three inline rows").kind;
+        let row = |block_index| SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index };
+        with_tab_state::<EditorTabState, _>(&ctx, key, |editor| editor.select(Selection::from_subjects([row(1)])));
+        // A is removed. The selected B is now row 0. In the held picture B
+        // is still at row 1, which now belongs to C in the document.
+        with_tab_state::<EditorTabState, _>(&ctx, key, |editor| editor.remap(|s| s.after_delete(&row(0))));
+        let mut time = 0.0;
+        let mut pass = |ready: bool, shown: bool, delete: Option<bool>| {
+            view.gate.1.lock().unwrap().shown = shown;
+            time += 1.0 / 60.0;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+            let mut events = vec![egui::Event::PointerMoved(screen.center())];
+            if let Some(pressed) = delete {
+                events.push(egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, focused: true, ..Default::default() };
+            let _ = crate::app::run_ui_test(&ctx, raw, |ui| {
+                draw_level_view(ui, screen, &tag, &loaded, &mut view, ready);
+            });
+        };
+        pass(false, true, None);
+        for (ready, shown) in [(false, true), (true, false), (true, true)] {
+            pass(ready, shown, Some(true));
+            assert_eq!(edit::has_pending(&ctx, key), ready && shown, "rows {ready}, presented {shown}");
+            assert_eq!(with_tab_state::<EditorTabState, _>(&ctx, key, |editor| editor.selection.anchor()), Some(row(0)));
+            pass(ready, shown, Some(false));
+        }
+        assert!(edit::discard_stale_requests(&ctx, key), "a subsequent row change cancels the queued delete");
+        assert!(!edit::has_pending(&ctx, key));
+
+        // The sound card and the listener share these indices. A new
+        // plan must wait for the active document to agree with the level.
+        use crate::app::audio::scene;
+        scene::edit_prefs(&ctx, |prefs| prefs.enabled = true);
+        let sound = ScenarioSoundCx { kit: crate::app::kits::kit::KitId(1), focused: true, language: None, pose_documents: None };
+        let playback = scene::PlaybackKey { kit: sound.kit, key: key.to_owned() };
+        let needs_plan = || scene::wants_plan(&ctx, &playback, plan_source(loaded.id, &[]), None).is_some();
+        view.live.load_started(Some((2, 0)));
+        assert!(!view.rows_ready());
+        publish_scene_sound(&ctx, &tag, &sound, &loaded, &mut view, &[]);
+        assert!(needs_plan());
+        view.live.adopt_loaded(&loaded);
+        assert!(view.rows_ready());
+        publish_scene_sound(&ctx, &tag, &sound, &loaded, &mut view, &[]);
+        assert!(!needs_plan());
+    }
+
+    #[test]
+    fn refused_scenario_delete_does_not_fence_auditions_or_remap_selection() {
+        use super::{EditorTabState, ObjectType, Selection, SubjectRef, placement_rows_pending, with_tab_state};
+        use blam_sim::scenario::scenario_subjects::SubjectSource;
+        use crate::app::{Baboon, editor::dialogs::EditorCommand, loose_fixture::{LooseKit, app}};
+        use crate::core::document::{LayoutStamp, apply::DeferredOps, ops::{BlockEdit, BlockOp}};
+
+        let fixture = LooseKit::new("refused-scenario-delete", "halo2_mcc");
+        fixture.write_mcc("scene", "scenario", |tag| {
+            let mut root = tag.root_mut();
+            let mut field = root.field_mut("bipeds").unwrap();
+            let mut block = field.as_block_mut().unwrap();
+            block.add_element();
+            block.add_element();
+        });
+        let mut app = app();
+        fixture.install(&mut app);
+        let key = fixture.open(&mut app, "scene.scenario");
+        let ctx = app.egui_ctx.clone();
+        let subject = |block_index| SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Biped, block_index };
+        with_tab_state::<EditorTabState, _>(&ctx, &key, |editor| editor.select(Selection::from_subjects([subject(1)])));
+        let kit = app.model.kits[app.model.active].id;
+        let opened = app.model.kits[app.model.active].parsed_tags[&key].layout_stamp();
+        let delete = |app: &mut Baboon, opened_at| {
+            app.apply_editor_command(EditorCommand::ApplyScenarioOps {
+                kit, opened_at, tag_key: key.clone(), label: "Delete", deleted: vec![subject(0)],
+                ops: DeferredOps { block_ops: vec![BlockOp { path: "bipeds".into(), kind: BlockEdit::Delete(0) }], ..Default::default() },
+            }, &ctx);
+        };
+        let selected = || with_tab_state::<EditorTabState, _>(&ctx, &key, |editor| editor.selection.anchor());
+        delete(&mut app, LayoutStamp { revision: opened.revision + 1, ..opened });
+        assert!(app.model.status.text().contains("blocks changed"));
+        assert!(!placement_rows_pending(&ctx, &key));
+        assert_eq!(selected(), Some(subject(1)));
+        delete(&mut app, opened);
+        assert!(placement_rows_pending(&ctx, &key), "a real delete fences the old row layout");
+        assert_eq!(selected(), Some(subject(0)), "the surviving selection follows the committed delete");
+        app.undo_current_tag();
+        assert_eq!(selected(), Some(subject(1)), "undo applies the actual inverse");
+        app.redo_current_tag();
+        assert_eq!(selected(), Some(subject(0)), "redo applies the deletion again");
+    }
+
     /// An answering variant child's slot path finds the object the table
     /// made for it: each slot the element of the parent's variant's
     /// `objects` (`VariantChild::variant_object`), from the root down; a

@@ -344,6 +344,19 @@ pub struct Situation {
 }
 
 impl Gestures {
+    /// A held picture can still move the camera, but a press begun on
+    /// those rows must not select or transform a replacement on release.
+    pub(super) fn cancel_picking(&mut self) {
+        self.last_click = None;
+        if let Some(press) = &mut self.press {
+            match press.kind {
+                PressKind::Select | PressKind::Tool => self.press = None,
+                PressKind::LookMode | PressKind::Secondary => press.kind = PressKind::AltLook,
+                PressKind::AltLook | PressKind::Middle => {}
+            }
+        }
+    }
+
     /// Whether a gesture of the viewport's own is in flight (it keeps the
     /// keyboard while it is).
     pub fn busy(&self) -> bool {
@@ -650,6 +663,39 @@ mod tests {
         let mut press = frame(1.0);
         press.keys = vec![KeyEvent { key: Key::G, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
         assert!(gestures.step(&press, situation()).contains(&Gesture::Key(Action::FrameSelection)));
+    }
+
+    #[test]
+    fn a_press_on_a_held_picture_cannot_pick_or_edit_its_replacement() {
+        let at = Pos2::new(100.0, 100.0);
+        for (mode, button) in [
+            (ToolMode::Look, PointerButton::Primary), (ToolMode::Select, PointerButton::Primary),
+            (ToolMode::Move, PointerButton::Primary), (ToolMode::Select, PointerButton::Secondary),
+        ] {
+            let situation = Situation { mode, ..situation() };
+            let event = |pressed| ButtonEvent { button, pos: at, pressed, modifiers: Modifiers::NONE };
+            let mut down = frame(0.0);
+            down.buttons = vec![event(true)];
+            down.buttons_down[button_index(button)] = true;
+            let mut up = frame(0.05);
+            up.buttons = vec![event(false)];
+            let mut held = Gestures::default();
+            held.step(&down, situation);
+            let mut active = held.clone();
+            assert!(matches!(active.step(&up, situation).as_slice(), [Gesture::Click { .. } | Gesture::SecondaryClick { .. }]));
+            held.cancel_picking();
+            let mut drag = held.clone();
+            assert!(held.step(&up, situation).is_empty());
+            assert!(!held.busy());
+            let delta = Vec2::new(20.0, 0.0);
+            let motion = FrameInput { pointer_delta: delta, pointer: Some(at + delta), buttons: Vec::new(), ..down };
+            let out = drag.step(&motion, situation);
+            if mode == ToolMode::Look || button == PointerButton::Secondary {
+                assert_eq!(out, [Gesture::Look(delta)], "camera movement stays available");
+            } else {
+                assert!(out.is_empty(), "a box or tool drag cannot start on stale rows");
+            }
+        }
     }
 
     #[test]

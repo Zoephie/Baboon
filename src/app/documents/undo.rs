@@ -64,11 +64,25 @@ impl Baboon {
             }
         };
         let stepped = self.model.kits[self.model.active].parsed_tags.get_mut(key).and_then(|doc| {
+            let before = doc.content_stamp();
+            let id = if redo { doc.journal.redo_order() } else { doc.journal.undo_order() }?;
             let step = if redo { doc.journal_redo() } else { doc.journal_undo() };
-            step.map(|(_, label)| (label, doc.journal.last_step_lost_its_opposite()))
+            step.map(|(_, label)| (label, doc.journal.last_step_lost_its_opposite(), id, before))
         });
-        if let Some((label, lost)) = stepped {
+        if let Some((label, lost, id, before)) = stepped {
             self.install_restored_tag(key, tag, &label, verb);
+            self.record_scenario_commit(self.model.active, |changed| changed == key);
+            let kit = &self.model.kits[self.model.active];
+            if let Some(doc) = kit.parsed_tags.get(key) {
+                crate::app::model_preview::next::host::panel::restore_placement_deletion(
+                    &self.egui_ctx, key, id, before, doc.content_stamp(), redo,
+                );
+            }
+            if self.model.prefs.model_preview_unsaved_edits
+                && kit.source.as_ref().and_then(|source| source.game) == Some(blam_tags::game::GameId::Halo2)
+            {
+                crate::app::audio::scene::pose_document_edited(&self.egui_ctx, kit.id, key);
+            }
             // The tag it left could not be recorded, so there is no step
             // back to it; said rather than discovered on the next keypress.
             // A tag's state is its shared version, so this is a guard only.
@@ -193,6 +207,12 @@ impl Baboon {
             let (opposite, previous_layout) = self.install_linked_step(index, key, tag, redo);
             steps.push(opposite);
             after_document(self, &link, *kit, key, previous_layout);
+        }
+        for (place, &index) in indices.iter().enumerate() {
+            if !indices[..place].contains(&index) {
+                let kit_id = self.model.kits[index].id;
+                self.record_scenario_commit(index, |key| link.linked().documents.iter().any(|(kit, changed, _)| *kit == kit_id && changed == key));
+            }
         }
         let stored = links(self)[link_index].linked_mut();
         stored.steps = steps;

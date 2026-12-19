@@ -393,6 +393,14 @@ pub(in crate::app) enum EditorCommand {
         label: &'static str,
         ops: DeferredOps,
     },
+    ApplyScenarioOps {
+        kit: KitId,
+        opened_at: crate::core::document::LayoutStamp,
+        tag_key: String,
+        label: &'static str,
+        ops: DeferredOps,
+        deleted: Vec<blam_sim::scenario::scenario_subjects::SubjectRef>,
+    },
     /// Hold the tags `tags` (`(group name, tag path)`) open for the tab at
     /// `holder`, reading each not yet open: the scenario tab writes into the
     /// resource tags holding its placements.
@@ -531,21 +539,18 @@ impl Baboon {
                 let Some(kit) = self.popup_target_kit(opened_from) else {
                     return true;
                 };
-                let Some(doc) = self.model.kits[kit].parsed_tags.get(&tag_key) else {
-                    self.model.warning(format!("{label}: the tag is no longer open; nothing was written."));
-                    return true;
-                };
-                // The popup's path has element indices in it. Once the tag's
-                // blocks change shape it can point at a different element: a
-                // color for the first parameter, written after that parameter
-                // was deleted, landed in the next one and reported success.
-                if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
-                    self.model.warning(format!(
-                        "{label}: the tag's blocks changed while the editor was open, so nothing was written. Open it again."
-                    ));
-                    return true;
+                let _ = self.apply_labelled_ops(kit, &tag_key, opened_at, label, ops, false);
+            }
+            EditorCommand::ApplyScenarioOps { kit, opened_at, tag_key, label, ops, deleted } => {
+                let Some(kit) = self.popup_target_kit(Some(kit)) else { return true };
+                let previous_step = self.model.kits[kit].parsed_tags.get(&tag_key).and_then(|doc| doc.journal.undo_order());
+                let Some(before) = self.apply_labelled_ops(kit, &tag_key, Some(opened_at), label, ops, !deleted.is_empty()) else { return true };
+                let doc = &self.model.kits[kit].parsed_tags[&tag_key];
+                let after = doc.content_stamp();
+                if !deleted.is_empty() && before != after {
+                    let step = doc.journal.undo_order().filter(|step| Some(*step) != previous_step);
+                    crate::app::model_preview::next::host::panel::commit_placement_deletion(ctx, &tag_key, step, before, after, deleted);
                 }
-                self.apply_doc_ops(kit, &tag_key, label, ops, UndoStep::Own);
             }
             EditorCommand::PickTagReference {
                 kit,
@@ -588,6 +593,31 @@ impl Baboon {
             }
         }
         true
+    }
+
+    fn apply_labelled_ops(
+        &mut self, kit: usize, tag_key: &str, opened_at: Option<crate::core::document::LayoutStamp>,
+        label: &str, ops: DeferredOps, separate_history_step: bool,
+    ) -> Option<crate::core::document::ContentStamp> {
+        let Some(doc) = self.model.kits[kit].parsed_tags.get(tag_key) else {
+            self.model.warning(format!("{label}: the tag is no longer open; nothing was written."));
+            return None;
+        };
+        // A shifted block could make a deferred path address a different row.
+        if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
+            self.model.warning(format!(
+                "{label}: the tag's blocks changed while the editor was open, so nothing was written. Open it again."
+            ));
+            return None;
+        }
+        let before = doc.content_stamp();
+        if separate_history_step {
+            // Undo must restore the exact pre-deletion revision, not an
+            // earlier state from a typing session it would otherwise join.
+            self.model.kits[kit].parsed_tags.get_mut(tag_key)?.journal.end_edit_window();
+        }
+        self.apply_doc_ops(kit, tag_key, label, ops, UndoStep::Own)
+            .filter(|applied| applied.failure.is_none()).map(|_| before)
     }
 
     /// [`EditorCommand::HoldDocuments`]: each tag held for `holder` and read

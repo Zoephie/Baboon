@@ -211,11 +211,23 @@ pub fn with_tab_state<T, R>(ctx: &egui::Context, tag_key: &str, f: impl FnOnce(&
 where
     T: Clone + Default + Send + Sync + 'static,
 {
-    let id = egui::Id::unique(("scenario-preview-next-tab", std::any::type_name::<T>(), tag_key));
+    let id = tab_state_id::<T>(tag_key);
     ctx.data_mut(|data| {
         note_slot::<T>(data, tag_key, id);
         f(data.get_temp_mut_or_default::<T>(id))
     })
+}
+
+/// Find a slot without opening a preview for a tab that has never drawn it.
+pub(in crate::app::model_preview::next) fn tab_state<T>(ctx: &egui::Context, tag_key: &str) -> Option<T>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    ctx.data(|data| data.get_temp(tab_state_id::<T>(tag_key)))
+}
+
+fn tab_state_id<T>(tag_key: &str) -> egui::Id {
+    egui::Id::unique(("scenario-preview-next-tab", std::any::type_name::<T>(), tag_key))
 }
 
 /// Takes one slot of egui memory out, to be dropped outside its lock.

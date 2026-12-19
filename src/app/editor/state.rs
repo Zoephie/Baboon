@@ -677,6 +677,9 @@ pub(in crate::app) fn field_widget_id(
 /// it stands (read once a pane), the language and Campaign Evolved media they
 /// play from, and where their Play/Stop requests go. Only the players read it.
 pub(in crate::app) struct SoundContext<'a> {
+    /// Loose input documents available to the level's sound plan when
+    /// Show Unsaved Edits is enabled. Only pose dependencies are used.
+    pub(in crate::app) pose_documents: Option<&'a std::collections::HashMap<String, crate::core::document::TagDocument>>,
     /// Current playback volume (linear: 1.0 is as recorded, up to the audio
     /// layer's limit of 10), for the sound-player slider.
     pub(in crate::app) volume: f32,
@@ -719,6 +722,7 @@ impl<'a> SoundContext<'a> {
     /// requests go to `requests`.
     pub(in crate::app) fn idle(requests: super::audio::SoundRequests<'a>) -> Self {
         Self {
+            pose_documents: None,
             volume: 1.0,
             speed: 1.0,
             playback: None,
@@ -783,7 +787,11 @@ pub(in crate::app) struct EditOutputs {
     pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
     /// Edits the scenario tab built as whole actions (P3-B): each is one
     /// undo step with its label, applied after the pane's own ops.
-    pub(in crate::app) labelled_steps: Vec<(&'static str, DeferredOps)>,
+    pub(in crate::app) labelled_steps: Vec<(
+        &'static str,
+        DeferredOps,
+        Vec<blam_sim::scenario::scenario_subjects::SubjectRef>,
+    )>,
     /// The scenario tab's steps in other open documents (a resource tag
     /// holding the moved placement): each one undo step in that document,
     /// refused if its blocks changed shape since `opened_at`.

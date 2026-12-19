@@ -626,6 +626,7 @@ pub(in crate::app::model_preview) fn publish_object_sound(
         ctx,
         SceneTick {
             key,
+            source: scene::SceneTickSource::Standalone,
             step,
             listener: ListenerState { position, forward, up, velocity: [0.0; 3], scale: 1.0 },
             listener_teleported,

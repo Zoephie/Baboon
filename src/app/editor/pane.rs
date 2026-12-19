@@ -573,6 +573,7 @@ pub(in crate::app) fn draw_tag_body(
         ops: &mut ops,
         out: &mut outputs,
         sound: SoundContext {
+            pose_documents: model_preview_unsaved_edits.then_some(&cx.model.kits[kit_index].parsed_tags),
             volume: sound_volume,
             speed: sound_speed,
             playback: sound_playback,
@@ -921,12 +922,12 @@ pub(in crate::app) fn draw_tag_body(
     // step, after the pane's own ops; refused if those changed the blocks.
     let labelled: Vec<EditorCommand> = labelled_steps
         .into_iter()
-        .map(|(label, ops)| EditorCommand::ApplyPopupOps {
-            opened_from: Some(kit_id),
-            opened_at: Some(layout_stamp),
-            tag_key: key.clone(),
-            label,
-            ops,
+        .map(|(label, ops, deleted)| {
+            if deleted.is_empty() {
+                EditorCommand::ApplyPopupOps { opened_from: Some(kit_id), opened_at: Some(layout_stamp), tag_key: key.clone(), label, ops }
+            } else {
+                EditorCommand::ApplyScenarioOps { kit: kit_id, opened_at: layout_stamp, tag_key: key.clone(), label, ops, deleted }
+            }
         })
         .chain(labelled_steps_elsewhere.into_iter().map(|step| EditorCommand::ApplyPopupOps {
             opened_from: Some(kit_id),

@@ -43,9 +43,10 @@ use blam_sim::scenario::scenario_edit::{
     EditTag, IdAlloc, MassTransform, NewPlacement, PlacementTransform, TagRole, TransformEdit, copy_fixups, mass_point, mass_rotation,
     new_placement_element, point_text, read_placements_document, role_of, scenario_placement_paths as paths_of, subject_paths, transform_edits,
 };
+use blam_sim::scenario::scenario::MergeLog;
 use blam_sim::scenario::scenario_structure_objects_halo2::euler_of_quaternion;
 use blam_sim::scenario::scenario_subjects::{ElementIndex, NameField, SubjectBlock, SubjectBlockId, SubjectOrientation, read_subjects, row, rows_for};
-use blam_tags::game::GameId;
+use blam_tags::game::{GameFamily, GameId};
 use blam_tags::math::{RealEulerAngles3d, RealPoint3d, RealQuaternion};
 use blam_tags::{TagBlockElement, TagFieldData, TagFile};
 use eframe::egui;
@@ -230,7 +231,8 @@ pub struct EditEnv<'a> {
 /// so a placement's transform goes to the tag that holds it.
 pub struct MergedDocument<'a> {
     /// Its place in the level's merge sources (`SubjectSource::Merged`).
-    pub source: u16,
+    /// A watched resource outside the current merge has no editable rows.
+    pub source: Option<u16>,
     /// Its group's name and tag path, as the merge log names it.
     pub group: String,
     pub path: String,
@@ -248,14 +250,21 @@ pub struct MergedDocument<'a> {
 /// every open merged document's folded in, so an edit of a resource tag
 /// (a move here, a Tag Fields edit, an undo) moves it as the scenario's do.
 pub fn level_stamp(scenario: (u64, u64), merged: &[MergedDocument<'_>]) -> (u64, u64) {
-    if merged.is_empty() {
+    level_stamp_for_sources(scenario, merged.iter().map(|doc| (doc.source, doc.revision)))
+}
+
+/// Both the open editor and a queued snapshot must use the same ordinals
+/// from the level's merge log to identify the same set of document versions.
+pub(super) fn level_stamp_for_sources(scenario: (u64, u64), sources: impl Iterator<Item = (Option<u16>, (u64, u64))>) -> (u64, u64) {
+    let mut sources = sources.peekable();
+    if sources.peek().is_none() {
         return scenario;
     }
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     scenario.1.hash(&mut hasher);
-    for doc in merged {
-        (doc.source, doc.revision).hash(&mut hasher);
+    for source in sources {
+        source.hash(&mut hasher);
     }
     (scenario.0, hasher.finish())
 }
@@ -266,23 +275,71 @@ pub fn load_documents(merged: &[MergedDocument<'_>]) -> Vec<(String, String, Tag
     merged.iter().map(|doc| (doc.group.clone(), doc.path.clone(), doc.tag.clone())).collect()
 }
 
-/// The open documents of `loaded`'s merged tags, from the kit's `open`
-/// tags (none where the kit has none to look in).
+/// A split scenario's subject table appends marker-only resources to the
+/// model's sources. Halo 4 instead appends structure metadata to the model.
+pub(in crate::app::model_preview::next) fn subject_merges(loaded: &LoadedLevel) -> &MergeLog {
+    let model = &loaded.level.scenario;
+    if matches!(model.family, GameFamily::Halo2 | GameFamily::Halo3 | GameFamily::Reach)
+        && let Some(table) = &loaded.subjects
+    {
+        return &table.merges;
+    }
+    &model.merges
+}
+
+pub(super) fn same_owners(before: &MergeLog, after: &MergeLog) -> bool {
+    before.sources.iter().map(|s| (&s.group, &s.path)).eq(after.sources.iter().map(|s| (&s.group, &s.path)))
+}
+
+/// A merged ordinal is local to a load. Keep the source-local row only
+/// when its document still has a unique slot. A pending gesture or command
+/// recorded against the old slots must not run on the new ones.
+pub(in crate::app::model_preview::next) fn remap_merged_subjects(ctx: &egui::Context, key: &str, before: &MergeLog, after: &MergeLog) -> bool {
+    use blam_sim::tag_files::normalize_tag_path;
+    use std::collections::HashMap;
+    if same_owners(before, after) {
+        return false;
+    }
+    let mut slots = HashMap::new();
+    for (index, source) in after.sources.iter().enumerate() {
+        let name = (source.group.as_str(), normalize_tag_path(&source.path));
+        slots.entry(name).and_modify(|slot| *slot = None).or_insert(u16::try_from(index).ok());
+    }
+    let mapping: Vec<_> = before.sources.iter().map(|s| {
+        slots.get(&(s.group.as_str(), normalize_tag_path(&s.path))).copied().flatten()
+    }).collect();
+    with_tab_state::<EditorTabState, _>(ctx, key, |editor| editor.remap(|mut subject| {
+        let source = match &mut subject {
+            SubjectRef::Placement { source, .. } | SubjectRef::Element { source, .. } => source,
+            SubjectRef::Cluster { .. } => return Some(subject),
+        };
+        if let SubjectSource::Merged(i) = *source {
+            *source = SubjectSource::Merged(mapping.get(usize::from(i)).copied().flatten()?);
+        }
+        Some(subject)
+    }));
+    discard_stale_requests(ctx, key)
+}
+
+/// Use the same dependency order for live revisions and worker snapshots.
+/// A layer that lost its slot can win it on an edit or undo.
+pub(super) fn merge_inputs(loaded: &LoadedLevel) -> impl Iterator<Item = (Option<u16>, &str, &str)> {
+    let merges = subject_merges(loaded);
+    let active = merges.sources.iter().enumerate().map(|(i, s)| (u16::try_from(i).ok(), s.group.as_str(), s.path.as_str()));
+    let inactive = merges.unmerged_resources.iter().map(|r| (None, blam_sim::tag_files::reference_group_name(r), r.path.as_str()));
+    active.chain(inactive)
+}
+
+/// Open documents that can affect this merge, including unselected layers.
 pub fn merged_documents<'a>(open: Option<&'a dyn OpenTags>, loaded: Option<&LoadedLevel>) -> Vec<MergedDocument<'a>> {
     let (Some(open), Some(loaded)) = (open, loaded) else { return Vec::new() };
-    loaded
-        .level
-        .scenario
-        .merges
-        .sources
-        .iter()
-        .enumerate()
-        .filter_map(|(i, source)| {
-            let document = open.open_document(&source.group, &source.path)?;
+    merge_inputs(loaded)
+        .filter_map(|(source, group, path)| {
+            let document = open.open_document(group, path)?;
             Some(MergedDocument {
-                source: u16::try_from(i).ok()?,
-                group: source.group.clone(),
-                path: source.path.clone(),
+                source,
+                group: group.to_owned(),
+                path: path.to_owned(),
                 key: document.key,
                 tag: document.tag,
                 revision: document.revision,
@@ -300,7 +357,7 @@ pub fn documents_missing(open: Option<&dyn OpenTags>, loaded: Option<&LoadedLeve
     let mut out: Vec<(String, String)> = Vec::new();
     for edit in edits {
         let (Some(SubjectSource::Merged(m)), Some(block)) = (edit.subject.source(), edit.subject.block_id()) else { continue };
-        let Some(source) = loaded.level.scenario.merges.sources.get(usize::from(m)) else { continue };
+        let Some(source) = subject_merges(loaded).sources.get(usize::from(m)) else { continue };
         let tag = EditTag::Merged { group: source.group.clone(), path: source.path.clone() };
         let Some(role) = role_of(&tag) else { continue };
         if subject_paths(game, block, role).is_none() || open.is_some_and(|open| open.open_document(&source.group, &source.path).is_some()) {
@@ -528,7 +585,7 @@ fn transform_target(env: &EditEnv<'_>, subject: &SubjectRef) -> Result<Option<(u
         Some(SubjectSource::Scenario) => Ok(None),
         Some(SubjectSource::Merged(m)) => {
             let name = env.merged.get(usize::from(m)).map_or_else(|| format!("merged tag {m}"), String::clone);
-            let Some(doc) = env.merged_docs.iter().position(|doc| doc.source == m) else {
+            let Some(doc) = env.merged_docs.iter().position(|doc| doc.source == Some(m)) else {
                 return Err(format!("{} lives in {name}, which could not be opened", subject.label()));
             };
             let open = &env.merged_docs[doc];
@@ -1135,6 +1192,15 @@ pub fn has_pending(ctx: &egui::Context, tab_key: &str) -> bool {
     with_tab_state::<EditQueue, _>(ctx, tab_key, |q| !q.0.is_empty())
 }
 
+/// Queued actions carry the row indices of the view that submitted them.
+/// They cannot be replayed after those rows have been replaced.
+pub(in crate::app::model_preview::next) fn discard_stale_requests(ctx: &egui::Context, tab_key: &str) -> bool {
+    let queued = with_tab_state::<EditQueue, _>(ctx, tab_key, |q| std::mem::take(&mut q.0));
+    let tool = take_tool_request(ctx, tab_key);
+    let dialog = take_dialog_request(ctx, tab_key);
+    !queued.is_empty() || tool.is_some() || dialog.is_some()
+}
+
 /// The actions waiting in `tab_key`'s queue, taken out of it (tests).
 #[cfg(test)]
 pub fn take_queued_actions(ctx: &egui::Context, tab_key: &str) -> Vec<EditAction> {
@@ -1359,7 +1425,7 @@ fn copy_selection(cx: &mut CardCx<'_, '_>, selected: &[SubjectRef]) {
 
 /// Each merged source's name, as the refusals say it.
 fn merged_names(loaded: Option<&LoadedLevel>) -> Vec<String> {
-    loaded.map_or_else(Vec::new, |l| l.level.scenario.merges.sources.iter().map(|s| format!("{}.{}", s.path, s.group)).collect())
+    loaded.map_or_else(Vec::new, |l| subject_merges(l).sources.iter().map(|s| format!("{}.{}", s.path, s.group)).collect())
 }
 
 /// Why a structural action (`structural`) on `subjects` would be refused
@@ -1441,7 +1507,11 @@ fn submit(cx: &mut CardCx<'_, '_>, batch: EditBatch) -> Result<(), String> {
         Some(edit) if !edit.editable => Err("the kit is read-only".to_owned()),
         Some(edit) => {
             if !ops.is_empty() {
-                edit.out.labelled_steps.push((label, ops));
+                let deleted = match &after {
+                    SelectionAfter::Deleted(order) => order.clone(),
+                    _ => Vec::new(),
+                };
+                edit.out.labelled_steps.push((label, ops, deleted));
             }
             for (tag_key, opened_at, ops) in elsewhere {
                 edit.out.labelled_steps_elsewhere.push(ElsewhereStep { tag_key, opened_at, label, ops });
@@ -1453,13 +1523,8 @@ fn submit(cx: &mut CardCx<'_, '_>, batch: EditBatch) -> Result<(), String> {
         cx.log(LogLevel::Warning, format!("{label}: {why}"));
         return Err(why);
     }
-    with_tab_state::<EditorTabState, _>(&cx.ctx, cx.tab_key, |editor| apply_selection(editor, &after));
-    // Scene sound keeps each surviving owner's identity across the reload a
-    // delete brings: the rows after a deleted one move up.
-    if let SelectionAfter::Deleted(order) = &after {
-        use crate::app::model_preview::next::host::panel::{PlacementRowEdit, note_placement_row_edits};
-        let edits: Vec<PlacementRowEdit> = order.iter().cloned().map(PlacementRowEdit::Deleted).collect();
-        note_placement_row_edits(&cx.ctx, cx.tab_key, &edits);
+    if !matches!(after, SelectionAfter::Deleted(_)) {
+        with_tab_state::<EditorTabState, _>(&cx.ctx, cx.tab_key, |editor| apply_selection(editor, &after));
     }
     for why in &skipped {
         cx.log(LogLevel::Warning, format!("{label}: {why}"));
@@ -1609,6 +1674,59 @@ mod tests {
 
     fn scenery(i: u32) -> SubjectRef {
         SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: i }
+    }
+
+    #[test]
+    fn a_reload_follows_the_selected_resource_through_history_and_cancels_stale_edits() {
+        use blam_sim::scenario::scenario::MergeSource;
+        let ctx = egui::Context::default();
+        let key = "test.scenario";
+        let object = "scenario_scenery_resource";
+        let comment = "scenario_comments_resource";
+        let log = |rows: &[(&str, &str)]| MergeLog {
+            sources: rows.iter().map(|&(group, path)| MergeSource { group: group.into(), path: path.into(), blocks: Vec::new() }).collect(),
+            ..MergeLog::default()
+        };
+        let old = log(&[(object, "layers\\old"), (object, "layers\\kept"), (comment, "layers\\notes")]);
+        let new = log(&[(object, "layers\\other"), (object, "layers\\notes"), (object, "LAYERS/KEPT"), (comment, "layers\\notes")]);
+        let row = |i| SubjectRef::Placement { source: SubjectSource::Merged(i), kind: ObjectType::Scenery, block_index: 5 };
+        let note = |i| SubjectRef::element(SubjectSource::Merged(i), SubjectBlockId::Comment, ElementIndex::new(&[1]));
+        let cluster = SubjectRef::Cluster { bsp: Default::default(), cluster: 3 };
+        with_tab_state::<EditorTabState, _>(&ctx, key, |editor| {
+            editor.select(Selection::single(row(0)));
+            editor.select(Selection::from_subjects([row(0), row(1)]));
+            editor.select(Selection::from_subjects([cluster, row(0), note(2), scenery(2), row(1)]));
+            editor.select(Selection::from_subjects([note(2), row(0)]));
+            assert!(editor.back());
+            editor.hover = Some(row(0));
+            editor.lock_selection = true;
+        });
+        request(&ctx, key, EditAction::ApplyTransform(vec![row(0)]));
+        assert!(!remap_merged_subjects(&ctx, key, &old, &old));
+        assert!(has_pending(&ctx, key), "a zone change alone preserves the queue");
+        assert!(remap_merged_subjects(&ctx, key, &old, &new));
+        assert!(!has_pending(&ctx, key));
+        with_tab_state::<EditorTabState, _>(&ctx, key, |editor| {
+            assert!(editor.lock_selection);
+            assert_eq!(editor.hover, None);
+            assert_eq!(editor.selection.subjects(), &[cluster, note(3), scenery(2), row(2)]);
+            assert_eq!(editor.selection.anchor(), Some(row(2)));
+            assert!(editor.forward());
+            assert_eq!(editor.selection, Selection::single(note(3)));
+            assert!(editor.back() && editor.back());
+            assert_eq!(editor.selection, Selection::single(row(2)));
+            assert!(!editor.back(), "the deleted source cannot be recalled");
+            editor.hover = Some(row(2));
+        });
+        let ambiguous = log(&[(object, "layers\\kept"), (object, "layers/KEPT")]);
+        assert!(!remap_merged_subjects(&ctx, key, &new, &ambiguous));
+        with_tab_state::<EditorTabState, _>(&ctx, key, |editor| {
+            assert!(editor.selection.is_empty());
+            assert_eq!(editor.hover, None);
+            assert!(editor.forward());
+            assert_eq!(editor.selection.subjects(), &[cluster, scenery(2)]);
+            assert!(!editor.forward());
+        });
     }
 
     /// Six scenery of palette entry 0, scenery[i] at (i, 0, 0).
@@ -1928,7 +2046,7 @@ mod tests {
                 self.resource
                     .iter()
                     .map(|(source, group, path, doc)| MergedDocument {
-                        source: *source,
+                        source: Some(*source),
                         group: group.clone(),
                         path: path.clone(),
                         key: RESOURCE_KEY.to_owned(),

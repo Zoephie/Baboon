@@ -725,7 +725,7 @@ fn target_of(cx: &CardCx<'_, '_>, subject: &SubjectRef) -> PropertiesTarget {
     let merged = |i: u16| -> String {
         cx.loaded
             .as_ref()
-            .and_then(|loaded| loaded.level.scenario.merges.sources.get(usize::from(i)).map(|source| format!("{}.{}", source.path, source.group)))
+            .and_then(|loaded| edit::subject_merges(loaded).sources.get(usize::from(i)).map(|source| format!("{}.{}", source.path, source.group)))
             .unwrap_or_else(|| "another tag".to_owned())
     };
     match *subject {
