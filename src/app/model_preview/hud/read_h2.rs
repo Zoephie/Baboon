@@ -16,8 +16,8 @@ use std::sync::Arc;
 use blam_tags::{TagFieldData, TagFile, TagFunction, TagStruct};
 
 use super::read::{
-    Base, Collection, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode,
-    States, TextFormat, Widget, WidgetKind, enum_name, has_flag, plain,
+    Base, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Placement, PlacementWrite, ScreenMode, ScreenModes, States,
+    TextFormat, Widget, WidgetKind, enum_name, has_flag, plain, point,
 };
 use blam_sim::tag_files::tag_fields::{elements, ref_path};
 use blam_sim::math::function_definitions::tag_function_at;
@@ -79,29 +79,20 @@ pub(crate) fn is_half_sized(path: &str) -> bool {
 
 /// Its fullscreen, halfscreen and quarterscreen placements, with the
 /// screen modes each covers.
-const MODES: [(&str, u32); 3] = [("fullscreen", 1 | 2), ("halfscreen", 4), ("quarterscreen", 8 | 16)];
+const MODES: [(&str, ScreenModes); 3] = [
+    ("fullscreen", ScreenModes::of(&[ScreenMode::FullscreenWide, ScreenMode::FullscreenStandard])),
+    ("halfscreen", ScreenModes::of(&[ScreenMode::Halfscreen])),
+    ("quarterscreen", ScreenModes::of(&[ScreenMode::QuarterscreenWide, ScreenMode::QuarterscreenStandard])),
+];
 
 /// `tag`, a Halo 2 `new_hud_definition`.
 pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
     let root = tag.root();
-    let mut collections: Vec<Collection> = Vec::new();
-    let mut add = |anchor: String, widget: Widget| match collections.iter_mut().find(|collection| collection.base.name == anchor) {
-        Some(collection) => collection.widgets.push(widget),
-        None => {
-            let source = collections.len();
-            collections.push(Collection {
-                base: Base { name: anchor, ..Base::default() },
-                widgets: vec![widget],
-                source,
-                layer: Layer::default(),
-                datasource: None,
-            });
-        }
-    };
+    let mut hud = HudDefinition::default();
     for (index, widget) in elements(root, "bitmap widgets").into_iter().enumerate() {
         let flip = |flag| has_flag(widget, "flags", flag);
-        add(
-            enum_name(widget, "anchor"),
+        hud.add(
+            &enum_name(widget, "anchor"),
             Widget {
                 source: ("bitmap widgets", index),
                 base: read_base(widget, true, ("bitmap widgets", index)),
@@ -122,8 +113,8 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
         );
     }
     for (index, widget) in elements(root, "text widgets").into_iter().enumerate() {
-        add(
-            enum_name(widget, "anchor"),
+        hud.add(
+            &enum_name(widget, "anchor"),
             Widget {
                 source: ("text widgets", index),
                 base: read_base(widget, false, ("text widgets", index)),
@@ -138,7 +129,7 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
             },
         );
     }
-    HudDefinition { collections }
+    hud
 }
 
 /// A widget's name, placements and states. Text widgets have no
@@ -348,41 +339,16 @@ fn unnamed_holding<'a>(widget: TagStruct<'a>, start: &str) -> Option<TagStruct<'
     })
 }
 
-/// A `point_2d` or `real_point_2d` field.
-fn point(holder: TagStruct<'_>, name: &str) -> [f32; 2] {
-    match holder.field(name).and_then(|field| field.value()) {
-        Some(TagFieldData::Point2d(point)) => [f32::from(point.x), f32::from(point.y)],
-        Some(TagFieldData::RealPoint2d(point)) => [point.x, point.y],
-        _ => [0.0, 0.0],
-    }
-}
-
 /// Halo 2's screen in each mode: flat, a unit a 960th of the player's
 /// window's height, with nothing kept back for a title-safe area and the
 /// anchors inset instead.
 pub(crate) fn h2_hud_globals() -> HudGlobals {
-    let curvatures = [
-        ScreenMode::FullscreenWide,
-        ScreenMode::FullscreenStandard,
-        ScreenMode::Halfscreen,
-        ScreenMode::QuarterscreenWide,
-        ScreenMode::QuarterscreenStandard,
-    ]
-    .into_iter()
-    .map(|mode| {
-        let width = (UNITS_HIGH * mode.aspect()).round();
-        Curvature {
-            modes: mode.bit(),
-            virtual_size: [width, UNITS_HIGH],
-            title_safe: 0.0,
-            anchor_inset: [ANCHOR_INSET; 2],
-            sensor_origin: [ANCHOR_INSET, UNITS_HIGH - ANCHOR_INSET],
-            crosshair: [0.0, CROSSHAIR_DROP],
-            ..Curvature::flat()
-        }
+    HudGlobals::flat(UNITS_HIGH, |screen| Curvature {
+        anchor_inset: [ANCHOR_INSET; 2],
+        sensor_origin: [ANCHOR_INSET, UNITS_HIGH - ANCHOR_INSET],
+        crosshair: [0.0, CROSSHAIR_DROP],
+        ..screen
     })
-    .collect();
-    HudGlobals { skins: 1, curvatures, ..HudGlobals::default() }
 }
 
 /// A Halo 2 widget's shader, drawn as the game draws it: its template's

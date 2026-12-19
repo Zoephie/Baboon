@@ -333,7 +333,7 @@ mod tests {
 
     fn placement(anchor: &str, origin: [f32; 2], offset: [f32; 2]) -> Placement {
         Placement {
-            modes: 0,
+            modes: crate::app::model_preview::hud::read::ScreenModes::NONE,
             anchor: anchor.to_owned(),
             origin,
             offset,

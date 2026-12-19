@@ -14,8 +14,8 @@ use std::sync::{Arc, LazyLock};
 use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
 use super::read::{
-    Base, Collection, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Layer, Placement, PlacementWrite, ScreenMode, TextFormat,
-    Widget, WidgetKind,
+    Base, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Placement, PlacementWrite, ScreenModes, TextFormat, Widget,
+    WidgetKind, color_of, point_of,
 };
 use super::pass::HudPass;
 use crate::app::model_preview::load::TagReader;
@@ -37,9 +37,6 @@ const UNITS_HIGH: f32 = 960.0;
 /// measured on an MCC capture at 1920 by 1080 (the weapon panel, shield
 /// panel and crosshair), about 45 by 34 of the original 640 by 480.
 const ANCHOR_INSET: [f32; 2] = [88.0, 68.0];
-
-/// Every screen mode: CE's elements have one placement.
-const ALL_MODES: u32 = 0xFFFF;
 
 /// How a CE element draws.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,24 +102,11 @@ void main() {
 /// 0.5`, fits at half its texels), the anchors in from the
 /// window's edges by [`ANCHOR_INSET`].
 pub(crate) fn ce_hud_globals() -> HudGlobals {
-    let curvatures = [
-        ScreenMode::FullscreenWide,
-        ScreenMode::FullscreenStandard,
-        ScreenMode::Halfscreen,
-        ScreenMode::QuarterscreenWide,
-        ScreenMode::QuarterscreenStandard,
-    ]
-    .into_iter()
-    .map(|mode| Curvature {
-        modes: mode.bit(),
-        virtual_size: [(UNITS_HIGH * mode.aspect()).round(), UNITS_HIGH],
-        title_safe: 0.0,
+    HudGlobals::flat(UNITS_HIGH, |screen| Curvature {
         anchor_inset: ANCHOR_INSET,
         sensor_origin: [ANCHOR_INSET[0], UNITS_HIGH - ANCHOR_INSET[1]],
-        ..Curvature::flat()
+        ..screen
     })
-    .collect();
-    HudGlobals { skins: 1, curvatures, ..HudGlobals::default() }
 }
 
 /// The HUD in `tag`, a unit's, a weapon's or the grenades', with a weapon
@@ -153,7 +137,7 @@ pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDe
             }
         }
     }
-    HudDefinition { collections: hud.collections }
+    hud.definition
 }
 
 /// The weapon HUDs a CE weapon HUD (`tag`) draws as its children
@@ -180,7 +164,7 @@ pub(crate) fn ce_child_huds(reader: &TagReader, tag: &TagFile) -> Vec<String> {
 /// number is written with, and its path.
 pub(crate) fn hud_digits(reader: &TagReader) -> Option<(String, Arc<TagFile>)> {
     use blam_sim::tag_files::tag_fields::{elements, ref_path};
-    let globals = reader.load(r"globals\globals", "globals", *b"matg").ok()?;
+    let globals = super::sources::game_globals(reader)?;
     let path = elements(globals.root(), "interface bitmaps")
         .into_iter()
         .find_map(|block| ref_path(block, "hud digits definition"))?;
@@ -297,21 +281,12 @@ impl<'a> Fields<'a> {
     }
 
     fn point(&self, name: &str) -> [f32; 2] {
-        match self.value(name) {
-            Some(TagFieldData::Point2d(point)) => [f32::from(point.x), f32::from(point.y)],
-            _ => [0.0, 0.0],
-        }
+        self.value(name).as_ref().and_then(point_of).unwrap_or([0.0; 2])
     }
 
     /// An 8-bit ARGB colour, packed as the tag keeps it, as 0 to 1 RGBA.
     fn argb(&self, name: &str) -> [f32; 4] {
-        match self.value(name) {
-            Some(TagFieldData::ArgbColor(color)) => {
-                let [a, r, g, b] = color.0.to_be_bytes().map(|channel| f32::from(channel) / 255.0);
-                [r, g, b, a]
-            }
-            _ => [1.0; 4],
-        }
+        self.value(name).as_ref().and_then(color_of).unwrap_or([1.0; 4])
     }
 
     /// An 8-bit RGB colour as 0 to 1.
@@ -328,7 +303,7 @@ impl<'a> Fields<'a> {
 
 #[derive(Default)]
 struct Hud {
-    collections: Vec<Collection>,
+    definition: HudDefinition,
     /// The digits' `bitmap digit width`: a number's offset is the right
     /// edge of its first digit's cell (measured on an MCC capture: the ammo
     /// and grenade counts sit a cell left of their offsets).
@@ -339,19 +314,8 @@ struct Hud {
 
 impl Hud {
     fn add(&mut self, group: &str, widget: Option<Widget>) {
-        let Some(widget) = widget else { return };
-        match self.collections.iter_mut().find(|collection| collection.base.name == group) {
-            Some(collection) => collection.widgets.push(widget),
-            None => {
-                let source = self.collections.len();
-                self.collections.push(Collection {
-                    base: Base { name: group.to_owned(), ..Base::default() },
-                    widgets: vec![widget],
-                    source,
-                    layer: Layer::default(),
-                    datasource: None,
-                });
-            }
+        if let Some(widget) = widget {
+            self.definition.add(group, widget);
         }
     }
 
@@ -628,7 +592,8 @@ fn place(anchor: &str, fields: &Fields<'_>) -> Placement {
     // Inward from the right edge is left.
     let inward = |axis: f32, value: f32| if axis > 0.0 { -value } else { value };
     Placement {
-        modes: ALL_MODES,
+        // CE's elements have one placement.
+        modes: ScreenModes::ALL,
         anchor: if centred { "crosshair".to_owned() } else { anchor },
         origin,
         offset: [inward(x, offset[0]), offset[1]],

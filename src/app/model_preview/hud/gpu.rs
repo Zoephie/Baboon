@@ -63,7 +63,9 @@ impl CallbackTrait for HudCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if resources.get::<HudResources>().is_none() {
+        // A new device (recovered after one was lost) or window format:
+        // everything made for the old one goes.
+        if resources.get::<HudResources>().is_none_or(|hud| !hud.fits(&self.host)) {
             resources.insert(HudResources::new(&self.host));
         }
         if let Some(hud) = resources.get_mut::<HudResources>() {
@@ -233,9 +235,14 @@ fn sampler(gpu: &Gpu, sampling: Sampling) -> wgpu::Sampler {
 }
 
 impl HudResources {
+    /// Whether these were made for `host`'s device and window format.
+    fn fits(&self, host: &Host) -> bool {
+        Arc::ptr_eq(&self.gpu.device, &host.gpu.device) && self.target == host.target_format
+    }
+
     fn new(host: &Host) -> Self {
         let gpu = host.gpu.clone();
-        let blank = upload(&gpu, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[vec![255; 4]]);
+        let blank = blank_texture(&gpu);
         Self {
             target: host.target_format,
             passes: HashMap::new(),
@@ -854,48 +861,24 @@ fn pipeline(gpu: &Gpu, pass: &mut PassGpu, blend: Blend, target: wgpu::TextureFo
     made
 }
 
-/// `levels` (RGBA8, the base first) as a texture of `format`.
-fn upload(gpu: &Gpu, width: u32, height: u32, format: wgpu::TextureFormat, levels: &[Vec<u8>]) -> wgpu::TextureView {
+/// A white pixel, for a quad with no bitmap.
+fn blank_texture(gpu: &Gpu) -> wgpu::TextureView {
+    let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("hud bitmap"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        mip_level_count: levels.len().max(1) as u32,
+        label: Some("hud blank"),
+        size,
+        mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format,
+        format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    for (level, bytes) in levels.iter().enumerate() {
-        let (level_width, level_height) = ((width >> level).max(1), (height >> level).max(1));
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            bytes,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(level_width * 4), rows_per_image: Some(level_height) },
-            wgpu::Extent3d { width: level_width, height: level_height, depth_or_array_layers: 1 },
-        );
-    }
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) };
+    gpu.queue.write_texture(texture.as_image_copy(), &[255; 4], layout, size);
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// The next mip level down: each texel the mean of the 2×2 above it (the
-/// edge's texels where a side is odd).
-fn half(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let (next_width, next_height) = ((width / 2).max(1), (height / 2).max(1));
-    let mut out = Vec::with_capacity(next_width * next_height * 4);
-    for y in 0..next_height {
-        for x in 0..next_width {
-            for channel in 0..4 {
-                let at = |column: usize, row: usize| u32::from(rgba[(row.min(height - 1) * width + column.min(width - 1)) * 4 + channel]);
-                let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1);
-                out.push(((sum + 2) / 4) as u8);
-            }
-        }
-    }
-    out
-}
-
-/// A widget's bitmap as a texture: its stored mips, or a chain made here.
 /// A game bitmap's own blocks at their whole size, with the levels it
 /// stores, uploaded as stored and read as `texels` say: the decode the CPU
 /// keeps is capped for models, and a HUD draws its bitmaps near their size
@@ -917,43 +900,37 @@ fn upload_stored(gpu: &Gpu, image: &Image, texels: ImageTexels) -> Option<wgpu::
     made.ok().map(|texture| texture.view)
 }
 
+/// A decoded image as a texture: with the mip levels its bitmap stores, up
+/// to the first that can't go up, or a chain made here where it stores none
+/// at all. A stored chain that's empty stays so: the HUD's double- and
+/// triple-sized art draws from its full size, as sharp as in game.
 fn upload_image(gpu: &Gpu, image: &Image, texels: ImageTexels, mips: Option<&[Image]>) -> Option<wgpu::TextureView> {
+    use blam_render::rasterizer::rasterizer_textures as textures;
     let Image::Flat(base) = image else {
         return None;
     };
-    // A stored level cut short makes the chain here instead.
     if !image.whole() || base.width == 0 || base.height == 0 {
         return None;
     }
-    let limit = gpu.limits.max_texture_dimension_2d as usize;
-    if base.width > limit || base.height > limit {
-        return None;
-    }
-    let (width, height) = (base.width, base.height);
-    let count = (usize::BITS - width.max(height).leading_zeros()) as usize;
-    let stored: Option<Vec<&[u8]>> = mips.filter(|mips| mips.iter().all(Image::whole)).map(|mips| {
-        mips.iter()
-            .take(count - 1)
-            .filter_map(|mip| match mip {
-                Image::Flat(mip) => Some(&mip.rgba[..]),
-                _ => None,
-            })
-            .collect()
-    });
-    let mut levels: Vec<Vec<u8>> = vec![base.rgba.to_vec()];
-    // The bitmap's own levels where it stores a chain, even an empty one
-    // (a chain cut short stops sampling at its last; with none, the HUD's
-    // double- and triple-sized art draws from its full size, as sharp as in
-    // game); a chain made here only where it has no chain at all.
-    match stored {
-        Some(stored) => levels.extend(stored.iter().map(|level| level.to_vec())),
+    let mut bytes = base.rgba.to_vec();
+    let mut levels = 1;
+    match mips {
+        Some(mips) => {
+            for mip in textures::whole_levels(image, mips) {
+                if let Image::Flat(mip) = mip {
+                    bytes.extend_from_slice(&mip.rgba);
+                    levels += 1;
+                }
+            }
+        }
         None => {
-            let (mut level_width, mut level_height) = (width, height);
-            while levels.len() < count {
-                let next = half(&levels[levels.len() - 1], level_width, level_height);
-                level_width = (level_width / 2).max(1);
-                level_height = (level_height / 2).max(1);
-                levels.push(next);
+            let (mut above, mut width, mut height) = (0, base.width, base.height);
+            while width > 1 || height > 1 {
+                let (below, next_width, next_height) = textures::mip_below(&bytes[above..], width, height);
+                above = bytes.len();
+                bytes.extend_from_slice(&below);
+                (width, height) = (next_width, next_height);
+                levels += 1;
             }
         }
     }
@@ -961,13 +938,14 @@ fn upload_image(gpu: &Gpu, image: &Image, texels: ImageTexels, mips: Option<&[Im
         ImageTexels::Linear => wgpu::TextureFormat::Rgba8Unorm,
         ImageTexels::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         ImageTexels::Signed => {
-            for level in &mut levels {
-                level.iter_mut().for_each(|byte| *byte = byte.wrapping_sub(128));
-            }
+            bytes.iter_mut().for_each(|byte| *byte = byte.wrapping_sub(128));
             wgpu::TextureFormat::Rgba8Snorm
         }
     };
-    Some(upload(gpu, width as u32, height as u32, format, &levels))
+    let (width, height) = (u32::try_from(base.width).ok()?, u32::try_from(base.height).ok()?);
+    textures::upload_raw(gpu, format, textures::TextureKind::D2, width, height, levels, blam_tags::bitmap::SubresourceOrder::ChainMajor, &bytes)
+        .ok()
+        .map(|texture| texture.view)
 }
 
 #[cfg(test)]
@@ -988,12 +966,5 @@ mod tests {
         assert!((to_pixel_x(1.0) - 700.0).abs() < 1e-3);
         assert!((to_pixel_y(1.0) - 50.0).abs() < 1e-3);
         assert!((to_pixel_y(-1.0) - 450.0).abs() < 1e-3);
-    }
-
-    /// A mip level halves each side, odd sides keeping their last texel.
-    #[test]
-    fn a_mip_level_averages_its_quarters() {
-        let rgba: Vec<u8> = [0u8, 100, 200].iter().flat_map(|value| [*value; 4]).collect();
-        assert_eq!(half(&rgba, 3, 1), vec![50; 4]);
     }
 }

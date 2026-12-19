@@ -509,3 +509,69 @@ fn halo_2_and_ce_widgets_name_the_fields_a_move_writes() {
         assert_eq!((at.hud.as_deref(), at.steps.as_slice()), (Some(r"ui\hud\master rounds"), &[("number elements", 0)][..]));
     }
 }
+
+/// The options of the enum or flags `field_enum` in a game's definitions,
+/// as the editors show them.
+fn options(game: &str, group: &str, field_enum: &str) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions").join(game).join(format!("{group}.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let definition: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let options = definition["enums_flags"][field_enum]["options"].as_array().unwrap_or_else(|| panic!("{game} {group}: {field_enum}"));
+    options.iter().map(|option| super::read::plain(option.as_str().unwrap())).collect()
+}
+
+/// Every game value that rests at nothing is spelled as a game's input
+/// list spells it, but the few Halo 2's shaders name themselves.
+#[test]
+fn rest_values_are_named_as_the_games_name_them() {
+    let gen3 = ["halo3_mcc", "halo3odst_mcc", "haloreach_mcc"];
+    let mut names: Vec<String> =
+        gen3.iter().flat_map(|game| options(game, "chud_definition", "chud_render_external_input_enum")).collect();
+    names.extend(options("halo2_mcc", "new_hud_definition", "input 1"));
+    let shaders = [super::layout::ELITE, "emblem_toggle_foreground", "hud_wp_theta", "hud_wp_os_amt"];
+    for rest in super::layout::AT_REST {
+        assert!(names.iter().any(|name| name == rest) || shaders.contains(rest), "no game has {rest:?}");
+    }
+}
+
+/// Halo 3's, ODST's and Reach's `window state` and `res flags` options all
+/// name a screen mode, whatever order they come in.
+#[test]
+fn every_window_state_names_a_screen_mode() {
+    for (game, field_enum) in [
+        ("halo3_mcc", "chud_window_state_enum"),
+        ("halo3odst_mcc", "chud_window_state_enum"),
+        ("haloreach_mcc", "chud_curvature_res_flags"),
+    ] {
+        for option in options(game, "chud_definition", field_enum) {
+            assert!(super::read::ScreenMode::named(&option).is_some(), "{game}: {option:?}");
+        }
+    }
+}
+
+/// With the gen3 kits set: every shader type a kit's HUDs use finds its
+/// file in the kit's HUD globals by name.
+#[test]
+fn every_huds_shaders_are_found_by_name() {
+    for game in [GameId::HaloReach, GameId::Halo3, GameId::Halo3Odst] {
+        let Some((source, root)) = kit_source(game).zip(kit_root(game)) else { continue };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let globals = super::read::read_hud_globals(&reader, 0);
+        let folder = crate::core::folder_merge::matching_path_under(&root, &["ui", "chud"]).unwrap().expect("the kit's HUDs");
+        let mut read = 0;
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "chud_definition") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let Ok(tag) = reader.load(&format!(r"ui\chud\{name}"), "chud_definition", *b"chdt") else { continue };
+            read += 1;
+            let hud = super::read::read_hud_definition(&reader, &tag);
+            for render in hud.collections.iter().flat_map(|collection| &collection.widgets).filter_map(|widget| widget.base.render.as_ref()) {
+                assert!(globals.shader_file(render).is_some(), "{game:?} {name}: no file for {:?}", render.shader_name);
+            }
+        }
+        assert!(read > 0, "{game:?}: no HUDs read");
+    }
+}

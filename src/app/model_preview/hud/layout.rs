@@ -110,17 +110,7 @@ pub(crate) const SHOW_EVERY_WIDGET: &str = "\u{1}show every widget";
 /// a Hidden group only by a screen mode's.
 pub(crate) fn shows(base: &Base, states: &GameStates) -> bool {
     if states.contains(SHOW_EVERY_WIDGET) {
-        let screen = |condition: &super::read::Condition| {
-            [
-                ScreenMode::FullscreenWide,
-                ScreenMode::FullscreenStandard,
-                ScreenMode::Halfscreen,
-                ScreenMode::QuarterscreenWide,
-                ScreenMode::QuarterscreenStandard,
-            ]
-            .iter()
-            .any(|mode| mode.conditions().contains(&condition.name.as_str()))
-        };
+        let screen = |condition: &super::read::Condition| ScreenMode::named(&condition.name).is_some();
         let met = |condition: &super::read::Condition| states.contains(&condition.name) != condition.invert;
         let active = base.states.active.iter().all(|group| {
             group.is_empty() || group.iter().any(|condition| !screen(condition) || met(condition))
@@ -160,7 +150,7 @@ pub(crate) fn missing(tree: &StateTree, states: &GameStates) -> Vec<String> {
 pub(crate) fn placement_for(placements: &[Placement], mode: ScreenMode) -> Option<&Placement> {
     placements
         .iter()
-        .find(|placement| placement.modes & mode.bit() != 0)
+        .find(|placement| placement.modes.covers(mode))
         .or_else(|| placements.first())
 }
 
@@ -461,9 +451,6 @@ impl Values {
     }
 }
 
-/// What a game value reads when the preview has no game to ask: nothing
-/// targeted, no bloom, damage, heat or charge; ammo, health, shields and
-/// energy full.
 /// Whether an input is a count of things rather than a share from 0 to 1:
 /// a grenade count, which reads as the number of grenades.
 pub(crate) fn is_count(name: &str) -> bool {
@@ -492,6 +479,9 @@ pub(crate) const MOST_GRENADES: f32 = 4.0;
 /// multiplayer Elites') colours and plates.
 pub(crate) const ELITE: &str = "hud_elite";
 
+/// What a game value reads when the preview has no game to ask: nothing
+/// targeted, no bloom, damage, heat or charge; ammo, health, shields and
+/// energy full.
 pub(crate) fn default_external(name: &str) -> f32 {
     // A full magazine and its spares, until the weapon says.
     match name {
@@ -504,17 +494,74 @@ pub(crate) fn default_external(name: &str) -> f32 {
     if is_count(name) {
         return 2.0;
     }
-    const AT_REST: &[&str] = &[
-        "zero", "autoaim", "error", "recent", "heat", "charge", "reload", "locking", "pickup",
-        "distance", "timer", "elevation", "airstrike", "impulse", "camera",
-        // Halo 2's: playing as an Elite (the Dervish's colours), a waypoint's
-        // turn and how far off screen it is, an emblem's pieces.
-        "elite", "theta", "_os_", "emblem",
-        // Halo 2's time spent on a depleted shield or an overheat.
-        "time on",
-    ];
-    if AT_REST.iter().any(|word| name.contains(word)) { 0.0 } else { 1.0 }
+    let at_rest = AT_REST.contains(&name) || name.ends_with("grenade pickup") || name == "<grenade> pickup";
+    if at_rest { 0.0 } else { 1.0 }
 }
+
+/// The game values that read nothing at rest, as the games' input lists
+/// name them.
+pub(crate) const AT_REST: &[&str] = &[
+    // Reach's, Halo 3's and ODST's `chud_render_external_input_enum`.
+    "zero",
+    "impulse value",
+    "health recent damage",
+    "unshielded recent damage",
+    "shield recent damage",
+    "shield recent damage 2",
+    "shield recent damage 3",
+    "shield recent damage 4",
+    "vehicle boost recharge",
+    "camera yaw",
+    "camera pitch",
+    "camera roll",
+    "game heat",
+    "out of bounds timer",
+    "autoaim",
+    "weapon heat",
+    "weapon heat percentage",
+    "weapon charge",
+    "weapon reload percentage",
+    "weapon pickup",
+    "weapon ammo pickup",
+    "weapon autoaim scale",
+    "weapon autoaim target",
+    "weapon autoaim target distance",
+    "weapon barrel error scale",
+    "weapon barrel pinned error scale",
+    "locking amount",
+    "airstrike distance to target",
+    "airstrike warmup time",
+    "airstrike launches left",
+    "airstrike launch state",
+    "flava tgt. distance",
+    "flava tgt. elevation",
+    "<player> distance",
+    "<scripted object> recent body damage",
+    "<scripted object> recent shield damage",
+    "<scripted object> distance",
+    "<scripted object> elevation",
+    "user placed waypoint distance",
+    // As ODST spells it.
+    "beacno waypoint distance",
+    "survival mode bonus round timer",
+    "s.f. buffered theta",
+    "s.f. curr. pos. theta",
+    "s.f. record start theta",
+    // Halo 2's widget inputs: the time since a shield was depleted or a
+    // weapon overheated among them.
+    "UNIT autoaimed",
+    "UNIT time on dpl shld",
+    "WEAPON heat",
+    "WEAPON overheated",
+    "WEAPON time on overheat",
+    "WEAPON locking fraction",
+    // What its HUD shaders ask for by name: playing as an Elite, an
+    // emblem's pieces, a waypoint's turn and how far off screen it is.
+    ELITE,
+    "emblem_toggle_foreground",
+    "hud_wp_theta",
+    "hud_wp_os_amt",
+];
 
 /// The value of `track` at `time`, straight between keyframes and held
 /// past either end; `rest` where it has none.
@@ -992,7 +1039,7 @@ mod tests {
 
     fn placement(anchor: &str, origin: [f32; 2], offset: [f32; 2]) -> Placement {
         Placement {
-            modes: 0,
+            modes: super::super::read::ScreenModes::NONE,
             anchor: anchor.to_owned(),
             origin,
             offset,
@@ -1272,15 +1319,15 @@ mod tests {
     /// Fullscreen keeps its authored size.
     #[test]
     fn split_screen_scales_evenly() {
-        use super::super::read::{HudGlobals, ScreenMode};
+        use super::super::read::{HudGlobals, ScreenMode, ScreenModes};
         let half = Curvature {
-            modes: ScreenMode::Halfscreen.bit(),
+            modes: ScreenModes::of(&[ScreenMode::Halfscreen]),
             virtual_size: [1152.0, 400.0],
             safe_frame: [0.9, 0.9],
             ding: [5.0 / 1152.0, 19.0 / 400.0],
             ..Curvature::flat()
         };
-        let full = Curvature { modes: ScreenMode::FullscreenWide.bit(), ..Curvature::flat() };
+        let full = Curvature { modes: ScreenModes::of(&[ScreenMode::FullscreenWide]), ..Curvature::flat() };
         let globals = HudGlobals { curvatures: vec![full, half], ..HudGlobals::default() };
         let curvature = globals.curvature(ScreenMode::Halfscreen);
         let [_, _, width, height] = safe_area([1920.0, 540.0], &curvature);

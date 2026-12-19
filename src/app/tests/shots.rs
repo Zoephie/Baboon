@@ -1133,27 +1133,19 @@ fn app_shots_of_the_theme_editor() {
 }
 
 /// Reach's assault rifle HUD in its HUD Preview tab, as `app_hud_ar.png` in
-/// `BABOON_APP_SHOTS`, with `BLAM_TEST_HREK` naming the kit's tags.
+/// `BABOON_APP_SHOTS`, with `BLAM_TEST_HREK` naming the kit's tags
+/// (or `BABOON_SHOT_GAME` another game, read from its own kit's variable).
 /// `BABOON_SHOT_TAG` names another HUD, or a weapon, vehicle or biped
 /// whose HUD Preview tab is shot, its `BABOON_SHOT_HUD`th HUD.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_a_hud_preview() {
-    let (Some(dir), Ok(root)) = (
-        std::env::var_os("BABOON_APP_SHOTS"),
-        std::env::var("BLAM_TEST_HREK"),
-    ) else {
+    let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
         return;
     };
-    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
     let dir = std::path::PathBuf::from(dir);
-    let tag = std::env::var("BABOON_SHOT_TAG").unwrap_or_else(|_| "ui/chud/assault_rifle.chud_definition".to_owned());
-    let mut h = Harness::shooting().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
-    h.frame(Vec::new());
-    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
-    // `BABOON_SHOT_GAME` (`h3`, `odst`) reads the kit at `BLAM_TEST_HREK`
-    // as that game's.
+    // `BABOON_SHOT_GAME` (`h3`, `odst`, `h2`, `ce`) shoots that game's HUD.
     let game = match std::env::var("BABOON_SHOT_GAME").as_deref() {
         Ok("h3") => GameId::Halo3,
         Ok("odst") => GameId::Halo3Odst,
@@ -1161,6 +1153,15 @@ fn app_shots_of_a_hud_preview() {
         Ok("ce") => GameId::HaloCe,
         _ => GameId::HaloReach,
     };
+    let root = crate::core::test_kits::kit_tags(game);
+    if !root.is_dir() {
+        return crate::core::test_kits::skip_missing_kit_file(game.as_str(), &root);
+    }
+    let root = std::path::PathBuf::from(root.to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR));
+    let tag = std::env::var("BABOON_SHOT_TAG").unwrap_or_else(|_| "ui/chud/assault_rifle.chud_definition".to_owned());
+    let mut h = Harness::shooting().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
+    h.frame(Vec::new());
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
     let entries = install_kit_subtree(&mut h, &root, game, &subtree);
     let key = entry_ending_with(&entries, &tag).key.clone();
     h.app.select_entry(key.clone(), &h.ctx.clone());
@@ -1231,6 +1232,11 @@ fn app_shots_of_a_hud_preview() {
     if std::env::var_os("BABOON_SHOT_GUIDES").is_some() {
         hud.show_guides_for_shot();
     }
+    // Read on a worker thread: shoot once it's done.
+    let read_key = key.clone();
+    frames_until(&mut h, "the HUD read", move |h| {
+        h.app.views[id].caches.model_previews.get(&read_key).is_some_and(|preview| preview.hud.is_read_for_shot())
+    });
     h.idle(10);
     // `BABOON_SHOT_OPEN` and `BABOON_SHOT_HIDE` name widget groups (by
     // comma) to open out, and to switch off, in the Widgets card.

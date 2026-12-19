@@ -27,17 +27,6 @@ pub(crate) enum ScreenMode {
 }
 
 impl ScreenMode {
-    /// Its bit in a `window state` or `res flags` field.
-    pub(crate) fn bit(self) -> u32 {
-        match self {
-            Self::FullscreenWide => 1,
-            Self::FullscreenStandard => 2,
-            Self::Halfscreen => 4,
-            Self::QuarterscreenWide => 8,
-            Self::QuarterscreenStandard => 16,
-        }
-    }
-
     /// The player's window's shape, width over height.
     pub(crate) fn aspect(self) -> f32 {
         match self {
@@ -79,17 +68,47 @@ impl ScreenMode {
         Self::QuarterscreenStandard,
     ];
 
-    /// The modes a `window state` or `res flags` field covers, as
-    /// [`Self::bit`]s, read by its options' names: Reach's
-    /// (`fullscreen wide`...) and Halo 3's and ODST's (`720p fullscreen`...)
-    /// come in different orders, so their bit numbers can't be shared.
-    fn of_flag_names(holder: TagStruct<'_>, field: &str) -> u32 {
-        holder.read_flag_names(field).map_or(0, |names| {
-            names.iter().fold(0, |all, (_, name)| {
-                let name = plain(name);
-                Self::ALL.iter().find(|mode| mode.conditions().contains(&name.as_str())).map_or(all, |mode| all | mode.bit())
-            })
-        })
+    /// The mode a condition or flag names, if it names one.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.conditions().contains(&name))
+    }
+}
+
+/// The screen modes a placement or curvature covers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ScreenModes([bool; ScreenMode::ALL.len()]);
+
+impl ScreenModes {
+    /// None of them.
+    pub(crate) const NONE: Self = Self([false; ScreenMode::ALL.len()]);
+    /// Every one.
+    pub(crate) const ALL: Self = Self([true; ScreenMode::ALL.len()]);
+
+    pub(crate) const fn of(modes: &[ScreenMode]) -> Self {
+        let mut all = Self::NONE;
+        let mut index = 0;
+        while index < modes.len() {
+            all.0[modes[index] as usize] = true;
+            index += 1;
+        }
+        all
+    }
+
+    pub(crate) fn covers(self, mode: ScreenMode) -> bool {
+        self.0[mode as usize]
+    }
+
+    /// Those a `window state` or `res flags` field sets, read by its
+    /// options' names: Reach's (`fullscreen wide`...) and Halo 3's and
+    /// ODST's (`720p fullscreen`...) come in different orders.
+    fn of_flags(holder: TagStruct<'_>, field: &str) -> Self {
+        let mut all = Self::NONE;
+        for (_, name) in holder.read_flag_names(field).into_iter().flatten() {
+            if let Some(mode) = ScreenMode::named(&plain(&name)) {
+                all.0[mode as usize] = true;
+            }
+        }
+        all
     }
 }
 
@@ -125,8 +144,8 @@ impl States {
 /// Where a widget or collection sits in one or more screen modes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Placement {
-    /// The `window state` bits it covers; none means it is the default.
-    pub(crate) modes: u32,
+    /// The `window state`s it covers; none means it is the default.
+    pub(crate) modes: ScreenModes,
     /// As `chud_anchor_type_enum` names it: `"top right"`, `"crosshair"`.
     pub(crate) anchor: String,
     /// The pivot, -1 to 1 on each axis from the left or top edge.
@@ -184,9 +203,6 @@ pub(crate) struct FieldsAt {
 /// How a widget is shaded: its shader type and what feeds its inputs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Render {
-    /// The index of `chud_shader_type_enum`, the globals' `shaders`
-    /// element to fall back on.
-    pub(crate) shader_type: usize,
     /// That type's name (`meter`, `crosshair`), which names its file.
     pub(crate) shader_name: String,
     pub(crate) custom_colors: [[f32; 4]; 4],
@@ -408,6 +424,21 @@ pub(crate) struct HudDefinition {
 }
 
 impl HudDefinition {
+    /// `widget` added to the collection called `group`, made when it's the
+    /// first: Halo 2's and CE's HUDs keep their widgets in none.
+    pub(crate) fn add(&mut self, group: &str, widget: Widget) {
+        match self.collections.iter_mut().find(|collection| collection.base.name == group) {
+            Some(collection) => collection.widgets.push(widget),
+            None => self.collections.push(Collection {
+                base: Base { name: group.to_owned(), ..Base::default() },
+                widgets: vec![widget],
+                source: self.collections.len(),
+                layer: Layer::default(),
+                datasource: None,
+            }),
+        }
+    }
+
     /// Every condition any widget or collection names, sorted, once each.
     /// Draws each grenade collection once per grenade the game globals
     /// list (`grenades`, by name: "frag grenade"), as the game does: each
@@ -456,7 +487,7 @@ impl HudDefinition {
 /// for the screen modes it covers.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Curvature {
-    pub(crate) modes: u32,
+    pub(crate) modes: ScreenModes,
     /// TL, CL, BL, TM, CM, BM, TR, CR, BR: where the corners, edge midpoints
     /// and centre of the HUD land, -1 to 1.
     pub(crate) points: [[f32; 2]; 9],
@@ -609,7 +640,7 @@ impl Curvature {
             *point = [(index / 3) as f32 - 1.0, (index % 3) as f32 - 1.0];
         }
         Self {
-            modes: 0,
+            modes: ScreenModes::NONE,
             points,
             virtual_size: [1280.0, 720.0],
             safe_frame: [1.0, 1.0],
@@ -673,31 +704,56 @@ impl Curvature {
 }
 
 impl HudGlobals {
+    /// A game's with no HUD globals tag (Halo 2, CE): a flat screen in each
+    /// mode, `high` units high and as wide as the mode's shape, finished by
+    /// `finish`.
+    pub(crate) fn flat(high: f32, finish: impl Fn(Curvature) -> Curvature) -> Self {
+        let curvatures = ScreenMode::ALL
+            .into_iter()
+            .map(|mode| {
+                finish(Curvature {
+                    modes: ScreenModes::of(&[mode]),
+                    virtual_size: [(high * mode.aspect()).round(), high],
+                    title_safe: 0.0,
+                    ..Curvature::flat()
+                })
+            })
+            .collect();
+        Self { skins: 1, curvatures, ..Self::default() }
+    }
+
     /// The curvature for `mode`: the first that covers it, else the first.
     pub(crate) fn curvature(&self, mode: ScreenMode) -> Curvature {
         self.curvatures
             .iter()
-            .find(|curvature| curvature.modes & mode.bit() != 0)
+            .find(|curvature| curvature.modes.covers(mode))
             .or_else(|| self.curvatures.first())
             .cloned()
             .map_or_else(Curvature::flat, |curvature| Curvature { split: mode.split(), ..curvature })
             .evened(mode)
     }
 
-    /// The skin colour a colour output names, if the globals have one.
-    /// The shader file `render` draws with: the one named for its shader
-    /// type (`meter` is `chud_meter`), which the globals' list doesn't keep
-    /// in the type's order; else the list's entry at the type's index.
+    /// The shader file `render` draws with, of those the globals list: the
+    /// one named for its shader type (`meter shield` is
+    /// `chud_meter_shield`), or the type's own where they differ.
     pub(crate) fn shader_file(&self, render: &Render) -> Option<&str> {
-        let named = format!("chud_{}", render.shader_name.replace(' ', "_"));
-        self.shader_files
-            .iter()
-            .flatten()
-            .find(|file| **file == named)
-            .or_else(|| self.shader_files.get(render.shader_type)?.as_ref())
-            .map(String::as_str)
+        let listed = |named: &str| self.shader_files.iter().flatten().find(|file| *file == named).map(String::as_str);
+        let name = render.shader_name.strip_suffix(" (don't use)").unwrap_or(&render.shader_name);
+        listed(&format!("chud_{}", name.replace([' ', '-'], "_"))).or_else(|| {
+            listed(match name {
+                // Reach's: its globals list no `chud_really_simple`.
+                "really simple" => "chud_cheap",
+                "anti-alias" => "chud_simple",
+                "d-dmg" => "chud_directional_damage",
+                "ddamage apply" => "chud_directional_damage_apply",
+                "navpoints" => "chud_navpoint",
+                "distortion and blur" => "chud_turbulence",
+                _ => return None,
+            })
+        })
     }
 
+    /// The skin colour a colour output names, if the globals have one.
     pub(crate) fn color(&self, name: &str) -> Option<[f32; 4]> {
         // Reach spells one of its fields `crosshair enemy)`.
         // Render data names some by their first word: "highlight" is the
@@ -718,14 +774,7 @@ pub(crate) fn plain(name: &str) -> String {
 }
 
 pub(crate) fn enum_name(holder: TagStruct<'_>, field: &str) -> String {
-    holder.read_enum_name(field).map(|name| plain(&name)).unwrap_or_default()
-}
-
-fn enum_index(holder: TagStruct<'_>, field: &str) -> usize {
-    holder
-        .read_int_any(field)
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or(0)
+    holder.read_enum_option(field).unwrap_or_default()
 }
 
 /// The engine's font id (its `global_font_id`, the font package's own
@@ -749,7 +798,7 @@ fn font_id(widget: TagStruct<'_>) -> usize {
     ];
     let name = enum_name(widget, "font type");
     let name = name.strip_suffix(" font").unwrap_or(&name);
-    IDS.iter().position(|id| *id == name).unwrap_or_else(|| enum_index(widget, "font type"))
+    IDS.iter().position(|id| *id == name).unwrap_or(0)
 }
 
 /// A bitmap widget's `manual texture coordinates`, when it sets them.
@@ -768,9 +817,19 @@ pub(crate) fn has_flag(holder: TagStruct<'_>, field: &str, flag: &str) -> bool {
         .is_some_and(|names| names.iter().any(|(_, name)| plain(name) == flag))
 }
 
-fn point(holder: TagStruct<'_>, field: &str) -> [f32; 2] {
-    let point = holder.read_point2d(field);
-    [point.x, point.y]
+/// A `real_point_2d` or (Halo 2's and CE's offsets) `point_2d` field; zero
+/// where it is neither.
+pub(crate) fn point(holder: TagStruct<'_>, field: &str) -> [f32; 2] {
+    holder.field(field).and_then(|field| field.value()).as_ref().and_then(point_of).unwrap_or([0.0; 2])
+}
+
+/// A point field's value, real or whole.
+pub(crate) fn point_of(value: &TagFieldData) -> Option<[f32; 2]> {
+    match value {
+        TagFieldData::RealPoint2d(point) => Some([point.x, point.y]),
+        TagFieldData::Point2d(point) => Some([f32::from(point.x), f32::from(point.y)]),
+        _ => None,
+    }
 }
 
 /// The block `name` of `data`, or of the template tag `data`'s
@@ -845,7 +904,7 @@ fn read_flag_states(element: TagStruct<'_>) -> States {
 
 fn read_placement(element: TagStruct<'_>, index: usize, templated: bool) -> Placement {
     Placement {
-        modes: ScreenMode::of_flag_names(element, "window state"),
+        modes: ScreenModes::of_flags(element, "window state"),
         anchor: enum_name(element, "anchor type"),
         origin: point(element, "widget origin"),
         offset: point(element, "origin offset"),
@@ -859,7 +918,6 @@ fn read_placement(element: TagStruct<'_>, index: usize, templated: bool) -> Plac
 fn read_render(element: TagStruct<'_>) -> Render {
     let letters = ["A", "B", "C", "D", "E", "F"];
     Render {
-        shader_type: enum_index(element, "shader type"),
         shader_name: enum_name(element, "shader type"),
         custom_colors: std::array::from_fn(|index| argb(element, &format!("custom color {}", letters[index]))),
         custom_scalars: std::array::from_fn(|index| {
@@ -893,12 +951,6 @@ fn first_of<T>(
     own.first().map(|element| read(*element))
 }
 
-/// The field of `holder` whose shown name is `name`, for fields stored with
-/// a unit or other mark after it (`time offset:milliseconds`).
-fn field_named<'a>(holder: TagStruct<'a>, name: &str) -> Option<blam_tags::TagField<'a>> {
-    holder.fields().find(|field| plain(field.name()) == name)
-}
-
 /// The keyframes of `animation`'s first `track`, each read by `value`.
 fn track<T>(animation: TagStruct<'_>, name: &str, value: impl Fn(TagStruct<'_>) -> Option<T>) -> Track<T> {
     let Some(track) = elements(animation, name).into_iter().next() else {
@@ -912,7 +964,7 @@ fn track<T>(animation: TagStruct<'_>, name: &str, value: impl Fn(TagStruct<'_>) 
                 .and_then(|field| field.as_struct())
                 // Milliseconds, stored as a real or, in most of Reach's
                 // tags (the boot-up's), as a whole number.
-                .and_then(|base| match field_named(base, "time offset")?.value()? {
+                .and_then(|base| match base.field("time offset")?.value()? {
                     blam_tags::TagFieldData::Real(time) => Some(time),
                     _ => base.read_int_any("time offset").map(|time| time as f32),
                 })
@@ -1066,7 +1118,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                     base: read_base(reader, widget),
                     kind: WidgetKind::Bitmap {
                         bitmap: ref_path(widget, "bitmap"),
-                        sequence: enum_index(widget, "sequence index"),
+                        sequence: widget.read_int_any("sequence index").and_then(|index| usize::try_from(index).ok()).unwrap_or(0),
                         manual: manual_coordinates(widget),
                         mirror_horizontal: has_flag(widget, "flags", "mirror horizontal"),
                         mirror_vertical: has_flag(widget, "flags", "mirror vertical"),
@@ -1168,8 +1220,7 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                             .unwrap_or([(index / 3) as f32 - 1.0, (index % 3) as f32 - 1.0])
                     });
                     let integer = |field: &str| info.read_int_any(field).map_or(0.0, |value| value as f32);
-                    // Halo 3 bends by a sphere, and numbers its modes its own
-                    // way.
+                    // Halo 3 bends by a sphere.
                     let sphere = info.read_real("source fov y").map(|fov_y| {
                         Sphere::of(
                             fov_y,
@@ -1178,13 +1229,9 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                             [integer("virtual width"), integer("virtual height")],
                         )
                     });
-                    let (points, modes) = match &sphere {
-                        Some(sphere) => (sphere.points(), ScreenMode::of_flag_names(info, "res flags")),
-                        None => (points, ScreenMode::of_flag_names(info, "res flags")),
-                    };
                     Curvature {
-                        modes,
-                        points,
+                        modes: ScreenModes::of_flags(info, "res flags"),
+                        points: sphere.as_ref().map_or(points, Sphere::points),
                         virtual_size: [integer("virtual width"), integer("virtual height")],
                         safe_frame: [
                             info.read_real("global safe frame horiz.").unwrap_or(1.0),
@@ -1235,9 +1282,7 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                 .collect()
         })
         .unwrap_or_default();
-    let crosshair_location = reader
-        .load(r"globals\globals", "globals", *b"matg")
-        .ok()
+    let crosshair_location = super::sources::game_globals(reader)
         .and_then(|tag| elements(tag.root(), "player control").first().map(|control| point(*control, "crosshair location")))
         .unwrap_or([0.0, 0.0]);
     HudGlobals {
@@ -1258,7 +1303,7 @@ fn argb(root: TagStruct<'_>, name: &str) -> [f32; 4] {
 }
 
 /// A colour field's value as red, green, blue and alpha, 0 to 1.
-fn color_of(value: &TagFieldData) -> Option<[f32; 4]> {
+pub(crate) fn color_of(value: &TagFieldData) -> Option<[f32; 4]> {
     match value {
         TagFieldData::RealArgbColor(color) => Some([color.red, color.green, color.blue, color.alpha]),
         TagFieldData::ArgbColor(color) => {

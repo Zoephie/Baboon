@@ -53,7 +53,7 @@ pub(crate) struct FontPackage {
     glyphs: HashMap<u32, usize>,
 }
 
-fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+pub(super) fn u16_at(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
 }
 
@@ -61,7 +61,7 @@ fn i16_at(data: &[u8], at: usize) -> Option<i32> {
     u16_at(data, at).map(|value| i32::from(value as i16))
 }
 
-fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+pub(super) fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
@@ -150,18 +150,32 @@ impl FontPackage {
         let height = usize::try_from(i16_at(data, header + 2)?).ok()?;
         let origin = [i16_at(data, header + 4)?, i16_at(data, header + 6)?];
         let start = header + 8;
-        let pixels = unpack(data.get(start..start + packed)?, width * height);
-        let mut rgba = Vec::with_capacity(width * height * 4);
-        for pixel in pixels {
-            let nibble = |shift: u16| ((pixel >> shift) & 0xF) as u8 * 17;
-            rgba.extend_from_slice(&[nibble(8), nibble(4), nibble(0), nibble(12)]);
-        }
-        rgba.resize(width * height * 4, 0);
+        let rgba = glyph_rgba(data.get(start..start.checked_add(packed)?)?, width, height)?;
         Some(Glyph { advance, width, height, origin, rgba })
     }
 }
 
-/// A glyph's A4R4G4B4 texels from their packed bytes. Every texel shares
+/// The most texels a glyph has on a side: the largest fonts' are a few
+/// hundred, so past this the file is damaged.
+const MOST_GLYPH_SIDE: usize = 2048;
+
+/// A glyph's `width` × `height` RGBA texels from its packed bytes, any the
+/// bytes fall short of clear; `None` at a size no glyph has.
+pub(super) fn glyph_rgba(packed: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    if width > MOST_GLYPH_SIDE || height > MOST_GLYPH_SIDE {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for pixel in unpack(packed, width * height) {
+        let nibble = |shift: u16| ((pixel >> shift) & 0xF) as u8 * 17;
+        rgba.extend_from_slice(&[nibble(8), nibble(4), nibble(0), nibble(12)]);
+    }
+    rgba.resize(width * height * 4, 0);
+    Some(rgba)
+}
+
+/// A glyph's A4R4G4B4 texels from their packed bytes, as Halo 2's font
+/// files and the later games' packages both store them, runs crossing rows. Every texel shares
 /// the colour last given in full; alpha is stored in three bits. Each byte
 /// is one of:
 /// - `00nnnnnn`: `n` clear texels, or with `n` 0, a full texel in the
@@ -237,5 +251,13 @@ mod tests {
     #[test]
     fn unpacking_stops_at_the_glyph_size() {
         assert_eq!(unpack(&[0x7F], 4).len(), 4);
+    }
+
+    /// A glyph short of bytes is clear where they end, and one of a size a
+    /// damaged file gives isn't made room for.
+    #[test]
+    fn a_glyph_is_its_size_or_none() {
+        assert_eq!(glyph_rgba(&[0x41], 2, 1), Some(vec![255, 255, 255, 255, 0, 0, 0, 0]));
+        assert_eq!(glyph_rgba(&[0x41], 60_000, 60_000), None);
     }
 }

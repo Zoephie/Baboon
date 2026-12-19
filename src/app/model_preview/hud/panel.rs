@@ -657,6 +657,11 @@ impl HudPreviewState {
         self.background = ModelPreviewBackground::GreenScreen;
     }
 
+    /// For screenshots: the HUD is read, with no newer reading under way.
+    pub(in crate::app) fn is_read_for_shot(&self) -> bool {
+        self.built.is_some() && self.pending.is_none()
+    }
+
     /// For screenshots: every `time` animation played out, as long after
     /// the last change of state (the test clock barely moves).
     pub(in crate::app) fn settle_clock_for_shot(&mut self) {

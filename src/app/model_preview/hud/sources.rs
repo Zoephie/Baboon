@@ -2,14 +2,18 @@
 //! state's, a vehicle's or biped's HUD interfaces and each seat's, and a
 //! player biped's, which the globals' player representations pair with it.
 
+use std::sync::Arc;
+
 use blam_tags::TagFile;
 
 use blam_sim::tag_files::tag_fields::{bounds, elements, holder_of, ref_path};
 use crate::app::model_preview::load::TagReader;
 
-/// The game globals, whose player representations give each player biped
-/// its HUD.
-const GAME_GLOBALS_PATH: &str = r"globals\globals";
+/// The game globals: whose player representations give each player biped
+/// its HUD, the grenades and the crosshair's place.
+pub(crate) fn game_globals(reader: &TagReader) -> Option<Arc<TagFile>> {
+    reader.load(r"globals\globals", "globals", *b"matg").ok()
+}
 
 /// The skins' names, in the order the HUD globals list them.
 pub(crate) const SKIN_NAMES: [&str; 6] =
@@ -57,7 +61,7 @@ pub(crate) fn player_huds(reader: &TagReader, tag_path: &str) -> Vec<HudChoice> 
     };
     // A player biped's HUD, and the skin of its representation: the
     // globals list Spartan, Elite and Monitor as the skins are listed.
-    if let Ok(globals) = reader.load(GAME_GLOBALS_PATH, "globals", *b"matg") {
+    if let Some(globals) = game_globals(reader) {
         let own = tag_path_key(tag_path);
         // The block is named with its `@` mark.
         for (index, representation) in elements(globals.root(), "@player representation").into_iter().enumerate() {
@@ -122,14 +126,14 @@ pub(crate) fn own_huds(tag: &TagFile) -> Vec<HudChoice> {
 
 /// The HUD of the first grenade CE's game globals list.
 pub(crate) fn ce_grenade_hud(reader: &TagReader) -> Option<String> {
-    let globals = reader.load(GAME_GLOBALS_PATH, "globals", *b"matg").ok()?;
+    let globals = game_globals(reader)?;
     elements(globals.root(), "grenades").into_iter().find_map(|grenade| ref_path(grenade, "hud interface"))
 }
 
 /// The grenades the game globals list, by name ("frag grenade"), in their
 /// order: the order a HUD's grenade collection is drawn in.
 pub(crate) fn grenade_names(reader: &TagReader) -> Vec<String> {
-    let Ok(globals) = reader.load(GAME_GLOBALS_PATH, "globals", *b"matg") else {
+    let Some(globals) = game_globals(reader) else {
         return Vec::new();
     };
     elements(globals.root(), "grenades")
@@ -212,12 +216,9 @@ fn seat_label(marker: &str) -> String {
 
 /// A tag path compared without its case, extension or kind of slash.
 pub(crate) fn tag_path_key(path: &str) -> String {
-    let path = path.replace('/', "\\").to_ascii_lowercase();
-    let file_start = path.rfind('\\').map_or(0, |slash| slash + 1);
-    match path[file_start..].rfind('.') {
-        Some(dot) => path[..file_start + dot].to_owned(),
-        None => path,
-    }
+    let mut key = crate::core::tag_path::comparable(path);
+    key.truncate(crate::core::tag_path::without_extension(&key).len());
+    key
 }
 
 #[cfg(test)]
