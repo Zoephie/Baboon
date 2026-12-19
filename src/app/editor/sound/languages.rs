@@ -188,7 +188,7 @@ pub(super) fn is_fmod_language_game(game: Option<GameId>) -> bool {
     )
 }
 
-/// Whether an FMOD game's tool exports `sound` once per language. The tool
+/// Which FMOD bank supplies this sound. The tool
 /// decides by the sound's class, not its path: Halo 3's tool asserts
 /// `sound_class_default_get(sound->class_index)->is_multilingual()` (0x140f9c5b0)
 /// before its FMOD language export, and Ares `sound/sound_classes.inl:85-90`
@@ -196,7 +196,7 @@ pub(super) fn is_fmod_language_game(game: Option<GameId>) -> bool {
 /// with the flag are those of each kit's shipped
 /// `sound\sound_classes.sound_classes`; they are matched by the sound's own
 /// `class` option name, which its game's definition resolves.
-pub(super) fn sound_class_is_multilingual(sound: &TagFile, game: Option<GameId>) -> bool {
+pub(super) fn sound_bank_role(sound: &TagFile, game: Option<GameId>) -> Option<blam_tags::audio::banks::BankRole> {
     let classes: &[&str] = match game {
         Some(GameId::Halo3) => &[
             "unit_dialog",
@@ -224,12 +224,12 @@ pub(super) fn sound_class_is_multilingual(sound: &TagFile, game: Option<GameId>)
             "cinematic_dialog",
             "multiplayer_dialog",
         ],
-        _ => return false,
+        _ => return None,
     };
-    sound
-        .root()
-        .read_enum_option("class")
-        .is_some_and(|class| classes.iter().any(|name| class.eq_ignore_ascii_case(name)))
+    let root = sound.root();
+    let class = root.read_enum_option("class")?;
+    let multilingual = classes.iter().any(|name| class.eq_ignore_ascii_case(name));
+    Some(blam_tags::audio::banks::BankRole::of_class(multilingual))
 }
 
 pub(super) fn is_default_external_language(language: &str) -> bool {

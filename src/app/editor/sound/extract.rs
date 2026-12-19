@@ -36,6 +36,17 @@ pub(in crate::app::editor) struct RowSource<'a> {
     pub(in crate::app::editor) multi_pr: bool,
 }
 
+impl RowSource<'_> {
+    fn subsound(self, row: &SoundPermRow, role: Option<blam_tags::audio::banks::BankRole>) -> super::audio::FmodSubsound {
+        super::audio::FmodSubsound::new(
+            row_bank_id(self.sound_rel, self.multi_pr, row),
+            row.name_raw.clone(),
+            role,
+            self.language,
+        )
+    }
+}
+
 /// The play action for a permutation row (bank subsound / the permutation's own
 /// samples / a Halo 2 language entry). `None` if the audio can't be read.
 pub(in crate::app::editor) fn row_play_action(
@@ -46,9 +57,8 @@ pub(in crate::app::editor) fn row_play_action(
 ) -> Option<super::audio::SoundAction> {
     use super::audio::SoundAction;
     match &row.kind {
-        RowKind::Bank => Some(SoundAction::Play {
-            id: row_bank_id(source.sound_rel, source.multi_pr, row),
-            key: row.name.clone(),
+        RowKind::Bank(role) => Some(SoundAction::Play {
+            sound: source.subsound(row, *role),
             label: row.name.clone(),
             tags_root: tags_root.map(std::path::Path::to_path_buf),
         }),
@@ -105,11 +115,7 @@ pub(super) fn row_extract_source(
 ) -> Option<ExtractSource> {
     use super::audio::InlineCodec;
     match &row.kind {
-        RowKind::Bank => Some(ExtractSource::Bank {
-            id: row_bank_id(source.sound_rel, source.multi_pr, row),
-            key: row.name.clone(),
-            language: source.language.map(str::to_owned),
-        }),
+        RowKind::Bank(role) => Some(ExtractSource::Bank(source.subsound(row, *role))),
         RowKind::InlinePermutation {
             codec,
             channels,
@@ -258,7 +264,7 @@ pub(in crate::app) fn browser_sound_extract_items(
     let tags_root = layout.tags.as_path();
     let h2 = h2_sound_for_game(tag, game);
     let sound_rel = sound_tag_rel(abs_tag_path, tags_root);
-    let events = h4_event_names(tag);
+    let wwise = wwise_auditions(tag, game);
     let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), game);
     let shared_fmod_audio = sound_audio_is_shared(tag, game);
     let languages: Vec<Option<String>> = if all_languages {
@@ -286,14 +292,16 @@ pub(in crate::app) fn browser_sound_extract_items(
             // English audio must be read from the explicit English bank, even
             // though it is written under `data\` rather than `data_english\`.
             // Kits without a localized bank set still use the base FMOD banks.
-            let default = external
-                .iter()
-                .position(|language| is_default_external_language(language))
-                .map(|index| Some(external.remove(index)))
-                .unwrap_or(None);
-            std::iter::once(default)
-                .chain(external.into_iter().map(Some))
-                .collect()
+            // When only other locales are installed, an extra default
+            // request would copy the first locale into `data` a second time.
+            if external.is_empty() {
+                vec![None]
+            } else {
+                if let Some(index) = external.iter().position(|language| is_default_external_language(language)) {
+                    external[..=index].rotate_right(1);
+                }
+                external.into_iter().map(Some).collect()
+            }
         }
     } else {
         // A single-stream classic sound has no language: the shared picker's
@@ -314,14 +322,10 @@ pub(in crate::app) fn browser_sound_extract_items(
         let Some(base) = reimport_base_dir_lang(layout, abs_tag_path, data_language) else {
             continue;
         };
-        if !events.is_empty() {
-            items.extend(events.iter().map(|(_, name)| ExtractItem {
-                out_path: base.join(format!("{}.wav", sanitize_component(name))),
-                source: ExtractSource::Event {
-                    name: name.clone(),
-                    language: language.clone(),
-                },
-            }));
+        if !wwise.is_empty() {
+            items.extend(
+                wwise.iter().filter_map(|choice| choice.extract_item(&base, language.as_deref())),
+            );
             continue;
         }
         let source = RowSource {

@@ -349,11 +349,9 @@ fn h4_event_resolves_and_decodes() {
 /// Coverage audit (skip-if-absent): walk *every* `.sound` tag under a game's
 /// tags tree, compute each permutation's `fmod bank subsound id hash` exactly
 /// as the sound player does, and check it resolves in the FMOD banks. Reports
-/// id-coverage and, for id-misses, whether the legacy name lookup would have
-/// found *anything* — so a miss is attributed to a genuinely absent subsound
-/// vs. a hash/reconstruction gap. Run with:
-///   SND_TAGS_ROOT=/path/to/haloreach_mcc/tags \
-///     cargo test fmod_id_resolves_every_permutation -- --ignored --nocapture
+/// ID coverage and, for misses, whether a legacy name lookup would have
+/// found *anything*. A same-name match can be another level's recording.
+/// `bank_routing` checks the actual requests against the class-selected banks.
 #[test]
 #[ignore]
 fn fmod_id_resolves_every_permutation() {
@@ -460,11 +458,11 @@ fn fmod_id_resolves_every_permutation() {
         100.0 * by_id as f64 / perms.max(1) as f64
     );
     eprintln!("  resolved by name: {by_name} (legacy, ambiguous)");
-    eprintln!("  id-miss, name-hit (potential hash gap): {id_miss_name_hit}");
+    eprintln!("  id-miss, name-hit (unverified substitute): {id_miss_name_hit}");
     eprintln!("  id-miss, name-miss (subsound absent from bank): {absent}");
     eprintln!("  tags without a pitch-range block (Wwise/classic): {no_pr}");
     if !hash_gaps.is_empty() {
-        eprintln!("  sample hash gaps:");
+        eprintln!("  sample rejected name matches:");
         for g in &hash_gaps {
             eprintln!("    {g}");
         }
@@ -720,19 +718,19 @@ fn fmod_language_selection_resolves() {
 /// Exercise the same row classification, ID construction, queued action,
 /// bank resolution, and async decode used by the sound-player button.
 #[test]
-#[ignore]
+#[ignore = "read-only Halo 3 FMOD kit and an audio output device; set BLAM_TEST_H3EK"]
 fn h3_sound_player_action_reaches_playback() {
     let tags_root = crate::core::test_kits::h3ek_tags();
     let path = tags_root.join("sound/visual_fx/ambient_vehicle_destroyed_large.sound");
     if !path.exists() {
-        eprintln!("skip: set BLAM_TEST_H3EK");
+        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &path);
         return;
     }
     let tag = TagFile::read(&path).expect("read H3 sound tag");
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
     assert!(!rows.is_empty(), "sound tag has no permutations");
     assert!(
-        rows.iter().all(|row| matches!(row.kind, RowKind::Bank)),
+        rows.iter().all(|row| matches!(row.kind, RowKind::Bank(Some(blam_tags::audio::banks::BankRole::Shared)))),
         "H3 permutations must be bank-backed"
     );
     let rel = sound_tag_rel(&path, &tags_root).expect("tag-relative path");
@@ -744,14 +742,14 @@ fn h3_sound_player_action_reaches_playback() {
     };
     let play = row_play_action(&tag, &rows[0], source, Some(&tags_root))
         .expect("play action for H3 row");
-    let super::audio::SoundAction::Play { id, key, .. } = &play else {
+    let super::audio::SoundAction::Play { sound, .. } = &play else {
         panic!("H3 row did not create an FMOD play action");
     };
     let banks = blam_tags::audio::SoundBanks::open_pc(&tags_root).expect("open H3 banks");
-    let (bank_index, sub_index) = id
-        .and_then(|id| banks.resolve_by_id(id))
-        .or_else(|| banks.resolve(key))
-        .expect("resolve H3 player row");
+    let (bank_index, sub_index) = banks.resolve_by_id_in(
+        sound.id.expect("a path-backed sound must have an ID"),
+        Some(blam_tags::audio::banks::BankRole::Shared),
+    ).expect("resolve the exact H3 SFX subsound");
     let pcm = banks.decode(bank_index, sub_index).expect("decode H3 player row");
     let peak = pcm
         .samples
@@ -761,20 +759,26 @@ fn h3_sound_player_action_reaches_playback() {
         .unwrap_or(0);
     assert!(peak > 64, "resolved H3 player row decoded to silence");
     let duration = pcm.duration_secs();
-    let mut audio = super::audio::AudioState::default();
-    audio.pending.push_back(play.into());
-    audio.process(&egui::Context::default());
-    audio.wait_for_audio_jobs();
-    assert!(
-        audio.status_text().is_some_and(|status| status.starts_with('\u{25B6}')),
-        "normal player path did not reach playback: {:?}",
-        audio.status
-    );
-    // Keep the ignored manual/integration test's output stream alive long
-    // enough for the device to render the queued voice.
-    std::thread::sleep(std::time::Duration::from_secs_f32(
-        duration.clamp(0.25, 10.0) + 0.5,
-    ));
+    let frames = pcm.frame_count();
+    super::audio::with_muted_test_output(move |audio| {
+        audio.pending.push_back(play.into());
+        super::audio::process_until_fmod_opened(audio);
+        audio.wait_for_audio_jobs();
+        assert!(
+            audio.status_text().is_some_and(|status| status.starts_with('\u{25B6}')),
+            "normal player path did not reach playback: {:?}",
+            audio.status
+        );
+        let played = audio.playback(None).expect("the decoded voice is loaded");
+        assert_eq!(played.waveform.frames() as usize, frames);
+        assert!(played.waveform.pcm().samples == pcm.samples, "different PCM reached the player");
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs_f32(duration.clamp(0.25, 10.0) + 0.5);
+        while audio.playback(None).unwrap().position == 0.0 {
+            assert!(std::time::Instant::now() < deadline, "the device never consumed a frame");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
 }
 
 #[test]
@@ -853,17 +857,20 @@ fn h3_all_language_extraction_reads_the_explicit_english_bank() {
     );
     assert!(items.iter().any(|item| matches!(
         &item.source,
-        ExtractSource::Bank { language: Some(language), .. }
-            if language.eq_ignore_ascii_case("english")
+        ExtractSource::Bank(sound)
+            if sound.language.as_deref() == Some("english")
     )));
     assert!(!items.iter().any(|item| matches!(
-        item.source,
-        ExtractSource::Bank { language: None, .. }
+        &item.source,
+        ExtractSource::Bank(sound) if sound.language.is_none()
     )));
     let mut item_languages = items
         .iter()
         .filter_map(|item| match &item.source {
-            ExtractSource::Bank { language, .. } => language.clone(),
+            ExtractSource::Bank(sound) => {
+                assert_eq!(sound.role, Some(blam_tags::audio::banks::BankRole::Localized));
+                sound.language.clone()
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -887,8 +894,9 @@ fn h3_all_language_extraction_reads_the_explicit_english_bank() {
     );
     assert!(!sfx_items.is_empty());
     assert!(sfx_items.iter().all(|item| matches!(
-        item.source,
-        ExtractSource::Bank { language: None, .. }
+        &item.source,
+        ExtractSource::Bank(sound) if sound.language.is_none()
+            && sound.role == Some(blam_tags::audio::banks::BankRole::Shared)
     )));
     assert!(sfx_items.iter().all(|item| item.out_path.starts_with(
         tags_root.parent().unwrap().join("data")

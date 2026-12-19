@@ -394,11 +394,11 @@ pub(super) fn draw_clip_player(
             edit.sound.requests
                 .push_for_clip(SoundAction::SetRegion(None), clips[selected].id.clone());
         }
+        select_clip(ui.ctx(), &mut edit.sound.requests, selection_id, &clips[index].id);
         if playing && !queued_play_for(edit, clips, index) {
             queue_play(edit, clips, index, play);
         }
         selected = index;
-        ui.data_mut(|data| data.insert_temp(selection_id, clips[selected].id.clone()));
     }
     let clip = &clips[selected];
     let loaded = loaded.filter(|playback| playback.clip.as_deref() == Some(clip.id.as_str()));
@@ -555,6 +555,18 @@ pub(super) fn draw_clip_player(
         }
     }
     selected
+}
+
+/// Publish a user selection even if reading the new clip fails. Otherwise
+/// a pending decode for the previous selection can still start playing.
+pub(super) fn select_clip(
+    ctx: &egui::Context,
+    requests: &mut crate::app::audio::SoundRequests<'_>,
+    selection: egui::Id,
+    clip: &str,
+) {
+    ctx.data_mut(|data| data.insert_temp(selection, clip.to_owned()));
+    requests.push_for_clip(SoundAction::SelectClip, clip.to_owned());
 }
 
 /// A card player's clips, each with the play it starts, for the mini player

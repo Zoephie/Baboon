@@ -1,6 +1,8 @@
 //! The permutation model: rows, chained pieces, banks and the H2 sound for a game.
 
 use super::*;
+use blam_sim::sound::sound_commands::ExternalSourceBinding;
+use blam_sim::sound::sound_definitions::{ExternalVoiceEmitter, read_wwise_sound_events};
 
 /// The `sound` (`snd!`) tag group.
 pub(in crate::app) fn is_sound_group(group_tag: u32) -> bool {
@@ -11,7 +13,7 @@ pub(in crate::app) fn is_sound_group(group_tag: u32) -> bool {
 /// samples stored on the permutation itself (Halo CE, and Halo 2's older
 /// layout), or Halo 2's per-language entries (see [`H2Sound`]).
 pub(in crate::app::editor) enum RowKind {
-    Bank,
+    Bank(Option<blam_tags::audio::banks::BankRole>),
     /// The permutation's own `samples`. CE stores them in one of four formats
     /// (PCM / Xbox-ADPCM / IMA-ADPCM / Ogg Vorbis), so the codec is read from
     /// the tag rather than assumed.
@@ -232,6 +234,112 @@ pub(in crate::app::editor) fn h4_event_names(tag: &TagFile) -> Vec<(&'static str
     out
 }
 
+/// A Wwise audition choice, including the nonplayable state of an external
+/// tag with no usable authored variants.
+pub(super) enum WwiseAudition {
+    Event { field: &'static str, name: String },
+    External { event_name: String, binding: Option<ExternalSourceBinding> },
+}
+
+impl WwiseAudition {
+    pub(super) fn event_name(&self) -> &str {
+        match self {
+            Self::Event { name, .. } => name,
+            Self::External { event_name, .. } => event_name,
+        }
+    }
+
+    pub(super) fn play_action(
+        &self,
+        label: &str,
+        tags_root: Option<&std::path::Path>,
+        language: Option<&str>,
+    ) -> Option<super::audio::SoundAction> {
+        use super::audio::SoundAction;
+
+        let tags_root = tags_root.map(std::path::Path::to_path_buf);
+        let label = label.to_owned();
+        let language = language.map(str::to_owned);
+        match self {
+            Self::Event { name, .. } => Some(SoundAction::PlayEvent {
+                event_name: name.clone(),
+                language,
+                label,
+                tags_root,
+            }),
+            Self::External { event_name, binding } => Some(SoundAction::PlayExternalEvent {
+                event_name: event_name.clone(),
+                binding: binding.as_ref()?.clone(),
+                language,
+                label,
+                tags_root,
+            }),
+        }
+    }
+
+    /// Use the same named event or authored binding as audition. An external
+    /// event without a usable descriptor can't be exported as a named event.
+    pub(super) fn extract_item(
+        &self,
+        base: &std::path::Path,
+        language: Option<&str>,
+    ) -> Option<ExtractItem> {
+        let language = language.map(str::to_owned);
+        let (filename, source) = match self {
+            Self::Event { name, .. } => (
+                format!("{}.wav", sanitize_component(name)),
+                ExtractSource::Event { name: name.clone(), language },
+            ),
+            Self::External { event_name, binding } => {
+                let binding = binding.as_ref()?;
+                let leaf = binding.voice_path.rsplit(['\\', '/']).next().unwrap_or_default();
+                // The descriptor path is metadata; write one flat filename.
+                let stem = leaf.rsplit_once('.')
+                    .filter(|(_, ext)| ext.eq_ignore_ascii_case("wav"))
+                    .map_or(leaf, |(stem, _)| stem);
+                let filename = format!(
+                    "{}_variant_{}_{}.wav",
+                    sanitize_component(stem),
+                    binding.variant + 1,
+                    binding.file_id,
+                );
+                let source = ExtractSource::ExternalEvent {
+                    name: event_name.clone(),
+                    binding: binding.clone(),
+                    language,
+                };
+                (filename, source)
+            }
+        };
+        Some(ExtractItem { out_path: base.join(filename), source })
+    }
+}
+
+/// Both standalone and referenced audition play without a scene object.
+/// Keep usable external variants in authored order; the first is the default.
+pub(super) fn wwise_auditions(tag: &TagFile, game: Option<GameId>) -> Vec<WwiseAudition> {
+    if matches!(game, None | Some(GameId::Halo4 | GameId::Halo2Amp)) {
+        let events = read_wwise_sound_events(tag);
+        if let Some(event_name) = events.external_voice_event(ExternalVoiceEmitter::Detached) {
+            let mut choices: Vec<_> = (0..events.voice_variants.len())
+                .filter_map(|variant| events.external_voice_binding(variant))
+                .map(|binding| WwiseAudition::External {
+                    event_name: event_name.to_owned(),
+                    binding: Some(binding),
+                })
+                .collect();
+            if choices.is_empty() {
+                choices.push(WwiseAudition::External { event_name: event_name.to_owned(), binding: None });
+            }
+            return choices;
+        }
+    }
+
+    h4_event_names(tag).into_iter()
+        .map(|(field, name)| WwiseAudition::Event { field, name })
+        .collect()
+}
+
 /// The block index a Halo 2 permutation keeps into `language permutation info`
 /// (its unnamed `custom short block index`), or `None` when unset.
 pub(super) fn permutation_lpi_index(perm: &TagStruct) -> Option<usize> {
@@ -247,7 +355,7 @@ pub(super) fn permutation_lpi_index(perm: &TagStruct) -> Option<usize> {
 
 /// Build the audition/extraction rows for a `.sound` tag: every pitch-range
 /// permutation with its name and audio source, classified identically for the
-/// player and the extractor. Capped so a pathological tag can't stall the UI.
+/// player and the extractor.
 /// `h2` is the tag's [`H2Sound`], when it is one.
 #[cfg(test)]
 pub(in crate::app::editor) fn sound_permutation_rows(tag: &TagFile, h2: Option<&H2Sound>) -> Vec<SoundPermRow> {
@@ -263,10 +371,8 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
     h2: Option<&H2Sound>,
     game: Option<GameId>,
 ) -> Vec<SoundPermRow> {
-    let bank_backed = matches!(
-        game,
-        Some(GameId::Halo3) | Some(GameId::Halo3Odst) | Some(GameId::HaloReach)
-    );
+    let bank_backed = is_fmod_language_game(game);
+    let bank_role = sound_bank_role(tag, game);
     // Games whose permutations never come from an FMOD bank: one with no
     // inline samples and no Halo 2 entry has no audio at all there, and a
     // bank row would only send the player to banks the kit lacks.
@@ -331,7 +437,7 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
                 inline_bytes
             };
             let kind = if bank_backed {
-                RowKind::Bank
+                RowKind::Bank(bank_role)
             } else if inline_bytes > 0 {
                 let (codec, channels, sample_rate, compression) = permutation_inline_params(&root, &perm);
                 RowKind::InlinePermutation {
@@ -346,7 +452,7 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
                     .unwrap_or(ordinal);
                 RowKind::InlineH2 { lpi }
             } else {
-                RowKind::Bank
+                RowKind::Bank(None)
             };
             ordinal += 1;
             rows.push(SoundPermRow {
@@ -388,7 +494,7 @@ pub(in crate::app::editor) fn sound_tag_rel(abs: &std::path::Path, tags_root: &s
 /// The engine's `fmod bank subsound id hash` for a Halo 3+ permutation row —
 /// the collision-free key that resolves to the exact intended variant. Needs the
 /// owning `.sound` tag's rel path (e.g. `sound\dialog\...\ambush`); returns
-/// `None` when it's unknown, and playback then falls back to leaf-name lookup.
+/// `None` when it's unknown. Only then can audition use an unambiguous name.
 /// Hashes the raw names, never the row labels, as H3's sound postprocess
 /// does (halo3_sapien `sub_140600800`): with more than one pitch range the
 /// range's name is always folded in, an unnamed one as an empty component

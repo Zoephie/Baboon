@@ -14,7 +14,7 @@
 //! so it loads on a background thread to keep the UI responsive.
 
 use std::collections::{HashMap, VecDeque};
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -22,6 +22,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use blam_sim::sound::sound_commands::ExternalSourceBinding;
+use blam_tags::audio::banks::BankRole;
 use blam_tags::audio::{DecodedPcm, SoundBanks, WwiseBanks, downmix_to_stereo};
 use eframe::egui;
 use rodio::cpal::traits::HostTrait;
@@ -142,17 +144,46 @@ pub(super) enum InlineCodec {
     },
 }
 
+/// The permutation requested by a player, deck or extraction item. Carry the
+/// class-selected bank with the clip: another tab can change the picker.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::app) struct FmodSubsound {
+    pub(in crate::app) id: Option<u32>,
+    pub(in crate::app) key: String,
+    pub(in crate::app) role: Option<BankRole>,
+    pub(in crate::app) language: Option<String>,
+}
+
+impl FmodSubsound {
+    pub(in crate::app) fn new(id: Option<u32>, key: String, role: Option<BankRole>, language: Option<&str>) -> Self {
+        // A missing locale selects English for a multilingual class. Using
+        // the generic default set would silently add dialogue.fsb as well.
+        let language = match role {
+            Some(BankRole::Shared) => None,
+            Some(BankRole::Localized) => Some(fmod_language(language)),
+            None => language,
+        };
+        Self { id, key, role, language: language.map(str::to_owned) }
+    }
+
+    fn resolve(&self, banks: &SoundBanks) -> Result<(usize, usize), String> {
+        banks.resolve_for_audition(self.id, &self.key, self.role)
+    }
+}
+
+fn fmod_language(language: Option<&str>) -> &str {
+    // The shared picker can carry Wwise's spelling of the default locale.
+    language.filter(|name| !name.eq_ignore_ascii_case("english(us)")).unwrap_or("english")
+}
+
 /// An audition action queued by the sound-player UI, drained each frame by
 /// [`AudioState::process`].
 #[derive(Clone)]
 pub(super) enum SoundAction {
     /// Play an FMOD bank subsound (Halo 3+, audio paged out to
-    /// `<game>/fmod/pc/*.fsb`). `id` is the engine's `fmod bank subsound id
-    /// hash` (preferred, collision-free); `key` is the permutation leaf name
-    /// (legacy fallback for banks without a `.fsb.info` manifest).
+    /// `<game>/fmod/pc/*.fsb`). A supplied ID requires a manifest match.
     Play {
-        id: Option<u32>,
-        key: String,
+        sound: FmodSubsound,
         label: String,
         /// The editing-kit tags root that owns the tag which queued playback.
         /// This must travel with the action: the globally active kit can change
@@ -176,6 +207,17 @@ pub(super) enum SoundAction {
     /// `<game>/sound/pc/*.pck`; the tag only carries the event name.
     PlayEvent {
         event_name: String,
+        /// The language of the clip when the tab queued it. `None` selects
+        /// the default packages even if another tab later moves the picker.
+        language: Option<String>,
+        label: String,
+        tags_root: Option<PathBuf>,
+    },
+    /// Audition a named event with one authored external voice row.
+    PlayExternalEvent {
+        event_name: String,
+        binding: ExternalSourceBinding,
+        language: Option<String>,
         label: String,
         tags_root: Option<PathBuf>,
     },
@@ -195,6 +237,13 @@ pub(super) enum SoundAction {
     /// Select the localized language (`None` = default) for bank/pck resolution.
     /// Re-opens the banks on the next play/extract.
     SetLanguage(Option<String>),
+    /// A picker showed its first available language on redraw. This changes
+    /// the shared default without superseding a user's outstanding Play.
+    FallbackLanguage(Option<String>),
+    /// Report a selection change without starting or stopping a loaded voice.
+    /// The new selection travels in the request's clip. A play for the
+    /// previous clip still waiting on its banks or a decode is canceled.
+    SelectClip,
     /// Stop and rewind the sound.
     Stop,
     /// Pause the sound if it is playing, else play it from where it is (from
@@ -252,6 +301,13 @@ pub(in crate::app) enum PreviewState {
     Failed(String),
 }
 
+fn decoded_preview(result: &Result<Arc<Waveform>, String>) -> PreviewState {
+    match result {
+        Ok(waveform) => PreviewState::Ready(waveform.clone()),
+        Err(error) => PreviewState::Failed(format!("decode failed: {error}")),
+    }
+}
+
 impl From<SoundAction> for SoundRequest {
     /// An action from no tab.
     fn from(action: SoundAction) -> Self {
@@ -286,7 +342,10 @@ impl<'a> SoundRequests<'a> {
     /// Whether a play for `clip` from this tab is already queued.
     pub(in crate::app) fn queued_clip(&self, clip: &str) -> bool {
         self.queue.iter().any(|request| {
-            !request.preview && request.owner == self.owner && request.clip.as_deref() == Some(clip)
+            !request.preview
+                && request.owner == self.owner
+                && request.clip.as_deref() == Some(clip)
+                && action_label(&request.action).is_some()
         })
     }
 
@@ -359,12 +418,13 @@ impl Default for Volume {
 }
 
 /// The label a play action shows.
-fn action_label(action: &SoundAction) -> Option<String> {
+fn action_label(action: &SoundAction) -> Option<&str> {
     match action {
         SoundAction::Play { label, .. }
         | SoundAction::PlayInline { label, .. }
         | SoundAction::PlayEvent { label, .. }
-        | SoundAction::PlayCeMedia { label, .. } => Some(label.clone()),
+        | SoundAction::PlayExternalEvent { label, .. }
+        | SoundAction::PlayCeMedia { label, .. } => Some(label),
         _ => None,
     }
 }
@@ -373,7 +433,6 @@ fn action_label(action: &SoundAction) -> Option<String> {
 /// inline audio), so a preview decoded from other bytes is not played in its
 /// place. `None` for audio the action only names.
 fn content_stamp(action: &SoundAction) -> Option<u64> {
-    use std::hash::Hasher;
     let SoundAction::PlayInline {
         bytes,
         codec,
@@ -394,12 +453,17 @@ fn content_stamp(action: &SoundAction) -> Option<u64> {
     Some(hasher.finish())
 }
 
-/// Which loaded banks a play action's audio comes from, if it only names it
-/// there: FMOD's (0) or Wwise's (1).
-fn bank_source(action: &SoundAction) -> Option<u8> {
+#[derive(Clone, Copy, Hash)]
+enum BankSource {
+    Fmod,
+    Wwise,
+}
+
+/// Which bank generation a preview depends on.
+fn bank_source(action: &SoundAction) -> Option<BankSource> {
     match action {
-        SoundAction::Play { .. } => Some(0),
-        SoundAction::PlayEvent { .. } => Some(1),
+        SoundAction::Play { .. } => Some(BankSource::Fmod),
+        SoundAction::PlayEvent { .. } => Some(BankSource::Wwise),
         _ => None,
     }
 }
@@ -857,16 +921,16 @@ pub(super) struct AudioState {
     preview_spawned: bool,
     /// Each tab's preview of its selected clip.
     previews: HashMap<SoundOwner, Preview>,
-    /// What each tab's preview was decoded from: the audio the action carries
-    /// itself (see [`content_stamp`]), or the generation of the banks it
-    /// names. A clip id names a permutation or an event, not its audio, so a
-    /// tag reloaded with new audio, or banks rebuilt, keeps it.
-    preview_stamps: HashMap<SoundOwner, u64>,
+    /// The resolved source of each preview, independent of its UI clip id.
+    preview_sources: HashMap<SoundOwner, PreviewSource>,
+    /// Which decode may fill each tab's pending preview.
+    preview_jobs: HashMap<SoundOwner, u64>,
+    next_decode_job: u64,
     /// Each tab's region, in seconds, and the clip it is on.
     regions: HashMap<SoundOwner, (String, (f64, f64))>,
-    /// The tab the newest decode was started for, so closing it cancels the
-    /// decode as well as the sound.
-    decode_owner: Option<SoundOwner>,
+    /// A pending play is scoped to the requesting tab and selection. A
+    /// preview can start while it waits, without replacing that identity.
+    decoding_play: Option<DecodingPlay>,
     /// Scene sound (the unified sound engine's playback, `scene`): its one
     /// source plays on `engine`'s stream, apart from the audition's voice.
     scene: scene::SceneAudio,
@@ -878,18 +942,11 @@ pub(super) struct AudioState {
     /// one, and those that do run on `tests::on_the_audio_thread`.
     #[cfg(test)]
     output: bool,
-    banks: Option<Arc<SoundBanks>>,
-    /// Why the last attempt to open the FMOD bank set failed, so the player
-    /// reports the actual path or format problem. A failed set is not cached:
-    /// every play tries to open it again.
-    banks_error: Option<String>,
-    /// Bumped whenever `banks` is reopened, so a decode that finishes for the
-    /// old banks is not cached under indices into the new ones.
+    /// Which open set the PCM cache's (bank, subsound) indices belong to.
+    active_banks: Option<(PathBuf, Option<String>)>,
+    /// Bumped when the bank set changes so a late decode cannot be cached
+    /// under indices into another kit or language.
     banks_generation: u64,
-    banks_root: Option<PathBuf>,
-    /// The language the currently-open FMOD banks were opened for (so a language
-    /// change re-opens them). `Some(None)` = the default/primary set.
-    banks_lang: Option<Option<String>>,
     /// Every FMOD bank set opened so far, by tags root and language. Opening
     /// one reads each bank's header, names and `.fsb.info`; with one slot, an
     /// H3 tab and a Reach tab played in turn reopened their banks every time.
@@ -897,8 +954,8 @@ pub(super) struct AudioState {
     /// The FMOD bank set being opened on a worker: opening reads every bank's
     /// header and names, 34 ms for H3's on the first play, on the UI thread.
     fmod_loading: Option<FmodLoad>,
-    /// The last FMOD open that failed, and why, for the play (or preview)
-    /// that waited on it to report; the next play tries again.
+    /// Previews waiting on this open all see the same failure. An explicit
+    /// Play retries it; only the play waiting on the worker gets its error.
     fmod_failed: Option<((PathBuf, Option<String>), String)>,
     /// A play waiting on its FMOD banks' open.
     fmod_deferred: Option<DeferredFmodPlay>,
@@ -924,11 +981,17 @@ pub(super) struct AudioState {
     wwise_failed: Option<WwiseFailure>,
     /// An event queued to play as soon as its banks' load finishes.
     wwise_deferred: Option<DeferredEvent>,
-    /// Whether the preview being processed is a Wwise event waiting on a
+    /// Whether the preview being processed is waiting on a
     /// bank load, so it is asked for again once the load lands rather than
     /// recorded as failed.
     preview_waits_on_banks: bool,
     event_cache: PcmCache<String>,
+    /// External auditions open a separate runtime graph. Switching the
+    /// ordinary event index to another kit does not replace that graph's
+    /// packages; a language change invalidates the external context.
+    external_generation: u64,
+    external_cache: PcmCache<WwiseEventKey>,
+    external_jobs: HashMap<WwiseEventKey, u64>,
     /// Campaign Evolved's legacy `.pak` set, opened on first playback. CE media
     /// is not in IoStore, so this is a separate store from `wwise` above.
     /// `pub(super)` because binding resolution also needs it: an event whose
@@ -977,8 +1040,7 @@ struct FmodLoad {
 
 /// An FMOD play waiting on its banks' open.
 struct DeferredFmodPlay {
-    id: Option<u32>,
-    key: String,
+    sound: FmodSubsound,
     label: String,
     owner: Option<SoundOwner>,
     clip: Option<String>,
@@ -992,6 +1054,8 @@ struct WwiseFailure {
     error: String,
 }
 
+const BANK_LOADING_STATUS: &str = "loading sound banks\u{2026}";
+
 /// A Wwise event waiting on its banks' load to play.
 #[derive(Clone)]
 struct DeferredEvent {
@@ -999,9 +1063,63 @@ struct DeferredEvent {
     label: String,
     owner: Option<SoundOwner>,
     clip: Option<String>,
-    /// The tags root whose banks it plays from. A load that lands for
-    /// another root is not its banks.
+    /// Both pieces of the bank identity must match before playback.
     root: PathBuf,
+    language: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WwiseEventKey {
+    packages: PathBuf,
+    language: Option<String>,
+    generation: u64,
+    event_name: String,
+    binding: Option<ExternalSourceBinding>,
+}
+
+impl Hash for WwiseEventKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.packages.hash(state);
+        self.language.hash(state);
+        self.generation.hash(state);
+        self.event_name.hash(state);
+        self.binding
+            .as_ref()
+            .map(|binding| {
+                (binding.cookie, binding.codec, binding.file_id, binding.variant, &binding.voice_path)
+            })
+            .hash(state);
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum PreviewSource {
+    Stamp(u64),
+    Fmod {
+        generation: u64,
+        root: Option<PathBuf>,
+        sound: FmodSubsound,
+    },
+    Wwise(WwiseEventKey),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaySource {
+    Clip,
+    Fmod(BankRole),
+    Wwise,
+    External(u64),
+}
+
+struct DecodingPlay {
+    source: PlaySource,
+    /// The language of the recording being decoded, independent of the
+    /// current picker and of any other tab's more recent bank open.
+    language: Option<String>,
+    request: u64,
+    label: String,
+    owner: Option<SoundOwner>,
+    clip: Option<String>,
 }
 
 /// Decoded audio kept for replay, bounded by size. Once over the budget the
@@ -1090,6 +1208,11 @@ enum AudioDone {
         skipped_chunks: usize,
         result: Result<Arc<Waveform>, String>,
     },
+    ExternalDecoded {
+        job: u64,
+        key: WwiseEventKey,
+        result: Result<Arc<Waveform>, String>,
+    },
     Extracted(Status),
     /// A job that panicked: its text, for the status line. It still counts
     /// as finished, or the player would wait on it for the session.
@@ -1107,6 +1230,92 @@ impl Default for AudioJobs {
         let (tx, rx) = std::sync::mpsc::channel();
         Self { tx, rx, running: 0 }
     }
+}
+
+/// The graph and its matching external table are immutable. A batch can
+/// reuse both across its recordings, but each post gets its own emitter.
+struct ExternalVoiceBanks {
+    graph: Arc<blam_audio::wwise::WwiseGraph>,
+    packages: blam_audio::wwise::WwisePackages,
+}
+
+/// Never put a fallback locale's recording under the requested language's
+/// output path. The two kits spell the default English locale differently.
+fn same_wwise_language(requested: &str, actual: &str) -> bool {
+    let english = |name: &str| name.eq_ignore_ascii_case("english") || name.eq_ignore_ascii_case("english(us)");
+    requested.eq_ignore_ascii_case(actual) || (english(requested) && english(actual))
+}
+
+fn open_wwise_banks(tags: &Path, language: Option<&str>) -> Result<WwiseBanks, String> {
+    let Some(requested) = language else { return WwiseBanks::open_pc(tags) };
+    let languages = WwiseBanks::available_languages(tags);
+    let selected = languages.iter()
+        .find(|l| l.eq_ignore_ascii_case(requested))
+        .or_else(|| languages.iter().find(|l| same_wwise_language(requested, l)))
+        .ok_or_else(|| format!("the requested Wwise language '{requested}' is not installed"))?;
+    WwiseBanks::open_pc_language(tags, Some(selected))
+}
+
+impl ExternalVoiceBanks {
+    fn open(packages: &Path, language: Option<&str>) -> Result<Self, String> {
+        let graph = blam_audio::wwise::load_now(packages, language, None)
+            .map_err(|(reason, detail)| format!("{reason:?}: {detail}"))?;
+        let packages = blam_audio::wwise::WwisePackages::open(&graph.packages, graph.language.as_deref())
+            .map_err(|(reason, detail)| format!("{reason:?}: {detail}"))?;
+        if let Some(requested) = language {
+            let opened = packages.language_dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str());
+            if !opened.is_some_and(|actual| same_wwise_language(requested, actual)) {
+                return Err(format!("the requested Wwise language '{requested}' is not installed"));
+            }
+        }
+        Ok(Self { graph, packages })
+    }
+}
+
+/// Play, waveform preview and WAV extraction all decode the recording
+/// the selected event starts for this descriptor.
+fn decode_external_event(
+    banks: &ExternalVoiceBanks,
+    event_name: &str,
+    binding: ExternalSourceBinding,
+) -> Result<DecodedPcm, String> {
+    use blam_audio::wwise::{WwiseConfig, WwiseOutput, WwiseRuntime};
+    use blam_sim::sound::sound_ids::{OwnerId, RequestId};
+    use blam_sim::sound::sound_media::{MediaSource, WemLocation, wwise_short_id};
+    use blam_tags::audio::wwise::wem::decode_wem;
+
+    let mut runtime = WwiseRuntime::new(WwiseConfig::default());
+    let mut outputs = Vec::new();
+    runtime.set_graph(Arc::clone(&banks.graph), 0, &mut outputs);
+    let emitter = OwnerId::default();
+    runtime.set_switch(Some(emitter), wwise_short_id("player_type"), wwise_short_id("non_player"), 0, &mut outputs);
+    let request = RequestId { world: emitter.world, serial: 1 };
+    let file_id = binding.file_id;
+    runtime.post_external(request, emitter, wwise_short_id(event_name), event_name, Some(binding), None, 0, &mut outputs);
+
+    // A custom event may schedule its Play action. Bound the work for an
+    // audition of an event that keeps scheduling but never plays this voice.
+    const MAX_DELAYED_STEPS: usize = 64;
+    for step in 0..=MAX_DELAYED_STEPS {
+        for output in outputs.drain(..) {
+            if let WwiseOutput::Start(voice) = output
+                && let MediaSource::Wem { packages, language, file_id: id, location: WemLocation::External, .. } = &voice.media.source
+                && *id == file_id && *packages == banks.graph.packages && *language == banks.graph.language
+            {
+                let bytes = banks.packages.read_external(file_id)
+                    .map_err(|(reason, detail)| format!("{reason:?}: {detail}"))?;
+                return decode_wem(&bytes);
+            }
+        }
+        let Some(frame) = runtime.next_due().filter(|_| step < MAX_DELAYED_STEPS) else { break };
+        runtime.advance(frame, &mut outputs);
+    }
+    let detail = runtime.reports().find(|report| report.playing == request).and_then(|report| {
+        let reason = report.ended?;
+        let detail = report.actions.last().map_or("", |action| action.detail.as_str());
+        Some(format!(" ({reason:?}: {detail})"))
+    }).unwrap_or_default();
+    Err(format!("{event_name} did not start external voice {file_id}.wem{detail}"))
 }
 
 /// Fetch a Campaign Evolved media file under the store's lock, then decode it
@@ -1130,18 +1339,25 @@ struct ExtractSources {
     ce_media: Arc<Mutex<crate::core::source::ce_audio::CeMediaStore>>,
 }
 
+struct BankRecording {
+    banks: Arc<SoundBanks>,
+    bank: usize,
+    sub: usize,
+}
+
 /// Open every FMOD bank set a request needs and prove that each requested
 /// permutation resolves before extraction creates any output. Run on the
 /// extraction worker, before the first write.
 fn preflight_fmod_banks(
     request: &ExtractRequest,
     tags_root: Option<&Path>,
-) -> Result<HashMap<Option<String>, SoundBanks>, String> {
+) -> Result<HashMap<FmodSubsound, BankRecording>, String> {
     let mut banks_by_language = HashMap::new();
     for item in &request.items {
-        let ExtractSource::Bank { language, .. } = &item.source else {
+        let ExtractSource::Bank(sound) = &item.source else {
             continue;
         };
+        let language = &sound.language;
         if banks_by_language.contains_key(language) {
             continue;
         }
@@ -1156,24 +1372,23 @@ fn preflight_fmod_banks(
                     .unwrap_or_default();
                 format!("FMOD banks{qualifier} are unavailable: {error}")
             })?;
-        banks_by_language.insert(language.clone(), banks);
+        banks_by_language.insert(language.clone(), Arc::new(banks));
     }
+    let mut recordings = HashMap::new();
     for item in &request.items {
-        let ExtractSource::Bank { id, key, language } = &item.source else {
+        let ExtractSource::Bank(sound) = &item.source else {
             continue;
         };
-        let Some(banks) = banks_by_language.get(language) else {
+        let Some(banks) = banks_by_language.get(&sound.language) else {
             return Err("the required FMOD bank was not opened".to_owned());
         };
-        if resolve_bank(banks, *id, key).is_none() {
-            let language = language.as_deref().unwrap_or("default");
-            return Err(format!(
-                "'{key}' was not found in the {language} FMOD banks (output: {})",
-                item.out_path.display()
-            ));
-        }
+        let (bank, sub) = sound.resolve(banks).map_err(|error| {
+            let language = sound.language.as_deref().unwrap_or("default");
+            format!("FMOD banks ({language}), '{}': {error} (output: {})", sound.key, item.out_path.display())
+        })?;
+        recordings.insert(sound.clone(), BankRecording { banks: Arc::clone(banks), bank, sub });
     }
-    Ok(banks_by_language)
+    Ok(recordings)
 }
 
 /// Decode and write every item in a batch. Runs on a worker; returns the
@@ -1189,13 +1404,14 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
     // A bulk request may span several localized bank sets. Validate every FMOD
     // dependency before writing the first output, so a missing/wrong H3-family
     // bank cancels atomically instead of leaving a partial export behind.
-    let fmod_by_language = match preflight_fmod_banks(&request, sources.tags_root.as_deref()) {
+    let recordings = match preflight_fmod_banks(&request, sources.tags_root.as_deref()) {
         Ok(banks) => banks,
         Err(error) => return Status::error(format!("Extraction cancelled — {error}")),
     };
 
     let mut wwise_by_language: HashMap<Option<String>, Result<WwiseBanks, String>> =
         HashMap::new();
+    let mut external_by_language = HashMap::new();
     let ExtractRequest { items, label, skipped, .. } = request;
     for item in items {
         let result: Result<(), String> = match item.source {
@@ -1214,18 +1430,25 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
             } => codec
                 .and_then(|codec| decode_inline_chunked(codec, &bytes, &chunk_offsets, channels, sample_rate))
                 .and_then(|decode| write(&item.out_path, &decode.pcm)),
-            ExtractSource::Bank { id, key, language } => {
-                let banks = fmod_by_language
-                    .get(&language)
-                    .expect("FMOD extraction dependencies were preflighted");
-                match resolve_bank(banks, id, &key) {
-                    None => Err(format!("'{key}' not in bank")),
-                    Some((bank, sub)) => banks.decode(bank, sub)
-                        .and_then(|pcm| write(&item.out_path, &pcm)),
-                }
+            ExtractSource::Bank(sound) => {
+                let recording = recordings.get(&sound).expect("FMOD extraction dependencies were preflighted");
+                recording.banks.decode(recording.bank, recording.sub)
+                    .and_then(|pcm| write(&item.out_path, &pcm))
             }
             ExtractSource::CeMedia { paks_root, media } => {
                 decode_ce_media(&sources.ce_media, &paks_root, &media)
+                    .and_then(|pcm| write(&item.out_path, &pcm))
+            }
+            ExtractSource::ExternalEvent { name, binding, language } => {
+                let banks = external_by_language.entry(language.clone()).or_insert_with(|| {
+                    let root = sources.tags_root.as_deref().ok_or_else(|| {
+                        "no editing-kit tags root for the external voice".to_owned()
+                    })?;
+                    let packages = blam_sim::sound::sound_media::wwise_package_dir(root);
+                    ExternalVoiceBanks::open(&packages, language.as_deref())
+                });
+                banks.as_ref().map_err(Clone::clone)
+                    .and_then(|opened| decode_external_event(opened, &name, binding))
                     .and_then(|pcm| write(&item.out_path, &pcm))
             }
             ExtractSource::Event { name, language } => {
@@ -1239,7 +1462,7 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
                         let root = sources.tags_root.as_deref().ok_or_else(|| {
                             format!("no Wwise bank{qualifier}: no editing-kit tags root")
                         })?;
-                        WwiseBanks::open_pc_language(root, language.as_deref())
+                        open_wwise_banks(root, language.as_deref())
                             .map_err(|error| format!("no Wwise bank{qualifier}: {error}"))
                     })
                     .as_ref();
@@ -1265,57 +1488,13 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
     if first_err.is_some() { Status::warning(line) } else { Status::info(line) }
 }
 
-/// Prefers the engine's `fmod bank subsound id hash` (`id`), which uniquely
-/// identifies the intended permutation across the whole bank. Falls back to
-/// the legacy `key` (permutation leaf name) when the id isn't available or
-/// the bank has no `.fsb.info` — the name lookup is ambiguous (many tags
-/// share a leaf) but is all older/non-MCC banks offer.
-/// Playback, extraction and the browser's shared-bank check all resolve
-/// through here, so they agree on where a permutation is.
-pub(in crate::app) fn resolve_bank(banks: &SoundBanks, id: Option<u32>, key: &str) -> Option<(usize, usize)> {
-    id.and_then(|id| banks.resolve_by_id(id))
-        .or_else(|| banks.resolve(key))
+fn fmod_open_error(error: &str) -> Status {
+    Status::error(format!(
+        "FMOD audio unavailable: {error}. Add the appropriate .fsb banks under the editing kit's fmod\\pc folder."
+    ))
 }
 
 impl AudioState {
-    /// Lazily open the FMOD banks under `<game>/fmod/pc/` for this source +
-    /// selected language, re-opening when either changes.
-    fn ensure_banks(&mut self, tags_root: &Path) -> Result<&SoundBanks, String> {
-        let lang = self.language.clone();
-        if self.banks.is_none()
-            || self.banks_root.as_deref() != Some(tags_root)
-            || self.banks_lang.as_ref() != Some(&lang)
-        {
-            let key = (tags_root.to_path_buf(), lang.clone());
-            let opened = match self.bank_sets.get(&key) {
-                Some(banks) => Ok(banks.clone()),
-                None => SoundBanks::open_pc_language(tags_root, lang.as_deref()).map(Arc::new),
-            };
-            match opened {
-                Ok(banks) => {
-                    // Only sets that opened are kept: one that failed is
-                    // tried again, in case its files were put back.
-                    self.bank_sets.insert(key, banks.clone());
-                    self.banks = Some(banks);
-                    self.banks_error = None;
-                }
-                Err(error) => {
-                    self.banks = None;
-                    self.banks_error = Some(error);
-                }
-            }
-            self.banks_root = Some(tags_root.to_path_buf());
-            self.banks_lang = Some(lang);
-            self.banks_generation += 1;
-            self.cache.clear();
-        }
-        self.banks.as_deref().ok_or_else(|| {
-            self.banks_error
-                .clone()
-                .unwrap_or_else(|| "the FMOD banks could not be opened".to_owned())
-        })
-    }
-
     /// Start a decode on a worker. Whatever finishes is cached under `cache`
     /// if its banks are still the current ones, and played if it is still the
     /// newest playback asked for.
@@ -1329,15 +1508,36 @@ impl AudioState {
         let owner = self.request_owner.clone();
         let clip = self.request_clip.clone();
         let preview = self.request_preview;
-        if preview {
-            // Not a play: it must not supersede one or say anything.
+        let request = if preview {
+            let job = self.new_decode_job();
+            if let Some(owner) = &owner {
+                self.preview_jobs.insert(owner.clone(), job);
+            }
             self.preview_spawned = true;
+            job
         } else {
-            self.play_request += 1;
-            self.decode_owner.clone_from(&owner);
+            let (source, language) = match &cache {
+                Some(PcmKey::Bank { bank, .. }) => {
+                    let active = self.active_banks.as_ref().expect("an active FMOD bank set");
+                    let role = self.bank_sets.get(active)
+                        .and_then(|banks| banks.role(*bank))
+                        .expect("the subsound was resolved in the active bank set");
+                    (PlaySource::Fmod(role), active.1.clone())
+                }
+                Some(PcmKey::Event { .. }) => (PlaySource::Wwise, self.wwise_lang.clone()),
+                None => (PlaySource::Clip, None),
+            };
+            self.decoding_play = Some(DecodingPlay {
+                source,
+                language,
+                request: self.play_request,
+                owner: owner.clone(),
+                clip: clip.clone(),
+                label: label.clone(),
+            });
             self.status = Some(Status::info(format!("decoding {label}\u{2026}")));
-        }
-        let request = self.play_request;
+            self.play_request
+        };
         self.spawn_job(ctx, move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
                 .unwrap_or_else(|panic| Err(crate::app::shell::worker::panic_text(&panic)));
@@ -1357,15 +1557,69 @@ impl AudioState {
         });
     }
 
+    fn new_decode_job(&mut self) -> u64 {
+        self.next_decode_job += 1;
+        self.next_decode_job
+    }
+
+    /// Preview and Play can subscribe to the same external decode. The key
+    /// covers the graph context and the exact authored event/binding, so a
+    /// different variant, edited reference, or language gets its own job.
+    fn play_external_event(&mut self, key: WwiseEventKey, label: String, ctx: &egui::Context) {
+        if let Some(waveform) = self.external_cache.get(&key) {
+            self.deliver(waveform, &label);
+            return;
+        }
+        let language = key.language.clone();
+        let job = if let Some(&job) = self.external_jobs.get(&key) {
+            job
+        } else {
+            let job = self.new_decode_job();
+            self.external_jobs.insert(key.clone(), job);
+            let failed_key = key.clone();
+            self.jobs.running += 1;
+            spawn_worker(
+                &self.jobs.tx,
+                ctx,
+                move || {
+                    let binding = key.binding.clone().expect("an external event has a binding");
+                    let result = ExternalVoiceBanks::open(&key.packages, key.language.as_deref())
+                        .and_then(|banks| decode_external_event(&banks, &key.event_name, binding))
+                        .map(|pcm| Arc::new(Waveform::new(Arc::new(pcm))));
+                    AudioDone::ExternalDecoded { job, key, result }
+                },
+                move |error| AudioDone::ExternalDecoded { job, key: failed_key, result: Err(error) },
+            );
+            job
+        };
+        if self.request_preview {
+            if let Some(owner) = &self.request_owner {
+                self.preview_jobs.insert(owner.clone(), job);
+            }
+            self.preview_spawned = true;
+        } else {
+            self.status = Some(Status::info(format!("decoding {label}\u{2026}")));
+            self.decoding_play = Some(DecodingPlay {
+                source: PlaySource::External(job),
+                language,
+                request: self.play_request,
+                label,
+                owner: self.request_owner.clone(),
+                clip: self.request_clip.clone(),
+            });
+        }
+    }
+
     fn spawn_job(&mut self, ctx: &egui::Context, job: impl FnOnce() -> AudioDone + Send + 'static) {
         self.jobs.running += 1;
         spawn_worker(&self.jobs.tx, ctx, job, AudioDone::Crashed);
     }
 
     /// Apply what the workers have finished.
-    fn drain_jobs(&mut self) {
+    fn drain_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(done) = self.jobs.rx.try_recv() {
             self.apply_job(done);
+            ctx.request_repaint();
         }
     }
 
@@ -1379,6 +1633,53 @@ impl AudioState {
             AudioDone::Crashed(error) => {
                 self.status = Some(Status::error(format!("The audio job failed: {error}")));
                 self.status_owner = None;
+            }
+            AudioDone::ExternalDecoded { job, key, result } => {
+                if self.external_jobs.get(&key) != Some(&job) {
+                    return;
+                }
+                self.external_jobs.remove(&key);
+                // A different tab can change the shared picker during this
+                // decode. Deliver its original Play, but keep old results
+                // out of the replacement generation's cache and previews.
+                if let Some(play) = self.decoding_play.take_if(|play| play.source == PlaySource::External(job))
+                    && play.request == self.play_request
+                {
+                    match &result {
+                        Ok(waveform) => self.play_decoded(Arc::clone(waveform), &play.label, play.owner, play.clip),
+                        Err(error) => {
+                            self.status = Some(Status::error(format!("decode failed: {error}")));
+                            self.status_owner = play.owner;
+                        }
+                    }
+                }
+                if key.generation != self.external_generation {
+                    return;
+                }
+                // A retry can finish in a different tab. Refresh any
+                // failed preview of this exact recording even when Play
+                // itself cannot open a device. Pending previews are owned
+                // by their subscribed job below.
+                for (owner, slot) in &mut self.previews {
+                    if matches!(slot.state, PreviewState::Failed(_))
+                        && matches!(self.preview_sources.get(owner), Some(PreviewSource::Wwise(source)) if *source == key)
+                    {
+                        slot.state = decoded_preview(&result);
+                    }
+                }
+                if let Ok(waveform) = &result {
+                    self.external_cache.insert(key, waveform);
+                }
+                // Only slots still subscribed to this job can receive it.
+                self.preview_jobs.retain(|owner, pending| {
+                    if *pending != job {
+                        return true;
+                    }
+                    if let Some(slot) = self.previews.get_mut(owner) {
+                        slot.state = decoded_preview(&result);
+                    }
+                    false
+                });
             }
             AudioDone::Decoded {
                 request,
@@ -1395,14 +1696,13 @@ impl AudioState {
                 }
                 if preview {
                     if let (Some(owner), Some(clip)) = (owner, clip)
+                        && self.preview_jobs.get(&owner) == Some(&request)
                         && let Some(slot) = self.previews.get_mut(&owner)
                         && slot.clip == clip
                         && matches!(slot.state, PreviewState::Pending)
                     {
-                        slot.state = match result {
-                            Ok(waveform) => PreviewState::Ready(waveform),
-                            Err(error) => PreviewState::Failed(format!("decode failed: {error}")),
-                        };
+                        self.preview_jobs.remove(&owner);
+                        slot.state = decoded_preview(&result);
                     }
                     return;
                 }
@@ -1412,6 +1712,7 @@ impl AudioState {
                         if request == self.play_request {
                             self.status = Some(Status::error(format!("decode failed: {error}")));
                             self.status_owner = owner;
+                            self.decoding_play = None;
                         }
                         return;
                     }
@@ -1467,7 +1768,6 @@ impl AudioState {
             }
             return;
         }
-        self.play_request += 1;
         self.play_decoded(
             waveform,
             label,
@@ -1515,33 +1815,33 @@ impl AudioState {
     }
 
     /// Kick off a background build of the Wwise index for `tags_root` (unless
-    /// one is already in flight for the same root). Reads every bank to build
+    /// one is in flight for the same root and language). Reads every bank to build
     /// the event graph, so it must not run on the UI thread. `ctx` is pinged
     /// when it finishes so the drain loop picks up the result promptly.
-    fn start_wwise_load(&mut self, tags_root: &Path, ctx: &egui::Context) {
-        let lang = self.language.clone();
-        if self.wwise_loading_for(tags_root) {
+    fn start_wwise_load(&mut self, tags_root: &Path, language: Option<&str>, ctx: &egui::Context) {
+        if self.wwise_loading_for(tags_root, language) {
             return; // already loading this root + language
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let root = tags_root.to_path_buf();
         let thread_root = root.clone();
-        let thread_lang = lang.clone();
+        let thread_lang = language.map(str::to_owned);
         spawn_worker(
             &tx,
             ctx,
-            move || WwiseBanks::open_pc_language(&thread_root, thread_lang.as_deref()),
+            move || open_wwise_banks(&thread_root, thread_lang.as_deref()),
             Err,
         );
         self.wwise_loading = Some(WwiseLoad {
             root,
-            language: lang,
+            language: language.map(str::to_owned),
             rx,
         });
     }
 
     /// Open the FMOD bank set for `key` (tags root, language) on a worker.
     fn start_fmod_load(&mut self, key: (PathBuf, Option<String>), ctx: &egui::Context) {
+        self.fmod_failed.take_if(|(failed, _)| *failed == key);
         let (tx, rx) = std::sync::mpsc::channel();
         let (root, language) = key.clone();
         spawn_worker(&tx, ctx, move || SoundBanks::open_pc_language(&root, language.as_deref()), Err);
@@ -1562,32 +1862,49 @@ impl AudioState {
         let Some(load) = self.fmod_loading.take() else {
             return;
         };
-        match result {
+        self.forget_failed_previews(|source| {
+            matches!(source, PreviewSource::Fmod { root: Some(root), sound, .. }
+                if *root == load.key.0 && sound.language == load.key.1)
+        });
+        let failure = match result {
             Ok(banks) => {
                 self.bank_sets.insert(load.key, Arc::new(banks));
+                None
             }
-            Err(error) => self.fmod_failed = Some((load.key, error)),
-        }
+            Err(error) => {
+                let current = self.fmod_deferred.as_ref().is_some_and(|play| {
+                    play.root == load.key.0 && play.sound.language == load.key.1
+                });
+                let status = current.then(|| fmod_open_error(&error));
+                self.fmod_failed = Some((load.key, error));
+                status
+            }
+        };
         // A preview waiting on the banks asks again by itself; so that it
         // does, the players are told the banks moved.
         self.banks_generation += 1;
+        ctx.request_repaint();
         let Some(deferred) = self.fmod_deferred.take() else {
             return;
         };
         self.request_owner.clone_from(&deferred.owner);
         self.request_clip.clone_from(&deferred.clip);
         self.request_preview = false;
+        if let Some(status) = failure {
+            self.status = Some(status);
+            return;
+        }
         self.handle(
-            SoundAction::Play { id: deferred.id, key: deferred.key, label: deferred.label, tags_root: Some(deferred.root) },
+            SoundAction::Play { sound: deferred.sound, label: deferred.label, tags_root: Some(deferred.root) },
             ctx,
         );
     }
 
-    /// Whether the load in flight is for `tags_root` in the selected language.
-    fn wwise_loading_for(&self, tags_root: &Path) -> bool {
+    /// Whether the worker is building the index requested by this clip.
+    fn wwise_loading_for(&self, tags_root: &Path, language: Option<&str>) -> bool {
         self.wwise_loading
             .as_ref()
-            .is_some_and(|load| load.root == tags_root && load.language == self.language)
+            .is_some_and(|load| load.root == tags_root && load.language.as_deref() == language)
     }
 
     /// Poll the in-flight Wwise load; on completion, store the banks and play
@@ -1608,6 +1925,11 @@ impl AudioState {
         let Some(load) = self.wwise_loading.take() else {
             return;
         };
+        let packages = blam_sim::sound::sound_media::wwise_package_dir(&load.root);
+        self.forget_failed_previews(|source| {
+            matches!(source, PreviewSource::Wwise(key)
+                if key.binding.is_none() && key.packages == packages && key.language == load.language)
+        });
         let failure = match result {
             Ok(banks) => {
                 self.wwise = Some(Arc::new(banks));
@@ -1632,6 +1954,7 @@ impl AudioState {
         };
         self.wwise_generation += 1;
         self.event_cache.clear();
+        ctx.request_repaint();
         // Only the tab waiting on a load hears how it went. With nothing
         // deferred the load was a preview's, or its play was superseded or
         // stopped, and the status line is left to whoever has it.
@@ -1641,11 +1964,11 @@ impl AudioState {
         self.request_owner.clone_from(&deferred.owner);
         self.request_clip.clone_from(&deferred.clip);
         self.request_preview = false;
-        if deferred.root != load.root {
-            // Another kit's banks landed: the event waits for its own.
-            let root = deferred.root.clone();
+        if deferred.root != load.root || deferred.language != load.language {
+            // Even another locale of the same kit may have this event and
+            // resolve it to an entirely different recording.
+            self.start_wwise_load(&deferred.root, deferred.language.as_deref(), ctx);
             self.wwise_deferred = Some(deferred);
-            self.start_wwise_load(&root, ctx);
             return;
         }
         match failure {
@@ -1786,12 +2109,12 @@ impl AudioState {
     pub(super) fn follow_tabs(&mut self, is_open: impl Fn(&SoundOwner) -> bool) {
         let closed =
             |owner: &Option<SoundOwner>| owner.as_ref().is_some_and(|owner| !is_open(owner));
-        if closed(&self.decode_owner) {
-            self.play_request += 1;
-            self.decode_owner = None;
+        if self.decoding_play.as_ref().is_some_and(|play| closed(&play.owner)) {
+            self.cancel_decoding_play();
         }
         self.previews.retain(|owner, _| is_open(owner));
-        self.preview_stamps.retain(|owner, _| is_open(owner));
+        self.preview_sources.retain(|owner, _| is_open(owner));
+        self.preview_jobs.retain(|owner, _| is_open(owner));
         self.regions.retain(|owner, _| is_open(owner));
         if closed(&self.status_owner) {
             self.status = None;
@@ -1878,31 +2201,58 @@ impl AudioState {
     /// Every play names the tags root it plays from; none falls back to the
     /// active kit's, which may be another kit than the requesting tab's.
     pub(super) fn process(&mut self, ctx: &egui::Context) {
-        self.drain_jobs();
-        // Pick up a finished background Wwise load (and play any deferred
-        // event). Only while one runs: the status would be copied every frame.
-        if self.wwise_loading.is_some() {
+        if self.is_playing() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        // Only poll work already in flight. Apply UI actions first so that
+        // a result on the channel cannot start before a queued selection or
+        // language change. A preview may queue every frame while its banks
+        // load, so still poll once the queue is empty.
+        let jobs_running = self.jobs.running > 0;
+        let wwise_load = self.wwise_loading.as_ref().map(|load| (&load.root, &load.language));
+        let fmod_load = self.fmod_loading.as_ref().map(|load| &load.key);
+        let (wwise_load, fmod_load) = if let Some(request) = self.pending.pop_front() {
+            // Another tab's picker can change without replacing the worker.
+            // Poll that worker if we still have the same bank identity.
+            let wwise_load = wwise_load.map(|(root, language)| (root.clone(), language.clone()));
+            let fmod_load = fmod_load.cloned();
+            self.process_request(request, ctx);
+            if !self.pending.is_empty() {
+                return;
+            }
+            (
+                self.wwise_loading.as_ref().is_some_and(|load| {
+                    wwise_load.as_ref().is_some_and(|(root, language)| {
+                        *root == load.root && *language == load.language
+                    })
+                }),
+                self.fmod_loading.as_ref().is_some_and(|load| fmod_load.as_ref() == Some(&load.key)),
+            )
+        } else {
+            (wwise_load.is_some(), fmod_load.is_some())
+        };
+        if jobs_running {
+            self.drain_jobs(ctx);
+        }
+        if wwise_load {
             let before = self.status.clone();
             self.poll_wwise_load(ctx);
             self.claim_status(before.as_ref());
         }
-        if self.fmod_loading.is_some() {
+        if fmod_load {
             let before = self.status.clone();
             self.poll_fmod_load(ctx);
             self.claim_status(before.as_ref());
         }
-        if self.is_playing() {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
-        let Some(SoundRequest {
+    }
+
+    fn process_request(&mut self, request: SoundRequest, ctx: &egui::Context) {
+        let SoundRequest {
             owner,
             clip,
             preview,
             action,
-        }) = self.pending.pop_front()
-        else {
-            return;
-        };
+        } = request;
         self.request_owner = owner;
         self.request_clip = clip;
         self.request_preview = preview;
@@ -1910,18 +2260,49 @@ impl AudioState {
             self.preview(action, ctx);
             return;
         }
-        // Any play supersedes a Wwise play still waiting on its banks: left
-        // in place, it would start over this one once the load lands.
-        if action_label(&action).is_some() {
+        let label = action_label(&action);
+        // Reserve the play before checking for cached audio or starting a
+        // bank load. Waiting for banks supersedes an older decode as well.
+        if label.is_some() {
+            self.play_request += 1;
+            self.decoding_play = None;
             self.wwise_deferred = None;
             self.fmod_deferred = None;
+            // Stop and Play can both be queued before a finished bank open
+            // is drained. Keep its index, but never attach the new Play to
+            // a failure already waiting for the canceled request.
+            match &action {
+                SoundAction::Play { tags_root: Some(root), sound, .. } => {
+                    let key = (root.clone(), sound.language.clone());
+                    if self.fmod_loading.as_ref().is_some_and(|load| load.key == key) {
+                        self.poll_fmod_load(ctx);
+                    }
+                    // A partial open (for example sfx.fsb with no language
+                    // bank) must be retryable after the missing file is
+                    // installed. Only a new explicit Play retries a miss;
+                    // previews and the deferred replay cannot loop here.
+                    if self.bank_sets.get(&key).is_some_and(|banks| sound.resolve(banks).is_err()) {
+                        self.bank_sets.remove(&key);
+                        self.banks_generation += 1;
+                        if self.active_banks.as_ref() == Some(&key) {
+                            self.active_banks = None;
+                            self.cache.clear();
+                        }
+                    }
+                }
+                SoundAction::PlayEvent { tags_root: Some(root), language, .. }
+                    if self.wwise_loading_for(root, language.as_deref()) => {
+                    self.poll_wwise_load(ctx);
+                }
+                _ => {}
+            }
         }
         let before = self.status.clone();
         // A clip its tab has already previewed plays as it is, undecoded.
-        if let Some(waveform) = self.ready_preview(&action)
-            && let Some(label) = action_label(&action)
+        if let Some(label) = label
+            && let Some(waveform) = self.ready_preview(&action)
         {
-            self.deliver(waveform, &label);
+            self.deliver(waveform, label);
         } else {
             self.handle(action, ctx);
         }
@@ -1933,35 +2314,52 @@ impl AudioState {
     /// the preview is dropped, for the player to ask for it again.
     fn ready_preview(&mut self, action: &SoundAction) -> Option<Arc<Waveform>> {
         let owner = self.request_owner.clone()?;
-        if let (Some(previewed), Some(requested)) =
-            (self.preview_stamps.get(&owner), self.preview_stamp(action))
-            && *previewed != requested
-        {
-            self.previews.remove(&owner);
-            self.preview_stamps.remove(&owner);
+        let preview = self.previews.get(&owner)?;
+        if Some(preview.clip.as_str()) != self.request_clip.as_deref() {
             return None;
         }
-        let preview = self.previews.get(&owner)?;
+        if self.preview_sources.get(&owner) != self.preview_source(action).as_ref() {
+            self.remove_preview(&owner);
+            return None;
+        }
         match &preview.state {
-            PreviewState::Ready(waveform)
-                if Some(preview.clip.as_str()) == self.request_clip.as_deref() =>
-            {
-                Some(waveform.clone())
-            }
+            PreviewState::Ready(waveform) => Some(waveform.clone()),
             _ => None,
         }
     }
 
-    /// Resolve and decode a clip for the requesting tab's preview, the way a
-    /// play would but with none of its effects: the status line, a pending
-    /// play and a deferred Wwise play are all left as they were. A Wwise
-    /// event whose banks are still loading is dropped, to be asked for again;
-    /// anything else that went nowhere records why.
+    fn remove_preview(&mut self, owner: &SoundOwner) {
+        self.previews.remove(owner);
+        self.preview_sources.remove(owner);
+        self.preview_jobs.remove(owner);
+    }
+
+    /// A player with a failed preview never asks for its waveform again.
+    /// Recheck that failure when its own banks answer a retry, even if a
+    /// different tab requested the retry or no output device can play it.
+    fn forget_failed_previews(&mut self, matches_banks: impl Fn(&PreviewSource) -> bool) {
+        self.preview_sources.retain(|owner, source| {
+            if matches_banks(source)
+                && self.previews.get(owner).is_some_and(|preview| matches!(preview.state, PreviewState::Failed(_)))
+            {
+                self.previews.remove(owner);
+                self.preview_jobs.remove(owner);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// Resolve and decode a clip for the requesting tab's preview. Leave
+    /// playback and its status alone. A clip waiting for its FMOD or Wwise
+    /// banks will be requested again on the next repaint.
     fn preview(&mut self, action: SoundAction, ctx: &egui::Context) {
         let (Some(owner), Some(clip)) = (self.request_owner.clone(), self.request_clip.clone())
         else {
             return;
         };
+        self.preview_jobs.remove(&owner);
         self.previews.insert(
             owner.clone(),
             Preview {
@@ -1969,31 +2367,30 @@ impl AudioState {
                 state: PreviewState::Pending,
             },
         );
-        // Bank audio is stamped once the action has run: running it may open
-        // the banks, moving their generation, before the decode starts.
-        let inline = content_stamp(&action);
-        let banks = bank_source(&action);
+        // FMOD can change its open bank set while handling the request.
+        let mut source = self.preview_source(&action);
         // The status line is set aside rather than compared afterwards: a
         // reason identical to what it already shows (the same failed bank
         // load, reported to the tab that played) would otherwise be lost.
         let status = self.status.take();
-        let play_request = self.play_request;
         self.preview_spawned = false;
         self.preview_waits_on_banks = false;
         self.handle(action, ctx);
-        match inline.or_else(|| banks.map(|source| self.bank_stamp(source))) {
-            Some(stamp) => self.preview_stamps.insert(owner.clone(), stamp),
-            None => self.preview_stamps.remove(&owner),
+        if let Some(PreviewSource::Fmod { generation, .. }) = &mut source {
+            *generation = self.banks_generation;
+        }
+        match source {
+            Some(source) => self.preview_sources.insert(owner.clone(), source),
+            None => self.preview_sources.remove(&owner),
         };
         let reason = std::mem::replace(&mut self.status, status);
-        self.play_request = play_request;
         self.request_preview = false;
         if !self.preview_spawned {
             // Only this preview's own wait on a bank load is asked for again.
             // Anything else records why, or the player would ask on every
             // repaint while some other tab's banks load.
             if self.preview_waits_on_banks {
-                self.previews.remove(&owner);
+                self.remove_preview(&owner);
             } else if let Some(slot) = self.previews.get_mut(&owner)
                 && matches!(slot.state, PreviewState::Pending)
             {
@@ -2007,6 +2404,40 @@ impl AudioState {
     /// audio it carries, or the generation of the banks it is read from.
     fn preview_stamp(&self, action: &SoundAction) -> Option<u64> {
         content_stamp(action).or_else(|| bank_source(action).map(|source| self.bank_stamp(source)))
+    }
+
+    fn wwise_event_key(
+        &self,
+        tags_root: &Path,
+        language: Option<String>,
+        event_name: String,
+        binding: Option<ExternalSourceBinding>,
+    ) -> WwiseEventKey {
+        WwiseEventKey {
+            packages: blam_sim::sound::sound_media::wwise_package_dir(tags_root),
+            language,
+            generation: if binding.is_some() { self.external_generation } else { self.wwise_generation },
+            event_name,
+            binding,
+        }
+    }
+
+    fn preview_source(&self, action: &SoundAction) -> Option<PreviewSource> {
+        let key = match action {
+            SoundAction::Play { sound, tags_root, .. } => return Some(PreviewSource::Fmod {
+                generation: self.banks_generation,
+                root: tags_root.clone(),
+                sound: sound.clone(),
+            }),
+            SoundAction::PlayEvent { event_name, language, tags_root: Some(root), .. } => {
+                self.wwise_event_key(root, language.clone(), event_name.clone(), None)
+            }
+            SoundAction::PlayExternalEvent { event_name, language, binding, tags_root: Some(root), .. } => {
+                self.wwise_event_key(root, language.clone(), event_name.clone(), Some(binding.clone()))
+            }
+            _ => return self.preview_stamp(action).map(PreviewSource::Stamp),
+        };
+        Some(PreviewSource::Wwise(key))
     }
 
     /// Whether the FMOD or Wwise banks were reopened since this last
@@ -2024,9 +2455,11 @@ impl AudioState {
     }
 
     /// The stamp of bank audio read at the banks' current generation.
-    fn bank_stamp(&self, source: u8) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let generation = if source == 0 { self.banks_generation } else { self.wwise_generation };
+    fn bank_stamp(&self, source: BankSource) -> u64 {
+        let generation = match source {
+            BankSource::Fmod => self.banks_generation,
+            BankSource::Wwise => self.wwise_generation,
+        };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (source, generation).hash(&mut hasher);
         hasher.finish()
@@ -2037,7 +2470,7 @@ impl AudioState {
     /// reference that did not resolve). The player asks again for any clip
     /// with no preview recorded, so without this it asked every frame.
     pub(in crate::app) fn fail_preview(&mut self, owner: SoundOwner, clip: String, reason: String) {
-        self.preview_stamps.remove(&owner);
+        self.remove_preview(&owner);
         self.previews.insert(owner, Preview { clip, state: PreviewState::Failed(reason) });
     }
 
@@ -2049,8 +2482,15 @@ impl AudioState {
     /// A status line the work just done changed belongs to the tab it was
     /// done for, whose player alone shows it.
     fn claim_status(&mut self, before: Option<&Status>) {
-        if self.status.as_ref() != before {
-            self.status_owner = self.request_owner.clone();
+        // Two tabs can both say “loading sound banks…” or name the same
+        // clip. A fresh status belongs to the latest request even when its
+        // wording matches. A transport change that left it alone does not.
+        if let Some(now) = &self.status {
+            if before.is_none_or(|old| !now.is_same_message(old)) {
+                self.status_owner.clone_from(&self.request_owner);
+            }
+        } else {
+            self.status_owner = None;
         }
     }
 
@@ -2068,8 +2508,98 @@ impl AudioState {
             .is_none_or(|status_owner| status_owner == owner)
     }
 
+    fn cancel_decoding_play(&mut self) {
+        if let Some(play) = self.decoding_play.take() {
+            self.play_request += 1;
+            let decoding = format!("decoding {}\u{2026}", play.label);
+            if self.status_owner == play.owner
+                && self.status.as_ref().is_some_and(|status| status.text() == decoding)
+            {
+                self.status = None;
+            }
+        }
+    }
+
+    fn clear_requesters_loading_status(&mut self) {
+        if self.status_owner == self.request_owner
+            && self.status.as_ref().is_some_and(|status| status.text() == BANK_LOADING_STATUS)
+        {
+            self.status = None;
+        }
+    }
+
+    /// A user's explicit pick supersedes their previous clip, even when a
+    /// second tab has already set the shared default to the same language.
+    fn change_play_language(&mut self, language: Option<&str>, ctx: &egui::Context) {
+        if self.decoding_play.as_ref().is_some_and(|play| match play.source {
+            PlaySource::Clip | PlaySource::Fmod(BankRole::Shared) => false,
+            PlaySource::Fmod(BankRole::Localized) => {
+                play.owner == self.request_owner && play.language.as_deref() != Some(fmod_language(language))
+            }
+            PlaySource::External(_) | PlaySource::Wwise => {
+                (self.request_owner.is_none() || play.owner == self.request_owner)
+                    && play.language.as_deref() != language
+            }
+        }) {
+            self.cancel_decoding_play();
+        }
+        if self.fmod_deferred.take_if(|play| {
+            play.owner == self.request_owner && play.sound.role == Some(BankRole::Localized)
+                && play.sound.language.as_deref() != Some(fmod_language(language))
+        }).is_some() {
+            self.clear_requesters_loading_status();
+        }
+        if let Some(mut event) = self.wwise_deferred.take() {
+            if event.clip.is_some() && event.owner == self.request_owner && event.language.as_deref() != language {
+                self.wwise_loading = None;
+                self.clear_requesters_loading_status();
+                return;
+            }
+            // An event with no selected clip can follow a global or owner
+            // choice. A different tab cannot change its language.
+            if event.clip.is_none() && (self.request_owner.is_none() || event.owner == self.request_owner) {
+                event.language = language.map(str::to_owned);
+                self.start_wwise_load(&event.root, language, ctx);
+            }
+            self.wwise_deferred = Some(event);
+        }
+    }
+
+    /// Invalidate the shared caches, keeping the receiver or decode that
+    /// a surviving Play owns. Loaded voices keep their own audio.
+    fn set_shared_language(&mut self, language: Option<String>, ctx: &egui::Context) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        self.external_generation += 1;
+        self.external_jobs.retain(|_, job| {
+            self.decoding_play.as_ref().is_some_and(|play| play.source == PlaySource::External(*job))
+        });
+        self.external_cache.clear();
+        self.preview_sources.retain(|owner, source| {
+            if matches!(source, PreviewSource::Wwise(_) | PreviewSource::Fmod { .. }) {
+                self.previews.remove(owner);
+                self.preview_jobs.remove(owner);
+                false
+            } else {
+                true
+            }
+        });
+        self.wwise = None;
+        self.wwise_generation += 1;
+        self.wwise_root = None;
+        self.wwise_lang = None;
+        self.wwise_failed = None;
+        self.event_cache.clear();
+        if self.wwise_deferred.is_none() {
+            self.wwise_loading = None;
+        }
+        ctx.request_repaint();
+    }
+
     fn handle(&mut self, action: SoundAction, ctx: &egui::Context) {
-        let (id, key, label, tags_root) = match action {
+        let (sound, label, tags_root) = match action {
             SoundAction::SetVolume(v) => {
                 // `clamp` passes a NaN through: refused here whatever sent it.
                 if !v.is_finite() {
@@ -2153,23 +2683,36 @@ impl AudioState {
                 return;
             }
             SoundAction::SetLanguage(lang) => {
-                if self.language != lang {
-                    self.language = lang;
-                    // FMOD banks re-open lazily (ensure_banks checks the language);
-                    // drop the Wwise index so the next event reloads its language.
-                    self.wwise = None;
-                    self.wwise_generation += 1;
-                    self.wwise_root = None;
-                    self.wwise_lang = None;
-                    self.wwise_failed = None;
-                    self.event_cache.clear();
-                    // A load in flight is for the old language. A play waiting
-                    // on it waits for its banks in the new one instead; with
-                    // none waiting, nothing needs them.
-                    self.wwise_loading = None;
-                    if let Some(root) = self.wwise_deferred.as_ref().map(|deferred| deferred.root.clone()) {
-                        self.start_wwise_load(&root, ctx);
-                    }
+                self.change_play_language(lang.as_deref(), ctx);
+                self.set_shared_language(lang, ctx);
+                return;
+            }
+            SoundAction::FallbackLanguage(lang) => {
+                self.set_shared_language(lang, ctx);
+                return;
+            }
+            SoundAction::SelectClip => {
+                if self.decoding_play.as_ref().is_some_and(|play| {
+                    play.owner == self.request_owner && play.clip != self.request_clip
+                }) {
+                    self.cancel_decoding_play();
+                }
+                // Keep opening banks for other previews and later plays.
+                let canceled_wwise = self.wwise_deferred.take_if(|play| {
+                    play.owner == self.request_owner && play.clip != self.request_clip
+                });
+                let canceled_fmod = self.fmod_deferred.take_if(|play| {
+                    play.owner == self.request_owner && play.clip != self.request_clip
+                });
+                if canceled_wwise.is_some() || canceled_fmod.is_some() {
+                    self.clear_requesters_loading_status();
+                }
+                if let Some(owner) = self.request_owner.clone()
+                    && self.previews.get(&owner).is_some_and(|preview| {
+                        Some(preview.clip.as_str()) != self.request_clip.as_deref()
+                    })
+                {
+                    self.remove_preview(&owner);
                 }
                 return;
             }
@@ -2197,8 +2740,8 @@ impl AudioState {
                     stopped = true;
                 }
                 // and a decode still running.
-                if self.decode_owner == self.request_owner {
-                    self.play_request += 1;
+                if self.decoding_play.as_ref().is_some_and(|play| play.owner == self.request_owner) {
+                    self.cancel_decoding_play();
                     stopped = true;
                 }
                 if stopped {
@@ -2224,6 +2767,7 @@ impl AudioState {
             }
             SoundAction::PlayEvent {
                 event_name,
+                language,
                 label,
                 tags_root,
             } => {
@@ -2233,26 +2777,36 @@ impl AudioState {
                 };
                 // Banks already built for this source + language? Resolve now.
                 if self.wwise_root.as_deref() == Some(tags_root.as_path())
-                    && self.wwise_lang == self.language
+                    && self.wwise_lang == language
                 {
                     self.play_event(&event_name, &label, ctx);
                     return;
                 }
                 if self.request_preview {
-                    self.preview_wwise_event(&tags_root, ctx);
+                    self.preview_wwise_event(&tags_root, language.as_deref(), ctx);
                     return;
                 }
                 // First event for this source: build the index off-thread
                 // (it reads every bank) and play once it's ready.
-                self.start_wwise_load(&tags_root, ctx);
+                self.start_wwise_load(&tags_root, language.as_deref(), ctx);
                 self.wwise_deferred = Some(DeferredEvent {
                     event_name,
+                    language,
                     label,
                     owner: self.request_owner.clone(),
                     clip: self.request_clip.clone(),
                     root: tags_root,
                 });
-                self.status = Some(Status::info("loading sound banks\u{2026}"));
+                self.status = Some(Status::info(BANK_LOADING_STATUS));
+                return;
+            }
+            SoundAction::PlayExternalEvent { event_name, binding, language, label, tags_root } => {
+                let Some(tags_root) = tags_root else {
+                    self.status = Some(Status::warning("no source loaded"));
+                    return;
+                };
+                let key = self.wwise_event_key(&tags_root, language, event_name, Some(binding));
+                self.play_external_event(key, label, ctx);
                 return;
             }
             SoundAction::PlayCeMedia {
@@ -2267,11 +2821,10 @@ impl AudioState {
                 return;
             }
             SoundAction::Play {
-                id,
-                key,
+                sound,
                 label,
                 tags_root,
-            } => (id, key, label, tags_root),
+            } => (sound, label, tags_root),
         };
         let Some(tags_root) = tags_root else {
             self.status = Some(Status::warning("no source loaded"));
@@ -2279,22 +2832,13 @@ impl AudioState {
         };
         // Banks not opened yet for this kit and language open on a worker;
         // the play waits for them, as a Wwise event waits for its index.
-        let bank_key = (tags_root.clone(), self.language.clone());
-        let opened = (self.banks.is_some()
-            && self.banks_root.as_deref() == Some(tags_root.as_path())
-            && self.banks_lang.as_ref() == Some(&self.language))
-            || self.bank_sets.contains_key(&bank_key);
-        if !opened {
-            if let Some((_, error)) = self.fmod_failed.take_if(|(key, _)| *key == bank_key) {
-                // The open this waited on failed; the next play tries again.
-                self.banks = None;
-                self.banks_error = Some(error.clone());
-                self.status = Some(Status::error(format!(
-                    "FMOD audio unavailable: {error}. Add the appropriate .fsb banks under the editing kit's fmod\\pc folder."
-                )));
-                return;
-            }
+        let bank_key = (tags_root.clone(), sound.language.clone());
+        let Some(banks) = self.bank_sets.get(&bank_key).cloned() else {
             if self.request_preview {
+                if let Some((_, error)) = self.fmod_failed.as_ref().filter(|(key, _)| *key == bank_key) {
+                    self.status = Some(fmod_open_error(error));
+                    return;
+                }
                 // Asked for again once the open lands; never replaces an open
                 // a play is waiting on.
                 self.preview_waits_on_banks = true;
@@ -2307,38 +2851,34 @@ impl AudioState {
                 self.start_fmod_load(bank_key, ctx);
             }
             self.fmod_deferred = Some(DeferredFmodPlay {
-                id,
-                key,
+                sound,
                 label,
                 owner: self.request_owner.clone(),
                 clip: self.request_clip.clone(),
                 root: tags_root,
             });
-            self.status = Some(Status::info("loading sound banks\u{2026}"));
+            self.status = Some(Status::info(BANK_LOADING_STATUS));
             return;
+        };
+        if self.active_banks.as_ref() != Some(&bank_key) {
+            self.active_banks = Some(bank_key);
+            self.banks_generation += 1;
+            self.cache.clear();
         }
-
-        let banks = match self.ensure_banks(&tags_root) {
-            Ok(banks) => banks,
+        let (bank, sub) = match sound.resolve(&banks) {
+            Ok(indices) => indices,
             Err(error) => {
+                let language = sound.language.as_deref().unwrap_or("default");
                 self.status = Some(Status::error(format!(
-                    "FMOD audio unavailable: {error}. Add the appropriate .fsb banks under the editing kit's fmod\\pc folder."
+                    "FMOD audio unavailable: '{label}' ({language}): {error}"
                 )));
                 return;
             }
-        };
-        let Some((bank, sub)) = resolve_bank(banks, id, &key) else {
-            let language = self.language.as_deref().unwrap_or("the default language");
-            self.status = Some(Status::error(format!(
-                "FMOD audio unavailable: '{label}' was not found in the opened banks for {language}. The matching language bank or .fsb.info may be missing from the editing kit's fmod\\pc folder."
-            )));
-            return;
         };
         if let Some(pcm) = self.cache.get(&(bank, sub)) {
             self.deliver(pcm, &label);
             return;
         }
-        let banks = self.banks.clone().expect("opened above");
         let cache = PcmKey::Bank {
             generation: self.banks_generation,
             bank,
@@ -2360,7 +2900,8 @@ impl AudioState {
     ) {
         let secs = waveform.duration_secs();
         self.voice = None;
-        self.decode_owner = None;
+        self.decoding_play = None;
+        self.status_owner.clone_from(&owner);
         let volume = self.volume.0;
         if let Err(error) = self.ensure_engine() {
             self.status = Some(Status::error(error));
@@ -2370,13 +2911,13 @@ impl AudioState {
         let mut voice = Voice::new(
             waveform,
             label.to_owned(),
-            owner.clone(),
+            owner,
             clip,
             self.looping,
             self.speed.0,
         );
         // A region the tab set on this clip before it was loaded holds.
-        let region = owner
+        let region = voice.owner
             .as_ref()
             .and_then(|owner| self.regions.get(owner))
             .filter(|(region_clip, _)| voice.clip.as_deref() == Some(region_clip.as_str()))
@@ -2386,7 +2927,6 @@ impl AudioState {
         self.voice = Some(voice);
         self.status = Some(Status::info(format!("\u{25B6} {label}  ({secs:.2}s)")));
         self.report_play(played);
-        self.status_owner = owner;
     }
 
     /// Say why the voice did not start, in place of the status a play set.
@@ -2407,24 +2947,21 @@ impl AudioState {
     /// in flight for another kit or language, which a play is waiting on. A
     /// load that has already failed for these banks is reported instead of
     /// tried again on every repaint.
-    fn preview_wwise_event(&mut self, tags_root: &Path, ctx: &egui::Context) {
+    fn preview_wwise_event(&mut self, tags_root: &Path, language: Option<&str>, ctx: &egui::Context) {
         if let Some(failure) = self.wwise_failed.as_ref().filter(|failure| {
             failure.root == tags_root
-                && failure.language == self.language
-                && !self.wwise_loading_for(tags_root)
+                && failure.language.as_deref() == language
+                && !self.wwise_loading_for(tags_root, language)
         }) {
             self.status = Some(Status::error(format!("Wwise audio unavailable: {}", failure.error)));
             return;
         }
         self.preview_waits_on_banks = true;
         if self.wwise_loading.is_none() {
-            self.start_wwise_load(tags_root, ctx);
+            self.start_wwise_load(tags_root, language, ctx);
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 /// What the sound player can be asked to do.
 pub(in crate::app) enum AudioCommand {
@@ -2437,5 +2974,344 @@ impl super::Baboon {
         match command {
             AudioCommand::Queue(requests) => self.audio.pending.extend(requests),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+pub(in crate::app) use tests::{process_until_fmod_opened, with_muted_test_output};
+
+#[cfg(test)]
+mod external_preview_tests {
+    use super::*;
+    use blam_sim::sound::sound_world::{EXTERNAL_VOICE_CODEC, EXTERNAL_VOICE_COOKIE};
+
+    const FIRST: &str = "external:voice:0:english";
+    const SECOND: &str = "external:voice:1:english";
+    const DIALOGUE: &str = "ref:0:voice:english";
+
+    fn owner() -> SoundOwner {
+        SoundOwner { kit: KitId(1), key: "file:voice.sound".to_owned() }
+    }
+
+    fn external(root: &str, event_name: &str, variant: usize) -> SoundAction {
+        SoundAction::PlayExternalEvent {
+            event_name: event_name.to_owned(),
+            language: None,
+            binding: ExternalSourceBinding {
+                cookie: EXTERNAL_VOICE_COOKIE,
+                codec: EXTERNAL_VOICE_CODEC,
+                file_id: 100 + variant as u32,
+                variant,
+                voice_path: format!("voice\\{variant}"),
+            },
+            label: "voice".to_owned(),
+            tags_root: Some(PathBuf::from(root)),
+        }
+    }
+
+    fn queue(audio: &mut AudioState, clip: &str, preview: bool, action: SoundAction) {
+        audio.pending.push_back(SoundRequest {
+            owner: Some(owner()),
+            clip: Some(clip.to_owned()),
+            preview,
+            action,
+        });
+    }
+
+    /// Register a controllable decode in the same table the real worker uses,
+    /// so tests can order its reply precisely without packages or a device.
+    fn hold_decode(audio: &mut AudioState, action: &SoundAction) -> (u64, WwiseEventKey) {
+        let Some(PreviewSource::Wwise(key)) = audio.preview_source(action) else {
+            panic!("missing resolved event key");
+        };
+        let job = audio.new_decode_job();
+        assert!(audio.external_jobs.insert(key.clone(), job).is_none());
+        audio.jobs.running += 1;
+        (job, key)
+    }
+
+    fn finish_decode(audio: &AudioState, (job, key): (u64, WwiseEventKey), frames: usize) -> Arc<Waveform> {
+        let waveform = Arc::new(Waveform::new(Arc::new(DecodedPcm {
+            samples: vec![0; frames],
+            channels: 1,
+            sample_rate: 1000,
+        })));
+        audio.jobs.tx.send(AudioDone::ExternalDecoded {
+            job,
+            key,
+            result: Ok(waveform.clone()),
+        }).unwrap();
+        waveform
+    }
+
+    #[test]
+    fn rapid_variant_selection_cancels_an_external_play_before_its_ready_reply() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let action = external("/kit/tags", "voice", 0);
+        let job = hold_decode(&mut audio, &action);
+        queue(&mut audio, FIRST, false, action);
+        audio.process(&ctx);
+        assert!(audio.decoding_play.as_ref().is_some_and(|play| play.source == PlaySource::External(job.0)));
+
+        finish_decode(&audio, job, 23);
+        queue(&mut audio, SECOND, false, SoundAction::SelectClip);
+        queue(&mut audio, FIRST, false, SoundAction::SelectClip);
+        audio.process(&ctx);
+        audio.process(&ctx);
+        audio.process(&ctx);
+        assert_eq!(audio.jobs.running, 0);
+        assert!(audio.decoding_play.is_none());
+        assert_eq!(audio.status_text(), None, "a reply started or reported the canceled play");
+    }
+
+    #[test]
+    fn retrying_an_external_voice_repairs_only_that_recordings_failed_waveform() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let action = external("/kit/tags", "voice", 0);
+        let (job, key) = hold_decode(&mut audio, &action);
+        queue(&mut audio, FIRST, true, action.clone());
+        audio.process(&ctx);
+        audio.jobs.tx.send(AudioDone::ExternalDecoded {
+            job, key, result: Err("missing voice".to_owned()),
+        }).unwrap();
+        audio.process(&ctx);
+        let failed = |audio: &AudioState| {
+            matches!(&audio.preview_for(&owner()).unwrap().state, PreviewState::Failed(reason) if reason.contains("missing voice"))
+        };
+        assert!(failed(&audio));
+        let other = SoundOwner { kit: KitId(1), key: "file:other.sound".into() };
+        for variant in [1, 0] {
+            let play = external("/kit/tags", "voice", variant);
+            let job = hold_decode(&mut audio, &play);
+            audio.pending.push_back(SoundRequest {
+                owner: Some(other.clone()), clip: Some(DIALOGUE.into()), preview: false, action: play,
+            });
+            audio.process(&ctx);
+            let expected = finish_decode(&audio, job, 23);
+            audio.process(&ctx);
+            assert_eq!(audio.status_text(), Some("no audio output device"));
+            assert!(audio.status_is_for(&other));
+            if variant == 0 {
+                assert!(matches!(&audio.preview_for(&owner()).unwrap().state,
+                    PreviewState::Ready(waveform) if Arc::ptr_eq(waveform, &expected)));
+            } else {
+                assert!(failed(&audio));
+            }
+        }
+    }
+
+    #[test]
+    fn changing_language_discards_an_external_play_preview_and_cache_reply() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let action = external("/kit/tags", "voice", 0);
+        let job = hold_decode(&mut audio, &action);
+        let old_key = job.1.clone();
+        queue(&mut audio, FIRST, true, action.clone());
+        queue(&mut audio, FIRST, false, action);
+        audio.process(&ctx);
+        audio.process(&ctx);
+        assert!(audio.decoding_play.as_ref().is_some_and(|play| play.source == PlaySource::External(job.0)) && audio.preview_for(&owner()).is_some());
+
+        finish_decode(&audio, job, 23);
+        for language in [Some("french".to_owned()), None] {
+            audio.pending.push_back(SoundAction::SetLanguage(language).into());
+        }
+        audio.process(&ctx);
+        audio.process(&ctx);
+        audio.process(&ctx);
+        assert_eq!(audio.jobs.running, 0);
+        assert_eq!(audio.status_text(), None);
+        assert!(audio.preview_for(&owner()).is_none());
+        assert!(audio.external_cache.get(&old_key).is_none());
+    }
+
+    #[test]
+    fn another_tabs_fallback_leaves_an_external_play_but_drops_stale_preview_data() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let action = external("/kit/tags", "voice", 0);
+        let job = hold_decode(&mut audio, &action);
+        let original_key = job.1.clone();
+        queue(&mut audio, FIRST, true, action.clone());
+        queue(&mut audio, FIRST, false, action);
+        audio.process(&ctx);
+        audio.process(&ctx);
+        let other = SoundOwner { kit: KitId(2), key: owner().key };
+        audio.pending.push_back(SoundRequest {
+            owner: Some(other.clone()), clip: None, preview: false,
+            action: SoundAction::SetLanguage(Some("german".into())),
+        });
+        finish_decode(&audio, job, 23);
+        audio.process(&ctx);
+        assert_eq!(audio.status_text(), Some("no audio output device"));
+        assert!(audio.status_is_for(&owner()) && !audio.status_is_for(&other));
+        assert!(audio.preview_for(&owner()).is_none());
+        assert!(audio.external_cache.get(&original_key).is_none());
+        assert!(audio.external_jobs.is_empty() && audio.decoding_play.is_none());
+    }
+
+    #[test]
+    fn the_owners_pick_after_an_identical_fallback_still_supersedes_an_external_decode() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let action = external("/kit/tags", "voice", 0);
+        let job = hold_decode(&mut audio, &action);
+        queue(&mut audio, FIRST, false, action);
+        audio.process(&ctx);
+        let other = SoundOwner { kit: KitId(2), key: owner().key };
+        audio.pending.push_back(SoundRequest {
+            owner: Some(other), clip: None, preview: false,
+            action: SoundAction::FallbackLanguage(Some("german".into())),
+        });
+        queue(&mut audio, FIRST, false, SoundAction::SetLanguage(Some("german".into())));
+        finish_decode(&audio, job, 23);
+        audio.process(&ctx);
+        assert!(audio.decoding_play.is_some());
+        assert_eq!(audio.language.as_deref(), Some("german"));
+        audio.process(&ctx);
+        assert!(audio.decoding_play.is_none() && audio.external_jobs.is_empty());
+        assert!(audio.status.is_none(), "the superseded voice reached the output");
+    }
+
+    #[test]
+    fn edited_dialogue_wont_play_a_ready_preview_for_its_old_resolved_event() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let original = external("/kit/tags", "voice", 0);
+        let job = hold_decode(&mut audio, &original);
+        queue(&mut audio, DIALOGUE, true, original.clone());
+        audio.process(&ctx);
+        finish_decode(&audio, job, 23);
+        audio.process(&ctx);
+        assert!(matches!(audio.preview_for(&owner()).unwrap().state, PreviewState::Ready(_)));
+
+        // The editor rereads a reference on Play; the displayed id stays
+        // the same when the referenced source changes.
+        for edited in [
+            external("/kit/tags", "edited voice", 0),
+            external("/kit/tags", "voice", 1),
+            external("/other-kit/tags", "voice", 0),
+        ] {
+            let job = hold_decode(&mut audio, &edited);
+            queue(&mut audio, DIALOGUE, false, edited);
+            audio.process(&ctx);
+            assert!(audio.preview_for(&owner()).is_none());
+            assert!(audio.decoding_play.as_ref().is_some_and(|play| play.source == PlaySource::External(job.0)));
+            finish_decode(&audio, job, 47);
+            audio.process(&ctx);
+            queue(&mut audio, DIALOGUE, true, original.clone());
+            audio.process(&ctx);
+            assert!(matches!(audio.preview_for(&owner()).unwrap().state, PreviewState::Ready(_)));
+        }
+    }
+
+    #[test]
+    fn an_earlier_dialogue_job_cannot_fill_a_new_preview_under_the_same_clip_id() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let old = external("/kit/tags", "voice", 0);
+        let new = external("/kit/tags", "voice", 1);
+        let old_job = hold_decode(&mut audio, &old);
+        let new_job = hold_decode(&mut audio, &new);
+        queue(&mut audio, DIALOGUE, true, old);
+        queue(&mut audio, DIALOGUE, true, new);
+        audio.process(&ctx);
+        audio.process(&ctx);
+
+        finish_decode(&audio, old_job, 23);
+        audio.process(&ctx);
+        assert!(matches!(audio.preview_for(&owner()).unwrap().state, PreviewState::Pending));
+
+        let expected = finish_decode(&audio, new_job, 47);
+        audio.process(&ctx);
+        let PreviewState::Ready(waveform) = &audio.preview_for(&owner()).unwrap().state else {
+            panic!("no waveform for the new binding");
+        };
+        assert!(Arc::ptr_eq(waveform, &expected));
+    }
+
+    #[test]
+    fn an_ordinary_play_waiting_for_banks_supersedes_an_external_decode() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let action = external("/kit/tags", "voice", 0);
+        let job = hold_decode(&mut audio, &action);
+        queue(&mut audio, FIRST, false, action);
+        audio.process(&ctx);
+        let request = audio.play_request;
+        finish_decode(&audio, job, 23);
+
+        let root = PathBuf::from("/kit/tags");
+        let (_tx, rx) = std::sync::mpsc::channel();
+        audio.wwise_loading = Some(WwiseLoad { root: root.clone(), language: None, rx });
+        queue(&mut audio, "ordinary", false, SoundAction::PlayEvent {
+            event_name: "ordinary".to_owned(),
+            language: None,
+            label: "ordinary".to_owned(),
+            tags_root: Some(root),
+        });
+        audio.process(&ctx);
+        audio.process(&ctx);
+        assert_ne!(audio.play_request, request, "waiting for banks must reserve a new play");
+        assert!(audio.wwise_deferred.is_some());
+        assert_eq!(audio.status_text(), Some("loading sound banks\u{2026}"));
+    }
+
+    #[test]
+    fn an_ordinary_bank_load_is_polled_while_the_player_requests_a_preview() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let root = PathBuf::from("/kit/tags");
+        let (tx, rx) = std::sync::mpsc::channel();
+        audio.wwise_loading = Some(WwiseLoad { root: root.clone(), language: None, rx });
+        tx.send(Err("missing test banks".to_owned())).unwrap();
+        let action = SoundAction::PlayEvent {
+            event_name: "ordinary".to_owned(),
+            language: None,
+            label: "ordinary".to_owned(),
+            tags_root: Some(root),
+        };
+        queue(&mut audio, "ordinary", true, action.clone());
+        audio.process(&ctx);
+        assert!(audio.wwise_loading.is_none(), "repeated previews would starve the bank load");
+        queue(&mut audio, "ordinary", true, action);
+        audio.process(&ctx);
+        let PreviewState::Failed(reason) = &audio.preview_for(&owner()).unwrap().state else {
+            panic!("the preview never saw the bank load's result");
+        };
+        assert!(reason.contains("missing test banks"));
+    }
+
+    #[test]
+    fn an_overlapping_external_preview_and_play_share_the_decode_and_cache_its_waveform() {
+        let mut audio = AudioState::default();
+        let ctx = egui::Context::default();
+        let action = external("/kit/tags", "voice", 0);
+        let job = hold_decode(&mut audio, &action);
+        queue(&mut audio, FIRST, true, action.clone());
+        queue(&mut audio, FIRST, false, action.clone());
+        audio.process(&ctx);
+        audio.process(&ctx);
+        assert_eq!(audio.jobs.running, 1);
+        assert_eq!(audio.preview_jobs.get(&owner()), Some(&job.0));
+        assert!(audio.decoding_play.as_ref().is_some_and(|play| play.source == PlaySource::External(job.0)));
+
+        let expected = finish_decode(&audio, job, 23);
+        audio.process(&ctx);
+        assert_eq!(audio.status_text(), Some("no audio output device"), "the waiting play received the decode");
+        audio.follow_tabs(|_| false);
+        assert!(audio.preview_for(&owner()).is_none());
+        queue(&mut audio, FIRST, true, action);
+        audio.process(&ctx);
+        assert_eq!(audio.jobs.running, 0, "reopening the preview started a decode instead of using the cache");
+        let PreviewState::Ready(waveform) = &audio.preview_for(&owner()).unwrap().state else {
+            panic!("no cached waveform");
+        };
+        assert!(Arc::ptr_eq(waveform, &expected));
     }
 }

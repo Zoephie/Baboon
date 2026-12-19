@@ -221,9 +221,7 @@ pub(in crate::app::editor::sound) fn play_clip_now(
     let Some(clip) = clips.get(index) else {
         return;
     };
-    ctx.data_mut(|data| {
-        data.insert_temp(clip_selection_id(id_salt, edit.tag_key), clip.id.clone())
-    });
+    select_clip(ctx, &mut edit.sound.requests, clip_selection_id(id_salt, edit.tag_key), &clip.id);
     queue_play(edit, clips, index, play);
 }
 

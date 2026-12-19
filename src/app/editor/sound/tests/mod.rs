@@ -50,6 +50,8 @@ fn english_spelled_two_ways_is_not_recommitted_as_a_fallback() {
     assert!(!fallback_language_differs(None, Some("english")));
     assert!(!fallback_language_differs(Some("english"), None));
     assert!(!fallback_language_differs(Some("English"), Some("english")));
+    assert!(!fallback_language_differs(Some("english(us)"), None));
+    assert!(!fallback_language_differs(Some("english"), Some("English(US)")));
     assert!(fallback_language_differs(Some("french"), None));
     assert!(fallback_language_differs(None, Some("german")));
 }
@@ -115,5 +117,6 @@ use std::collections::VecDeque;
 pub(super) mod support;
 use support::*;
 mod kit_fixtures;
+mod bank_routing;
 mod synthetic;
 mod playback;

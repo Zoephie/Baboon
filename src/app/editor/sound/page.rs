@@ -5,7 +5,7 @@ use super::*;
 /// What the sound player lists, read out of the tag: a Halo 4 tag's Wwise
 /// events, a Halo 2 tag's per-language audio, and the permutation rows.
 pub(super) struct SoundPlayerModel {
-    events: Vec<(&'static str, String)>,
+    wwise: Vec<WwiseAudition>,
     h2: Option<H2Sound>,
     rows: Vec<SoundPermRow>,
 }
@@ -26,27 +26,26 @@ pub(super) fn sound_player_model(
     {
         return model;
     }
-    let events = h4_event_names(tag);
-    let model = if events.is_empty() {
-        let h2 = h2_sound_for_game(tag, edit.game);
-        let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), edit.game);
-        SoundPlayerModel { events, h2, rows }
-    } else {
-        SoundPlayerModel {
-            events,
-            h2: None,
-            rows: Vec::new(),
-        }
-    };
-    let model = std::sync::Arc::new(model);
+    let model = std::sync::Arc::new(build_sound_player_model(tag, edit.game));
     ui.data_mut(|data| data.insert_temp::<Cached>(id, (stamp.0, stamp.1, model.clone())));
     model
+}
+
+fn build_sound_player_model(tag: &TagFile, game: Option<GameId>) -> SoundPlayerModel {
+    let wwise = wwise_auditions(tag, game);
+    if wwise.is_empty() {
+        let h2 = h2_sound_for_game(tag, game);
+        let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), game);
+        SoundPlayerModel { wwise, h2, rows }
+    } else {
+        SoundPlayerModel { wwise, h2: None, rows: Vec::new() }
+    }
 }
 
 /// Audition panel for a `sound` (`snd!`) tag. Halo 3+ page the actual samples
 /// out to the FMOD bank (`<game>/fmod/pc/*.fsb`) — the tag itself carries only
 /// zeroed placeholder buffers — so the tag's pitch-range/permutation names are
-/// listed and each plays by resolving its name against the opened banks;
+/// listed and each plays by its ID in the bank its class selects;
 /// Halo CE's and Halo 2's audio is read from the tag itself. Clicking
 /// Play/Stop queues an action the app drains after rendering.
 pub(in crate::app) fn draw_sound_player(
@@ -72,8 +71,8 @@ pub(in crate::app) fn draw_sound_player(
     }
     let model = sound_player_model(ui, tag, edit);
     // Halo 4: Wwise event reference, no inline pitch-range audio.
-    if !model.events.is_empty() {
-        draw_wwise_event_player(ui, &model.events, edit);
+    if !model.wwise.is_empty() {
+        draw_wwise_event_player(ui, &model.wwise, edit);
         return;
     }
     let h2: &Option<H2Sound> = &model.h2;
@@ -126,6 +125,7 @@ pub(in crate::app) fn draw_sound_player(
     } else {
         language_choices(ui.ctx(), edit, h2.as_ref())
     };
+    let language = player_language(edit.game, language, &languages);
     let multi_pr = rows_span_multiple_pitch_ranges(rows);
     let source = RowSource {
         h2: h2.as_ref(),
@@ -193,10 +193,8 @@ pub(in crate::app) fn draw_sound_player(
         };
         let extract_base = base_for(if shared_fmod_audio || is_unlocalized_classic(edit.game, h2.is_some()) {
             None
-        } else if h2.is_some() {
-            language
         } else {
-            edit.sound.language
+            language
         });
         let format_note = sound_format_note(edit.game);
         let missing_count = rows
@@ -344,4 +342,295 @@ pub(in crate::app) fn draw_sound_player(
         ui.data_mut(|d| d.insert_temp(raw_ce_id, raw_ce));
     });
     ui.add_space(6.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::audio::SoundAction;
+    use blam_tags::{StringIdData, TagFieldData};
+    use std::path::{Path, PathBuf};
+
+    fn set_name(tag: &mut TagFile, field: &str, text: &str) {
+        let full = tag.root().field_ci(field).expect("Wwise name field").name().to_owned();
+        tag.root_mut().field_mut(&full).unwrap()
+            .set(TagFieldData::StringId(StringIdData { string: text.to_owned() }))
+            .unwrap();
+    }
+
+    fn halo4_sound_for_wwise_export(external: bool, voice_paths: &[&str]) -> TagFile {
+        let mut tag = TagFile::new(crate::core::test_kits::definitions().join("halo4_mcc/sound.json"))
+            .expect("Halo 4 sound layout");
+        set_name(&mut tag, "event name", r"primary\event:name");
+        set_name(&mut tag, "player event name", "player_event");
+        set_name(&mut tag, "fallback event name", "fallback_event");
+        if external {
+            assert_eq!(tag.root_mut().set_flags("flags", &["is external source"], true), 1);
+        }
+        if !voice_paths.is_empty() {
+            let mut root = tag.root_mut();
+            root.field_mut("lipsync info").unwrap().as_block_mut().unwrap().add_element();
+            let block = "lipsync info[0]/deterministic event info";
+            for path in voice_paths {
+                let variant = root.field_path_mut(block).unwrap().as_block_mut().unwrap().add_element();
+                root.field_path_mut(&format!("{block}[{variant}]/voice file path")).unwrap()
+                    .set(TagFieldData::StringId(StringIdData { string: (*path).to_owned() })).unwrap();
+            }
+        }
+        tag
+    }
+
+    fn wwise_export_routes(
+        tag: &TagFile,
+        language: Option<&str>,
+    ) -> [(PathBuf, Vec<ExtractItem>); 3] {
+        let game = Some(GameId::Halo4);
+        let layout = KitLayout::from_tags_folder(Path::new("synthetic-kit/tags")).unwrap();
+        let abs_tag_path = layout.tags.join("sound/example.sound");
+        let (reference_language, folder) = referenced_sound_languages(tag, game, language);
+        let base = reimport_base_dir_lang(&layout, &abs_tag_path, folder).unwrap();
+        let card = build_sound_player_model(tag, game).wwise.iter()
+            .filter_map(|choice| choice.extract_item(Path::new(""), language))
+            .collect();
+        let reference = referenced_sound_extract_items(
+            tag, game, &base, Some(r"sound\example"), reference_language,
+        );
+        let browser = browser_sound_extract_items(tag, &abs_tag_path, &layout, game, language, false);
+        [(PathBuf::new(), card), (base.clone(), reference), (base, browser)]
+    }
+
+    #[test]
+    fn wwise_export_uses_each_authored_variant_and_selected_language() {
+        use blam_sim::sound::sound_definitions::{
+            EXTERNAL_VOICE_CODEC, EXTERNAL_VOICE_COOKIE, external_voice_file_id,
+        };
+
+        let first = r"some\tag\bad:name.WAV";
+        let last = "another/tag/bad?name.wav";
+        let mut tag = halo4_sound_for_wwise_export(true, &[first, "", first, last]);
+        let expected = [(0, first), (2, first), (3, last)];
+        let expected_base = Path::new("synthetic-kit/data_french/sound/example");
+        set_name(&mut tag, "event name", "authored_override");
+        for (override_event, expected_event) in [(false, "play_external_voice_2D"), (true, "authored_override")] {
+            assert_eq!(tag.root_mut().set_flags("flags", &["override external source event"], override_event), 1);
+            for ((base, items), expected_base) in wwise_export_routes(&tag, Some("french"))
+                .into_iter().zip([Path::new(""), expected_base, expected_base])
+            {
+                assert_eq!(base.as_path(), expected_base);
+                assert_eq!(items.len(), expected.len());
+                for (item, (variant, path)) in items.iter().zip(expected) {
+                    let file_id = external_voice_file_id(path);
+                    let ExtractSource::ExternalEvent { name, binding, language } = &item.source else {
+                        panic!("variant {variant} needs an external binding");
+                    };
+                    assert_eq!(name, expected_event);
+                    assert_eq!(language.as_deref(), Some("french"));
+                    assert_eq!(binding.variant, variant);
+                    assert_eq!(binding.file_id, file_id);
+                    assert_eq!(binding.voice_path, path);
+                    assert_eq!(binding.cookie, EXTERNAL_VOICE_COOKIE);
+                    assert_eq!(binding.codec, EXTERNAL_VOICE_CODEC);
+                    assert_eq!(
+                        item.out_path,
+                        base.join(format!("bad_name_variant_{}_{file_id}.wav", variant + 1)),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wwise_export_does_not_fall_back_when_external_descriptors_are_missing_or_invalid() {
+        for paths in [&[][..], &["", ""][..]] {
+            let mut tag = halo4_sound_for_wwise_export(true, paths);
+            assert_eq!(tag.root_mut().set_flags("flags", &["override external source event"], true), 1);
+            let model = build_sound_player_model(&tag, Some(GameId::Halo4));
+            assert!(matches!(&model.wwise[..], [WwiseAudition::External { binding: None, .. }]));
+            for (_, items) in wwise_export_routes(&tag, Some("french")) {
+                assert!(items.is_empty(), "an external tag must not export a named event");
+            }
+        }
+    }
+
+    #[test]
+    fn wwise_export_preserves_ordinary_event_names_and_english_routing() {
+        let tag = halo4_sound_for_wwise_export(false, &[]);
+        let expected = [
+            (r"primary\event:name", "primary_event_name.wav"),
+            ("player_event", "player_event.wav"),
+            ("fallback_event", "fallback_event.wav"),
+        ];
+        let expected_base = Path::new("synthetic-kit/data/sound/example");
+
+        for ((base, items), expected_base) in wwise_export_routes(&tag, Some("english(us)"))
+            .into_iter().zip([Path::new(""), expected_base, expected_base])
+        {
+            assert_eq!(base.as_path(), expected_base);
+            assert_eq!(items.len(), expected.len());
+            for (item, (name, filename)) in items.iter().zip(expected) {
+                let ExtractSource::Event { name: event_name, language } = &item.source else {
+                    panic!("expected the ordinary Wwise event {name}");
+                };
+                assert_eq!(event_name, name);
+                assert_eq!(language.as_deref(), Some("english(us)"));
+                assert_eq!(item.out_path, base.join(filename));
+            }
+        }
+    }
+
+    #[test]
+    fn wwise_player_and_references_capture_the_language_that_selected_the_clip() {
+        let root = Path::new("synthetic-kit/tags");
+        let language = Some("french(france)");
+        for external in [false, true] {
+            let tag = halo4_sound_for_wwise_export(external, &["test.wav"]);
+            let game = Some(GameId::Halo4);
+            let model = build_sound_player_model(&tag, game);
+            let choice = &model.wwise[0];
+            let card = choice.play_action(choice.event_name(), Some(root), language).unwrap();
+            let reference = referenced_sound_play_action(&tag, game, None, language, Some(root)).unwrap();
+            for action in [card, reference] {
+                let selected = match action {
+                    SoundAction::PlayEvent { language, .. } if !external => language,
+                    SoundAction::PlayExternalEvent { language, .. } if external => language,
+                    _ => panic!("wrong Wwise route"),
+                };
+                assert_eq!(selected.as_deref(), language);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wwise_card_queues_the_language_it_shows_during_an_automatic_fallback() {
+        use crate::app::editor::sound::tests::support::click_and_capture;
+
+        let kit = crate::core::test_kits::guarded_temp_dir("wwise-visible-language");
+        let root = kit.join("tags");
+        std::fs::create_dir_all(&root).unwrap();
+        let english = blam_tags::audio::wwise_package_dir(&root).join("english(us)");
+        std::fs::create_dir_all(&english).unwrap();
+        std::fs::write(english.join("soundbank.pck"), []).unwrap();
+        let game = Some(GameId::Halo4);
+        for external in [false, true] {
+            let tag = halo4_sound_for_wwise_export(external, &["line.wav"]);
+            let draw = |ui: &mut Ui, edit: &mut FieldEditContext<'_>| {
+                edit.sound.language = Some("french"); // shared picker from another kit
+                draw_sound_player(ui, &tag, edit);
+            };
+            let (_, queued, _) = click_and_capture(game, Some(&root), &[("\u{25B6}", 0)], &draw);
+            let mut preview = false;
+            let mut play = false;
+            let mut fallback = false;
+            for request in queued {
+                let selected = match request.action {
+                    SoundAction::FallbackLanguage(language) => {
+                        assert_eq!(language.as_deref(), Some("english(us)"));
+                        fallback = true;
+                        continue;
+                    }
+                    SoundAction::SetLanguage(_) => panic!("an automatic fallback was treated as a click"),
+                    SoundAction::PlayEvent { language, .. } if !external => language,
+                    SoundAction::PlayExternalEvent { language, .. } if external => language,
+                    _ => continue,
+                };
+                assert_eq!(selected.as_deref(), Some("english(us)"));
+                assert!(request.clip.as_deref().unwrap().ends_with(":english(us)"));
+                preview |= request.preview;
+                play |= !request.preview;
+            }
+            assert!(preview && play && fallback, "preview={preview}, play={play}, fallback={fallback}");
+        }
+    }
+
+    #[test]
+    fn all_languages_exports_each_installed_wwise_locale_once_without_english() {
+        let kit = crate::core::test_kits::guarded_temp_dir("wwise-no-english");
+        let root = kit.join("tags");
+        std::fs::create_dir_all(&root).unwrap();
+        let layout = KitLayout::from_tags_folder(&root).unwrap();
+        let packages = blam_tags::audio::wwise_package_dir(&root);
+        for locale in ["german", "italian"] {
+            std::fs::create_dir_all(packages.join(locale)).unwrap();
+            std::fs::write(packages.join(locale).join("soundbank.pck"), []).unwrap();
+        }
+        let tag = halo4_sound_for_wwise_export(true, &["test.wav"]);
+        let path = root.join("sound/example.sound");
+        let items = browser_sound_extract_items(&tag, &path, &layout, Some(GameId::Halo4), None, true);
+        assert_eq!(items.len(), 2);
+        for (item, locale) in items.iter().zip(["german", "italian"]) {
+            assert!(item.out_path.starts_with(kit.join(format!("data_{locale}"))));
+            assert!(matches!(&item.source,
+                ExtractSource::ExternalEvent { language, .. } if language.as_deref() == Some(locale)));
+        }
+    }
+
+    #[test]
+    #[ignore = "read-only Halo 4 kit fixture; set BLAM_TEST_H4EK"]
+    fn halo4_external_audition_survives_override_and_name_edits() {
+        let game = Some(GameId::Halo4);
+        let root = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let path = root.join("sound/dialog/combat/masterchief/default/09_involuntary/ass_grabbed.sound");
+        let original = TagFile::read(&path).expect("read ass_grabbed.sound");
+        let expected = [3_999_326_682, 3_265_826_605, 3_815_374_908, 2_855_421_911];
+
+        for (override_event, blank_primary, secondary, event) in [
+            (true, false, None, "play_euv61_masterchief3d"),
+            (false, false, None, "play_external_voice_2D"),
+            (true, true, Some(""), "play_external_voice_2D"),
+            (true, true, Some("unrelated_event"), "play_external_voice_2D"),
+        ] {
+            let mut tag = original.clone();
+            assert_eq!(tag.root_mut().set_flags("flags", &["override external source event"], override_event), 1);
+            if blank_primary {
+                set_name(&mut tag, "event name", "");
+            }
+            if let Some(secondary) = secondary {
+                set_name(&mut tag, "player event name", secondary);
+                set_name(&mut tag, "fallback event name", secondary);
+            }
+
+            let model = build_sound_player_model(&tag, game);
+            assert_eq!(model.wwise.len(), expected.len(), "override={override_event}, blank primary={blank_primary}");
+            for (variant, (choice, file_id)) in model.wwise.iter().zip(expected).enumerate() {
+                let Some(SoundAction::PlayExternalEvent { event_name, binding, .. }) =
+                    choice.play_action(choice.event_name(), Some(&root), Some("english(us)"))
+                else {
+                    panic!("the Sound Player did not bind external variant {variant}");
+                };
+                assert_eq!(event_name, event);
+                assert_eq!((binding.variant, binding.file_id), (variant, file_id));
+            }
+
+            let Some(SoundAction::PlayExternalEvent { event_name, binding, tags_root, .. }) =
+                referenced_sound_play_action(&tag, game, None, Some("english(us)"), Some(&root))
+            else {
+                panic!("the referenced sound did not bind the first external variant");
+            };
+            assert_eq!(event_name, event);
+            assert_eq!((binding.variant, binding.file_id), (0, expected[0]));
+            assert_eq!(tags_root.as_deref(), Some(root.as_path()));
+        }
+    }
+
+    #[test]
+    fn h2amp_external_audition_without_a_descriptor_stays_external() {
+        let game = Some(GameId::Halo2Amp);
+        let mut tag = TagFile::new(crate::core::test_kits::definitions().join("halo2amp_mcc/sound.json"))
+            .expect("H2AMP sound layout");
+        set_name(&mut tag, "event name", "named_event");
+        set_name(&mut tag, "fallback event name", "fallback_event");
+        assert_eq!(tag.root_mut().set_flags("flags", &["override external source event"], true), 1);
+
+        // The override alone is not external dispatch.
+        let model = build_sound_player_model(&tag, game);
+        assert!(matches!(&model.wwise[..], [WwiseAudition::Event { .. }, WwiseAudition::Event { .. }]));
+        assert!(matches!(referenced_sound_play_action(&tag, game, None, None, None),
+            Some(SoundAction::PlayEvent { event_name, .. }) if event_name == "named_event"));
+
+        assert_eq!(tag.root_mut().set_flags("flags", &["is external source"], true), 1);
+        let model = build_sound_player_model(&tag, game);
+        assert!(matches!(&model.wwise[..], [WwiseAudition::External { binding: None, .. }]));
+        assert!(model.wwise[0].play_action("named_event", None, None).is_none());
+        assert!(referenced_sound_play_action(&tag, game, None, None, None).is_none());
+    }
 }

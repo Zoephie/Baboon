@@ -97,12 +97,8 @@ pub(super) fn referenced_sound_play_action(
     language: Option<&str>,
     tags_root: Option<&std::path::Path>,
 ) -> Option<super::audio::SoundAction> {
-    if let Some((_, name)) = h4_event_names(tag).into_iter().next() {
-        return Some(super::audio::SoundAction::PlayEvent {
-            event_name: name.clone(),
-            label: name,
-            tags_root: tags_root.map(std::path::Path::to_path_buf),
-        });
+    if let Some(choice) = wwise_auditions(tag, game).first() {
+        return choice.play_action(choice.event_name(), tags_root, language);
     }
 
     let h2 = h2_sound_for_game(tag, game);
@@ -127,17 +123,11 @@ pub(super) fn referenced_sound_extract_items(
     sound_rel: Option<&str>,
     language: Option<&str>,
 ) -> Vec<ExtractItem> {
-    let events = h4_event_names(tag);
-    if !events.is_empty() {
-        return events
+    let wwise = wwise_auditions(tag, game);
+    if !wwise.is_empty() {
+        return wwise
             .iter()
-            .map(|(_, name)| ExtractItem {
-                out_path: base.join(format!("{}.wav", sanitize_component(name))),
-                source: ExtractSource::Event {
-                    name: name.clone(),
-                    language: language.map(str::to_owned),
-                },
-            })
+            .filter_map(|choice| choice.extract_item(base, language))
             .collect();
     }
     let h2 = h2_sound_for_game(tag, game);
@@ -388,20 +378,20 @@ pub(super) struct DialogueModel {
 /// each clip is kept per document revision and language (the clips' ids name
 /// it) rather than redone every frame; a context without a revision builds
 /// it every time.
-pub(super) fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>) -> Option<std::sync::Arc<DialogueModel>> {
+pub(super) fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>, selected: Option<&str>) -> Option<std::sync::Arc<DialogueModel>> {
     type Cached = ((u64, u64), Option<String>, Option<std::sync::Arc<DialogueModel>>);
     let id = egui::Id::unique(("dialogue_model", edit.tag_key));
     let cacheable = edit.document_revision != (0, 0);
     if cacheable
         && let Some((revision, language, model)) = ui.data(|data| data.get_temp::<Cached>(id))
         && revision == edit.document_revision
-        && language.as_deref() == edit.sound.language
+        && language.as_deref() == selected
     {
         return model;
     }
-    let model = build_dialogue_model(tag, edit.sound.language).map(std::sync::Arc::new);
+    let model = build_dialogue_model(tag, selected).map(std::sync::Arc::new);
     if cacheable {
-        let language = edit.sound.language.map(str::to_owned);
+        let language = selected.map(str::to_owned);
         ui.data_mut(|data| data.insert_temp::<Cached>(id, (edit.document_revision, language, model.clone())));
     }
     model
@@ -482,7 +472,9 @@ pub(in crate::app) fn draw_dialogue_summary(
     tag: &TagFile,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let Some(model) = dialogue_model(ui, tag, edit) else {
+    let languages = language_choices(ui.ctx(), edit, None);
+    let language = player_language(edit.game, edit.sound.language, &languages);
+    let Some(model) = dialogue_model(ui, tag, edit, language) else {
         ui.label(
             RichText::new(
                 "Classic Halo CE dialogue: fixed per-context sound references (no vocalization \
@@ -502,10 +494,8 @@ pub(in crate::app) fn draw_dialogue_summary(
     let tags_root = edit.tags_root;
     let kit_layout = edit.kit_layout;
     let defs = edit.definitions_root;
-    let language = edit.sound.language;
     let container_source = edit.sound.ce_paks_root.is_some();
     let sounds = ReferencedSounds { game, tags_root, kit_layout, definitions_root: defs, language, container_source };
-    let languages = language_choices(ui.ctx(), edit, None);
     let mut play = |index: usize| {
         let (group, path) = &clip_refs[index];
         referenced_clip_play(*group, path, sounds)

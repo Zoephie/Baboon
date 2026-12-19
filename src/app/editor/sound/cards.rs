@@ -7,7 +7,7 @@ use super::*;
 /// main player, the browser and the referenced-sound paths all ask this one
 /// question, so a tag extracts to the same place from each.
 pub(super) fn sound_audio_is_shared(sound: &TagFile, game: Option<GameId>) -> bool {
-    is_fmod_language_game(game) && !sound_class_is_multilingual(sound, game)
+    sound_bank_role(sound, game) == Some(blam_tags::audio::banks::BankRole::Shared)
 }
 
 /// Per-game one-line note on the format `tool.exe` requires when reimporting the
@@ -23,42 +23,47 @@ pub(super) fn sound_format_note(game: Option<GameId>) -> &'static str {
     }
 }
 
-/// Render the Halo 4 Wwise event player: a play button per named event that
-/// queues a [`super::audio::SoundAction::PlayEvent`] (resolved against the
-/// game's `.pck` banks by the audio layer).
+/// Render the Wwise event player, listing either named events or the
+/// external event's usable authored voice variants.
 pub(super) fn draw_wwise_event_player(
     ui: &mut Ui,
-    events: &[(&'static str, String)],
+    choices: &[WwiseAudition],
     edit: &mut FieldEditContext<'_>,
 ) {
     let languages = language_choices(ui.ctx(), edit, None);
-    // Name the field each event comes from only when there is more than one
-    // kind of them.
-    let grouped = events.iter().any(|(label, _)| *label != events[0].0);
     let title = if languages.is_empty() { "Sound Player" } else { "" };
     sound_card(ui, title, "", |ui, header| {
-        let language = edit.sound.language.unwrap_or("");
-        let clips: Vec<PlayerClip> = events
-            .iter()
-            .enumerate()
-            // The index keeps two fields naming the same event apart, as the
-            // other players' ids do; the name alone gave them one id.
-            .map(|(index, (label, name))| PlayerClip {
-                id: format!("event:{index}:{name}:{language}"),
-                name: name.clone(),
-                group: grouped.then(|| (*label).to_owned()),
-                duration: None,
+        let selected_language = player_language(edit.game, edit.sound.language, &languages);
+        let language = selected_language.unwrap_or("");
+        let clips: Vec<_> = choices.iter().enumerate()
+            .map(|(index, choice)| match choice {
+                WwiseAudition::Event { field, name } => PlayerClip {
+                    id: format!("event:{index}:{name}:{language}"),
+                    name: name.clone(),
+                    group: (choices.len() > 1).then(|| (*field).to_owned()),
+                    duration: None,
+                },
+                WwiseAudition::External { event_name, binding: Some(binding) } => {
+                    let file = binding.voice_path.rsplit(['\\', '/']).next().unwrap_or(&binding.voice_path);
+                    PlayerClip {
+                        id: format!("external:0:{event_name}:{}:{}:{language}", binding.variant, binding.file_id),
+                        name: format!("Variant {} — {file}", binding.variant + 1),
+                        group: Some(format!("Event: {event_name}")),
+                        duration: None,
+                    }
+                }
+                WwiseAudition::External { event_name, binding: None } => PlayerClip {
+                    id: format!("external:missing:{event_name}:{language}"),
+                    name: event_name.clone(),
+                    group: None,
+                    duration: None,
+                },
             })
             .collect();
         let tags_root = edit.tags_root;
         let selected =
             draw_clip_player(ui, header, edit, "wwise_event", &clips, &languages, &mut |index| {
-                let name = &events[index].1;
-                Some(ClipPlay::Action(super::audio::SoundAction::PlayEvent {
-                    event_name: name.clone(),
-                    label: name.clone(),
-                    tags_root: tags_root.map(std::path::Path::to_path_buf),
-                }))
+                choices[index].play_action(&clips[index].name, tags_root, selected_language).map(ClipPlay::Action)
             });
         ui.label(
             RichText::new(
@@ -67,26 +72,44 @@ pub(super) fn draw_wwise_event_player(
             )
             .color(subtle_dark()),
         );
-        let (label, name) = &events[selected];
+        let choice = &choices[selected];
+        let (button, detail, tooltip, title) = match choice {
+            WwiseAudition::Event { field, name } => (
+                name.as_str(),
+                *field,
+                "Extract this event to WAV",
+                "Extract Wwise event",
+            ),
+            WwiseAudition::External { binding: Some(binding), .. } => (
+                "Extract",
+                binding.voice_path.as_str(),
+                "Extract this voice variant to WAV",
+                "Extract Wwise voice variant",
+            ),
+            WwiseAudition::External { binding: None, .. } => {
+                ui.label("No usable external voice rows in this tag.");
+                return;
+            }
+        };
         ui.horizontal(|ui| {
-            if icon_text_button(ui, ButtonIcon::Export, name.as_str(), true)
-                .on_hover_text("Extract this event to WAV")
+            if icon_text_button(ui, ButtonIcon::Export, button, true)
+                .on_hover_text(tooltip)
                 .clicked()
+                && let Some(mut item) =
+                    choice.extract_item(std::path::Path::new(""), selected_language)
                 && let Some(path) = rfd::FileDialog::new()
-                    .set_title("Extract Wwise event")
-                    .set_file_name(format!("{}.wav", sanitize_component(name)))
+                    .set_title(title)
+                    .set_file_name(item.out_path.to_string_lossy())
                     .save_file()
             {
-                let item = ExtractItem {
-                    out_path: path,
-                    source: ExtractSource::Event {
-                        name: name.clone(),
-                        language: edit.sound.language.map(str::to_owned),
-                    },
-                };
-                edit.out.sound_extract_request = Some(sound_extract_request(vec![item], edit.tags_root, name.clone()));
+                item.out_path = path;
+                edit.out.sound_extract_request = Some(sound_extract_request(
+                    vec![item],
+                    edit.tags_root,
+                    clips[selected].name.clone(),
+                ));
             }
-            ui.label(RichText::new(*label).color(subtle_dark()));
+            ui.label(RichText::new(detail).color(subtle_dark()));
         });
     });
 }
@@ -332,7 +355,7 @@ pub(super) const INFERRED_RATE_HOVER: &str = "Legacy Xbox audio. The tag doesn't
 /// The audio a row plays for `language`, as `(duration, fell back to English)`.
 pub(super) fn row_duration(row: &SoundPermRow, source: RowSource<'_>) -> (Option<f64>, bool) {
     match &row.kind {
-        RowKind::Bank => (None, false),
+        RowKind::Bank(_) => (None, false),
         RowKind::InlinePermutation {
             codec,
             channels,
@@ -357,7 +380,7 @@ pub(super) fn row_duration(row: &SoundPermRow, source: RowSource<'_>) -> (Option
 /// rate, length and size, or the permutation's own format.
 pub(super) fn row_details(row: &SoundPermRow, h2: Option<&H2Sound>) -> String {
     match &row.kind {
-        RowKind::Bank => format!("{}\nplays from the FMOD sound bank", row.name),
+        RowKind::Bank(_) => format!("{}\nplays from the FMOD sound bank", row.name),
         RowKind::InlinePermutation {
             codec,
             channels,

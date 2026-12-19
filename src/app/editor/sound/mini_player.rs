@@ -289,7 +289,7 @@ fn step(deck: Option<&PlayerDeck>, current: Option<usize>, by: isize) -> Option<
 }
 
 /// Play clip `to` for the tab, and select it there, as its own player would.
-fn skip_to(
+pub(super) fn skip_to(
     ctx: &egui::Context,
     requests: &mut SoundRequests<'_>,
     deck: &PlayerDeck,
@@ -307,7 +307,7 @@ fn skip_to(
         ctx.data_mut(|data| data.remove::<(String, f64, f64)>(deck.region_id));
         requests.push_for_clip(SoundAction::SetRegion(None), from.clone());
     }
-    ctx.data_mut(|data| data.insert_temp(deck.selection_id, id.clone()));
+    super::player::select_clip(ctx, requests, deck.selection_id, id);
     // A referenced sound is read here, when it is skipped to, rather than
     // when the deck was built.
     if let Some(action) = action.as_ref().and_then(DeckPlay::action) {

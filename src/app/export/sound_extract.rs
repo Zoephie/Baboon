@@ -43,16 +43,18 @@ pub(in crate::app) enum ExtractSource {
         chunk_offsets: Vec<usize>,
     },
     /// Resolve an FMOD bank subsound (H3/ODST/Reach), decode, write WAV.
-    /// `id` is the engine's `fmod bank subsound id hash` (preferred); `key` is
-    /// the permutation leaf name (legacy fallback). See `AudioState::bank_pcm`.
-    Bank {
-        id: Option<u32>,
-        key: String,
-        language: Option<String>,
-    },
+    /// Use exactly the same class, locale and ID as the player.
+    Bank(super::audio::FmodSubsound),
     /// Resolve a Wwise event by name and language (H4), decode, write WAV.
     Event {
         name: String,
+        language: Option<String>,
+    },
+    /// An external Wwise event also needs the exact authored voice binding.
+    /// Several permutations can share the same event.
+    ExternalEvent {
+        name: String,
+        binding: blam_sim::sound::sound_commands::ExternalSourceBinding,
         language: Option<String>,
     },
     /// Decode one already-resolved Campaign Evolved Wwise media file, write

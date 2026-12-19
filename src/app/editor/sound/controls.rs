@@ -220,6 +220,35 @@ pub(in crate::app::editor) fn draw_sound_volume_control(ui: &mut Ui, edit: &mut 
     }
 }
 
+/// Resolve the displayed option by the kit's own language spellings.
+/// Actions drawn in the same frame must use this answer before the shared
+/// language change is drained.
+fn shown_language<'a>(current: Option<&str>, languages: &'a [LanguageChoice]) -> Option<&'a LanguageChoice> {
+    languages.iter()
+        .find(|choice| choice.available && match (choice.value.as_deref(), current) {
+            (Some(value), Some(current)) => value.eq_ignore_ascii_case(current),
+            (None, None) => true,
+            _ => false,
+        })
+        .or_else(|| languages.iter().find(|choice| {
+            choice.available && !fallback_language_differs(current, choice.value.as_deref())
+        }))
+        .or_else(|| languages.iter().find(|choice| choice.available))
+        .or(languages.first())
+}
+
+pub(super) fn player_language<'a>(
+    game: Option<GameId>,
+    current: Option<&'a str>,
+    languages: &'a [LanguageChoice],
+) -> Option<&'a str> {
+    if sound_languages_are_bank_installed(game) {
+        shown_language(current, languages).and_then(|choice| choice.value.as_deref())
+    } else {
+        current
+    }
+}
+
 /// The language a localized sound plays and extracts (to `data_<lang>\`),
 /// with the Strings Editor's language icon. A language this source lacks
 /// shows as the default, which is what plays.
@@ -229,22 +258,13 @@ pub(in crate::app::editor) fn draw_sound_language_picker(
     languages: &[LanguageChoice],
 ) {
     {
-        let current = edit.sound.language.map(str::to_owned);
-        let shown = languages
-            .iter()
-            .find(|choice| {
-                choice.available
-                    && choice.value.as_deref().map(str::to_ascii_lowercase)
-                        == current.as_deref().map(str::to_ascii_lowercase)
-            })
-            .or_else(|| languages.iter().find(|choice| choice.available))
-            .or(languages.first());
+        let current = edit.sound.language;
+        let shown = shown_language(current, languages);
         let mut selected = shown.and_then(|choice| choice.value.clone());
         // The selection is shared between editing kits. Commit the visual
         // fallback too: otherwise a language chosen in H2 but absent from
         // H3 continues opening that missing bank while the combo says
         // "default".
-        let before = current;
         let label = shown.map_or("default", |choice| choice.label.as_str()).to_owned();
         let mut picked = false;
         ui.push_id("sound_language", |ui| {
@@ -271,14 +291,12 @@ pub(in crate::app::editor) fn draw_sound_language_picker(
                 languages.iter().filter(|choice| choice.available).count(),
                 languages.len()
             ));
-        let commit = if picked {
-            selected != before
-        } else {
-            fallback_language_differs(before.as_deref(), selected.as_deref())
-        };
-        if commit {
+        if picked {
             edit.sound.requests
                 .push_back(super::audio::SoundAction::SetLanguage(selected));
+        } else if fallback_language_differs(current, selected.as_deref()) {
+            edit.sound.requests
+                .push_back(super::audio::SoundAction::FallbackLanguage(selected));
         }
     }
 }
@@ -286,16 +304,16 @@ pub(in crate::app::editor) fn draw_sound_language_picker(
 /// Whether the picker's fallback names a different language from the shared
 /// choice, so that it has to be committed.
 ///
-/// Two panes drawn together (a Halo 2 sound beside a Halo 3 one in a split
-/// view) spell English differently: Halo 2 stores it as `None`, FMOD as
-/// `"english"`. Compared as written, each pane re-committed its own spelling
+/// Panes drawn together spell English differently: Halo 2 stores it as
+/// `None`, FMOD as `"english"` and Wwise as `"english(us)"`.
+/// Compared as written, each pane re-committed its own spelling
 /// every frame, and every commit reset the audio banks. Letter case is ignored
 /// for the same reason. A language the user picks is committed as picked.
 pub(super) fn fallback_language_differs(before: Option<&str>, fallback: Option<&str>) -> bool {
     let key = |value: Option<&str>| {
         value
             .map(str::to_ascii_lowercase)
-            .filter(|language| language != "english")
+            .filter(|language| !is_default_external_language(language))
     };
     key(before) != key(fallback)
 }

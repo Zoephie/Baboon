@@ -31,7 +31,7 @@ fn pitch_ranges_are_counted_by_range_not_by_name() {
         pitch_range_count,
         pr_index,
         perm_index: 0,
-        kind: RowKind::Bank,
+        kind: RowKind::Bank(None),
         gain_db: None,
         skip_fraction: None,
         inline_bytes: 0,
@@ -69,7 +69,7 @@ fn the_subsound_id_hashes_raw_names_not_labels() {
         pitch_range_count: 2,
         pr_index: 0,
         perm_index: 0,
-        kind: RowKind::Bank,
+        kind: RowKind::Bank(None),
         gain_db: None,
         skip_fraction: None,
         inline_bytes: 0,
@@ -154,7 +154,7 @@ fn a_bank_game_reads_every_row_as_a_bank_subsound() {
     let tag = ce_sound(2, 16);
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| matches!(row.kind, RowKind::Bank)));
+    assert!(rows.iter().all(|row| matches!(row.kind, RowKind::Bank(_))));
     let source = RowSource {
         h2: None,
         language: None,
@@ -162,12 +162,12 @@ fn a_bank_game_reads_every_row_as_a_bank_subsound() {
         multi_pr: false,
     };
     match row_play_action(&tag, &rows[0], source, None) {
-        Some(SoundAction::Play { id, key, label, .. }) => {
+        Some(SoundAction::Play { sound, label, .. }) => {
             // Keyed by the row's name.
-            assert_eq!(key, rows[0].name);
+            assert_eq!(sound.key, rows[0].name);
             assert_eq!(label, rows[0].name);
             assert_eq!(
-                id,
+                sound.id,
                 // The fixture's pitch range is unnamed: it folds in as an
                 // empty component, not as its `pitch range 0` label.
                 Some(blam_tags::audio::fmod_bank_subsound_id_hash(
@@ -313,8 +313,22 @@ fn the_ce_player_previews_and_plays_the_selected_permutation() {
     // Next selects the second permutation (and plays nothing while stopped).
     let (painted, queued) = run(&tag, &[("\u{25B6}", 1)]);
     assert!(painted.iter().any(|text| *text == rows[1].name), "{painted:?}");
-    assert!(queued.iter().all(|request| request.preview));
-    assert!(queued.iter().any(|request| request.clip.as_deref() == Some("0:1:")));
+    // The selection notice cancels any late Play. It is the only action
+    // other than waveform requests allowed while the player is stopped.
+    let mut actions = queued.iter().filter(|request| !request.preview);
+    let selection = actions.next().expect("Next did not notify the audio worker");
+    assert!(matches!(selection.action, SoundAction::SelectClip));
+    assert_eq!(selection.clip.as_deref(), Some("0:1:"));
+    assert!(actions.next().is_none(), "Next also queued playback");
+    let second = queued.iter()
+        .find(|request| request.preview && request.clip.as_deref() == Some("0:1:"))
+        .expect("no preview of the second permutation");
+    assert_eq!(second.owner, selection.owner);
+    let SoundAction::PlayInline { bytes, label, .. } = &second.action else {
+        panic!("the new waveform must use the selected inline samples");
+    };
+    assert_eq!(*bytes, samples(1, SAMPLE_RATE));
+    assert_eq!(*label, rows[1].name);
 }
 
 /// A looping sound lists the sounds its tracks and detail sounds reference,

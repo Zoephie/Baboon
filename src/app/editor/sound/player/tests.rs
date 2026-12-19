@@ -259,6 +259,7 @@ impl Harness {
                         }
                         Some(ClipPlay::Action(SoundAction::PlayEvent {
                             event_name: clips[index].name.clone(),
+                            language: None,
                             label: clips[index].name.clone(),
                             tags_root: None,
                         }))
@@ -439,13 +440,14 @@ impl Harness {
     }
 
     /// The plays and transport actions queued since the last call;
-    /// previews are counted apart, by [`Self::previews`].
+    /// selection notices are internal, and previews are counted apart.
     fn take(&mut self) -> Vec<(Option<String>, String)> {
         let (previews, rest): (Vec<_>, Vec<_>) =
             self.queued.drain(..).partition(|request| request.preview);
         self.previewed
             .extend(previews.into_iter().filter_map(|request| request.clip));
         rest.into_iter()
+            .filter(|request| !matches!(request.action, SoundAction::SelectClip))
             .map(|request| {
                 let action = match request.action {
                     SoundAction::PlayEvent { event_name, .. } => format!("play {event_name}"),
@@ -535,6 +537,26 @@ fn next_switches_playback_while_playing_and_only_selects_when_not() {
     h.frame(Vec::new());
     h.click(next);
     assert_eq!(h.take(), [(Some("id-c".to_owned()), "play c".to_owned())]);
+}
+
+#[test]
+fn rapid_selection_notifies_audio_even_when_the_next_variant_has_a_preview() {
+    let mut h = Harness::new();
+    h.frame(Vec::new());
+    h.frame(Vec::new());
+    let next = h.find("\u{25B6}", 0);
+    h.queued.clear();
+    h.preview = Some(Preview { clip: "id-b".to_owned(), state: PreviewState::Pending });
+    h.click(next);
+    assert!(!h.queued.iter().any(|request| request.preview && request.clip.as_deref() == Some("id-b")));
+    h.preview = Some(Preview { clip: "id-c".to_owned(), state: PreviewState::Pending });
+    h.click(next);
+    let selected: Vec<_> = h.queued.iter()
+        .filter(|request| matches!(request.action, SoundAction::SelectClip))
+        .map(|request| (request.owner.as_ref(), request.clip.as_deref()))
+        .collect();
+    let owner = owner();
+    assert_eq!(selected, [(Some(&owner), Some("id-b")), (Some(&owner), Some("id-c"))]);
 }
 
 #[test]
@@ -1547,7 +1569,7 @@ fn dragging_the_speed_slider_stops_at_its_end() {
 // Kit-gated: set `BLAM_TEST_H3EK` to the Halo 3 kit's `tags` folder.
 
 /// The plays among queued requests. The language selector also commits
-/// the language it shows (`SetLanguage`) whenever it is drawn, and an idle
+/// the language it shows (`FallbackLanguage`) on redraw, and an idle
 /// player asks for its waveform preview; neither is what these tests are
 /// about.
 fn plays(queued: &VecDeque<SoundRequest>) -> Vec<&SoundRequest> {
@@ -1557,7 +1579,7 @@ fn plays(queued: &VecDeque<SoundRequest>) -> Vec<&SoundRequest> {
             !request.preview
                 && !matches!(
                     request.action,
-                    crate::app::audio::SoundAction::SetLanguage(_)
+                    SoundAction::SetLanguage(_) | SoundAction::FallbackLanguage(_) | SoundAction::SelectClip
                 )
         })
         .collect()
@@ -1567,11 +1589,13 @@ fn h3_tag(rel: &str) -> Option<(std::path::PathBuf, TagFile)> {
     let root = crate::core::test_kits::h3ek_tags();
     let path = root.join(rel);
     if !path.is_file() {
-        eprintln!("skipping: {rel} not present under {}", root.display());
+        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &path);
         return None;
     }
     Some((root, TagFile::read(&path).expect("read H3 tag")))
 }
+
+const H3_MENU_LOOP: &str = "sound/game_sfx/ui/main_menu_music/main_menu_music.sound_looping";
 
 /// Draw `draw` as Halo 3 over the kit at `root` for a few frames; see
 /// [`click_and_capture`].
@@ -1588,8 +1612,7 @@ fn run(
 /// stamped with its clip.
 #[test]
 fn a_looping_sound_plays_its_components_through_the_clip_player() {
-    let rel = "sound/game_sfx/ui/main_menu_music/main_menu_music.sound.looping";
-    let Some((root, tag)) = h3_tag(rel) else {
+    let Some((root, tag)) = h3_tag(H3_MENU_LOOP) else {
         return;
     };
     let draw =
@@ -1666,6 +1689,46 @@ fn a_referenced_sound_is_read_only_when_it_is_played() {
     assert!(deck.action().is_none());
 }
 
+#[test]
+fn an_unavailable_reference_still_supersedes_a_play_from_the_dialogue_or_mini_player() {
+    let ctx = egui::Context::default();
+    let selection_id = clip_selection_id("dialogue", "test");
+    let missing = "ref:1:missing";
+    let deferred: DeferredPlay = std::sync::Arc::new(|| None);
+    let deck = PlayerDeck {
+        selection_id,
+        region_id: clip_region_id("test"),
+        order: vec![0, 1],
+        clips: vec![
+            ("ref:0:old".to_owned(), None),
+            (missing.to_owned(), Some(DeckPlay::Deferred(deferred.clone()))),
+        ],
+        language: None,
+        document_revision: (1, 1),
+        kit: Some(owner().kit),
+    };
+    for mini in [true, false] {
+        let mut queued = VecDeque::new();
+        ctx.data_mut(|data| data.insert_temp(selection_id, "ref:0:old".to_owned()));
+        let mut requests = SoundRequests::new(&mut queued, Some(owner()));
+        if mini {
+            super::super::mini_player::skip_to(&ctx, &mut requests, &deck, Some(0), 1);
+        } else {
+            let mut sinks = EditSinks::default();
+            let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+            edit.sound.requests = requests;
+            let clips = [referenced_clip(missing.to_owned(), None, "missing".to_owned())];
+            play_clip_now(&ctx, &mut edit, "dialogue", &clips, 0, &mut |_| Some(ClipPlay::Deferred(deferred.clone())));
+        }
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(selection_id)).as_deref(), Some(missing));
+        assert_eq!(queued.len(), 1, "select the missing reference without starting playback");
+        let request = queued.front().unwrap();
+        assert_eq!(request.owner, Some(owner()));
+        assert_eq!(request.clip.as_deref(), Some(missing));
+        assert!(!request.preview && matches!(request.action, SoundAction::SelectClip));
+    }
+}
+
 /// On a Campaign Evolved mount a referenced sound resolves after the frame, so
 /// its play is a reference request — and it carries the clip along.
 #[test]
@@ -1713,21 +1776,29 @@ fn a_campaign_evolved_reference_carries_its_clip() {
 /// with nothing played.
 #[test]
 fn opening_a_sound_previews_its_waveform_from_the_banks() {
-    let rel = "sound/game_sfx/ui/main_menu_music/main_menu_music.sound.looping";
-    let Some((root, tag)) = h3_tag(rel) else {
+    let Some((root, tag)) = h3_tag(H3_MENU_LOOP) else {
         return;
     };
     let draw =
         |ui: &mut Ui, edit: &mut FieldEditContext<'_>| draw_sound_looping_player(ui, &tag, edit);
     let (_, queued, _) = run(&root, &[], &draw);
     let mut audio = crate::app::audio::AudioState::default();
-    let previews: Vec<SoundRequest> = queued
-        .into_iter()
-        .filter(|request| request.preview)
-        .collect();
-    assert!(!previews.is_empty(), "opening the player previewed nothing");
-    let owner = previews[0].owner.clone().unwrap();
-    audio.pending.extend(previews);
+    assert!(plays(&queued).is_empty());
+    let first = queued.into_iter().find(|request| request.preview).expect("opening the player previewed nothing");
+    let owner = first.owner.clone().unwrap();
+    let clip = first.clip.clone();
+    audio.pending.push_back(first);
+    // The bank open is separate from the decode queue. As in the frame
+    // loop, let its notification trigger a redraw of the still-idle player.
+    crate::app::audio::process_until_fmod_opened(&mut audio);
+    assert!(audio.banks_changed_for_players());
+    assert!(audio.playback(Some(&owner)).is_none());
+    let (_, queued, _) = run(&root, &[], &draw);
+    assert!(plays(&queued).is_empty());
+    let next = queued.into_iter().find(|request| request.preview).expect("the repaint requested the waveform");
+    assert_eq!(next.owner.as_ref(), Some(&owner));
+    assert_eq!(next.clip, clip);
+    audio.pending.push_back(next);
     let ctx = egui::Context::default();
     while !audio.pending.is_empty() {
         audio.process(&ctx);
@@ -1744,6 +1815,49 @@ fn opening_a_sound_previews_its_waveform_from_the_banks() {
         audio.playback(Some(&owner)).is_none(),
         "previewing played the sound"
     );
+}
+
+/// Exercise the real tag card, the separate referenced-sound action and
+/// the worker. A preview decodes to memory without opening an audio device.
+#[test]
+#[ignore = "read-only Halo 4 English Wwise kit; set BLAM_TEST_H4EK"]
+fn opening_a_halo4_external_voice_previews_the_bound_variant() {
+    let game = GameId::Halo4;
+    let root = crate::core::test_kits::kit_tags(game);
+    let path = root.join("sound/dialog/combat/masterchief/default/09_involuntary/ass_grabbed.sound");
+    let tag = TagFile::read(&path).expect("read the Halo 4 external voice tag");
+    let draw = |ui: &mut Ui, edit: &mut FieldEditContext<'_>| {
+        edit.sound.language = Some("english(us)");
+        draw_sound_player(ui, &tag, edit);
+    };
+    let (_, queued, _) = click_and_capture(Some(game), Some(&root), &[], &draw);
+    assert!(plays(&queued).is_empty());
+    let preview = queued.into_iter().find(|r| r.preview).expect("a voice waveform request");
+    let owner = preview.owner.clone().unwrap();
+    let referenced = referenced_sound_play_action(&tag, Some(game), None, Some("english(us)"), Some(&root)).expect("a referenced voice");
+    for action in [&preview.action, &referenced] {
+        let SoundAction::PlayExternalEvent { event_name, binding, tags_root, language, .. } = action else { panic!("voice without a descriptor") };
+        assert_eq!(event_name, "play_euv61_masterchief3d");
+        assert_eq!(language.as_deref(), Some("english(us)"));
+        assert_eq!(tags_root.as_ref(), Some(&root));
+        assert_eq!((binding.variant, binding.file_id), (0, 3_999_326_682));
+    }
+    let mut audio = crate::app::audio::AudioState::default();
+    audio.pending.push_back(SoundAction::SetLanguage(Some("english(us)".to_owned())).into());
+    audio.pending.push_back(preview);
+    let ctx = egui::Context::default();
+    while !audio.pending.is_empty() { audio.process(&ctx); }
+    audio.wait_for_audio_jobs();
+    match &audio.preview_for(&owner).expect("waveform").state {
+        PreviewState::Ready(waveform) => assert_eq!(waveform.frames(), 20_072),
+        PreviewState::Failed(reason) => panic!("voice preview failed: {reason}"),
+        PreviewState::Pending => panic!("voice preview did not complete"),
+    }
+    assert!(audio.playback(Some(&owner)).is_none());
+
+    let (_, next, _) = click_and_capture(Some(game), Some(&root), &[("\u{25B6}", 1)], &draw);
+    assert!(next.iter().any(|r| matches!(&r.action, SoundAction::PlayExternalEvent { binding, .. }
+        if binding.variant == 1 && binding.file_id != 3_999_326_682)), "Next selects another authored recording");
 }
 
 /// Two language pickers drawn together at rest -- a Halo 2 sound, whose
@@ -1763,27 +1877,33 @@ fn two_language_pickers_at_rest_commit_nothing() {
     };
     let halo2 = [choice(None, "English"), choice(Some("french"), "French")];
     let fmod = [choice(Some("english"), "english"), choice(Some("german"), "german")];
+    let wwise = [choice(Some("english(us)"), "English (US)"), choice(Some("german"), "German")];
     let commits = |shared: Option<&'static str>| {
         let (_, queued, _) = run(std::path::Path::new("/no/kit/tags"), &[], &|ui, edit| {
             edit.sound.language = shared;
             ui.push_id("halo2", |ui| draw_sound_language_picker(ui, edit, &halo2));
             ui.push_id("fmod", |ui| draw_sound_language_picker(ui, edit, &fmod));
+            ui.push_id("wwise", |ui| draw_sound_language_picker(ui, edit, &wwise));
         });
         queued
             .iter()
             .filter_map(|request| match &request.action {
-                SoundAction::SetLanguage(language) => Some(language.clone()),
+                SoundAction::FallbackLanguage(language) => Some(language.clone()),
+                SoundAction::SetLanguage(_) => panic!("an idle picker impersonated a user selection"),
                 _ => None,
             })
             .collect::<Vec<_>>()
     };
-    for shared in [None, Some("english"), Some("English")] {
+    for shared in [None, Some("english"), Some("English"), Some("english(us)")] {
         assert_eq!(commits(shared), Vec::<Option<String>>::new(), "shared choice {shared:?}");
+        assert_eq!(player_language(Some(GameId::Halo4), shared, &wwise), Some("english(us)"));
+        assert_eq!(player_language(Some(GameId::Halo3), shared, &fmod), Some("english"));
     }
     // French is only Halo 2's: the FMOD picker shows its default instead,
     // and commits it so the missing bank is not opened.
+    let changes = commits(Some("french"));
     assert!(
-        commits(Some("french")).contains(&Some("english".to_owned())),
+        changes.contains(&Some("english".to_owned())) && changes.contains(&Some("english(us)".to_owned())),
         "a fallback to another language must still be committed"
     );
 }

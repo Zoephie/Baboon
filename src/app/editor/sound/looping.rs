@@ -100,9 +100,9 @@ pub(in crate::app) fn draw_sound_looping_player(
     let tags_root = edit.tags_root;
     let kit_layout = edit.kit_layout;
     let defs = edit.definitions_root;
-    let language = edit.sound.language;
     let container_source = edit.sound.ce_paks_root.is_some();
     let languages = language_choices(ui.ctx(), edit, None);
+    let language = player_language(game, edit.sound.language, &languages);
     // One clip per component sound, listed under its track (or "detail
     // sounds") as the part it plays.
     let language_key = language.unwrap_or("");
