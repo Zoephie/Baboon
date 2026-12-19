@@ -61,6 +61,7 @@ mod tests {
     use blam_render::render::render_instance::DrawableTags;
     use blam_render::render::render_instance::InstanceLighting;
     use blam_render::render::render_stages::FrameDesc;
+    use blam_render::rasterizer::{Gpu, SceneTargets, read_back_hdr, read_back_rgba8};
 
 
     /// With the H2AMP kit: `ca_relic` loads through the level loader's Halo 4
@@ -123,6 +124,23 @@ mod tests {
         assert!(control.instances.iter().all(|(i, _)| !in_sky(*i)), "control: no cluster, no sky");
     }
 
+    /// Both fixtures have the one-view AA throttle clear. Shader 18 is
+    /// the final material draw; 212/0 resolves its RGBA8 output to LDR.
+    fn assert_level_composite_and_fxaa(frame: &FrameDesc) {
+        use blam_render::render::render_stages::{StageKind, TargetRef};
+        let [.., composite, fxaa] = frame.stages.as_slice() else { panic!("missing level postprocessing") };
+        assert_eq!(composite.entry, blam_render::render::views::object_view_halo4::COMPOSITE);
+        assert!(composite.kind.is_draw());
+        assert_eq!(fxaa.name, "halo4 fxaa");
+        assert!(matches!(fxaa.kind, StageKind::FullScreen(_)));
+        let input = frame.target_named("halo4 fxaa input").unwrap();
+        assert_eq!(composite.targets.color, [input]);
+        assert_eq!(fxaa.targets.inputs, [input]);
+        assert_eq!(fxaa.targets.color, [TargetRef::Ldr]);
+        let TargetRef::Frame(i) = input else { panic!("FXAA must sample a separate surface") };
+        assert_eq!(frame.targets[i as usize].format, wgpu::TextureFormat::Rgba8Unorm);
+    }
+
     #[test]
     fn ca_relic_draws_through_the_halo4_game_shaders() {
         use blam_render::main::main_game::LevelRequest;
@@ -158,7 +176,7 @@ mod tests {
         assert!(part.stats.built > 0, "no H2AMP material built");
         assert!(part.stats.materials_failed < part.stats.materials, "every material failed");
         assert!(part.stats.objects > 0, "no object placed");
-        assert!(matches!(part.frame.stages.last().map(|s| s.entry), Some(blam_render::render::views::object_view_halo4::COMPOSITE)));
+        assert_level_composite_and_fxaa(&part.frame);
         // H2AMP's own clears (the control, Halo 4's, in `level_frame`).
         let clear = |name: &str| part.frame.stages.iter().find(|s| s.name == name).and_then(|s| s.clear.and_then(|c| c.color));
         // ca_relic's zone set overrides the sky clear colour (0.2118,
@@ -494,12 +512,10 @@ mod tests {
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
         let frame = loaded.scene.frame(DebugColour::Game);
         let stage = frame.stages.iter().find(|s| s.name == REACH_SKY_TRANSPARENTS_STAGE).expect("the sky's transparent stage");
-        let formats = TargetFormats {
-            hdr: wgpu::TextureFormat::Rgba16Float,
-            ldr: wgpu::TextureFormat::Rgba8Unorm,
-            depth: blam_render::rasterizer::rasterizer_render_targets::DEPTH_FORMAT,
-            frame: frame.targets.iter().map(|t| t.format).collect(),
-        };
+        let formats = blam_render::harness::device::gpu().map_or_else(
+            || TargetFormats::scene(&frame),
+            |gpu| TargetFormats::for_output(gpu, &frame, &SceneTargets::for_frame(gpu, size, &frame)),
+        );
         let plan = plan_frame(&FrameDesc { stages: vec![stage.clone()], ..FrameDesc::default() }, scene, &visible, &camera.view(size), &formats);
         let batches = &plan.stages[0].batches;
         let at = |p: &(u32, blam_render::render::render_mesh::MeshId, u32, blam_render::render::render_mesh::MeshPart, blam_render::render_methods::render_method_submit::VertexKind)| {
@@ -691,7 +707,7 @@ mod tests {
         assert!(per_pixel > 0 && part.stats.uv_copies > 0, "no per-pixel instance on its own UVs");
         assert_eq!(scene.meshes.len(), scene.scene.meshes.len());
         assert_eq!(scene.origins.len(), scene.scene.instances.len());
-        assert!(matches!(part.frame.stages.last().map(|s| s.entry), Some(blam_render::render::views::object_view_halo4::COMPOSITE)));
+        assert_level_composite_and_fxaa(&part.frame);
         for bsp in &mut level.bsps {
             bsp.lightmap = None;
         }
@@ -800,6 +816,20 @@ mod tests {
         assert_eq!(control.frame.stages.iter().any(|s| s.name == "single-pass composite"), control.stats.imposters > 0, "the control composites only for imposters");
     }
 
+    /// Finish one draw attempt; each probe reads only its requested
+    /// attachments after the pipelines settle.
+    fn submit_level_frame(
+        gpu: &Gpu,
+        record: impl FnOnce(&mut wgpu::CommandEncoder) -> blam_render::render::render::FrameStats,
+    ) -> blam_render::render::render::FrameStats {
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot") });
+        let stats = record(&mut encoder);
+        let submission = gpu.queue.submit([encoder.finish()]);
+        gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(std::time::Duration::from_secs(30)) })
+            .expect("the level shot finishes");
+        stats
+    }
+
     /// One frame of `loaded` from `camera`: `edit` changes the frame,
     /// `keep` filters the visible instances. Redrawn until the pipelines
     /// settle.
@@ -832,9 +862,22 @@ mod tests {
         caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> (Vec<u8>, blam_render::render::render::FrameStats) {
-        use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
+        let gpu = blam_render::harness::device::gpu().expect("a windowless adapter");
+        let (targets, _, stats) = render_level_shot(loaded, camera, edit, keep, caches, size);
+        (read_back_rgba8(gpu, &targets.ldr), stats)
+    }
+
+    /// Keep the frame and the actual attachments together until the caller
+    /// has read back the final picture or the meter it needs.
+    fn render_level_shot(
+        loaded: &blam_render::main::main_game::LoadedLevel,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
+        keep: &dyn Fn(u32) -> bool,
+        caches: &mut blam_render::cache::ResourceCaches,
+        size: [u32; 2],
+    ) -> (SceneTargets, FrameDesc, blam_render::render::render::FrameStats) {
         use blam_render::harness::device;
-        use blam_render::harness::shot::shoot_into;
         use blam_render::render::render_debug_structure::DebugColour;
         use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render::run_frame;
@@ -844,16 +887,16 @@ mod tests {
         visible.instances.retain(|(i, _)| keep(*i));
         let view = camera.view(size);
         let mut frame = loaded.scene.frame(DebugColour::Game);
+        // Diagnostic edits can remove the stage that declares the HDR preference.
+        let targets = SceneTargets::for_frame(gpu, size, &frame);
         edit(&mut frame, &view);
-        let targets = SceneTargets::new(gpu, size);
-        let mut last = (Vec::new(), blam_render::render::render::FrameStats::default());
+        let mut last = blam_render::render::render::FrameStats::default();
         let mut told = std::collections::HashSet::new();
         for _ in 0..12 {
-            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
-            let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+            last = submit_level_frame(gpu, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
             // Each distinct error once, on one line, its head (the label) and
             // its tail (naga's reason follows the source excerpt).
-            for error in &shot.stats.errors {
+            for error in &last.errors {
                 let flat = error.split_whitespace().collect::<Vec<_>>().join(" ");
                 if told.insert(flat.clone()) {
                     let chars: Vec<char> = flat.chars().collect();
@@ -865,13 +908,12 @@ mod tests {
                     println!("  error: {text}");
                 }
             }
-            last = (shot.ldr, shot.stats);
-            if settled {
+            if last.draws_waiting == 0 && caches.pipelines.pending() == 0 {
                 break;
             }
             caches.pipelines.wait_idle();
         }
-        last
+        (targets, frame, last)
     }
 
     /// One frame of `loaded` from `camera` (edited by `edit`), read back as
@@ -884,11 +926,9 @@ mod tests {
         caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> (Vec<f32>, Vec<u8>, Vec<u32>) {
-        use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
         use blam_render::rasterizer::rasterizer_readback::read_back;
         use blam_render::rasterizer::rasterizer_readback::read_back_depth;
         use blam_render::harness::device;
-        use blam_render::harness::shot::shoot_into;
         use blam_render::render::render_debug_structure::DebugColour;
         use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render::run_frame;
@@ -897,11 +937,11 @@ mod tests {
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
         let view = camera.view(size);
         let mut frame = loaded.scene.frame(DebugColour::Game);
+        let targets = SceneTargets::for_frame(gpu, size, &frame);
         edit(&mut frame, &view);
-        let targets = SceneTargets::new(gpu, size);
         for _ in 0..12 {
-            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
-            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+            let stats = submit_level_frame(gpu, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
+            if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
                 break;
             }
             caches.pipelines.wait_idle();
@@ -912,8 +952,8 @@ mod tests {
     }
 
     /// One frame of `loaded` from `camera` (edited by `edit`), its HDR
-    /// target read back after the last stage as RGBA floats, exact (before
-    /// the tone map). Redrawn until the pipelines settle.
+    /// target read back after the last stage as exact RGBA floats (alpha
+    /// 1 for packed RGB). Redrawn until the pipelines settle.
     fn level_hdr(
         loaded: &blam_render::main::main_game::LoadedLevel,
         camera: blam_sim::camera::flying_camera::FlyingCamera,
@@ -921,29 +961,7 @@ mod tests {
         caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> Vec<[f32; 4]> {
-        use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
-        use blam_render::rasterizer::rasterizer_readback::read_back;
-        use blam_render::harness::device;
-        use blam_render::harness::shot::shoot_into;
-        use blam_render::render::render_debug_structure::DebugColour;
-        use blam_render::render::render_visibility::visible_level;
-        use blam_render::render::render::run_frame;
-        let gpu = device::gpu().expect("a windowless adapter");
-        let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-        let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
-        let view = camera.view(size);
-        let mut frame = loaded.scene.frame(DebugColour::Game);
-        edit(&mut frame, &view);
-        let targets = SceneTargets::new(gpu, size);
-        for _ in 0..12 {
-            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
-            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
-                break;
-            }
-            caches.pipelines.wait_idle();
-        }
-        let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
-        bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
+        level_hdr_edited(loaded, camera, edit, &|_| true, caches, size)
     }
 
     /// [`level_hdr`] with only the visible instances `keep` passes.
@@ -954,10 +972,18 @@ mod tests {
         caches: &mut blam_render::cache::ResourceCaches,
         size: [u32; 2],
     ) -> Vec<[f32; 4]> {
-        use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
-        use blam_render::rasterizer::rasterizer_readback::read_back;
+        level_hdr_edited(loaded, camera, &|_, _| {}, keep, caches, size)
+    }
+
+    fn level_hdr_edited(
+        loaded: &blam_render::main::main_game::LoadedLevel,
+        camera: blam_sim::camera::flying_camera::FlyingCamera,
+        edit: &dyn Fn(&mut FrameDesc, &blam_sim::render::render_view::View),
+        keep: &dyn Fn(u32) -> bool,
+        caches: &mut blam_render::cache::ResourceCaches,
+        size: [u32; 2],
+    ) -> Vec<[f32; 4]> {
         use blam_render::harness::device;
-        use blam_render::harness::shot::shoot_into;
         use blam_render::render::render_debug_structure::DebugColour;
         use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render::run_frame;
@@ -966,17 +992,17 @@ mod tests {
         let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
         visible.instances.retain(|(i, _)| keep(*i));
         let view = camera.view(size);
-        let frame = loaded.scene.frame(DebugColour::Game);
-        let targets = SceneTargets::new(gpu, size);
+        let mut frame = loaded.scene.frame(DebugColour::Game);
+        let targets = SceneTargets::for_frame(gpu, size, &frame);
+        edit(&mut frame, &view);
         for _ in 0..12 {
-            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
-            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+            let stats = submit_level_frame(gpu, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
+            if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
                 break;
             }
             caches.pipelines.wait_idle();
         }
-        let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
-        bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
+        read_back_hdr(gpu, &targets.hdr).as_chunks::<4>().0.iter().map(|t| t.map(half_to_f32)).collect()
     }
 
     use blam_tags::math::floating_point_tools::half_to_f32;
@@ -994,10 +1020,8 @@ mod tests {
         size: [u32; 2],
         target: u32,
     ) -> Vec<[f32; 2]> {
-        use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
         use blam_render::rasterizer::rasterizer_readback::read_back;
         use blam_render::harness::device;
-        use blam_render::harness::shot::shoot_into;
         use blam_render::render::render_debug_structure::DebugColour;
         use blam_render::render::render_visibility::visible_level;
         use blam_render::render::render::run_frame;
@@ -1006,19 +1030,18 @@ mod tests {
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
         let view = camera.view(size);
         let mut frame = loaded.scene.frame(DebugColour::Game);
+        let targets = SceneTargets::for_frame(gpu, size, &frame);
         edit(&mut frame, &view);
-        let targets = SceneTargets::new(gpu, size);
         for _ in 0..12 {
-            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
-            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+            let stats = submit_level_frame(gpu, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
+            if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
                 break;
             }
             caches.pipelines.wait_idle();
         }
-        let Some(desc) = frame.targets.get(target as usize) else { return Vec::new() };
-        assert_eq!(desc.format, wgpu::TextureFormat::Rg16Float, "frame target {target} ({}) is not Rg16Float", desc.name);
-        let nth = frame.target_ordinals(size)[target as usize];
-        let texture = caches.meshes.frame.target_nth(gpu, desc.format, desc.size_at(size), nth);
+        let Some(&(format, extent, nth)) = frame.targets_for_output(gpu, &targets).get(target as usize) else { return Vec::new() };
+        assert_eq!(format, wgpu::TextureFormat::Rg16Float, "frame target {target} ({}) is not Rg16Float", frame.targets[target as usize].name);
+        let texture = caches.meshes.frame.target_nth(gpu, format, extent, nth);
         let bytes = read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
         bytes.as_chunks::<4>().0.iter().map(|t| [half_to_f32(u16::from_le_bytes([t[0], t[1]])), half_to_f32(u16::from_le_bytes([t[2], t[3]]))]).collect()
     }
@@ -1794,7 +1817,7 @@ mod tests {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
         use blam_sim::camera::flying_camera::FlyingCamera;
-        use blam_render::render::screen_postprocess_halo4::h4_bloom_chain;
+        use blam_render::render::screen_postprocess_halo4::{BloomIntensity, H4BloomLayer};
         use blam_render::harness::device;
         use blam_render::render::render_stages::ClearValues;
         use blam_render::render::render_stages::StageKind;
@@ -1804,11 +1827,12 @@ mod tests {
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
         let bloom = halo4.bloom.as_ref().expect("the level blooms");
         println!("ca_gore_valley: {:?}", halo4.stats);
-        let none = h4_bloom_chain(&H4BloomSettings::NONE, bloom.base);
+        let none = H4BloomLayer::for_level(bloom.base, H4BloomSettings::NONE, &[], &BloomIntensity::Alpha);
         let result = bloom_result(bloom.base);
         let dark = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
-            swap_bloom(&mut frame.stages, &none);
-            frame.shaders.extend(none.shaders.iter().cloned());
+            let chain = none.chain(None);
+            swap_bloom(&mut frame.stages, chain);
+            frame.shaders.extend(chain.shaders.iter().cloned());
         };
         let cleared = |frame: &mut FrameDesc, _: &blam_sim::render::render_view::View| {
             frame.stages.retain(|s| !is_bloom_stage(s.name));
@@ -4147,7 +4171,8 @@ mod tests {
     /// drawn coverage follows its vertex alpha. The falls' instances alone
     /// (only the clear and the transparents stage run) are drawn over black
     /// and over white; under `alpha_blend` the two differ by `(1 − α)`, so
-    /// `α = 1 − (white − black)` at every pixel. At every pixel a rim
+    /// `α ≈ 1 − (white − black)`, with each blend rounded to the HDR
+    /// attachment's precision. At every pixel a rim
     /// triangle (one with a raw-alpha-0 vertex) covers where its
     /// interpolated vertex alpha is under 0.05, the drawn α is at most 0.15
     /// at nine pixels in ten (an overlapping layer of the sheet may cover a
@@ -4163,10 +4188,7 @@ mod tests {
         use blam_render::cache::cache_budget::Budget;
         use blam_render::cache::ResourceCaches;
         use blam_render::render::render_structure_halo4::vertex_alpha_control::set_opaque;
-        use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
-        use blam_render::rasterizer::rasterizer_readback::read_back;
         use blam_render::harness::device;
-        use blam_render::harness::shot::shoot_into;
         use blam_render::render::render_debug_structure::DebugColour;
         use blam_sim::structures::cluster_partitions::engine_point;
         use blam_render::render::render_visibility::visible_level;
@@ -4219,6 +4241,10 @@ mod tests {
             visible.instances.retain(|(i, _)| ids.contains(i));
             let mut over = |background: f64| -> Vec<f32> {
                 let mut frame = loaded.scene.frame(DebugColour::Game);
+                // Resolve the level's HDR before dropping static lighting.
+                let targets = SceneTargets::for_frame(gpu, SIZE, &frame);
+                let expected = if gpu.packed_hdr_targets() { wgpu::TextureFormat::Rg11b10Ufloat } else { wgpu::TextureFormat::Rgba16Float };
+                assert_eq!(targets.hdr.texture.format(), expected, "the waterfall blends into the level's HDR format");
                 frame.stages.retain(|stage| stage.name == "clear" || stage.name == "transparents");
                 // The level's "clear" clears the albedo and normal targets;
                 // the HDR target is cleared by "static lighting" (dropped
@@ -4230,16 +4256,14 @@ mod tests {
                         clear.color = Some([background, background, background, 1.0]);
                     }
                 }
-                let targets = SceneTargets::new(gpu, SIZE);
                 for _ in 0..12 {
-                    let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, &mut caches, &view, encoder, &targets));
-                    if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                    let stats = submit_level_frame(gpu, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, &mut caches, &view, encoder, &targets));
+                    if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
                         break;
                     }
                     caches.pipelines.wait_idle();
                 }
-                let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
-                bytes.as_chunks::<8>().0.iter().map(|t| half_to_f32(u16::from_le_bytes([t[2], t[3]]))).collect()
+                read_back_hdr(gpu, &targets.hdr).as_chunks::<4>().0.iter().map(|t| half_to_f32(t[1])).collect()
             };
             let (black, white) = (over(0.0), over(1.0));
             // The background took: most of the picture (no falls) reads white
@@ -4499,8 +4523,8 @@ mod tests {
     /// With the Halo 4 kit: `ca_gore_valley`'s bloom curve reads its colour
     /// grading lookup's alpha (`gore_16_color_grading`, 16³; its alpha is
     /// the graded colour's Rec. 601 luma) through the stage's constants, as
-    /// 159's `colorGradingCount` 1 technique; the control, the level
-    /// dressed without an assembly, has no bloom.
+    /// 159's graded packed-HDR technique 9 and its RGBA variant. The
+    /// control, the level dressed without an assembly, has no bloom.
     #[test]
     fn gore_valley_bloom_curve_reads_its_grading_lookup() {
         use blam_render::render::render_stages::StageKind;
@@ -4521,8 +4545,17 @@ mod tests {
         let mut scene = blam_render::render::render_structure::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly), &BaboonH4Host);
         let curve = part.frame.stages.iter().find(|s| s.name == "halo4 bloom curve").expect("the bloom curve");
-        let StageKind::FullScreenWith { constants, .. } = &curve.kind else { panic!("the curve reads the lookup through constants: {:?}", curve.kind) };
-        let words: Vec<u32> = constants.iter().flatten().map(|&w| w as u32).collect();
+        let StageKind::FullScreenByHdr { rgba, packed, constants: Some(constants), .. } = &curve.kind else {
+            panic!("both HDR bloom curves read the grading lookup: {:?}", curve.kind);
+        };
+        assert_ne!(rgba, packed, "technique 159/9 uses a distinct packed HDR shader");
+        assert!([rgba, packed].iter().all(|&&id| part.frame.shaders.iter().any(|shader| shader.id() == id)), "both curve shaders are registered with the level");
+        // The camera can now bind two LUTs. After the settings row and
+        // two three-row slot descriptors, slot 0 starts at texel zero.
+        assert_eq!(constants[0][3], 1.0, "one successfully bound grading lookup");
+        assert_eq!(constants[1], [16.0, 16.0, 16.0, 0.0]);
+        assert_eq!(constants[2], [15.0 / 16.0, 15.0 / 16.0, 15.0 / 16.0, 1.0]);
+        let words: Vec<u32> = constants[7..].iter().flatten().map(|&w| w as u32).collect();
         let alpha = |k: usize| ((words[k / 3] >> ((k % 3) * 8)) & 255) as u8;
         // The kit's texels (x fastest): black 0, white 254, (5, 10, 3) 143.
         assert_eq!((alpha(0), alpha(4095), alpha(5 + 10 * 16 + 3 * 256)), (0, 254, 143), "{} constants rows", constants.len());
@@ -4538,7 +4571,6 @@ mod tests {
     fn settle_at(loaded: &blam_render::main::main_game::LoadedLevel, caches: &mut blam_render::cache::ResourceCaches, name: &str, camera: blam_sim::camera::flying_camera::FlyingCamera) -> f32 {
         use blam_render::render::camera_fx_settings::read_exposure;
         use blam_render::harness::device;
-        use blam_render::render::render_debug_structure::DebugColour;
         let gpu = device::gpu().expect("a windowless adapter");
         let part = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
         let size = [640, 360];
@@ -4550,9 +4582,8 @@ mod tests {
         let held_stops = part.lighting.exposure.stops();
         let settled = part
             .settle_exposure(|e| {
-                let _ = level_shot(loaded, camera, &|_, _| {}, &all, caches, size);
-                let frame = loaded.scene.frame(DebugColour::Game);
-                let measured = read_exposure(gpu, caches, &frame, size);
+                let (targets, frame, _) = render_level_shot(loaded, camera, &|_, _| {}, &all, caches, size);
+                let measured = read_exposure(gpu, caches, &frame, &targets);
                 println!("  {name}: drawn at {e:.3} stops, the surface reads {measured:?}");
                 measured
             })

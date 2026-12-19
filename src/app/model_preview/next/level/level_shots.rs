@@ -17,10 +17,21 @@ use blam_sim::visibility::visibility_collection::CameraClusterState;
 
 use blam_render::render::render::{LevelMoment, advance_level, as_shown, draw_until_ready, scene_at};
 use blam_render::render::render_debug_structure::DebugColour;
+use blam_render::render::render_mesh::MeshId;
 #[cfg(target_os = "macos")]
 use blam_render::render::render_visibility::{camera_ray, instance_sphere};
 
 
+
+/// Omit this placement's draw only. Other instances may share the mesh;
+/// keep all instance and part indices stable for picking and comparison.
+fn omit_part(scene: &mut blam_render::render::render_scene::Scene, instance: usize, part: usize) {
+    let placed = &mut scene.instances[instance];
+    let mut mesh = scene.meshes[placed.mesh.0 as usize].clone();
+    mesh.desc.parts[part].index_count = 0;
+    placed.mesh = MeshId(u32::try_from(scene.meshes.len()).expect("mesh count fits in u32"));
+    scene.meshes.push(mesh);
+}
 
 /// A level shot through the app's own path (`visible_level`, the scene's
 /// game frame, the executor), for looking at by eye: with
@@ -29,7 +40,9 @@ use blam_render::render::render_visibility::{camera_ray, instance_sphere};
 /// `BABOON_LEVEL_CAMERA=x,y,z,yaw,pitch` (else the level's starting camera),
 /// at the moment `BABOON_LEVEL_TIME` (seconds on the level's clock, a still:
 /// 0 when unset), written upright to `BABOON_LEVEL_OUT` (a PNG path). Skips
-/// without them. `BABOON_LEVEL_LAYERS_OFF=<comma list>` hides layers as the
+/// without the shot and output. `BABOON_LEVEL_HDR=rgba16` uses an explicit
+/// RGBA16F output for comparison at the same camera and time.
+/// `BABOON_LEVEL_LAYERS_OFF=<comma list>` hides layers as the
 /// panel's Layers menu does (`host::layers::Layer::key` names: `sky`,
 /// `structure`, `objects`, `fog`, `post`…; `+visr` shows ODST's VISR).
 /// `BABOON_LEVEL_SELECT=<subjects>` (`scenery:0`, `scenery[12]`, `pick:<n>`)
@@ -41,21 +54,505 @@ mod level_shot {
     use super::*;
     use blam_render::cache::cache_budget::Budget;
     use blam_render::cache::ResourceCaches;
+    use blam_render::rasterizer::{Gpu, GpuTexture, read_back_hdr, unpack_rg11b10};
     use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
     use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
     use blam_render::main::main_game::LevelRequest;
     use blam_render::main::main_game::load_level;
     use blam_render::render::render::run_frame;
+    use blam_render::render::render_scene::Scene;
+    use blam_render::render::render_stages::{ClearValues, FrameDesc, StageDesc, StageKind, StageView, TargetDesc, TargetFormats, TargetRef};
+    use blam_render::render::render_structure::InstanceOrigin;
+    use blam_render::render::render_visibility::VisibleSet;
+    use blam_sim::render::render_view::View;
     use blam_tags::game::GameId;
 
     const SIZE: [u32; 2] = [1280, 720];
+
+    /// Select by raw BSP placement and part, or by scene index and part
+    /// (for example for individual sky-model parts).
+    fn shot_part(spec: &str, origins: &[InstanceOrigin], scene: &Scene) -> (u32, u32) {
+        let fields: Vec<_> = spec.split(':').collect();
+        let (instance, part) = match fields.as_slice() {
+            [instance, part] => (instance.parse::<usize>().expect("scene instance index"), *part),
+            [bsp, index, part] => {
+                let origin = InstanceOrigin::Instance { bsp: bsp.parse().expect("BSP index"), index: index.parse().expect("BSP instance index") };
+                let instance = origins.iter().position(|&candidate| candidate == origin).expect("BSP instance in scene");
+                (instance, *part)
+            }
+            _ => panic!("expected <scene>:<part> or <bsp>:<instance>:<part>"),
+        };
+        let part: u32 = part.parse().expect("mesh part index");
+        let mesh = scene.instances.get(instance).expect("scene instance").mesh;
+        assert!((part as usize) < scene.meshes[mesh.0 as usize].desc.parts.len(), "mesh {mesh:?} has no part {part}");
+        println!("part selector {spec}: instance {instance} {:?}, mesh {mesh:?}, part {part}", origins.get(instance));
+        (u32::try_from(instance).expect("scene instance fits in u32"), part)
+    }
+
+    /// Replay the first world-transparent draw into a separate float
+    /// target, retaining its visibility, camera, depth test and uniforms.
+    /// Capture its destination just before the original stage.
+    #[allow(clippy::too_many_arguments)]
+    fn capture_first_transparent(
+        gpu: &Gpu,
+        targets: &SceneTargets,
+        frame: &mut FrameDesc,
+        scene: &Scene,
+        view: &View,
+        visible: &VisibleSet,
+        instance: u32,
+        part: u32,
+    ) -> (blam_render::render::render::PlannedBatch, blam_render::render_methods::render_method_submit::EntryName) {
+        use blam_render::rasterizer::rasterizer_states::BlendKey;
+        use blam_render::render::render::plan_frame;
+
+        let at = frame.stages.iter().position(|stage| stage.name == "transparents").expect("world transparents stage");
+        let mut source = frame.stages[at].clone();
+        assert!(source.depth_read_only && source.view.is_none() && source.targets.color == [TargetRef::Hdr], "expected the regular world transparents stage");
+        let mesh = scene.instances[instance as usize].mesh;
+        assert_eq!(scene.meshes[mesh.0 as usize].desc.parts.len(), 1, "source capture requires a single-part drawable");
+        let formats = TargetFormats::for_output(gpu, frame, targets);
+        let plan = plan_frame(&FrameDesc { stages: vec![source.clone()], ..FrameDesc::default() }, scene, visible, view, &formats);
+        let batch = plan.stages[0].batches.first().expect("world-transparent draw");
+        assert_eq!((batch.instance, batch.part, batch.count), (instance, part, 1), "source capture requires the first world-transparent draw");
+        let entry = source.entry;
+        let mut state = source.state_override.clone().unwrap_or_else(|| batch.pass.state.clone());
+        println!("first transparent state: {state:?}, stencil ref {}", source.stencil_reference);
+        let placement = visible.instances.iter().copied().find(|&(index, _)| index == instance).expect("visible transparent placement");
+        source.view = Some(std::sync::Arc::new(StageView {
+            view: *view,
+            visible: Some(VisibleSet { instances: vec![placement], objects: Vec::new() }),
+            viewport: None,
+        }));
+        // Keep the stage name so the replay gets the same atmosphere uniforms.
+        let mut target = |name: &'static str| {
+            let target = TargetRef::Frame(frame.targets.len() as u32);
+            frame.targets.push(TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None });
+            target
+        };
+        let mut blended = source.clone();
+        // The two direct copies follow the output format; the independent
+        // source attachment keeps its RGBA16F alpha and coverage sentinel.
+        let destination = target("transparent destination");
+        let combined = target("transparent over destination");
+        blended.targets.color = vec![combined];
+        state.blend = [BlendKey::NONE; 4];
+        // Capture the shader's source alpha even if its game pass masks it out.
+        state.write_mask[0] = wgpu::ColorWrites::ALL.bits() as u8;
+        source.state_override = Some(state);
+        source.targets.color = vec![target("transparent source RGBA")];
+        source.clear = Some(ClearValues { color: Some([0.0, 0.0, 0.0, -1.0]), ..ClearValues::default() });
+        let copy = |target: TargetRef| StageDesc {
+            name: "copy HDR for transparent probe",
+            kind: StageKind::Copy { from: TargetRef::Hdr.index(), to: target.index() },
+            ..StageDesc::default()
+        };
+        drop(frame.stages.splice(at..at, [copy(destination), copy(combined), source, blended]));
+        (batch.clone(), entry)
+    }
+
+    /// The puddle's transparent material, independently evaluated from the
+    /// submitted vertex records, draw constants and stored BC3 blocks.
+    mod shoreline {
+        use super::*;
+        use blam_render::cache::texture_cache::OwnedTexture;
+        use blam_render::rasterizer::rasterizer_sampler_state_cache::Filter;
+        use blam_render::rasterizer::rasterizer_shader_definitions::StageSource;
+        use blam_render::rasterizer::TextureKind;
+        use blam_render::render::render::PlannedBatch;
+        use blam_render::render_methods::render_method_submit::{DrawContext, EntryName};
+        use blam_tags::bitmap::{BitmapFormat, SubresourceOrder, subresource_offset};
+        use blam_tags::math::floating_point_tools::half_to_f32;
+
+        struct ColorMap {
+            size: [u32; 2],
+            mips: u32,
+            order: SubresourceOrder,
+            bytes: Vec<u8>,
+        }
+
+        impl ColorMap {
+            fn bilinear(&self, level: u32, uv: [f32; 2]) -> Option<f32> {
+                let [width, height] = self.size.map(|n| (n >> level).max(1));
+                let base = subresource_offset(BitmapFormat::Dxt5, self.size[0], self.size[1], self.mips, 1, self.order, 0, level) as usize;
+                // Normalized coordinates address texel centers. Wrap each
+                // U tap; clamp each V tap, including across the mip tail.
+                let xy = [uv[0] * width as f32 - 0.5, uv[1] * height as f32 - 0.5];
+                let [x, y] = xy.map(|v| v.floor() as i32);
+                let tap = |x: i32, y: i32| -> Option<f32> {
+                    let x = x.rem_euclid(width as i32) as u32;
+                    let y = y.clamp(0, height as i32 - 1) as u32;
+                    let at = base + ((y / 4 * width.div_ceil(4) + x / 4) * 16) as usize;
+                    let block = u64::from_le_bytes(self.bytes.get(at..at + 8)?.try_into().ok()?);
+                    let a = (block & 255) as f32;
+                    let b = ((block >> 8) & 255) as f32;
+                    let index = ((block >> (16 + 3 * (4 * (y % 4) + x % 4))) & 7) as u32;
+                    // BC3 alpha uses the first eight bytes; sRGB applies
+                    // only to the RGB block. Ideal UNORM decode and filter.
+                    let value = match index {
+                        0 => a,
+                        1 => b,
+                        6 if a <= b => 0.0,
+                        7 if a <= b => 255.0,
+                        k => {
+                            let steps = if a > b { 7.0 } else { 5.0 };
+                            let t = (k - 1) as f32;
+                            ((steps - t) * a + t * b) / steps
+                        }
+                    };
+                    Some(value / 255.0)
+                };
+                let [fx, fy] = std::array::from_fn(|i| xy[i] - xy[i].floor());
+                let top = lerp(tap(x, y)?, tap(x + 1, y)?, fx);
+                let bottom = lerp(tap(x, y + 1)?, tap(x + 1, y + 1)?, fx);
+                Some(lerp(top, bottom, fy))
+            }
+        }
+
+        fn lerp(a: f32, b: f32, t: f32) -> f32 {
+            a + (b - a) * t
+        }
+
+        /// Follow the selected GLSL's alias, rather than assuming a packed
+        /// parameter register or texture-transform array slot.
+        fn alias<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+            source.lines().find_map(|line| {
+                let (lhs, rhs) = line.trim().strip_suffix(';')?.split_once(" = ")?;
+                (lhs == name).then_some(rhs)
+            })
+        }
+
+        fn cross(a: [f32; 2], b: [f32; 2]) -> f32 {
+            a[0] * b[1] - a[1] * b[0]
+        }
+
+        fn sub(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+            [a[0] - b[0], a[1] - b[1]]
+        }
+
+        #[derive(Clone, Copy)]
+        struct Vertex {
+            world: [f32; 3],
+            dz: f32,
+            position_w: f32,
+            uv: [f32; 2],
+            clip: [f32; 4],
+            screen: [f32; 2],
+        }
+
+        struct Triangle {
+            indices: [u32; 3],
+            vertices: [Vertex; 3],
+            area: f32,
+        }
+
+        impl Triangle {
+            fn barycentric(&self, pixel: [u32; 2]) -> [f32; 3] {
+                let center = pixel.map(|v| v as f32 + 0.5);
+                let [a, b, c] = self.vertices.map(|v| v.screen);
+                [cross(sub(b, center), sub(c, center)), cross(sub(c, center), sub(a, center)), cross(sub(a, center), sub(b, center))].map(|w| w / self.area)
+            }
+
+            fn perspective(&self, weights: [f32; 3]) -> [f32; 3] {
+                let weighted = std::array::from_fn(|i| weights[i] / self.vertices[i].clip[3]);
+                let sum = weighted.iter().sum::<f32>();
+                weighted.map(|w| w / sum)
+            }
+
+            fn uv(&self, pixel: [u32; 2]) -> [f32; 2] {
+                let weights = self.perspective(self.barycentric(pixel));
+                std::array::from_fn(|axis| (0..3).map(|i| weights[i] * self.vertices[i].uv[axis]).sum())
+            }
+        }
+
+        /// Analyze one `BABOON_LEVEL_TIME` per shot; repeat at 0 and 5
+        /// with the same upright pick. Read the source's -1 clear sentinel
+        /// to distinguish a covered zero-opacity pixel from no fragment.
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn report(
+            gpu: &Gpu,
+            caches: &mut ResourceCaches,
+            frame: &FrameDesc,
+            scene: &Scene,
+            view: &View,
+            batch: &PlannedBatch,
+            entry: EntryName,
+            targets: &SceneTargets,
+            pick: [u32; 2],
+        ) -> Result<(), String> {
+            let size = targets.size;
+            let material = &scene.materials[batch.material.0 as usize].passes;
+            let pass = &batch.pass;
+            let selected_glsl = |stage| match material.stage(stage).map(|s| s.source) {
+                Some(StageSource::Glsl { source, .. }) => Ok(source),
+                _ => Err("selected stage is not GLSL"),
+            };
+            let vertex = selected_glsl(pass.vertex)?;
+            let fragment = selected_glsl(pass.fragment.ok_or("no selected fragment stage")?)?;
+            let interface = pass.interface.as_ref().ok_or("no selected pass interface")?;
+            let instances = [batch.instance];
+            let draw = DrawContext { stage: "transparents", view, scene, instance: batch.instance, instances: &instances, mesh: batch.mesh, part: batch.part, pass };
+            let mut bindings: Vec<_> = interface.textures.iter().collect();
+            bindings.sort_by_key(|binding| binding.binding);
+            let slot = bindings.iter().position(|binding| binding.name == "color_mapTexture").ok_or("no selected color_mapTexture")?;
+            let textures = material.draw_textures(entry, &draw);
+            let color = textures.get(slot).ok_or("no color map binding")?;
+            let name = color.source.describe().ok_or("color map has no bitmap identity")?;
+            let bitmap = name.rsplit(['\\', '/']).next().unwrap_or(&name);
+            if !["ca_zan_water_beach_diff #0", "ca_zan_water_beach_diff.bitmap #0"].contains(&bitmap) {
+                return Err(format!("different color map: {name}"));
+            }
+            // Guard this transcription against fallback/variant changes.
+            // srf_ca_water_zan -> rigid single pass -> alpha survives fog,
+            // exposure/output gamma (the exposure alpha factors below are 1).
+            if !["single_pass_per_pixel_rigid_vs", "deform_rigid", "l_wave_x_warp_amt", "l_wave_y", "gl_Position.y = -gl_Position.y", "vs_view_view_projection_matrix *"]
+                .iter().all(|&marker| vertex.contains(marker))
+                || !["single_pass_per_pixel_default_ps", "g_color_map_transform", "color_mapTexture_lod_bias", "l_color_map_uv", "sample2DGamma", "l_shader_data.alpha", "ApplyExposureSelfIllum", "texture(sampler2D"]
+                    .iter().all(|&marker| fragment.contains(marker))
+            {
+                return Err("selected GLSL does not match the puddle transcription (inspect BABOON_LEVEL_PICK_DUMP)".to_owned());
+            }
+            let sampler = color.sampler;
+            if sampler.filter != Filter::Trilinear || sampler.anisotropy != 1
+                || sampler.address[..2] != [wgpu::AddressMode::Repeat, wgpu::AddressMode::ClampToEdge]
+            {
+                return Err(format!("unsupported color-map sampler {sampler:?}"));
+            }
+            let OwnedTexture::Bitmap { format: BitmapFormat::Dxt5, kind: TextureKind::D2, width, height, mips, order, bytes, .. } = color.source.load()? else {
+                return Err("bound color map is not a 2D BC3 bitmap".to_owned());
+            };
+            if [width, height] != [1024, 512] || mips == 0 {
+                return Err(format!("unexpected color map extent {width}x{height}, {mips} levels"));
+            }
+            let map = ColorMap { size: [width, height], mips: mips.min(width.ilog2() + 1), order, bytes };
+            let layout = interface.block.as_ref().ok_or("no selected uniform block")?;
+            let block = material.draw_uniforms(entry, &draw);
+            let member = |name: &str| {
+                layout.members.iter().find(|m| m.name == name).ok_or_else(|| format!("no submitted {name}"))
+            };
+            let float = |at: usize| {
+                block.get(at..at + 4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")))
+                    .ok_or_else(|| format!("short uniform block at {at}"))
+            };
+            let vector = |name: &str, index: usize| -> Result<[f32; 4], String> {
+                let m = member(name)?;
+                if index >= m.count.max(1) as usize {
+                    return Err(format!("no row {index} of {name}"));
+                }
+                let at = m.offset as usize + index * m.stride.max(16) as usize;
+                Ok([float(at)?, float(at + 4)?, float(at + 8)?, float(at + 12)?])
+            };
+            let wave = |name: &str| {
+                let rhs = alias(&vertex, name).ok_or_else(|| format!("no selected vertex alias {name}"))?;
+                let (param, lane) = rhs.rsplit_once('.').ok_or_else(|| format!("unsupported {name} alias {rhs}"))?;
+                let lane = ["x", "y", "z", "w"].iter().position(|&component| component == lane).ok_or_else(|| format!("unsupported lane in {rhs}"))?;
+                Ok::<_, String>(vector(param, 0)?[lane])
+            };
+            let transform_alias = alias(&fragment, "g_color_map_transform").ok_or("no selected color transform alias")?;
+            let transform_index = transform_alias.strip_prefix("ps_material_shader_transforms[").and_then(|s| s.strip_suffix(']'))
+                .and_then(|s| s.parse::<usize>().ok()).ok_or_else(|| format!("unsupported color transform alias {transform_alias}"))?;
+            let transform = vector("ps_material_shader_transforms", transform_index)?;
+            let transformed_uv = |uv: [f32; 2]| std::array::from_fn(|i| uv[i] * transform[i] + transform[2 + i]);
+            let lod_bias = float(member("color_mapTexture_lod_bias")?.offset as usize)?;
+            let time = vector("vs_time", 0)?[0];
+            let [warp_frequency, warp, x_frequency, x_speed, x_scale, y_frequency, y_speed, y_scale] = [
+                wave("g_wave_x_warp_frequency")?, wave("g_wave_x_warp")?, wave("g_wave_x_frequency")?, wave("g_wave_x_speed")?,
+                wave("g_wave_x_scale")?, wave("g_wave_y_frequency")?, wave("g_wave_y_speed")?, wave("g_wave_y_scale")?,
+            ];
+            let phase = time / 600.0;
+            let phase = phase - phase.floor();
+            let scale = vector("vs_mesh_position_compression_scale", 0)?;
+            let offset = vector("vs_mesh_position_compression_offset", 0)?;
+            let mesh_uv = vector("vs_mesh_uv_compression_scale_offset", 0)?;
+            let model = [vector("vs_model_skinning_matrices", 0)?, vector("vs_model_skinning_matrices", 1)?, vector("vs_model_skinning_matrices", 2)?];
+            let vp_at = member("vs_view_view_projection_matrix")?.offset as usize;
+            let vp = block.get(vp_at..vp_at + 64).ok_or("short submitted projection matrix")?;
+            let vp: Vec<f32> = vp.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            let exposure = [vector("ps_view_exposure", 0)?[3], vector("ps_view_self_illum_exposure", 0)?[3]];
+            if exposure != [1.0; 2] {
+                return Err(format!("unsupported alpha exposure factors {exposure:?}"));
+            }
+
+            let mesh = &scene.meshes[batch.mesh.0 as usize].desc;
+            let part = &mesh.parts[batch.part as usize];
+            if mesh.layout != blam_render::render_methods::render_method_submit_halo4::h4_level_layout()
+                || batch.key.state.primitive().topology != wgpu::PrimitiveTopology::TriangleList
+            {
+                return Err("selected draw does not use H4 level records and triangle lists".to_owned());
+            }
+            let vertices: Vec<_> = mesh.vertices.chunks_exact(mesh.layout.stride as usize).map(|record| {
+                let value = |i: usize| f32::from_le_bytes(record[i * 4..i * 4 + 4].try_into().expect("four vertex bytes"));
+                let [x, y, z] = std::array::from_fn(|i| value(i) * scale[i] + offset[i]);
+                let wave_x = (((x + (y * warp_frequency).sin() * warp) * x_frequency + phase * x_speed).sin() + 1.0) * x_scale;
+                let wave_y = ((x * y_frequency).cos() * (y * y_frequency + phase.sin() * y_speed).cos() + 1.0) * y_scale;
+                let position_w = value(3);
+                let dz = wave_y * wave_x * position_w;
+                let world = model.map(|row| row[0] * x + row[1] * y + row[2] * (z + dz) + row[3]);
+                let clip: [f32; 4] = std::array::from_fn(|r| vp[r] * world[0] + vp[4 + r] * world[1] + vp[8 + r] * world[2] + vp[12 + r]);
+                // Draw flips clip Y; wgpu then maps NDC to storage rows
+                // down. Keep this coordinate system for the derivative quad.
+                let screen = [(1.0 + clip[0] / clip[3]) * size[0] as f32 * 0.5, (1.0 + clip[1] / clip[3]) * size[1] as f32 * 0.5];
+                let uv = std::array::from_fn(|i| value(8 + i) * mesh_uv[i] + mesh_uv[2 + i]);
+                Vertex { world, dz, position_w, uv, clip, screen }
+            }).collect();
+            let start = part.index_start as usize;
+            let mut eye_crossings = 0;
+            let primitive = batch.key.state.primitive();
+            let triangles: Vec<_> = mesh.indices[start..start + part.index_count as usize].as_chunks::<3>().0.iter().filter_map(|&indices| {
+                let verts = indices.map(|index| vertices[index as usize]);
+                if verts.iter().any(|v| v.clip[3] <= 0.0) {
+                    eye_crossings += 1;
+                    return None;
+                }
+                let [a, b, c] = verts.map(|v| v.screen);
+                let area = cross(sub(b, a), sub(c, a));
+                // In storage (Y down), a positive signed area is clockwise.
+                let front = (area > 0.0) == (primitive.front_face == wgpu::FrontFace::Cw);
+                if area == 0.0 || primitive.cull_mode == Some(if front { wgpu::Face::Front } else { wgpu::Face::Back }) {
+                    return None;
+                }
+                Some(Triangle { indices, vertices: verts, area })
+            }).collect();
+            let bc_native = gpu.has(wgpu::Features::TEXTURE_COMPRESSION_BC);
+            println!("shoreline t={time} (shot time {}): {name}, {width}x{height} BC3, {} levels, native BC {bc_native}, transform {transform:?}, mesh UV scale/offset {mesh_uv:?}, LOD bias {lod_bias}, sampler {sampler:?}; skipped {eye_crossings} triangles with w <= 0", scene.constants.view.time, map.mips);
+
+            let resolved = frame.targets_for_output(gpu, targets);
+            let hdr_format = targets.hdr.texture.format();
+            let mut read = |name, expected| -> Result<Vec<u16>, String> {
+                let (_, &(format, extent, ordinal)) = frame.targets.iter().zip(&resolved)
+                    .find(|(target, _)| target.name == name)
+                    .ok_or_else(|| format!("no {name} target"))?;
+                if extent != size || format != expected {
+                    return Err(format!("unsupported {name} readback {format:?} {extent:?}"));
+                }
+                let texture = caches.meshes.frame.target_nth(gpu, format, extent, ordinal);
+                Ok(read_back_hdr(gpu, &texture))
+            };
+            let source = read("transparent source RGBA", wgpu::TextureFormat::Rgba16Float)?;
+            let destination = read("transparent destination", hdr_format)?;
+            let blended = read("transparent over destination", hdr_format)?;
+            let texel = |buffer: &[u16], [x, y]: [u32; 2]| {
+                let at = ((y * size[0] + x) * 4) as usize;
+                std::array::from_fn::<_, 4, _>(|i| half_to_f32(buffer[at + i]))
+            };
+            let storage = |[x, y]: [u32; 2]| [x, size[1] - 1 - y];
+            let covered = |p| texel(&source, storage(p))[3] >= 0.0;
+            let candidates = |pixel| {
+                triangles.iter().filter_map(move |tri| {
+                    let weights = tri.barycentric(pixel);
+                    let depth: f32 = (0..3).map(|i| weights[i] * tri.vertices[i].clip[2] / tri.vertices[i].clip[3]).sum();
+                    (weights.iter().all(|&w| w >= 0.0) && (0.0..=1.0).contains(&depth)).then_some((tri, weights, depth))
+                })
+            };
+            let straight_alpha_rgb = batch.key.state.blend[0].state().is_some_and(|b| {
+                b.color.src_factor == wgpu::BlendFactor::SrcAlpha
+                    && b.color.dst_factor == wgpu::BlendFactor::OneMinusSrcAlpha
+                    && b.color.operation == wgpu::BlendOperation::Add
+            });
+            let sample = |upright| -> Result<(), String> {
+                let pixel = storage(upright);
+                let rgba = texel(&source, pixel);
+                let dst = texel(&destination, pixel);
+                let over = texel(&blended, pixel);
+                println!("shoreline t={time} upright {upright:?} storage {pixel:?}: covered {}, source {rgba:?}, destination {dst:?}, blended {over:?}", covered(upright));
+                let hits: Vec<_> = candidates(pixel).collect();
+                let [(tri, weights, depth)] = hits.as_slice() else {
+                    println!("shoreline t={time} {upright:?}: {} projected candidates; no unique opacity sample", hits.len());
+                    return Ok(());
+                };
+                let weights = tri.perspective(*weights);
+                let world: [f32; 3] = std::array::from_fn(|axis| (0..3).map(|i| weights[i] * tri.vertices[i].world[axis]).sum());
+                let mesh_uv = tri.uv(pixel);
+                let uv = transformed_uv(mesh_uv);
+                // Implicit LOD estimate from the storage-space 2x2 quad.
+                // Interpolation extrapolates this same primitive to helper
+                // lanes even when the adjacent pixel is outside the mesh.
+                let [x, y] = pixel;
+                let color_uv = |p| transformed_uv(tri.uv(p));
+                let dx = sub(color_uv([x | 1, y]), color_uv([x & !1, y]));
+                let dy = sub(color_uv([x, y | 1]), color_uv([x, y & !1]));
+                let footprint = |v: [f32; 2]| (v[0] * width as f32).hypot(v[1] * height as f32);
+                // Adapters can approximate implicit LOD and native BC3
+                // interpolation. Report the residual, not a bitwise gate.
+                let min_lod = sampler.lod[0].map_or(0.0, f32::from);
+                let max_lod = sampler.lod[1].map_or(32.0, f32::from).max(min_lod);
+                let lod = (footprint(dx).max(footprint(dy)).log2() + lod_bias).clamp(min_lod, max_lod).min((map.mips - 1) as f32);
+                let lower = lod.floor() as u32;
+                let upper = lod.ceil() as u32;
+                let a = map.bilinear(lower, uv).ok_or("missing BC3 alpha block")?;
+                let b = map.bilinear(upper, uv).ok_or("missing BC3 alpha block")?;
+                let alpha = lerp(a, b, lod.fract());
+                let delta = covered(upright).then_some(rgba[3] - alpha);
+                let vertex_w = tri.vertices.map(|v| v.position_w);
+                let dz = tri.vertices.map(|v| v.dz);
+                println!("shoreline t={time} {upright:?}: triangle {:?}, world {world:?}, NDC depth {depth:.7}, barycentrics {weights:?}, vertex W {vertex_w:?}, wave dz {dz:?}", tri.indices);
+                println!("shoreline t={time} {upright:?}: mesh UV {mesh_uv:?} -> color UV {uv:?}, dUV {dx:?}/{dy:?}, estimated LOD {lod:.6} ({lower}:{a:.6}, {upper}:{b:.6}), CPU alpha {alpha:.6}, GPU minus CPU alpha {delta:?}");
+                if straight_alpha_rgb && covered(upright) {
+                    let packed = hdr_format == wgpu::TextureFormat::Rg11b10Ufloat;
+                    for (name, a) in [("GPU", rgba[3]), ("CPU", alpha)] {
+                        let expected = std::array::from_fn::<_, 3, _>(|i| lerp(dst[i], rgba[i], a));
+                        let residual = std::array::from_fn::<_, 3, _>(|i| over[i] - expected[i]);
+                        println!("shoreline t={time} {upright:?}: {hdr_format:?} blended RGB residual with {name} alpha {residual:?}");
+                        if packed && expected.iter().all(|v| v.is_finite()) {
+                            // Use the already-rounded destination and the independent
+                            // RGBA16F source. Express the storage error in packed ULPs
+                            // without assuming the backend's blend rounding direction.
+                            let ulps = std::array::from_fn::<_, 3, _>(|i| {
+                                let value = expected[i].max(0.0);
+                                let mantissa_bits = [6, 6, 5][i];
+                                let exponent = ((value.to_bits() >> 23) & 0xff) as i32 - 127;
+                                (over[i] - value) / 2.0f32.powi(exponent.max(-14) - mantissa_bits)
+                            });
+                            println!("shoreline t={time} {upright:?}: blended RGB residual in packed ULPs with {name} alpha {ulps:?}");
+                        }
+                    }
+                }
+                Ok(())
+            };
+            sample(pick)?;
+            // Find the closest covered/uncovered pair on the same column
+            // or row. Showing both destinations controls for a pre-existing
+            // step underneath the puddle; a hole/depth reject stays labeled
+            // as uncovered rather than being assumed to be a mesh edge.
+            let mut edge = None;
+            for axis in [1, 0] {
+                for step in [-1i64, 1] {
+                    let mut a = pick;
+                    let limit = if step < 0 { pick[axis] } else { size[axis] - 1 - pick[axis] };
+                    for distance in 1..=limit {
+                        let mut b = pick;
+                        b[axis] = (i64::from(pick[axis]) + step * i64::from(distance)) as u32;
+                        if covered(a) != covered(b) {
+                            let outside = if covered(a) { b } else { a };
+                            let mesh_edge = eye_crossings == 0 && candidates(storage(outside)).next().is_none();
+                            let score = (!mesh_edge, distance);
+                            if edge.is_none_or(|(best, _, _)| score < best) {
+                                edge = Some((score, a, b));
+                            }
+                            break;
+                        }
+                        a = b;
+                    }
+                }
+            }
+            if let Some(((maybe_occluded, _), a, b)) = edge {
+                let kind = if maybe_occluded { "coverage transition; geometric exterior unconfirmed" } else { "coverage transition consistent with exposed geometry edge" };
+                println!("shoreline t={time}: {kind} {a:?} / {b:?} (CPU coverage excludes depth/stencil and raster edge rules)");
+                if a != pick { sample(a)?; }
+                if b != pick { sample(b)?; }
+            } else {
+                println!("shoreline t={time}: no adjacent coverage transition on pick row or column");
+            }
+            Ok(())
+        }
+    }
 
     /// F18 diagnostic (see `level_shot`'s `BABOON_LEVEL_PICK`): part `part`
     /// of `instance`'s passes `entries` (entry, stage name) as the executor
     /// draws them.
     fn pick_lit_pass(
-        scene: &blam_render::render::render_scene::Scene,
-        view: &blam_sim::render::render_view::View,
+        scene: &Scene,
+        view: &View,
         instance: u32,
         part: u32,
         entries: &[(blam_render::render_methods::render_method_submit::EntryName, &'static str)],
@@ -84,7 +581,7 @@ mod level_shot {
             bindings.sort_by_key(|binding| binding.binding);
             let bound = passes.draw_textures(entry, &draw);
             for (k, binding) in bindings.iter().enumerate() {
-                println!("pick: {entry:?} texture {} ({:?}, slot {}) bound to {:?}", binding.name, binding.kind, binding.sampler_slot, bound.get(k).map(|t| (&t.key, t.sampler)));
+                println!("pick: {entry:?} texture {} ({:?}, slot {}) bound to {:?}", binding.name, binding.kind, binding.sampler_slot, bound.get(k).map(|t| (&t.key, t.sampler, t.source.describe())));
             }
             let block = passes.draw_uniforms(entry, &draw);
             if let Some(layout) = &interface.block {
@@ -109,7 +606,7 @@ mod level_shot {
     /// `BABOON_LEVEL_PICK_TERMS` (see its use in [`level_shot`]).
     #[allow(clippy::too_many_arguments)]
     fn pick_terms(
-        gpu: &blam_render::rasterizer::rasterizer::Gpu,
+        gpu: &Gpu,
         caches: &mut ResourceCaches,
         frame: &blam_render::render::render_stages::FrameDesc,
         targets: &SceneTargets,
@@ -141,7 +638,9 @@ mod level_shot {
             let Some(b) = bytes.get(at..at + bytes_per as usize) else { return Err("out of range".to_owned()) };
             use wgpu::TextureFormat as F;
             Ok(match format {
+                F::Rg11b10Ufloat => unpack_rg11b10(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).map(half_to_f32).to_vec(),
                 F::Rgba16Float => b.as_chunks::<2>().0.iter().map(|h| half_to_f32(u16::from_le_bytes(*h))).collect(),
+                F::Rgba16Unorm => b.as_chunks::<2>().0.iter().map(|v| f32::from(u16::from_le_bytes(*v)) / 65535.0).collect(),
                 F::Rgba32Float | F::R32Float | F::Rg32Float => b.as_chunks::<4>().0.iter().map(|f| f32::from_le_bytes(*f)).collect(),
                 F::Rgba8Unorm | F::Bgra8Unorm | F::R8Unorm | F::Rg8Unorm => b.iter().map(|&c| f32::from(c) / 255.0).collect(),
                 // As a shader's fetch reads it: the colour linear, the alpha
@@ -163,15 +662,14 @@ mod level_shot {
         };
         let mut read: std::collections::HashMap<&str, Vec<f32>> = std::collections::HashMap::new();
         let hdr = texel(&targets.hdr.texture, targets.size);
-        println!("terms at ({px}, {py}): scene hdr {hdr:?}");
+        println!("terms at ({px}, {py}): scene hdr {:?} {hdr:?}", targets.hdr.texture.format());
         if let Ok(values) = hdr {
             read.insert("scene hdr", values);
         }
-        for (target, ordinal) in frame.targets.iter().zip(frame.target_ordinals(size)) {
-            let extent = target.size_at(size);
-            let texture = caches.meshes.frame.target_nth(gpu, target.format, extent, ordinal);
+        for (target, (format, extent, ordinal)) in frame.targets.iter().zip(frame.targets_for_output(gpu, targets)) {
+            let texture = caches.meshes.frame.target_nth(gpu, format, extent, ordinal);
             let values = texel(&texture.texture, extent);
-            println!("terms at ({px}, {py}): {} {:?} {values:?}", target.name, target.format);
+            println!("terms at ({px}, {py}): {} {format:?} {values:?}", target.name);
             if let Ok(values) = values {
                 read.insert(target.name, values);
             }
@@ -300,6 +798,10 @@ mod level_shot {
         let game = GameId::ALL.iter().copied().find(|g| format!("{g:?}") == game).expect("a game id such as Halo3");
         let Some(gpu) = blam_render::harness::device::gpu_for("level_shot") else { return };
         let mut caches = ResourceCaches::new(gpu, Budget::default());
+        let rgba16 = std::env::var("BABOON_LEVEL_HDR").as_deref() == Ok("rgba16");
+        let shot_targets = |frame: &FrameDesc| {
+            if rgba16 { SceneTargets::new(gpu, size) } else { SceneTargets::for_frame(gpu, size, frame) }
+        };
         // `BABOON_LEVEL_FIRST=<game id>:<scenario path>`: that level loaded,
         // drawn from its starting camera through the same caches and
         // dropped before the shot's level loads, as the app opens one level
@@ -327,7 +829,7 @@ mod level_shot {
             advance_level(&first_loaded.scene, &first_camera, size, LevelMoment::still(0.0));
             let first_timed = scene_at(&first_loaded.scene.scene, 0.0);
             let first_frame = layered_frame(&first_loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
-            let first_targets = SceneTargets::new(gpu, size);
+            let first_targets = shot_targets(&first_frame);
             let first_stats = draw_until_ready(gpu, &first_frame, &first_timed, &first_visible.visible, &mut caches, &first_camera.view(size), &first_targets);
             println!("first level {first}: {} draws, {} textures cached", first_stats.draws, caches.textures.store.len());
             drop(first_loaded);
@@ -413,7 +915,15 @@ mod level_shot {
         }
         let time: f32 = std::env::var("BABOON_LEVEL_TIME").ok().map_or(0.0, |t| t.trim().parse().expect("BABOON_LEVEL_TIME: seconds"));
         advance_level(&loaded.scene, &camera, size, LevelMoment::still(time));
-        let timed = scene_at(&loaded.scene.scene, time);
+        let mut timed = scene_at(&loaded.scene.scene, time);
+        // Inspect a specific draw even when the CPU ray hits another part
+        // first. Omission zeroes only the selected part's draw range in a
+        // private mesh copy, keeping instance and part indices stable.
+        let selected_part = std::env::var("BABOON_LEVEL_PART").ok().map(|spec| shot_part(&spec, &loaded.scene.origins, &timed));
+        let omitted_part = std::env::var("BABOON_LEVEL_OMIT_PART").ok().map(|spec| shot_part(&spec, &loaded.scene.origins, &timed));
+        if let Some((instance, part)) = omitted_part {
+            omit_part(&mut timed, instance as usize, part as usize);
+        }
         println!("time {time} s");
         let build_frame = || {
             let mut frame = layered_frame(&loaded.scene, DebugColour::Game, layers);
@@ -439,6 +949,10 @@ mod level_shot {
             frame
         };
         let mut frame = build_frame();
+        // Keep the game output even when a probe drops the lighting stage.
+        let game_frame = loaded.scene.frame(DebugColour::Game);
+        let mut targets = shot_targets(&game_frame);
+        println!("scene HDR: {:?} (device-resolved default {:?})", targets.hdr.texture.format(), game_frame.hdr_format(gpu));
         for stage in &frame.stages {
             println!("stage {:?} {:?} tags {:?} entry {:?}", stage.name, stage.kind, stage.select.tags, stage.entry.0);
         }
@@ -470,14 +984,14 @@ mod level_shot {
             let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
             let ndc = [(v[0] + 0.5) / size[0] as f32 * 2.0 - 1.0, 1.0 - (v[1] + 0.5) / size[1] as f32 * 2.0];
             let (o, d) = camera_ray(&camera, size, ndc);
-            let scene = &loaded.scene.scene;
+            let scene = &timed;
             let mut hits = Vec::new();
             // `BABOON_LEVEL_PICK_ALL=1`: every instance of the scene, drawn
             // or not (REACH-REGRESS: what the walk left out).
             let candidates: Vec<u32> =
                 if std::env::var("BABOON_LEVEL_PICK_ALL").is_ok_and(|v| v == "1") { (0..scene.instances.len() as u32).collect() } else { visible.instance_indices() };
             for &i in &candidates {
-                let instance = &scene.instances[i as usize];
+                let Some(instance) = scene.instance_now(i) else { continue };
                 let desc = &scene.meshes[instance.mesh.0 as usize].desc;
                 if desc.stream_instances().is_some() {
                     continue;
@@ -539,17 +1053,11 @@ mod level_shot {
         // `BABOON_LEVEL_ORDER=<stage name>:<instance,…>`: where each listed
         // instance's draws fall in that stage's planned order (of how many).
         if let Ok(spec) = std::env::var("BABOON_LEVEL_ORDER") {
-            use blam_render::render::render_stages::{FrameDesc, TargetFormats};
             let (name, list) = spec.split_once(':').expect("BABOON_LEVEL_ORDER=<stage>:<instances>");
             let wanted: Vec<u32> = list.split(',').map(|n| n.trim().parse().expect("an instance")).collect();
-            let formats = TargetFormats {
-                hdr: wgpu::TextureFormat::Rgba16Float,
-                ldr: wgpu::TextureFormat::Rgba8Unorm,
-                depth: blam_render::rasterizer::rasterizer_render_targets::DEPTH_FORMAT,
-                frame: frame.targets.iter().map(|t| t.format).collect(),
-            };
+            let formats = TargetFormats::for_output(gpu, &frame, &targets);
             for stage in frame.stages.iter().filter(|s| s.name == name) {
-                let plan = blam_render::render::render::plan_frame(&FrameDesc { stages: vec![stage.clone()], ..FrameDesc::default() }, &loaded.scene.scene, &visible.visible, &view, &formats);
+                let plan = blam_render::render::render::plan_frame(&FrameDesc { stages: vec![stage.clone()], ..FrameDesc::default() }, &timed, &visible.visible, &view, &formats);
                 let batches = &plan.stages[0].batches;
                 for &w in &wanted {
                     let at: Vec<usize> = batches.iter().enumerate().filter(|(_, b)| b.instance == w).map(|(k, _)| k).collect();
@@ -561,14 +1069,14 @@ mod level_shot {
         // draws it: the instance's lighting, each texture binding's key, the
         // block's lighting members; `BABOON_LEVEL_PICK_DUMP=<dir>` writes the
         // pass's stages there.
-        if let Some((_, instance, part, _)) = picked_nearest {
+        if let Some((instance, part)) = selected_part.or(picked_nearest.map(|(_, instance, part, _)| (instance, part))) {
             use blam_render::render::views::render_player_view as halo3_level_frame;
             use blam_render::render::views::render_player_view_halo4 as halo4_level_frame;
             use blam_render::effects::decals_halo4::{H4_DECAL_ALBEDO, H4_DECAL_LIT};
             if loaded.scene.reach.is_some() {
                 use blam_render::render::views::render_player_view_reach as reach_level_frame;
                 let entries = [(reach_level_frame::ALBEDO, "albedo"), (reach_level_frame::STATIC_LIGHTING, "static lighting")];
-                pick_lit_pass(&loaded.scene.scene, &view, instance, part, &entries);
+                pick_lit_pass(&timed, &view, instance, part, &entries);
             } else if loaded.scene.halo4.is_some() {
                 let entries = [
                     (halo4_level_frame::ALBEDO, "albedo"),
@@ -577,7 +1085,7 @@ mod level_shot {
                     (H4_DECAL_ALBEDO, "decals"),
                     (H4_DECAL_LIT, "decals post lighting"),
                 ];
-                pick_lit_pass(&loaded.scene.scene, &view, instance, part, &entries);
+                pick_lit_pass(&timed, &view, instance, part, &entries);
             } else if loaded.scene.halo3.is_some() {
                 // BRIGHT (f16): a Halo 3 part's albedo and lit passes.
                 let entries = [
@@ -585,10 +1093,12 @@ mod level_shot {
                     (halo3_level_frame::STATIC_LIGHTING, "halo3 static lighting"),
                     (halo3_level_frame::TRANSPARENT, halo3_level_frame::TRANSPARENTS_STAGE),
                 ];
-                pick_lit_pass(&loaded.scene.scene, &view, instance, part, &entries);
+                pick_lit_pass(&timed, &view, instance, part, &entries);
             }
         }
-        let targets = SceneTargets::new(gpu, size);
+        let read_exposure = |caches: &mut ResourceCaches, frame: &FrameDesc| {
+            blam_render::render::camera_fx_settings::read_exposure(gpu, caches, frame, &targets)
+        };
         // Halo 3's auto exposure, settled as an unchanging view converges
         // (`ExposureMeter::settle`); `BABOON_LEVEL_EXPOSURE=start` holds the
         // starting target instead, the picture before metering.
@@ -599,7 +1109,7 @@ mod level_shot {
             let settled = halo3.state.settle_exposure(|e| {
                 let frame = build_frame();
                 draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
-                let measured = blam_render::render::camera_fx_settings::read_exposure(gpu, &mut caches, &frame, size);
+                let measured = read_exposure(&mut caches, &frame);
                 println!("exposure: drawn at {e:.3} stops, the surface reads {measured:?}");
                 measured
             });
@@ -614,7 +1124,7 @@ mod level_shot {
             let settled = reach.settle_exposure(|e| {
                 let frame = build_frame();
                 draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
-                let measured = blam_render::render::camera_fx_settings::read_exposure(gpu, &mut caches, &frame, size);
+                let measured = read_exposure(&mut caches, &frame);
                 println!("exposure: drawn at {e:.3} stops, the surface reads {measured:?}");
                 measured
             });
@@ -629,13 +1139,20 @@ mod level_shot {
             let settled = halo4.settle_exposure(|e| {
                 let frame = build_frame();
                 draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
-                let measured = blam_render::render::camera_fx_settings::read_exposure(gpu, &mut caches, &frame, size);
+                let measured = read_exposure(&mut caches, &frame);
                 println!("exposure: drawn at {e:.3} stops, the surface reads {measured:?}");
                 measured
             });
             println!("exposure: starting {start:.3} stops, settled {settled:?}, view {:.3}", halo4.lighting.exposure.stops());
             frame = build_frame();
         }
+        let part_source = if std::env::var("BABOON_LEVEL_PART_SOURCE").as_deref() == Ok("1") {
+            let (instance, part) = selected_part.expect("BABOON_LEVEL_PART_SOURCE requires BABOON_LEVEL_PART");
+            assert!(loaded.scene.halo4.is_some() && omitted_part != selected_part, "source capture requires an included H4/H2AMP part");
+            Some(capture_first_transparent(gpu, &targets, &mut frame, &timed, &view, &visible.visible, instance, part))
+        } else {
+            None
+        };
         let mut stats = Default::default();
         for _ in 0..60 {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot") });
@@ -660,6 +1177,19 @@ mod level_shot {
             gpu.limits.max_storage_buffer_binding_size,
             stats.bind_groups_refused
         );
+        if let Some((batch, entry)) = part_source
+            && let Ok(spec) = std::env::var("BABOON_LEVEL_PICK")
+        {
+            let (x, y) = spec.split_once(',').expect("BABOON_LEVEL_PICK=px,py");
+            let pixel = [x, y].map(|v| v.trim().parse::<f32>().expect("a pixel coordinate"));
+            if pixel.iter().zip(targets.size).all(|(&v, n)| v >= 0.0 && v < n as f32 && v.fract() == 0.0) {
+                if let Err(why) = shoreline::report(gpu, &mut caches, &frame, &timed, &view, &batch, entry, &targets, pixel.map(|v| v as u32)) {
+                    println!("shoreline t={time}: CPU opacity unavailable: {why}");
+                }
+            } else {
+                println!("shoreline t={time}: CPU opacity needs an in-bounds integer BABOON_LEVEL_PICK");
+            }
+        }
         // H4-VALHALLA diagnostic: `BABOON_LEVEL_PICK_TERMS=1` with
         // `BABOON_LEVEL_PICK=px,py`: the picked pixel's value in the scene's
         // HDR target and in every frame target (albedo, normal, shadow
@@ -687,36 +1217,36 @@ mod level_shot {
                     [v[0], v[1]]
                 })
                 .collect();
-            let texels = |format: wgpu::TextureFormat, texture: &wgpu::Texture| -> Option<Vec<f32>> {
-                Some(match format {
-                    wgpu::TextureFormat::Rgba16Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<2>().0.iter().map(|b| half_to_f32(u16::from_le_bytes(*b))).collect(),
-                    wgpu::TextureFormat::Rgba32Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
-                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").iter().map(|&b| f32::from(b) / 255.0).collect(),
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<4>().0.iter().flat_map(|b| [b[2], b[1], b[0], b[3]]).map(|b| f32::from(b) / 255.0).collect(),
+            let texels = |texture: &GpuTexture| -> Option<Vec<f32>> {
+                let read = || read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
+                Some(match texture.format {
+                    wgpu::TextureFormat::Rg11b10Ufloat | wgpu::TextureFormat::Rgba16Float => read_back_hdr(gpu, texture).into_iter().map(half_to_f32).collect(),
+                    wgpu::TextureFormat::Rgba32Float => read().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => read().iter().map(|&b| f32::from(b) / 255.0).collect(),
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => read().as_chunks::<4>().0.iter().flat_map(|b| [b[2], b[1], b[0], b[3]]).map(|b| f32::from(b) / 255.0).collect(),
                     _ => return None,
                 })
             };
-            let report = |name: &str, format: wgpu::TextureFormat, texture: &wgpu::Texture| {
-                let Some(all) = texels(format, texture) else {
+            let report = |name: &str, texture: &GpuTexture| {
+                let format = texture.format;
+                let Some(all) = texels(texture) else {
                     println!("texels {name}: format {format:?} not read");
                     return;
                 };
-                let width = texture.width();
+                let width = texture.texture.width();
                 for [x, y] in &pixels {
                     let at = (*y * width + *x) as usize * 4;
                     println!("texel {name} ({format:?}) at ({x}, {y}): {:?}", all.get(at..at + 4));
                 }
             };
-            report("scene hdr", targets.hdr.texture.format(), &targets.hdr.texture);
-            report("scene ldr", targets.ldr.texture.format(), &targets.ldr.texture);
-            let ordinals = frame.target_ordinals(size);
-            for (target, ordinal) in frame.targets.iter().zip(ordinals) {
-                let extent = target.size_at(size);
-                if extent != size {
+            report("scene hdr", &targets.hdr);
+            report("scene ldr", &targets.ldr);
+            for (target, (format, extent, ordinal)) in frame.targets.iter().zip(frame.targets_for_output(gpu, &targets)) {
+                if extent != targets.size {
                     continue;
                 }
-                let texture = caches.meshes.frame.target_nth(gpu, target.format, extent, ordinal);
-                report(target.name, target.format, &texture.texture);
+                let texture = caches.meshes.frame.target_nth(gpu, format, extent, ordinal);
+                report(target.name, &texture);
             }
         }
         // H3-RECT diagnostic: `BABOON_LEVEL_NONFINITE=1` scans the HDR
@@ -725,7 +1255,6 @@ mod level_shot {
         if std::env::var("BABOON_LEVEL_NONFINITE").is_ok_and(|v| v == "1") {
             use blam_tags::math::floating_point_tools::half_to_f32;
             use blam_render::rasterizer::rasterizer_readback::read_back;
-            use blam_render::rasterizer::rasterizer_readback::read_back_rgba16f;
             let scan = |name: &str, texels: &[f32], width: u32| {
                 let mut count = 0usize;
                 let mut bbox = [u32::MAX, u32::MAX, 0, 0];
@@ -744,14 +1273,12 @@ mod level_shot {
                 }
                 println!("non-finite {name}: {count} texels, bbox {bbox:?}, largest finite {max}");
             };
-            let hdr: Vec<f32> = read_back_rgba16f(gpu, &targets.hdr).into_iter().map(half_to_f32).collect();
+            let hdr: Vec<f32> = read_back_hdr(gpu, &targets.hdr).into_iter().map(half_to_f32).collect();
             scan("scene hdr", &hdr, targets.size[0]);
-            let ordinals = frame.target_ordinals(size);
-            for (target, ordinal) in frame.targets.iter().zip(ordinals) {
-                let extent = target.size_at(size);
-                let texture = caches.meshes.frame.target_nth(gpu, target.format, extent, ordinal);
-                let texels: Vec<f32> = match target.format {
-                    wgpu::TextureFormat::Rgba16Float => read_back_rgba16f(gpu, &texture).into_iter().map(half_to_f32).collect(),
+            for (target, (format, extent, ordinal)) in frame.targets.iter().zip(frame.targets_for_output(gpu, &targets)) {
+                let texture = caches.meshes.frame.target_nth(gpu, format, extent, ordinal);
+                let texels: Vec<f32> = match format {
+                    wgpu::TextureFormat::Rg11b10Ufloat | wgpu::TextureFormat::Rgba16Float => read_back_hdr(gpu, &texture).into_iter().map(half_to_f32).collect(),
                     wgpu::TextureFormat::Rgba32Float => read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
                     _ => continue,
                 };
@@ -833,6 +1360,7 @@ mod level_shot {
             }
             let scene = recoloured.as_ref().unwrap_or(&timed);
             let frame = layered_frame(&loaded.scene, colour, layers);
+            targets = shot_targets(&frame);
             for _ in 0..60 {
                 let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot P2-C colouring") });
                 stats = run_frame(gpu, &frame, scene, &visible.visible, &mut caches, &view, &mut encoder, &targets);
@@ -1176,7 +1704,12 @@ mod start_stills {
         advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
         let scene = scene_at(&loaded.scene.scene, 0.0);
         let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
-        let targets = SceneTargets::new(gpu, SIZE);
+        let targets = SceneTargets::for_frame(gpu, SIZE, &frame);
+        if matches!(game, GameId::Halo4 | GameId::Halo2Amp) {
+            let expected = if gpu.packed_hdr_targets() { wgpu::TextureFormat::Rg11b10Ufloat } else { wgpu::TextureFormat::Rgba16Float };
+            assert_eq!(frame.hdr_format(gpu), expected, "{scenario}: device-resolved H4/H2AMP HDR preference");
+            assert_eq!(targets.hdr.texture.format(), expected, "{scenario}: actual H4/H2AMP HDR attachment");
+        }
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
         assert_eq!(stats.draws_waiting, 0, "{scenario}: every draw ready");
@@ -1407,12 +1940,12 @@ mod start_stills {
     /// ca_zanzibar from the user's Sapien camera, (-16.24, -4.85, 6.37), at
     /// the game's field of view, upright as the app shows it.
     fn zanzibar_from_sapiens_camera(gpu: &blam_render::rasterizer::rasterizer::Gpu, loaded: &blam_render::main::main_game::LoadedLevel, yaw: f32, pitch: f32) -> Vec<[f32; 3]> {
-        zanzibar_from(gpu, loaded, [-16.24, -4.85, 6.37], yaw, pitch, LevelLayers::ALL_ON)
+        zanzibar_from(gpu, loaded, [-16.24, -4.85, 6.37], yaw, pitch, LevelLayers::ALL_ON, None)
     }
 
     /// ca_zanzibar from `position`, `yaw` and `pitch` at the game's field of
     /// view with `layers`, upright as the app shows it.
-    fn zanzibar_from(gpu: &blam_render::rasterizer::rasterizer::Gpu, loaded: &blam_render::main::main_game::LoadedLevel, position: [f32; 3], yaw: f32, pitch: f32, layers: LevelLayers) -> Vec<[f32; 3]> {
+    fn zanzibar_from(gpu: &blam_render::rasterizer::rasterizer::Gpu, loaded: &blam_render::main::main_game::LoadedLevel, position: [f32; 3], yaw: f32, pitch: f32, layers: LevelLayers, omit: Option<(usize, usize)>) -> Vec<[f32; 3]> {
         let mut camera = loaded.start_camera();
         (camera.position.x, camera.position.y, camera.position.z) = (position[0], position[1], position[2]);
         (camera.yaw, camera.pitch) = (yaw, pitch);
@@ -1420,12 +1953,18 @@ mod start_stills {
         let mut walk = CameraClusterState::default();
         let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk, layers);
         advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
-        let scene = scene_at(&loaded.scene.scene, 0.0);
+        let mut scene = scene_at(&loaded.scene.scene, 0.0);
+        if let Some((instance, part)) = omit {
+            omit_part(&mut scene, instance, part);
+        }
         let frame = layered_frame(&loaded.scene, DebugColour::Game, layers);
-        let targets = SceneTargets::new(gpu, SIZE);
+        let targets = SceneTargets::for_frame(gpu, SIZE, &loaded.scene.frame(DebugColour::Game));
+        let expected = if gpu.packed_hdr_targets() { wgpu::TextureFormat::Rg11b10Ufloat } else { wgpu::TextureFormat::Rgba16Float };
+        assert_eq!(targets.hdr.texture.format(), expected, "ca_zanzibar's actual HDR attachment");
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
         assert_eq!(stats.draws_waiting, 0, "every draw ready");
+        assert!(stats.errors.is_empty() && stats.pipelines_failed == 0 && stats.missing_textures == 0, "{stats:?}");
         let raw = read_back_rgba8(gpu, &targets.ldr);
         // The read-back is bottom-up; turn it upright.
         raw.as_chunks::<{ SIZE[0] as usize * 4 }>().0.iter().rev().flat_map(|row| row.as_chunks::<4>().0.iter().map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])])).collect()
@@ -1455,7 +1994,6 @@ mod start_stills {
     /// pitch 20°): the fog light still glows there, so that band is warmer
     /// than the blue one.
     #[test]
-    #[ignore = "open (H2A-SKY): Baboon's fog chain matches MCC's, read stage by stage, yet Sapien shows far less fog; see todo/scenario-preview/briefs/notes-f15-h2asky.md"]
     fn ca_zanzibar_sky_reads_blue_away_from_the_sun() {
         let scenario = "levels\\sway\\ca_zanzibar\\ca_zanzibar";
         let file = crate::core::test_kits::kit_tags(GameId::Halo2Amp).join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
@@ -1494,11 +2032,10 @@ mod start_stills {
     /// `texcoord.zw` for the alpha map. Baboon drew it among the sorted
     /// transparents with `single_pass_per_pixel`, whose vertex shader puts
     /// the lightmap UV there, so the mask read one texel everywhere. The
-    /// part must answer the as-decal entry and not the transparent one, and,
-    /// from the user's camera, what the decal adds over the wall (the frame
-    /// with transparent geometry against the frame without, upper part of
-    /// the picture where only the stencil is) must fill little of its own
-    /// bounds: letters, not a quad.
+    /// Compare the same frame with only this decal omitted. Hiding all
+    /// transparents also removes the sky radiance feeding the shafts, which
+    /// changes pixels across the wall that the decal never covered. Check
+    /// separately that the layer toggle hides the entire decal.
     #[test]
     fn ca_zanzibar_station_7_draws_its_letters_as_a_decal() {
         use blam_render::render::render_layer_filter::Layer;
@@ -1530,8 +2067,13 @@ mod start_stills {
         assert!(passes.pass(TRANSPARENT, VertexKind::Rigid).is_none(), "and not among the sorted transparents");
 
         let at = [10.32, 14.55, 7.24];
-        let shown = zanzibar_from(gpu, &loaded, at, std::f32::consts::FRAC_PI_2, 0.0, LevelLayers::ALL_ON);
-        let without = zanzibar_from(gpu, &loaded, at, std::f32::consts::FRAC_PI_2, 0.0, LevelLayers::ALL_ON.without(Layer::Transparents));
+        let shot = |layers, omit| zanzibar_from(gpu, &loaded, at, std::f32::consts::FRAC_PI_2, 0.0, layers, omit);
+        let shown = shot(LevelLayers::ALL_ON, None);
+        let without = shot(LevelLayers::ALL_ON, Some((index, 0)));
+        let hidden = LevelLayers::ALL_ON.without(Layer::Transparents);
+        let hidden_shot = shot(hidden, None);
+        let hidden_omitted = shot(hidden, Some((index, 0)));
+        assert_eq!(hidden_shot.iter().zip(&hidden_omitted).filter(|(a, b)| a != b).count(), 0, "hidden decal still contributes");
         let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
         // The stencil's rows; the graffiti below starts past 0.75.
         let rows = (h as f32 * 0.3) as usize..(h as f32 * 0.72) as usize;

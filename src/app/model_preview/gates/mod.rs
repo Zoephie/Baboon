@@ -42,10 +42,22 @@ fn an_empty_gate_folder_variable_counts_as_unset() {
     assert_eq!(gate_dir_from(Some("/gates".into())), Some(PathBuf::from("/gates")));
 }
 
-/// Whether this run blesses the baselines (`BABOON_GATE_BLESS`) rather than
-/// comparing with them.
+/// Only the documented `BABOON_GATE_BLESS=1` authorizes a baseline write.
 fn blessing() -> bool {
-    std::env::var_os("BABOON_GATE_BLESS").is_some()
+    blessing_requested(std::env::var_os("BABOON_GATE_BLESS").as_deref())
+}
+
+fn blessing_requested(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+#[test]
+fn preview_baseline_writes_require_an_explicit_one() {
+    assert!(!blessing_requested(None));
+    for value in ["", "0", "false", "true", "01", "1 "] {
+        assert!(!blessing_requested(Some(value.as_ref())), "{value:?}");
+    }
+    assert!(blessing_requested(Some("1".as_ref())));
 }
 
 /// Writes `snapshot` as `name`'s baseline, or compares it with the one there,

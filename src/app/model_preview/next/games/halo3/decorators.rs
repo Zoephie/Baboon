@@ -419,7 +419,7 @@ mod tests {
         if let Some(halo3) = &loaded.scene.halo3 {
             let _ = halo3.state.settle_exposure(|_| {
                 draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
-                blam_render::render::camera_fx_settings::read_exposure(gpu, &mut caches, &frame, SIZE)
+                blam_render::render::camera_fx_settings::read_exposure(gpu, &mut caches, &frame, &targets)
             });
         }
         let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
