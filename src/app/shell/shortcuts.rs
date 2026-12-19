@@ -2275,7 +2275,7 @@ mod tests {
         let ctx = egui::Context::default();
         let icon = app_icon(&ctx, &executable).expect("Windows executable icon");
         assert_eq!(icon.id(), app_icon(&ctx, &executable).unwrap().id());
-        assert!(icon.size()[0] > 0);
+        assert!(icon.resolution()[0] > 0);
     }
 
     /// Every built-in round-trips through the key the prefs store, and a key

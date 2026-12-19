@@ -239,8 +239,11 @@ fn draw_block_table(
                 let offset = crate::app::ui_kit::autoscroll::offset(ui, site);
                 let index_width = ui.painter().layout_no_wrap("Index".to_owned(),
                     egui::TextStyle::Body.resolve(ui.style()), text_dark()).size().x.ceil() + 16.0;
+                let cell_margin = crate::app::ui_kit::table_cell_margin(ui);
                 let scroll = egui_extras::TableBuilder::new(ui)
                     .id_salt("block_entry_table")
+                    .cell_margin(cell_margin)
+                    .edge_margin(false)
                     .autoscroll(offset)
                     .striped(true)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))

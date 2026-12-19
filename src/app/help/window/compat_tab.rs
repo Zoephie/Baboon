@@ -198,8 +198,11 @@ pub(super) fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) ->
         let line = ui.text_style_height(&egui::TextStyle::Small);
         let row_height = line * 2.0 + ui.spacing().item_spacing.y;
         let header_height = line + ui.spacing().item_spacing.y;
+        let cell_margin = crate::app::ui_kit::table_cell_margin(ui);
         egui_extras::TableBuilder::new(ui)
             .id_salt("tag_compat_fields")
+            .cell_margin(cell_margin)
+            .edge_margin(false)
             .striped(true)
             .resizable(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))

@@ -48,7 +48,7 @@ pub(super) fn draw(ui: &mut Ui, source: &str) {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((strings, text)) = code.take() {
-                    Frame::NONE.fill(ui.visuals().code_bg_color).inner_margin(8).show(ui, |ui| {
+                    Frame::NONE.fill(ui.visuals().code.bg_color).inner_margin(8).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let mut example = if strings {
                             crate::app::editor::string_list::highlighted_example(

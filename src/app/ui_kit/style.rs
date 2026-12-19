@@ -250,7 +250,7 @@ fn build_foundation_visuals() -> egui::Visuals {
     visuals.window_fill = c(T::Background);
     visuals.faint_bg_color = c(T::RowBackground);
     visuals.extreme_bg_color = c(T::InputBackground);
-    visuals.code_bg_color = c(T::CodeInlineBackground);
+    visuals.code.bg_color = c(T::CodeInlineBackground);
     visuals.hyperlink_color = c(T::LinkText);
     visuals.selection.bg_fill = c(T::Accent);
     visuals.selection.stroke = Stroke::new(1.0_f32, c(T::AccentBorder));
@@ -527,6 +527,28 @@ pub(in crate::app) fn foundation_style() -> egui::Style {
     style.spacing.scroll.fade.strength = 0.0;
     style.interaction.resize_grab_radius_side = 5.0;
     style
+}
+
+/// The cell margin that lays an `egui_extras` table out as egui 0.37 did.
+///
+/// Until 0.38 a table put `item_spacing` between its cells and nothing
+/// inside them, and its stripes, hover and selection reached half that
+/// spacing past each cell. 0.38 pads every cell with
+/// `TableStyle::cell_margin` instead (4 × 2 points by default, so rows grew
+/// and columns spread out). Half of `ui`'s `item_spacing` on each side keeps
+/// the old distances between cells, and the fills where they were. Pair it
+/// with `.edge_margin(false)` so the edge cells' contents stay on the table's
+/// edges, where 0.37 drew them, rather than moving in by the margin.
+pub(in crate::app) fn table_cell_margin(ui: &Ui) -> egui::Margin {
+    // Odd spacings are split as egui's `Grid` splits them, so the total stays the same.
+    let spacing = ui.spacing().item_spacing.round();
+    let half = (spacing * 0.5).floor();
+    egui::Margin {
+        left: half.x as i8,
+        right: (spacing.x - half.x) as i8,
+        top: half.y as i8,
+        bottom: (spacing.y - half.y) as i8,
+    }
 }
 
 /// What a window adds around its content: frame margins, stroke and, with a

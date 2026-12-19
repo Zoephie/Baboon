@@ -98,7 +98,7 @@ pub(in crate::app) fn paint_bitmap_hover_preview(
         egui::Order::Tooltip,
         response.id.with("bitmap_hover_preview"),
     ));
-    let image_size = fit_within(texture.size_vec2(), 256.0);
+    let image_size = fit_within(texture.resolution_vec2(), 256.0);
     let galley = painter.layout(
         text.to_owned(),
         FontId::proportional(12.5),
@@ -238,7 +238,7 @@ pub(in crate::app) fn bitmap_hover_preview_ui(
 ) {
     ui.add(egui::Image::new(egui::load::SizedTexture::new(
         texture.id(),
-        fit_within(texture.size_vec2(), 256.0),
+        fit_within(texture.resolution_vec2(), 256.0),
     )));
     ui.label(RichText::new(label).small().color(label_color));
 }

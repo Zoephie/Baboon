@@ -417,8 +417,15 @@ pub(super) fn draw_table_contents(
     let previous_scroll = ui.spacing().scroll;
     if find_marks.is_some() { super::show_find_scroll_bar(ui); }
     let mut string_marks: Option<StringFindMarks> = None;
+    let mut cell_margin = crate::app::ui_kit::table_cell_margin(ui);
+    // Grouped rows meet edge to edge (the body's row spacing is zero, below).
+    // Since egui 0.38 the spacing between rows is the cell margin's, for the
+    // header and the body alike.
+    if view.grouped == Some(true) { (cell_margin.top, cell_margin.bottom) = (0, 0); }
     let mut table = TableBuilder::new(ui)
         .id_salt(table_id)
+        .cell_margin(cell_margin)
+        .edge_margin(false)
         .striped(true)
         .resizable(false)
         .sense(Sense::click())
@@ -491,7 +498,12 @@ pub(super) fn draw_table_contents(
             if view.grouped == Some(true) { body.ui_mut().spacing_mut().item_spacing.y = 0.0; }
             // Row overlays share the scrolling body's clip, so they cannot
             // cover the fixed header or footer as rows move past the edges.
-            let table_bounds = body.ui_mut().max_rect();
+            // Since egui 0.38 the body reaches past the cells by their outer
+            // margins (`edge_margin(false)`, above); the table's edges are
+            // where the cells' contents start and end, as before.
+            let mut table_bounds = body.ui_mut().max_rect();
+            table_bounds.min.x += f32::from(cell_margin.left);
+            table_bounds.max.x -= f32::from(cell_margin.right);
             if view.grouped == Some(true) {
                 // Table stripes and selection expand into cell spacing. The
                 // grouped table's inset outline is their outer paint boundary.
@@ -598,6 +610,12 @@ pub(super) fn draw_table_contents(
             }
         });
     ui.spacing_mut().scroll = previous_scroll;
+    // With `edge_margin(false)` the scroll area reaches past the table by the
+    // edge cells' outer margins; its scroll bar and everything placed beside
+    // it are at the table's edges, as before egui 0.38.
+    let mut scroll = scroll;
+    scroll.inner_rect.min.x += f32::from(cell_margin.left);
+    scroll.inner_rect.max.x -= f32::from(cell_margin.right);
     if let Some((rows, active)) = string_marks {
         let (content, track) = (scroll.content_size.y, scroll.inner_rect.height());
         let spans = merge_find_marks(rows.into_iter().map(|(top, height)| find_mark_span(top, height, content, track)).collect());

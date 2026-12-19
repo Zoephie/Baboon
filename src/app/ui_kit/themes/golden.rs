@@ -505,7 +505,8 @@ fn the_built_in_themes_build_the_visuals_baboon_built_before() {
         include_str!("golden_visuals_light.txt"),
         include_str!("golden_visuals_classic.txt"),
     ];
-    for (built_in, captured) in LOOKS.into_iter().zip(captured) {
+    let files = ["golden_visuals_dark.txt", "golden_visuals_light.txt", "golden_visuals_classic.txt"];
+    for ((built_in, captured), file) in LOOKS.into_iter().zip(captured).zip(files) {
         let now = with_colors(&built_in.colors(), || {
             let mut visuals = s::foundation_visuals();
             // egui's own default, by platform (on for Windows' IME), which
@@ -513,6 +514,13 @@ fn the_built_in_themes_build_the_visuals_baboon_built_before() {
             visuals.ime_composition.legacy_visuals = false;
             format!("{visuals:#?}")
         });
+        // `BABOON_THEME_GOLDEN_BLESS=1` records the current dumps (after an
+        // egui upgrade changes the struct's shape: diff them before keeping).
+        if std::env::var_os("BABOON_THEME_GOLDEN_BLESS").is_some() {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/ui_kit/themes").join(file);
+            std::fs::write(&path, &now).expect("write the theme golden");
+            continue;
+        }
         let changed: Vec<(&str, &str)> = captured
             .lines()
             .zip(now.lines())

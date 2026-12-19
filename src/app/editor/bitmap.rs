@@ -359,7 +359,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
         .as_ref()
         .expect("a valid bitmap preview always uploads a texture")
         .clone();
-    let image_size = texture.size_vec2();
+    let image_size = texture.resolution_vec2();
     // A pick in the sidebar or on the canvas, which stops playback; and the
     // frame playback is on, which does not.
     let mut picked = SpritePick::Keep;

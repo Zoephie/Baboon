@@ -128,7 +128,7 @@ pub(super) fn draw_video_tutorial_body(ui: &mut Ui, tutorial: &TutorialEntry) {
         ThumbnailView::Ready(texture) => ui.add(
             egui::Image::new(egui::load::SizedTexture::new(
                 texture.id(),
-                texture.size_vec2(),
+                texture.resolution_vec2(),
             ))
             .fit_to_exact_size(thumbnail_size)
             .corner_radius(6.0)

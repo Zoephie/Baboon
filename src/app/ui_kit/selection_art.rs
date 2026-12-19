@@ -184,8 +184,8 @@ mod tests {
             ] {
                 let normal = raster(palette(state, dark, false));
                 let hover = raster(palette(state, dark, true));
-                assert_eq!(normal.size, [16, 16]);
-                assert!(normal.pixels.iter().any(|pixel| pixel.a() > 0));
+                assert_eq!(normal.resolution(), [16, 16]);
+                assert!(normal.pixels().iter().any(|pixel| pixel.a() > 0));
                 assert!(
                     hover[(0, 8)].a() > normal[(0, 8)].a(),
                     "hover border: {state:?}, dark={dark}"

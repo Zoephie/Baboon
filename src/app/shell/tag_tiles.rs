@@ -591,11 +591,11 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
 
     fn gap_width(&self, _style: &egui::Style) -> f32 { 5.0 }
 
-    fn resize_stroke(&self, _style: &egui::Style, state: egui_tiles::ResizeState) -> Stroke {
+    fn resize_stroke(&self, _ui: &egui::Ui, _resize_id: egui::Id, state: egui::HighlightState) -> Stroke {
         match state {
-            egui_tiles::ResizeState::Idle => Stroke::NONE,
-            egui_tiles::ResizeState::Hovering => Stroke::new(1.0, subtle_dark()),
-            egui_tiles::ResizeState::Dragging => Stroke::new(2.0, text_dark()),
+            egui::HighlightState::Idle => Stroke::NONE,
+            egui::HighlightState::Hovered => Stroke::new(1.0, subtle_dark()),
+            egui::HighlightState::Active => Stroke::new(2.0, text_dark()),
         }
     }
     fn tab_bar_color(&self, _visuals: &egui::Visuals) -> Color32 {

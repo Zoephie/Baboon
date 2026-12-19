@@ -1396,7 +1396,7 @@ mod tests {
                 let egui::ImageSource::Texture(texture) = image.source(ui.ctx()) else {
                     panic!("drawn from the icon cache");
                 };
-                pixels = ui.ctx().tex_manager().read().meta(texture.id).unwrap().size;
+                pixels = ui.ctx().tex_manager().read().meta(texture.id).unwrap().resolution;
             });
             pixels
         };

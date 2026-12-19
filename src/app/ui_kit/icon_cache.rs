@@ -102,7 +102,7 @@ pub(super) fn icon_texture(
     let image = rasterize(svg().as_bytes(), key.pixels).unwrap_or_else(|_| {
         egui::ColorImage::filled([1, 1], Color32::TRANSPARENT).with_source_size(egui::Vec2::splat(16.0))
     });
-    let source_size = image.source_size;
+    let source_size = image.source_size();
     let texture = ctx.load_texture(format!("baboon_icon/{key:?}"), image, egui::TextureOptions::default());
     let sized = egui::load::SizedTexture::new(texture.id(), source_size);
     ctx.data_mut(|data| {
@@ -221,8 +221,8 @@ mod tests {
         let texture = icon_texture(&ctx, key(Color32::WHITE, 24), close_svg);
         assert_eq!(texture.size, egui::Vec2::splat(16.0));
         let meta = ctx.tex_manager().read().meta(texture.id).cloned().unwrap();
-        assert_eq!(meta.size, [24, 24]);
-        assert_eq!(rasterize(close_svg().as_bytes(), [24, 24]).unwrap().size, [24, 24]);
+        assert_eq!(meta.resolution, [24, 24]);
+        assert_eq!(rasterize(close_svg().as_bytes(), [24, 24]).unwrap().resolution(), [24, 24]);
     }
 
     /// Icons drawn in many colours, as a colour dragged in the Theme Editor
