@@ -6,6 +6,7 @@ use crate::app::ui_kit::style::{
 };
 use crate::app::{Baboon, TagSource};
 use blam_sim::game::game_time::AUTHORED_TICK_RATE;
+use crate::app::ui_kit::dock::TAB_RAIL_WIDTH;
 use crate::app::model_preview::state::MIN_MODEL_SETUP_WIDTH;
 use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
@@ -635,8 +636,9 @@ fn with_fixture_panel<R>(
 #[test]
 fn panel_rects_split_the_page_and_clamp_the_sidebar() {
     let page = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(1_400.0, 900.0));
+    // The width asked is the cards', the tab strip beside them.
     let rects = panel_rects(page, 360.0, false);
-    assert_eq!(rects.setup.width(), 360.0);
+    assert_eq!(rects.setup.width(), 360.0 + TAB_RAIL_WIDTH);
     assert_eq!(rects.animation.bottom(), page.bottom());
     assert_eq!(rects.animation.width(), page.width());
     assert_eq!(
@@ -656,13 +658,13 @@ fn panel_rects_split_the_page_and_clamp_the_sidebar() {
         page.width()
     );
     // Too narrow: the sidebar keeps its least width.
-    assert_eq!(panel_rects(page, 10.0, false).setup.width(), MIN_MODEL_SETUP_WIDTH);
+    assert_eq!(panel_rects(page, 10.0, false).setup.width(), MIN_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH);
     // Too wide: the viewport keeps its own.
     let wide = panel_rects(page, 5_000.0, false);
     assert_eq!(wide.preview.width(), MIN_MODEL_VIEWPORT_WIDTH);
     assert_eq!(
         panel_rects(page, f32::NAN, false).setup.width(),
-        MIN_MODEL_SETUP_WIDTH
+        MIN_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH
     );
 }
 
@@ -1607,7 +1609,7 @@ impl SetupBody {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(context, |ui| {
-                        super::functions::draw_setup_body(ui, data, state, true, None, &mut |_, _| {});
+                        super::functions::draw_setup_body(ui, data, state, true, false, None, &mut |_, _| {});
                     });
             },
         );

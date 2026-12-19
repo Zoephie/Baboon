@@ -22,6 +22,8 @@ pub(in crate::app) enum SetupTab {
     Weapons,
     Effects,
     Functions,
+    /// The object's Scene Sound card.
+    Sound,
 }
 
 /// Cross-frame model selection and camera state.

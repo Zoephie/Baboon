@@ -397,9 +397,12 @@ pub(in crate::app::model_preview) struct PanelRects {
 }
 
 /// The Model Setup sidebar's limits.
+/// The sidebar with its tab strip: the width the preferences keep is its
+/// cards' alone, as before the strip, so a saved width shows the cards as
+/// wide as it did.
 const SETUP_LIMITS: SidebarLimits = SidebarLimits {
-    min: MIN_MODEL_SETUP_WIDTH,
-    max: MAX_MODEL_SETUP_WIDTH,
+    min: MIN_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH,
+    max: MAX_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH,
     min_main: MIN_MODEL_VIEWPORT_WIDTH,
     gap: MODEL_PREVIEW_SECTION_GAP,
 };
@@ -415,7 +418,7 @@ pub(in crate::app::model_preview) fn panel_rects(page: Rect, setup_width: f32, f
     );
     let top_bottom = (animation.top() - gap).max(page.top());
     let top = Rect::from_min_max(page.min, egui::pos2(page.right(), top_bottom));
-    let split = split_tabbed_sidebar(top, setup_width, SETUP_LIMITS, folded);
+    let split = split_tabbed_sidebar(top, setup_width + TAB_RAIL_WIDTH, SETUP_LIMITS, folded);
     PanelRects {
         preview: split.main,
         handle: split.handle,
@@ -432,10 +435,9 @@ fn setup_width_for(state: &ModelPreviewState, setup_width: f32) -> f32 {
     if editing { setup_width.max(MATERIALS_SETUP_WIDTH) } else { setup_width }
 }
 
-/// The sidebar's width for a shader's grid: the grid's least, with the
-/// sidebar's and the card's padding and the tab strip.
-const MATERIALS_SETUP_WIDTH: f32 =
-    crate::app::editor::SHADER_GRID_MIN_WIDTH + 4.0 * SETUP_PANEL_PADDING + 24.0 + TAB_RAIL_WIDTH;
+/// The sidebar's cards' width for a shader's grid: the grid's least, with
+/// the sidebar's and the card's padding.
+const MATERIALS_SETUP_WIDTH: f32 = crate::app::editor::SHADER_GRID_MIN_WIDTH + 4.0 * SETUP_PANEL_PADDING + 24.0;
 
 /// The sidebar's left edge: dragging it widens or narrows the sidebar, and
 /// the viewport takes what is left.
@@ -450,7 +452,10 @@ fn draw_setup_resize_handle(
         handle: rects.handle,
         sidebar: rects.setup,
     };
-    draw_sidebar_resize_handle(ui, &split, panel_width, setup_width, SETUP_LIMITS, "model_setup_resize");
+    // Dragged with its tab strip, kept without it.
+    let mut whole = *setup_width + TAB_RAIL_WIDTH;
+    draw_sidebar_resize_handle(ui, &split, panel_width, &mut whole, SETUP_LIMITS, "model_setup_resize");
+    *setup_width = whole - TAB_RAIL_WIDTH;
 }
 
 /// What every section of a loaded preview's panel draws from.
@@ -517,22 +522,37 @@ pub(in crate::app::model_preview) fn draw_setup_cards(
     edit: &mut FieldEditContext<'_>,
     requests: &mut SetupRequests,
 ) {
+    // An object's Scene Sound tab (the same section the scenario's Sound
+    // card shows; a bare model, render model or structure has no sound
+    // owner, spec §5.1). Read before the cards borrow `edit`.
+    let scene_sound = match (panel.source_game, edit.kit) {
+        (Some(game), Some(kit)) if blam_sim::objects::object_types::object_type_from_group_tag(game, panel.entry.group_tag.to_be_bytes()).is_some() => {
+            Some((game, crate::app::audio::scene::PlaybackKey { kit, key: panel.entry.key.clone() }))
+        }
+        _ => None,
+    };
     let sidebar = ui.max_rect();
     let materials = panel.supports_textures;
     let tabs = if state.setup_folded {
         super::functions::hide_materials(state, ui.is_enabled());
-        super::functions::setup_tabs(panel.data, state, materials)
+        super::functions::setup_tabs(panel.data, state, materials, scene_sound.is_some())
     } else {
         let content = tab_content_rect(sidebar);
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-            draw_setup_panel(ui, panel, state, edit, requests)
+            draw_setup_panel(ui, panel, state, edit, requests, scene_sound.as_ref())
         })
         .inner
     };
-    let (mut tab, mut folded) = (state.setup_tab, state.setup_folded);
+    // The rail marks the tab that shows, though the one picked stays.
+    let mut tab = super::functions::shown_tab(&tabs, state.setup_tab);
+    let mut folded = state.setup_folded;
+    let shown = tab;
     draw_tab_rail(ui, sidebar, "model_setup_rail", &tabs, &mut tab, &mut folded);
     if ui.is_enabled() {
-        (state.setup_tab, state.setup_folded) = (tab, folded);
+        if tab != shown {
+            state.setup_tab = tab;
+        }
+        state.setup_folded = folded;
     }
 }
 
@@ -543,16 +563,8 @@ fn draw_setup_panel(
     state: &mut ModelPreviewState,
     edit: &mut FieldEditContext<'_>,
     requests: &mut SetupRequests,
+    scene_sound: Option<&(GameId, crate::app::audio::scene::PlaybackKey)>,
 ) -> Vec<crate::app::ui_kit::dock::RailTab<crate::app::model_preview::state::SetupTab>> {
-    // An object's Scene Sound card (the same section the scenario's Sound
-    // card shows; a bare model, render model or structure has no sound
-    // owner, spec §5.1). Read before the cards borrow `edit`.
-    let scene_sound = match (panel.source_game, edit.kit) {
-        (Some(game), Some(kit)) if blam_sim::objects::object_types::object_type_from_group_tag(game, panel.entry.group_tag.to_be_bytes()).is_some() => {
-            Some((game, crate::app::audio::scene::PlaybackKey { kit, key: panel.entry.key.clone() }))
-        }
-        _ => None,
-    };
     // One bordered panel holds the cards, so they read as one sidebar, with
     // the same padding all round. The scroll area reaches the border at the
     // right, so its scroll bar, which floats and shows only while used,
@@ -584,13 +596,13 @@ fn draw_setup_panel(
                     ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
                     let materials = panel.supports_textures;
                     let shown = Some(state.setup_tab);
-                    tabs = draw_setup_body(ui, panel.data, state, materials, shown, &mut |ui, state| {
+                    tabs = draw_setup_body(ui, panel.data, state, materials, scene_sound.is_some(), shown, &mut |ui, state| {
                         draw_setup_header_actions(ui, panel, state, edit, requests)
                     });
-                    // The Scene Sound card sits with the model's own cards,
-                    // under the first tab.
-                    if let Some((game, key)) = scene_sound.as_ref().filter(|_| state.setup_tab == crate::app::model_preview::state::SetupTab::Model) {
-                        ui.add_space(8.0 - ui.spacing().item_spacing.y);
+                    // The Scene Sound tab's card.
+                    if let Some((game, key)) = scene_sound
+                        && super::functions::shown_tab(&tabs, state.setup_tab) == crate::app::model_preview::state::SetupTab::Sound
+                    {
                         draw_model_preview_section(ui, SCENE_SOUND_TITLE, None, |ui, part| {
                             if part == ModelPreviewSectionPart::Body {
                                 crate::app::audio::scene::draw_scene_sound(ui, Some(key), Some(*game));

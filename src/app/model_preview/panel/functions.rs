@@ -27,6 +27,8 @@ struct Sections {
     weapons: bool,
     effects: bool,
     functions: bool,
+    /// The object owns a scene sound world (its Scene Sound card).
+    sound: bool,
 }
 
 impl Sections {
@@ -45,6 +47,7 @@ impl Sections {
             (self.weapons, SetupTab::Weapons, RailIcon::Tag(*b"weap"), "Weapons"),
             (self.effects, SetupTab::Effects, RailIcon::Tag(*b"effe"), "Effects"),
             (self.functions, SetupTab::Functions, RailIcon::Button(ButtonIcon::Function), "Object Functions"),
+            (self.sound, SetupTab::Sound, RailIcon::Tag(*b"snd!"), "Scene Sound"),
         ]
         .into_iter()
         .filter(|(has, ..)| *has)
@@ -53,9 +56,15 @@ impl Sections {
     }
 }
 
+/// The tab the sidebar shows: `picked` when it is one of `tabs`, else the
+/// first.
+pub(in crate::app::model_preview) fn shown_tab(tabs: &[RailTab<SetupTab>], picked: SetupTab) -> SetupTab {
+    if tabs.iter().any(|rail| rail.tab == picked) { picked } else { tabs.first().map_or(picked, |rail| rail.tab) }
+}
+
 /// What the object has for each section, with its effects' and functions'
 /// names read: Game Shaders' alone (off, the load reads none).
-fn sections(data: &ModelPreviewData, state: &ModelPreviewState, materials: bool, events: bool, sliders: bool) -> Sections {
+fn sections(data: &ModelPreviewData, state: &ModelPreviewState, materials: bool, sound: bool, events: bool, sliders: bool) -> Sections {
     let own = crate::app::model_preview::panel::games::game_panel(data.model.game).object_controls;
     let shared_weapons = data.weapons.as_ref().is_some_and(|weapons| weapons.can_hold());
     let shaders = state.game_shaders;
@@ -67,25 +76,29 @@ fn sections(data: &ModelPreviewData, state: &ModelPreviewState, materials: bool,
         weapons: shared_weapons || (own.weapons.has)(data),
         effects: shaders && (events || (own.effects.has)(data)),
         functions: shaders && (sliders || (own.functions.has)(data)),
+        sound,
     }
 }
 
-/// The sidebar's tabs while it is folded, its cards undrawn.
+/// The sidebar's tabs while it is folded, its cards undrawn. The effect
+/// events still settle, as they do with the cards drawn.
 pub(in crate::app::model_preview) fn setup_tabs(
     data: &ModelPreviewData,
-    state: &ModelPreviewState,
+    state: &mut ModelPreviewState,
     materials: bool,
+    // The object owns a scene sound world: the Scene Sound tab shows.
+    sound: bool,
 ) -> Vec<RailTab<SetupTab>> {
-    let (events, sliders) = if state.game_shaders {
-        let shader_inputs = frame::shader_input_names(data, 0);
-        data.object_functions.as_ref().map_or((false, false), |functions| {
+    let (events, sliders) = match data.object_functions.as_ref().filter(|_| state.game_shaders) {
+        Some(functions) => {
+            let shader_inputs = frame::shader_input_names(data, 0);
             let (events, sliders) = crate::app::model_preview::functions::function_names(functions, &shader_inputs);
+            crate::app::model_preview::functions::settle_event_effects(&events, data.geometry_id, &mut state.function_inputs);
             (!events.is_empty(), !sliders.is_empty())
-        })
-    } else {
-        (false, false)
+        }
+        None => (false, false),
     };
-    sections(data, state, materials, events, sliders).tabs()
+    sections(data, state, materials, sound, events, sliders).tabs()
 }
 
 /// The sidebar's cards for `shown` (a tab's, or with `None` every one):
@@ -99,6 +112,9 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     state: &mut ModelPreviewState,
     // The game's materials are drawn: the Materials card shows.
     materials: bool,
+    // The object owns a scene sound world: the Scene Sound tab shows (the
+    // caller draws its card).
+    sound: bool,
     shown: Option<SetupTab>,
     variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
 ) -> Vec<RailTab<SetupTab>> {
@@ -112,15 +128,12 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     if state.game_shaders {
         crate::app::model_preview::functions::settle_event_effects(&events, key, &mut state.function_inputs);
     }
-    let has = sections(data, state, materials, !events.is_empty(), !sliders.is_empty());
+    let has = sections(data, state, materials, sound, !events.is_empty(), !sliders.is_empty());
     let tabs = has.tabs();
-    let shown = shown.map(|tab| {
-        let tab = if tabs.iter().any(|rail| rail.tab == tab) { tab } else { tabs.first().map_or(tab, |rail| rail.tab) };
-        if ui.is_enabled() {
-            state.setup_tab = tab;
-        }
-        tab
-    });
+    // A picked tab the object has nothing for (Game Shaders turned off
+    // under Effects) shows the first instead, and stays picked, to show
+    // again when it's back.
+    let shown = shown.map(|tab| shown_tab(&tabs, tab));
     let shows = |tab: SetupTab| shown.is_none_or(|shown| shown == tab);
     if shows(SetupTab::Model) {
         if has.bsps {

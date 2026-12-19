@@ -217,7 +217,9 @@ fn refresh_model_is_in_the_viewport_header_and_reloads() {
     // Reset. The sidebar starts 36 points left of the card's title (8 of
     // padding, a 24-point toggle and a 4-point gap), and the panel's
     // border and padding before that.
-    let sidebar_right = setup.left() - 36.0 - inset + h.app.model.prefs.model_setup_width;
+    // The width kept is the cards', the tab strip beside them.
+    let sidebar_right =
+        setup.left() - 36.0 - inset + h.app.model.prefs.model_setup_width + crate::app::ui_kit::dock::TAB_RAIL_WIDTH;
     let reset = h.ctx.viewport(|viewport| {
         viewport
             .prev_pass
