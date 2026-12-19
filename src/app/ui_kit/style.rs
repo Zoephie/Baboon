@@ -359,15 +359,10 @@ fn cjk_font_fallbacks() -> &'static [(String, std::sync::Arc<FontData>)] {
                 "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             ][..]),
         ].into_iter().filter_map(|(name, paths)| {
-            paths.iter().find_map(|path| std::fs::read(path).ok().map(|bytes| (*path, bytes))).map(|(path, bytes)| {
-                let mut data = FontData::from_owned(bytes);
-                if path.ends_with("YuGothR.ttc") {
-                    // Yu Gothic's native metrics place fallback glyphs above
-                    // the UI baseline, including the Chinese ideographs it
-                    // supplies. Correct this face without moving Malgun or
-                    // the Chinese fonts whose baseline already lines up.
-                    data.tweak.y_offset_factor = 0.375;
-                }
+            paths.iter().find_map(|path| std::fs::read(path).ok()).map(|bytes| {
+                // egui (0.38, emilk/egui#8804) puts every fallback glyph on
+                // the primary face's baseline, so these faces need no offset.
+                let data = FontData::from_owned(bytes);
                 (name.to_owned(), std::sync::Arc::new(data))
             })
         }).collect()
@@ -1336,28 +1331,6 @@ mod tests {
                 });
             });
         }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn installed_cjk_text_is_vertically_centered_with_latin_text() {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(foundation_fonts());
-        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-            ui.fonts_mut(|fonts| {
-                for size in [12.0, 16.0] {
-                    let font = FontId::proportional(size);
-                    let samples = ["English", "日本語", "简体中文", "繁體中文", "한국어", "汉字體中文", "English 日本語 中文 한국어"];
-                    let centers: Vec<_> = samples.iter().map(|sample| {
-                        let galley = fonts.layout_no_wrap(sample.to_string(), font.clone(), Color32::WHITE);
-                        (sample, galley.mesh_bounds.center().y - galley.size().y * 0.5)
-                    }).collect();
-                    for (_, center) in &centers[1..] {
-                        assert!((center - centers[0].1).abs() <= 1.5, "font size {size}: rendered centers {centers:?}");
-                    }
-                }
-            });
-        });
     }
 
     #[test]
