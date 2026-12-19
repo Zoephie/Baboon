@@ -726,7 +726,7 @@ fn favorited_folders_paint_their_icons() {
                 {
                     let egui::ImageData::Color(image) = &textures[&rect.fill_texture_id()];
                     assert!(
-                        image.pixels.iter().any(|pixel| pixel.a() > 0),
+                        image.pixels().iter().any(|pixel| pixel.a() > 0),
                         "folder SVG has visible pixels at scale {scale}"
                     );
                     assert!(shape.clip_rect.contains_rect(rect.rect));

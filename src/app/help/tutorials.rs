@@ -400,7 +400,7 @@ mod tests {
         let ThumbnailView::Ready(texture) = settled_thumbnail(entry, &ctx) else { panic!("the shipped thumbnail did not decode") };
         let bytes = std::fs::read(entry.thumbnail_path.as_ref().unwrap()).unwrap();
         let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
-        assert_eq!(texture.size(), [image.width() as usize, image.height() as usize]);
+        assert_eq!(texture.resolution(), [image.width() as usize, image.height() as usize]);
         assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Ready(_)));
         assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "decoded once");
     }

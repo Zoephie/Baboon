@@ -130,7 +130,26 @@ Visuals {
     faint_bg_color: #EC_E8_E4_FF,
     extreme_bg_color: #77_6A_5D_80,
     text_edit_bg_color: None,
-    code_bg_color: #EC_E8_E4_FF,
+    code: CodeVisuals {
+        bg_color: #EC_E8_E4_FF,
+        stroke: Stroke {
+            width: 0.0,
+            color: #00_00_00_00,
+        },
+        text_color: None,
+        corner_radius: CornerRadius {
+            nw: 1,
+            ne: 1,
+            sw: 1,
+            se: 1,
+        },
+        margin: Margin {
+            left: 2,
+            right: 2,
+            top: -1,
+            bottom: -1,
+        },
+    },
     warn_fg_color: #7A_50_00_FF,
     error_fg_color: #A6_23_2D_FF,
     window_corner_radius: CornerRadius {
@@ -180,6 +199,46 @@ Visuals {
         blink: true,
         on_duration: 0.5,
         off_duration: 0.5,
+    },
+    grid: GridStyle {
+        striped: false,
+        stripe_fill: None,
+    },
+    table: TableStyle {
+        striped: true,
+        stripe_fill: None,
+        header_fill: #00_00_00_00,
+        hovered_row_fill: None,
+        selected_row_fill: None,
+        outer_stroke: Stroke {
+            width: 0.0,
+            color: #00_00_00_00,
+        },
+        corner_radius: CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 0,
+            se: 0,
+        },
+        header_stroke: Stroke {
+            width: 0.0,
+            color: #00_00_00_00,
+        },
+        row_stroke: Stroke {
+            width: 0.0,
+            color: #00_00_00_00,
+        },
+        column_stroke: Stroke {
+            width: 0.0,
+            color: #00_00_00_00,
+        },
+        resize_stroke: None,
+        cell_margin: Margin {
+            left: 4,
+            right: 4,
+            top: 2,
+            bottom: 2,
+        },
     },
     clip_rect_margin: 0.0,
     button_frame: true,

@@ -7,6 +7,13 @@
 //! wgpu it puts the [`Host`] in egui memory and the viewport's GPU resources
 //! in egui-wgpu's `CallbackResources`, where the paint callback finds them.
 //!
+//! When eframe replaces a lost GPU device (after sleep, a driver reset) its
+//! `Frame::wgpu_generation` goes up and its render state is a new one, with
+//! a new egui-wgpu renderer that holds none of this: [`sync_render_state`],
+//! run by the app before any view draws, installs the host again on the new
+//! device. The views keep their CPU state (tags, levels, scenes, cameras,
+//! edits), and their GPU state is made again from it as they draw.
+//!
 //! Closing a tab frees all it held ([`free_closed_tabs`], run by the app
 //! each frame): every slot of egui memory [`with_tab_state`] (or
 //! [`note_tab_slot`]) made for it, its level, scene and load among them;
@@ -45,7 +52,12 @@ pub struct Host {
     /// Weak: the resources' repaint hook holds the context, which holds this.
     renderer: OnceLock<Weak<eframe::epaint::mutex::RwLock<egui_wgpu::Renderer>>>,
     /// Tokens of [`GpuOwner`]s dropped since the last [`free_closed_tabs`].
+    /// Carried over to the host installed after a lost device: owners that
+    /// drew before keep pushing into the queue they took then.
     dropped: Arc<Mutex<Vec<u64>>>,
+    /// The device generation it was installed for (eframe's
+    /// `Frame::wgpu_generation`: how many lost devices eframe replaced).
+    generation: u64,
 }
 
 impl Host {
@@ -80,10 +92,41 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
     let Some(render_state) = render_state else {
         return;
     };
-    let mut resources = install_on(
+    install_render_state(ctx, render_state, 0);
+}
+
+/// Install the renderer again when eframe replaced a lost GPU device:
+/// `generation` (eframe's `Frame::wgpu_generation`) is not the one the host
+/// was installed for, and `render_state` is the new device's. True when it
+/// installed; nothing when the generation is the host's, or there is no
+/// render state (eframe has no device yet, or the app runs without wgpu).
+///
+/// The new host gets a new `Gpu` and new viewport resources in the new
+/// egui-wgpu renderer, and keeps the old host's queue of dropped owners.
+/// Every view's GPU state (targets, textures, meshes, pipelines) is made
+/// again from its CPU state as it draws; the old resources go with the old
+/// renderer. Run before any view adds a paint callback.
+pub fn sync_render_state(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState>, generation: u64) -> bool {
+    let Some(render_state) = render_state else {
+        return false;
+    };
+    if host(ctx).is_some_and(|host| host.generation == generation) {
+        return false;
+    }
+    eprintln!("The graphics device was replaced (generation {generation}): installing the preview renderer again");
+    install_render_state(ctx, render_state, generation);
+    ctx.request_repaint();
+    true
+}
+
+fn install_render_state(ctx: &egui::Context, render_state: &egui_wgpu::RenderState, generation: u64) {
+    let dropped = host(ctx).map(|old| Arc::clone(&old.dropped)).unwrap_or_default();
+    let mut resources = install_host(
         ctx,
         Gpu::from_host(render_state.device.clone(), render_state.queue.clone(), &render_state.adapter),
         render_state.target_format,
+        dropped,
+        generation,
     );
     // The app decodes textures off the UI thread (LOAD-PERF H); the
     // harnesses' `install_on` keeps decoding where a frame asks, so their
@@ -103,7 +146,12 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
 /// resources returned for the caller to put in its egui-wgpu renderer's
 /// `CallbackResources` (the app's from its render state, a test's from its
 /// own `egui_wgpu::Renderer`).
+#[cfg(test)]
 pub fn install_on(ctx: &egui::Context, gpu: Gpu, target_format: wgpu::TextureFormat) -> ViewportResources {
+    install_host(ctx, gpu, target_format, Arc::default(), 0)
+}
+
+fn install_host(ctx: &egui::Context, gpu: Gpu, target_format: wgpu::TextureFormat, dropped: Arc<Mutex<Vec<u64>>>, generation: u64) -> ViewportResources {
     let mut resources = ViewportResources::new(&gpu, target_format);
     // Pipelines build on workers; each one landing repaints, so a level
     // shown while they build fills in as they finish (LOAD-PERF A).
@@ -111,9 +159,39 @@ pub fn install_on(ctx: &egui::Context, gpu: Gpu, target_format: wgpu::TextureFor
     resources.repaint_on_pipelines(Arc::new(move || repaint_ctx.request_repaint()));
     let failure = resources.failure().map(str::to_owned);
     let released = resources.release_queue();
-    let host = Arc::new(Host { gpu, target_format, failure, released, renderer: OnceLock::new(), dropped: Arc::default() });
+    let host = Arc::new(Host { gpu, target_format, failure, released, renderer: OnceLock::new(), dropped, generation });
     ctx.data_mut(|data| data.insert_temp(host_id(), host));
     resources
+}
+
+/// The device generation the installed host was installed for, if any.
+#[cfg(test)]
+pub fn generation(ctx: &egui::Context) -> Option<u64> {
+    host(ctx).map(|host| host.generation)
+}
+
+/// The tokens in the installed host's queue of dropped owners.
+#[cfg(all(test, any(target_os = "macos", windows)))]
+pub fn dropped_owners(ctx: &egui::Context) -> Vec<u64> {
+    host(ctx).map(|host| host.dropped.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default()
+}
+
+/// Lose the GPU device the host draws with, for checking the recovery in
+/// the real app (a debug build's Help menu, or any build's with
+/// `BABOON_DEBUG_DEVICE_LOSS=1`). eframe then makes a new device and
+/// [`sync_render_state`] installs the host on it. False when there is no
+/// host to lose.
+pub fn simulate_device_loss(ctx: &egui::Context) -> bool {
+    let Some(host) = host(ctx) else { return false };
+    eprintln!("Simulating a lost graphics device: destroying {}", host.context());
+    host.gpu.device.destroy();
+    ctx.request_repaint();
+    true
+}
+
+/// Whether the Help menu offers [`simulate_device_loss`].
+pub fn device_loss_simulation_offered() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("BABOON_DEBUG_DEVICE_LOSS").is_some_and(|value| value == "1")
 }
 
 /// Whether the renderer is installed: the app runs on wgpu.
@@ -331,6 +409,19 @@ mod tests {
         let ctx = egui::Context::default();
         install(&ctx, None);
         assert!(!active(&ctx));
+    }
+
+    /// With no render state (eframe has no device yet after a loss, or the
+    /// app runs without wgpu) the hook installs nothing, at any generation.
+    #[test]
+    fn without_a_render_state_the_hook_installs_nothing() {
+        let ctx = egui::Context::default();
+        for generation in [0, 1, 7] {
+            assert!(!sync_render_state(&ctx, None, generation));
+        }
+        assert!(!active(&ctx));
+        assert_eq!(generation(&ctx), None);
+        assert!(!simulate_device_loss(&ctx), "nothing to lose");
     }
 
     #[test]

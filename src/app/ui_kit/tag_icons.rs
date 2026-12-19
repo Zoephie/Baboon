@@ -774,7 +774,7 @@ mod tests {
                 let svg = themed_tag_icon_svg(asset, [255; 3], backdrop);
                 let image = super::super::icon_cache::rasterize(svg.as_bytes(), [16, 16])
                     .unwrap_or_else(|error| panic!("icon {} failed to rasterise: {error}", asset.name));
-                assert!(image.pixels.iter().any(|pixel| pixel.a() > 0), "icon {} drew nothing", asset.name);
+                assert!(image.pixels().iter().any(|pixel| pixel.a() > 0), "icon {} drew nothing", asset.name);
             }
         }
     }
@@ -791,7 +791,7 @@ mod tests {
                 let egui::ImageSource::Texture(texture) = image.source(ui.ctx()) else {
                     panic!("drawn from the icon cache");
                 };
-                size = ui.ctx().tex_manager().read().meta(texture.id).unwrap().size;
+                size = ui.ctx().tex_manager().read().meta(texture.id).unwrap().resolution;
             });
             size
         };

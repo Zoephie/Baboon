@@ -59,15 +59,15 @@ mod tests {
             };
             let idle = raster(false);
             let hover = raster(true);
-            assert_eq!(idle.size, [16, 16]);
-            assert_eq!(hover.size, [16, 16]);
+            assert_eq!(idle.resolution(), [16, 16]);
+            assert_eq!(hover.resolution(), [16, 16]);
             // Inside the circle, away from the cross and antialiased edges.
             assert_eq!(idle[(8, 2)].a(), 0);
             assert!((60..=66).contains(&hover[(8, 2)].a()));
             // The narrow diagonal edges are antialiased at the asset's
             // native resolution; no idle pixel may exceed half opacity.
-            let idle_peak = idle.pixels.iter().map(|pixel| pixel.a()).max().unwrap();
-            let hover_peak = hover.pixels.iter().map(|pixel| pixel.a()).max().unwrap();
+            let idle_peak = idle.pixels().iter().map(|pixel| pixel.a()).max().unwrap();
+            let hover_peak = hover.pixels().iter().map(|pixel| pixel.a()).max().unwrap();
             assert!((100..=128).contains(&idle_peak));
             assert!(hover_peak > 220);
         }

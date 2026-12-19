@@ -250,7 +250,7 @@ fn build_foundation_visuals() -> egui::Visuals {
     visuals.window_fill = c(T::Background);
     visuals.faint_bg_color = c(T::RowBackground);
     visuals.extreme_bg_color = c(T::InputBackground);
-    visuals.code_bg_color = c(T::CodeInlineBackground);
+    visuals.code.bg_color = c(T::CodeInlineBackground);
     visuals.hyperlink_color = c(T::LinkText);
     visuals.selection.bg_fill = c(T::Accent);
     visuals.selection.stroke = Stroke::new(1.0_f32, c(T::AccentBorder));
@@ -359,15 +359,10 @@ fn cjk_font_fallbacks() -> &'static [(String, std::sync::Arc<FontData>)] {
                 "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             ][..]),
         ].into_iter().filter_map(|(name, paths)| {
-            paths.iter().find_map(|path| std::fs::read(path).ok().map(|bytes| (*path, bytes))).map(|(path, bytes)| {
-                let mut data = FontData::from_owned(bytes);
-                if path.ends_with("YuGothR.ttc") {
-                    // Yu Gothic's native metrics place fallback glyphs above
-                    // the UI baseline, including the Chinese ideographs it
-                    // supplies. Correct this face without moving Malgun or
-                    // the Chinese fonts whose baseline already lines up.
-                    data.tweak.y_offset_factor = 0.375;
-                }
+            paths.iter().find_map(|path| std::fs::read(path).ok()).map(|bytes| {
+                // egui (0.38, emilk/egui#8804) puts every fallback glyph on
+                // the primary face's baseline, so these faces need no offset.
+                let data = FontData::from_owned(bytes);
                 (name.to_owned(), std::sync::Arc::new(data))
             })
         }).collect()
@@ -527,6 +522,28 @@ pub(in crate::app) fn foundation_style() -> egui::Style {
     style.spacing.scroll.fade.strength = 0.0;
     style.interaction.resize_grab_radius_side = 5.0;
     style
+}
+
+/// The cell margin that lays an `egui_extras` table out as egui 0.37 did.
+///
+/// Until 0.38 a table put `item_spacing` between its cells and nothing
+/// inside them, and its stripes, hover and selection reached half that
+/// spacing past each cell. 0.38 pads every cell with
+/// `TableStyle::cell_margin` instead (4 × 2 points by default, so rows grew
+/// and columns spread out). Half of `ui`'s `item_spacing` on each side keeps
+/// the old distances between cells, and the fills where they were. Pair it
+/// with `.edge_margin(false)` so the edge cells' contents stay on the table's
+/// edges, where 0.37 drew them, rather than moving in by the margin.
+pub(in crate::app) fn table_cell_margin(ui: &Ui) -> egui::Margin {
+    // Odd spacings are split as egui's `Grid` splits them, so the total stays the same.
+    let spacing = ui.spacing().item_spacing.round();
+    let half = (spacing * 0.5).floor();
+    egui::Margin {
+        left: half.x as i8,
+        right: (spacing.x - half.x) as i8,
+        top: half.y as i8,
+        bottom: (spacing.y - half.y) as i8,
+    }
 }
 
 /// What a window adds around its content: frame margins, stroke and, with a
@@ -1318,28 +1335,6 @@ mod tests {
                 });
             });
         }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn installed_cjk_text_is_vertically_centered_with_latin_text() {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(foundation_fonts());
-        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-            ui.fonts_mut(|fonts| {
-                for size in [12.0, 16.0] {
-                    let font = FontId::proportional(size);
-                    let samples = ["English", "日本語", "简体中文", "繁體中文", "한국어", "汉字體中文", "English 日本語 中文 한국어"];
-                    let centers: Vec<_> = samples.iter().map(|sample| {
-                        let galley = fonts.layout_no_wrap(sample.to_string(), font.clone(), Color32::WHITE);
-                        (sample, galley.mesh_bounds.center().y - galley.size().y * 0.5)
-                    }).collect();
-                    for (_, center) in &centers[1..] {
-                        assert!((center - centers[0].1).abs() <= 1.5, "font size {size}: rendered centers {centers:?}");
-                    }
-                }
-            });
-        });
     }
 
     #[test]

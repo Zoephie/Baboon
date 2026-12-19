@@ -917,7 +917,7 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
 
     match texture {
         Some(texture) => {
-            let drawn = fit_within(texture.size_vec2(), image_rect.width() - 2.0);
+            let drawn = fit_within(texture.resolution_vec2(), image_rect.width() - 2.0);
             let at = egui::Rect::from_center_size(image_rect.center(), drawn);
             egui::Image::new(&texture).paint_at(ui, at);
         }

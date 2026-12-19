@@ -959,8 +959,11 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
 
             let width = ui.available_width();
             let height = ui.available_height().max(120.0);
+            let cell_margin = crate::app::ui_kit::table_cell_margin(ui);
             egui_extras::TableBuilder::new(ui)
                 .id_salt(("git_review_columns", kit))
+                .cell_margin(cell_margin)
+                .edge_margin(false)
                 .resizable(true)
                 .vscroll(false)
                 .column(egui_extras::Column::initial(width * 0.25).at_least(180.0))

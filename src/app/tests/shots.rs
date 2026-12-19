@@ -1132,6 +1132,54 @@ fn app_shots_of_the_theme_editor() {
     }
 }
 
+/// A HUD drawn before the GPU device is lost draws the same on the device
+/// that replaces it: its shaders, bitmaps and buffers are made again.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_hud_draws_the_same_after_a_lost_device() {
+    let root = crate::core::test_kits::kit_tags(GameId::HaloReach);
+    if !root.is_dir() {
+        return crate::core::test_kits::skip_missing_kit_file(GameId::HaloReach.as_str(), &root);
+    }
+    let Some(first) = wgpu_render_state() else {
+        return;
+    };
+    let host = |h: &Harness, state: &eframe::egui_wgpu::RenderState, generation: u64| {
+        crate::app::model_preview::next::host::state::sync_render_state(&h.ctx, Some(state), generation)
+    };
+    let mut h = Harness::recording();
+    assert!(host(&h, &first, 0));
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, GameId::HaloReach, "ui/chud");
+    let key = entry_ending_with(&entries, "ui/chud/assault_rifle.chud_definition").key.clone();
+    h.app.select_entry(key.clone(), &h.ctx.clone());
+    frames_until(&mut h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));
+    let id = h.app.model.kits[h.app.model.active].id;
+    let preview = h.app.views[id].caches.model_previews.entry(key.clone()).or_default();
+    preview.active_tab = crate::app::model_preview::state::ModelTagPanelTab::HudPreview;
+    preview.hud.open = true;
+    frames_until(&mut h, "the HUD read", |h| h.app.views[id].caches.model_previews[&key].hud.is_read_for_shot());
+    h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.settle_clock_for_shot();
+    // The boot-up, played out.
+    h.idle(400);
+    let [screen] = h.paint_callback_rects()[..] else { panic!("the HUD alone is painted") };
+    // The screen's own pixels: the status line clears in its own time.
+    let hud = |h: &Harness, state: &eframe::egui_wgpu::RenderState| {
+        let [left, top, width, height] = [screen.left(), screen.top(), screen.width(), screen.height()].map(|side| side as u32);
+        image::imageops::crop_imm(&h.shoot_wgpu(state), left, top, width, height).to_image()
+    };
+    let before = hud(&h, &first);
+    assert!(before.pixels().any(|pixel| pixel != before.get_pixel(0, 0)), "the HUD is drawn");
+    h.idle(3);
+    assert!(before == hud(&h, &first), "it holds still with no loss");
+
+    first.device.destroy();
+    let second = wgpu_render_state().expect("a second device");
+    assert!(host(&h, &second, 1), "installed again");
+    h.idle(3);
+    assert!(before == hud(&h, &second), "the same picture on the new device");
+}
+
 /// Reach's assault rifle HUD in its HUD Preview tab, as `app_hud_ar.png` in
 /// `BABOON_APP_SHOTS`, with `BLAM_TEST_HREK` naming the kit's tags
 /// (or `BABOON_SHOT_GAME` another game, read from its own kit's variable).
@@ -1367,7 +1415,7 @@ fn app_shots_of_a_hud_preview() {
 /// A windowless egui-wgpu render state whose device comes from the new
 /// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
 /// no adapter.
-pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
+pub(in crate::app) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
     use blam_render::rasterizer::Gpu;
     use blam_render::rasterizer::rasterizer::block_on;
     if blam_render::rasterizer::rasterizer::gpu_tests_skipped() {
