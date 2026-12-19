@@ -571,6 +571,30 @@ fn draw_chimp_texture_preview(
     );
     let ctx = ui.ctx().clone();
 
+    // A replacement GPU can have a smaller texture limit. Choose the
+    // layer's usable mip *before* decoding, so this very pass replaces the
+    // old texture and never asks egui to upload the oversized level.
+    if let Ok(surfaces) = &preview.surfaces {
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let layer_index = preview.preview.image_index.min(surfaces.layers.len().saturating_sub(1));
+        preview.preview.image_index = layer_index;
+        let first = first_displayable_mip(surfaces, layer_index, max_side);
+        if let Some(layer) = surfaces.layers.get(layer_index) {
+            preview.preview.mip_index = preview.preview.mip_index.max(first).min(layer.mips.len().saturating_sub(1));
+            if first > 0
+                && let Some(base) = layer.mips.first()
+            {
+                ui.label(
+                    RichText::new(format!(
+                        "Mip 0 is {}x{}, larger than the display limit ({max_side} px). Showing mip {first} and smaller. Export keeps all mips.",
+                        base.width, base.height,
+                    ))
+                    .color(subtle_dark()),
+                );
+            }
+        }
+    }
+
     // When the layer or mip stepper moves, the payload is no longer the one
     // selected; refill it from the surfaces already in hand rather than
     // re-reading the package. This mirrors `draw_bitmap_preview` for bitmap
@@ -587,29 +611,6 @@ fn draw_chimp_texture_preview(
             Err(error) => Err(error.clone()),
         });
         preview.preview.texture_dirty = true;
-    }
-
-    if let Ok(surfaces) = &preview.surfaces {
-        let max_side = ctx.input(|input| input.max_texture_side);
-        let smallest = first_displayable_mip(surfaces, max_side);
-        if preview.preview.mip_index < smallest {
-            // Only reachable if the driver reports a smaller limit than the
-            // conservative one used at decode time.
-            preview.preview.mip_index = smallest;
-            preview.preview.decoded = None;
-        }
-        if let Some(layer) = surfaces.layers.first()
-            && smallest > 0
-            && let Some(base) = layer.mips.first()
-        {
-            ui.label(
-                RichText::new(format!(
-                    "Mip 0 is {}x{}, larger than this display can upload ({max_side} px); showing mip {smallest} and smaller. Export writes every mip at full size.",
-                    base.width, base.height
-                ))
-                .color(subtle_dark()),
-            );
-        }
     }
 
     preview.preview.apply_view_settings(*view_settings);
@@ -845,6 +846,50 @@ mod tests {
     use blam_tags::iostore::world::CE_TOC_VERSION;
     use std::fmt::Write as _;
     use std::io::Cursor;
+
+    #[test]
+    fn a_smaller_device_uses_the_stored_chimp_mip_on_its_first_pass() {
+        use blam_tags::bitmap::unreal::UePixelFormat;
+        use blam_tags::iostore::asset::texture2d::{TextureLayerSurfaces, TextureSurface};
+
+        let install = SyntheticInstall::new();
+        let document = install.document(THING);
+        let mut pane = install.pane(&document);
+        let mip = |width, height, color: [u8; 4]| TextureSurface {
+            width, height, pixel_format: UePixelFormat::R8G8B8A8,
+            data: Ok(color.repeat((width * height) as usize)), missing_tiles: Vec::new(), tile_size: 0,
+        };
+        let original = Texture2dSurfaces {
+            width: 4096, height: 2, width_in_blocks: 1, height_in_blocks: 1, is_virtual: false,
+            layers: vec![TextureLayerSurfaces {
+                pixel_format: UePixelFormat::R8G8B8A8,
+                mips: vec![mip(4096, 2, [255, 0, 0, 255]), mip(2048, 1, [0, 0, 255, 255])],
+            }],
+        };
+        pane.texture_previews = vec![ChimpTexturePreview { export_index: 0, preview: Default::default(), surfaces: Ok(original.clone()) }];
+        let mut settings = BitmapPreviewViewSettings::default();
+        let ctx = egui::Context::default();
+        ctx.tex_manager().write().set_retain_images(true);
+        let mut id = None;
+        for (limit, expected_mip, size, color) in [
+            (4096, 0, [4096, 2], egui::Color32::RED),
+            (2048, 1, [2048, 1], egui::Color32::BLUE),
+        ] {
+            let input = egui::RawInput { max_texture_side: Some(limit), ..Default::default() };
+            let _ = crate::app::run_ui_test(&ctx, input, |ui| draw_chimp_texture_preview(ui, &document, &mut pane, &mut settings));
+            let view = &pane.texture_previews[0];
+            assert_eq!(view.surfaces.as_ref().unwrap(), &original);
+            assert_eq!(view.preview.mip_index, expected_mip);
+            assert_eq!(view.preview.decoded_for, Some((0, expected_mip)));
+            let texture = view.preview.texture.as_ref().expect("an image is shown on this pass");
+            assert_eq!(texture.id(), *id.get_or_insert(texture.id()));
+            assert_eq!(texture.resolution(), size);
+            let manager = ctx.tex_manager();
+            let manager = manager.read();
+            let egui::ImageData::Color(image) = manager.retained_image(texture.id()).unwrap();
+            assert!(image.pixels().iter().all(|pixel| *pixel == color));
+        }
+    }
 
     /// Draw `package`'s pane and apply what it sent, as a frame does.
     fn draw_pane<'a>(app: &'a mut Baboon, package: &'a str) -> impl FnMut(&mut egui::Ui) + 'a {

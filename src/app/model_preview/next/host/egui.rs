@@ -447,6 +447,14 @@ mod panel_clock {
             harness.pass(&tag, 0.0);
             assert!(opened.elapsed() < SETTLE, "the first level never opened its gate");
         }
+        // The live meter continues adapting with Animate off. Freeze it
+        // at the shown value for the held-picture control: otherwise a
+        // moving baseline can hide a genuine change across the reload.
+        let state = &first.scene.halo3.as_ref().expect("Riverworld's view").state;
+        let mut fx = state.view().camera_fx;
+        fx.exposure.stops = fx.stops();
+        fx.exposure.auto = false;
+        state.set_camera_fx(fx);
         harness.pass(&tag, 0.0);
         let settled = screen(&harness);
         harness.pass(&tag, 0.0);
@@ -454,6 +462,7 @@ mod panel_clock {
         let pixels = settled.len() / 4;
         let card_px = differing(&card, &settled);
         println!("riverworld: the card differs from the settled picture in {card_px} of {pixels} px; two settled passes in {again}");
+        assert_eq!(again, 0, "the held-picture control is still");
         assert!(card_px > pixels / 4, "control: the card is told from the picture ({card_px} of {pixels} px)");
 
         // The reload, as the panel's poll takes it. The caches go with

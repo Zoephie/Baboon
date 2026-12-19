@@ -340,8 +340,20 @@ pub(in crate::app) fn draw_bitmap_preview_data(
         }
     };
 
-    if preview.texture_dirty || preview.texture.is_none() {
-        let image = filtered_bitmap_image(&data, preview);
+    let source_size = [data.width as usize, data.height as usize];
+    let limit = ctx.input(|input| input.max_texture_side.max(1));
+    let upload_size = source_size.map(|side| side.min(limit));
+    if upload_size != source_size {
+        ui.weak(format!(
+            "Display limited to {}×{} pixels. The pixel readout uses the original image.",
+            upload_size[0], upload_size[1],
+        ));
+    }
+    // A replacement device can have a different limit in either direction.
+    // Rebuild only the display copy. Keep the selected mip, pan, zoom,
+    // sprites and pixel readout in the original image's coordinates.
+    if preview.texture_dirty || preview.texture.as_ref().is_none_or(|handle| handle.resolution() != upload_size) {
+        let image = filtered_bitmap_image(&data, preview, upload_size);
         if let Some(texture) = preview.texture.as_mut() {
             texture.set(image, egui::TextureOptions::NEAREST);
         } else {
@@ -359,7 +371,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
         .as_ref()
         .expect("a valid bitmap preview always uploads a texture")
         .clone();
-    let image_size = texture.resolution_vec2();
+    let image_size = egui::vec2(data.width as f32, data.height as f32);
     // A pick in the sidebar or on the canvas, which stops playback; and the
     // frame playback is on, which does not.
     let mut picked = SpritePick::Keep;
@@ -1162,19 +1174,27 @@ pub(in crate::app) fn filtered_bitmap_rgba(
 
 /// The preview image with its channel toggles applied, built in one pass
 /// straight into egui's pixels: no filtered copy of the RGBA first.
-fn filtered_bitmap_image(data: &BitmapPreviewData, preview: &BitmapPreviewState) -> egui::ColorImage {
+fn filtered_bitmap_image(data: &BitmapPreviewData, preview: &BitmapPreviewState, size: [usize; 2]) -> egui::ColorImage {
     let filter = ChannelFilter::new(preview);
-    let pixels = data
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|pixel| {
-            let [r, g, b, a] = filter.apply(*pixel);
-            egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-        })
-        .collect();
-    egui::ColorImage::new([data.width as usize, data.height as usize], pixels)
+    let color = |pixel| {
+        let [r, g, b, a] = filter.apply(pixel);
+        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+    };
+    let source = data.rgba.as_chunks::<4>().0;
+    let (width, height) = (data.width as usize, data.height as usize);
+    if size == [width, height] {
+        return egui::ColorImage::new(size, source.iter().copied().map(color).collect());
+    }
+    // Nearest-neighbor at the upload texel centers, matching the viewer's
+    // sampler. Preserve the full resolution of either axis that fits.
+    let texel = |at: usize, from: usize, to: usize| ((2 * at + 1) * from) / (2 * to);
+    let columns: Vec<_> = (0..size[0]).map(|x| texel(x, width, size[0])).collect();
+    let mut pixels = Vec::with_capacity(size[0] * size[1]);
+    for y in 0..size[1] {
+        let offset = texel(y, height, size[1]) * width;
+        pixels.extend(columns.iter().map(|&x| color(source[offset + x])));
+    }
+    egui::ColorImage::new(size, pixels)
 }
 
 /// Which channels the preview shows, as [`filtered_bitmap_rgba`] applies them
@@ -1221,6 +1241,42 @@ mod tests {
     use crate::app::editor::bitmap::build_bitmap_preview;
     use eframe::egui;
     use std::path::PathBuf;
+
+    #[test]
+    fn an_oversized_bitmap_keeps_its_pixels_and_reuploads_when_the_limit_changes() {
+        let rgba: Vec<_> = (0..8192).flat_map(|i| [i as u8, (i / 4096) as u8, 0, 255]).collect();
+        let mut preview = BitmapPreviewState {
+            decoded: Some(Ok(BitmapPreviewData {
+                width: 4096, height: 2, image_count: 1, mip_count: 1,
+                format_name: "a8r8g8b8".to_owned(), type_name: "2D texture".to_owned(),
+                rgba: rgba.clone(),
+            })),
+            decoded_for: Some((0, 0)),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.tex_manager().write().set_retain_images(true);
+        let mut first = None;
+        for limit in [4096, 2048, 4096] {
+            let input = egui::RawInput { max_texture_side: Some(limit), ..Default::default() };
+            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+                draw_bitmap_preview_data(ui, &ctx, "device-limit", &mut preview, true, "Bitmap", None);
+            });
+            let texture = preview.texture.as_ref().unwrap();
+            assert_eq!(*first.get_or_insert(texture.id()), texture.id());
+            assert_eq!(texture.resolution(), [limit, 2]);
+            let manager = ctx.tex_manager();
+            let manager = manager.read();
+            let egui::ImageData::Color(image) = manager.retained_image(texture.id()).unwrap();
+            for x in 0..limit {
+                let source = if limit == 4096 { x } else { 2 * x + 1 };
+                assert_eq!(image[(x, 0)], egui::Color32::from_rgb(source as u8, 0, 0));
+                assert_eq!(image[(x, 1)], egui::Color32::from_rgb(source as u8, 1, 0));
+            }
+            assert_eq!(preview.decoded.as_ref().unwrap().as_ref().unwrap().rgba, rgba);
+            assert_eq!(preview.decoded_for, Some((0, 0)));
+        }
+    }
 
     /// An edit moves the document revision, and the selected image is read
     /// again rather than the decode from before the edit staying on screen.

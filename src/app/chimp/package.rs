@@ -173,14 +173,12 @@ fn chimp_texture_previews_for(
                 .map_err(|error| error.to_string())
             })();
             let mut preview = BitmapPreviewState::default();
-            // Start on the largest mip that a GPU texture can actually hold.
-            // Mip 0 of a virtual texture is routinely wider than the driver's
-            // limit, and an oversized upload renders as noise rather than
-            // failing, so choosing here is the difference between a preview and
-            // an apparently corrupt one.
+            // Avoid expanding an oversized virtual texture when a smaller
+            // stored mip fits the initial conservative display limit.
             if let Ok(surfaces) = &decoded {
-                preview.mip_index = first_displayable_mip(surfaces, 0);
+                preview.mip_index = first_displayable_mip(surfaces, preview.image_index, 0);
             }
+            preview.decoded_for = Some((preview.image_index, preview.mip_index));
             preview.decoded = Some(decoded.as_ref().map_err(Clone::clone).and_then(|surfaces| {
                 chimp_texture_mip_data(surfaces, preview.image_index, preview.mip_index)
             }));
@@ -645,25 +643,21 @@ fn slice_bulk_entry(chunk: &[u8], serial_offset: i64, serial_size: i64) -> anyho
         .ok_or_else(|| anyhow::anyhow!("bulk-data entry lies outside its sibling chunk"))
 }
 
-/// Largest mip index that is safe to upload as a GPU texture.
-///
-/// Cooked virtual textures reach 14336 px on their base mip, well past the
-/// 8192-16384 limit typical hardware reports. Uploading past that limit does not
-/// error — the texture is simply never defined, and the viewer shows garbage —
-/// so the base mip is skipped rather than shown wrong. `max_side` of 0 means the
-/// limit is not known yet, in which case a conservative cap is applied.
-pub(super) fn first_displayable_mip(surfaces: &Texture2dSurfaces, max_side: usize) -> usize {
-    let limit = if max_side == 0 { 8192 } else { max_side } as u32;
+/// The finest stored mip that fits this layer and device. Before the first
+/// frame, 0 means the limit is unknown. If even the last mip is too large
+/// the shared bitmap viewer limits its display copy.
+pub(super) fn first_displayable_mip(surfaces: &Texture2dSurfaces, layer_index: usize, max_side: usize) -> usize {
+    let limit = if max_side == 0 { 8192 } else { max_side };
     surfaces
         .layers
-        .first()
-        .and_then(|layer| {
+        .get(layer_index)
+        .map_or(0, |layer| {
             layer
                 .mips
                 .iter()
-                .position(|mip| mip.width <= limit && mip.height <= limit)
+                .position(|mip| mip.width as usize <= limit && mip.height as usize <= limit)
+                .unwrap_or_else(|| layer.mips.len().saturating_sub(1))
         })
-        .unwrap_or(0)
 }
 
 /// Expand one layer/mip of a decoded texture into the shared bitmap viewer's

@@ -358,6 +358,8 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     assert_eq!(differing(&before, &harness.screen()), 0, "control: with no loss the screen holds still");
     assert!(harness.errors().is_empty(), "errors before the loss: {:?}", harness.errors());
     let old_id = host(&harness.ctx).expect("the host").gpu.id;
+    let open_tab = with_tab_state::<LevelView, _>(&harness.ctx, LEVEL_KEY, |view| view.clone());
+    let camera_before = open_tab.0.lock().unwrap_or_else(PoisonError::into_inner).camera.expect("the open level has a camera");
     // An object view's claim taken on the first device, let go of after the
     // recovery: its token must reach the new host's queue.
     let owner = GpuOwner::default();
@@ -373,6 +375,15 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     assert!(failed, "egui's upload on the lost device is reported as failed");
     println!("{name}: {} errors on the lost device let go of", harness.watch.ignored.load(Ordering::Relaxed));
 
+    // During failed replacement attempts eframe has no render state. The
+    // logic hook must leave the host and the open CPU scene in place.
+    let old_host = host(&harness.ctx).expect("the host before recovery");
+    for _ in 0..3 {
+        assert!(!sync_render_state(&harness.ctx, None, harness.generation));
+        assert!(Arc::ptr_eq(&old_host, &host(&harness.ctx).expect("the retained host")));
+    }
+    drop(old_host);
+
     // The recovery, as eframe does it, then the app's hook at the next pass.
     let Some(second) = crate::app::tests::shots::wgpu_render_state() else { panic!("no second device") };
     harness.watch = watch(&second.device);
@@ -382,6 +393,14 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     assert!(harness.ctx.reupload_all_textures() > 0, "the managed textures are queued again");
     harness.settle(&mut views);
     let after = harness.screen();
+    let resumed_tab = with_tab_state::<LevelView, _>(&harness.ctx, LEVEL_KEY, |view| view.clone());
+    assert!(Arc::ptr_eq(&resumed_tab.0, &open_tab.0), "recovery kept the open tab");
+    {
+        let tab = resumed_tab.0.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(Arc::ptr_eq(tab.loaded.as_ref().expect("the level is still open"), &loaded), "recovery kept the loaded level and its selection");
+        assert_eq!(tab.camera, Some(camera_before), "recovery kept the camera");
+        assert!(tab.job.is_none(), "recovery did not start another load");
+    }
     let new_host = host(&harness.ctx).expect("the host");
     assert_ne!(new_host.gpu.id, old_id, "the host draws on the new device");
     assert_eq!(generation(&harness.ctx), Some(1), "installed for the recovery's generation");
