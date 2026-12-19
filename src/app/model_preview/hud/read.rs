@@ -46,6 +46,11 @@ impl ScreenMode {
         }
     }
 
+    /// Whether other players share the screen.
+    pub(crate) fn is_split(self) -> bool {
+        self.split() != [1.0, 1.0]
+    }
+
     /// The conditions that hold in this mode: Reach's `chud_state_enum`
     /// one, then Halo 3's `window state` bits for it (480p and 480i both
     /// standard).
@@ -705,12 +710,13 @@ impl Curvature {
 
 impl HudGlobals {
     /// A game's with no HUD globals tag (Halo 2, CE): a flat screen in each
-    /// mode, `high` units high and as wide as the mode's shape, finished by
-    /// `finish`.
-    pub(crate) fn flat(high: f32, finish: impl Fn(Curvature) -> Curvature) -> Self {
+    /// mode, as many units high as `high` says and as wide as the mode's
+    /// shape, finished by `finish`.
+    pub(crate) fn flat(high: impl Fn(ScreenMode) -> f32, finish: impl Fn(Curvature) -> Curvature) -> Self {
         let curvatures = ScreenMode::ALL
             .into_iter()
             .map(|mode| {
+                let high = high(mode);
                 finish(Curvature {
                     modes: ScreenModes::of(&[mode]),
                     virtual_size: [(high * mode.aspect()).round(), high],

@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock};
 use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
 use super::read::{
-    Base, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Placement, PlacementWrite, ScreenModes, TextFormat, Widget,
+    Base, Condition, Curvature, FieldsAt, HudDefinition, HudGlobals, Placement, PlacementWrite, ScreenMode, ScreenModes, TextFormat, Widget,
     WidgetKind, color_of, point_of,
 };
 use super::pass::HudPass;
@@ -102,7 +102,7 @@ void main() {
 /// 0.5`, fits at half its texels), the anchors in from the
 /// window's edges by [`ANCHOR_INSET`].
 pub(crate) fn ce_hud_globals() -> HudGlobals {
-    HudGlobals::flat(UNITS_HIGH, |screen| Curvature {
+    HudGlobals::flat(|_| UNITS_HIGH, |screen| Curvature {
         anchor_inset: ANCHOR_INSET,
         sensor_origin: [ANCHOR_INSET[0], UNITS_HIGH - ANCHOR_INSET[1]],
         ..screen
@@ -111,11 +111,12 @@ pub(crate) fn ce_hud_globals() -> HudGlobals {
 
 /// The HUD in `tag`, a unit's, a weapon's or the grenades', with a weapon
 /// HUD's child HUDs (`reader` loads them) after its own elements.
-pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefinition {
+pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile, mode: ScreenMode) -> HudDefinition {
     let mut hud = Hud {
         digit_cell: hud_digits(reader)
             .and_then(|(_, digits)| digits.root().read_int_any("bitmap digit width"))
             .map_or(0.0, |width| width as f32),
+        split: mode.is_split(),
         ..Hud::default()
     };
     let root = Fields::of(tag.root());
@@ -173,8 +174,8 @@ pub(crate) fn hud_digits(reader: &TagReader) -> Option<(String, Arc<TagFile>)> {
 }
 
 /// The CE HUD at `path`, whichever of the three groups it is.
-pub(crate) fn load_ce_hud(reader: &TagReader, path: &str) -> Option<HudDefinition> {
-    load_ce_hud_tag(reader, path).map(|tag| read_ce_hud_definition(reader, &tag))
+pub(crate) fn load_ce_hud(reader: &TagReader, path: &str, mode: ScreenMode) -> Option<HudDefinition> {
+    load_ce_hud_tag(reader, path).map(|tag| read_ce_hud_definition(reader, &tag, mode))
 }
 
 /// The CE HUD interface at `path`, whichever of the three it is.
@@ -310,6 +311,9 @@ struct Hud {
     digit_cell: f32,
     /// The child HUD being read, whose path its widgets' fields carry.
     child: Option<String>,
+    /// Read for a split screen, whose own elements show in place of the
+    /// full screen's.
+    split: bool,
 }
 
 impl Hud {
@@ -385,17 +389,19 @@ impl Hud {
             let anchor = item.option("anchor", 0);
             if anchor == "from parent" || anchor.is_empty() { parent.clone() } else { anchor }
         };
-        let fullscreen = |item: &Fields<'_>| item.option("can use on map type", 0) != "splitscreen";
-        for (index, item) in root.block("static elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
+        // Made for the other kind of screen, full or split.
+        let other = if self.split { "fullscreen" } else { "splitscreen" };
+        let fits = |item: &Fields<'_>| item.option("can use on map type", 0) != other;
+        for (index, item) in root.block("static elements").iter().enumerate().filter(|(_, item)| fits(item)) {
             let widget = element(item, &format!("static {index}"), &anchor_of(item), ("static elements", index), "");
             self.add("weapon", self.at(widget, &[("static elements", index)], None));
         }
-        for (index, item) in root.block("meter elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
+        for (index, item) in root.block("meter elements").iter().enumerate().filter(|(_, item)| fits(item)) {
             let input = format!("weapon {}", item.option("state attached to", 0));
             let widget = element(item, &format!("meter {index}"), &anchor_of(item), ("meter elements", index), &input);
             self.add("weapon", self.at(widget, &[("meter elements", index)], None));
         }
-        for (index, item) in root.block("number elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
+        for (index, item) in root.block("number elements").iter().enumerate().filter(|(_, item)| fits(item)) {
             // Divided by the clip size, a count of magazines.
             let input = if item.flag("weapon specific flags", "divide number by clip size") {
                 "weapon magazines".to_owned()
@@ -406,7 +412,7 @@ impl Hud {
             let widget = self.at(widget, &[("number elements", index)], None);
             self.add("weapon", self.shift_number(widget));
         }
-        for (index, item) in root.block("overlay elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
+        for (index, item) in root.block("overlay elements").iter().enumerate().filter(|(_, item)| fits(item)) {
             let bitmap = item.reference("Overlay bitmap");
             let anchor = anchor_of(item);
             for (part, overlay) in item.block("Overlays").iter().enumerate().filter(|(_, overlay)| shown_at_rest(overlay)) {
@@ -419,7 +425,7 @@ impl Hud {
         // mask's alpha darkens: its colours (a grey plate round a white
         // frame) never show, so it draws black.
         for (index, effect) in root.block("screen effect").iter().enumerate() {
-            let Some(bitmap) = effect.reference("mask (fullscreen)") else { continue };
+            let Some(bitmap) = effect.reference(if self.split { "mask (splitscreen)" } else { "mask (fullscreen)" }) else { continue };
             let black = CeLook::Tint([0.0, 0.0, 0.0, 1.0]);
             let mut widget = widget(effect, &format!("scope mask {index}"), "center", bitmap, black, ("screen effect", index));
             widget.base.fills_screen = true;
@@ -432,7 +438,7 @@ impl Hud {
             self.add("scope", Some(widget));
         }
         for (index, crosshair) in root.block("crosshairs").iter().enumerate() {
-            if crosshair.option("crosshair type", 0) != "aim" || !fullscreen(crosshair) {
+            if crosshair.option("crosshair type", 0) != "aim" || !fits(crosshair) {
                 continue;
             }
             let bitmap = crosshair.reference("Crosshair bitmap");

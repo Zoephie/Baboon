@@ -126,6 +126,13 @@ impl HudText {
         Self { fonts, messages }
     }
 
+    /// Writes every font `by` times the size.
+    pub(crate) fn scale(&mut self, by: f32) {
+        for font in self.fonts.values_mut() {
+            font.units_per_texel *= by;
+        }
+    }
+
     /// What a text widget shows: its message, or for a number, `value`
     /// (its scalar output), written as `format` says.
     pub(crate) fn string(&self, input: &str, format: TextFormat, value: f32) -> String {
@@ -246,7 +253,16 @@ fn ce_digits(reader: &TagReader) -> Option<HudFont> {
     // Each sprite's own image of the bitmap, read once each.
     let mut images: HashMap<i16, Option<Arc<Image>>> = HashMap::new();
     let int = |name: &str| root.read_int_any(name).and_then(|value| i32::try_from(value).ok()).unwrap_or(0);
-    let advance = int("screen digit width") * texels;
+    // A point and a colon are narrower than a digit.
+    let digit = int("screen digit width");
+    let advance_of = |character| {
+        let width = match character {
+            '.' => int("decimal point width"),
+            ':' => int("colon width"),
+            _ => digit,
+        };
+        if width == 0 { digit * texels } else { width * texels }
+    };
     let nudge = [int("x offset") * texels, int("y offset") * texels];
     let mut glyphs = HashMap::new();
     let mut ascent = 0;
@@ -274,7 +290,7 @@ fn ce_digits(reader: &TagReader) -> Option<HudFont> {
         ascent = ascent.max(height_texels);
         glyphs.insert(
             character,
-            Glyph { advance, width, height, origin: [nudge[0], height_texels - nudge[1]], rgba },
+            Glyph { advance: advance_of(character), width, height, origin: [nudge[0], height_texels - nudge[1]], rgba },
         );
     }
     glyphs.remove(&' ');

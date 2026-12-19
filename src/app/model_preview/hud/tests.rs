@@ -324,7 +324,7 @@ fn halo_2s_master_chief_hud_reads_and_lays_out() {
     };
     let reader = crate::app::model_preview::load::TagReader::new(&source);
     let tag = h2_hud(&reader, "masterchief", r"objects\characters\unsc\masterchief\masterchief");
-    let hud = super::read_h2::read_h2_hud_definition(&tag);
+    let hud = super::read_h2::read_h2_hud_definition(&tag, super::read::ScreenMode::FullscreenWide);
     let widget = |name: &str| {
         hud.collections
             .iter()
@@ -391,7 +391,7 @@ fn halo_ces_unit_and_weapon_huds_read_their_elements() {
     use crate::app::model_preview::load::TagReader;
     let Some(source) = kit_source(GameId::HaloCe) else { return };
     let reader = TagReader::new(&source);
-    let unit = load_ce_hud(&reader, r"ui\hud\cyborg").expect("the Cyborg's HUD");
+    let unit = load_ce_hud(&reader, r"ui\hud\cyborg", super::read::ScreenMode::FullscreenWide).expect("the Cyborg's HUD");
     let shield = unit
         .collections
         .iter()
@@ -409,7 +409,7 @@ fn halo_ces_unit_and_weapon_huds_read_their_elements() {
     assert_eq!(sensor.widgets[0].base.placements[0].offset, [20.0, 20.0]);
     // The assault rifle's HUD and its child's: statics, overlays and its
     // aiming crosshair at the centre.
-    let weapon = load_ce_hud(&reader, r"weapons\assault rifle\assault rifle").expect("the rifle's HUD");
+    let weapon = load_ce_hud(&reader, r"weapons\assault rifle\assault rifle", super::read::ScreenMode::FullscreenWide).expect("the rifle's HUD");
     let names: Vec<&str> = weapon.collections.iter().map(|collection| collection.base.name.as_str()).collect();
     assert!(names.contains(&"weapon") && names.contains(&"crosshair"), "{names:?}");
     // Its total ammo, from the child HUD, starts a digit cell (24) left of
@@ -430,8 +430,68 @@ fn halo_ces_unit_and_weapon_huds_read_their_elements() {
     let text = super::text::HudText::read(&reader, &weapon, &super::read_ce::ce_hud_globals());
     let image = text.image(0, "0123456789").expect("the digits");
     assert!(image.size[0] > 9.0 * 18.0 && image.size[0] < 9.0 * 18.0 + 48.0, "{:?}", image.size);
+    // A point is narrower than a digit (12 to 18).
+    let width = |written: &str| text.image(0, written).expect("the digits").size[0];
+    assert_eq!(width("1.1") - width("11"), 12.0);
+    // Split screen shows its own numbers in place of the full screen's.
+    let split = load_ce_hud(&reader, r"weapons\assault rifle\assault rifle", super::read::ScreenMode::Halfscreen).expect("the rifle's HUD");
+    let offsets: Vec<_> = split
+        .collections
+        .iter()
+        .flat_map(|collection| &collection.widgets)
+        .filter(|widget| matches!(widget.kind, super::read::WidgetKind::Text { .. }))
+        .map(|widget| widget.base.placements[0].offset)
+        .collect();
+    assert!(!offsets.is_empty() && offsets != [[34.0, 6.0]], "{offsets:?}");
 }
 
+/// A Halo 2 widget draws the sequence, font and text size it names for the
+/// screen it is on: split screen's are its own, and -1 draws nothing.
+#[test]
+fn halo_2s_split_screens_have_sprites_and_text_of_their_own() {
+    use super::read::{ScreenMode, WidgetKind};
+    use blam_tags::TagFieldData;
+    let mut tag = blam_tags::TagFile::new(crate::app::loose_fixture::definition("halo2_mcc", "new_hud_definition")).unwrap();
+    for block in ["bitmap widgets", "text widgets"] {
+        tag.root_mut().field_path_mut(block).unwrap().as_block_mut().unwrap().add_element();
+    }
+    let mut set = |path: &str, value: TagFieldData| {
+        tag.root_mut().field_path_mut(path).unwrap_or_else(|| panic!("no {path}")).set(value).unwrap();
+    };
+    let plate = blam_tags::TagReferenceData { group_tag_and_name: Some((u32::from_be_bytes(*b"bitm"), "ui\\plate".to_owned())) };
+    set("bitmap widgets[0]/bitmap", TagFieldData::TagReference(plate));
+    set("bitmap widgets[0]/fullscreen sequence index", TagFieldData::CharInteger(2));
+    set("bitmap widgets[0]/halfscreen sequence index", TagFieldData::CharInteger(7));
+    set("bitmap widgets[0]/quarterscreen sequence index", TagFieldData::CharInteger(-1));
+    set("text widgets[0]/halfscreen scale", TagFieldData::Real(0.75));
+    set("text widgets[0]/halfscreen font index", TagFieldData::CharEnum { value: 1, name: None });
+    let read = |mode: ScreenMode| {
+        let hud = super::read_h2::read_h2_hud_definition(&tag, mode);
+        let (mut sprite, mut text) = (None, None);
+        for widget in hud.collections.iter().flat_map(|collection| &collection.widgets) {
+            match &widget.kind {
+                WidgetKind::Bitmap { bitmap, sequence, .. } => sprite = bitmap.as_ref().map(|_| *sequence),
+                WidgetKind::Text { font, .. } => {
+                    let placement = super::layout::placement_for(&widget.base.placements, mode).unwrap();
+                    text = Some((*font, super::layout::scale_of(placement)));
+                }
+            }
+        }
+        (sprite, text)
+    };
+    assert_eq!(read(ScreenMode::FullscreenWide), (Some(2), Some((6, [1.0, 1.0]))));
+    assert_eq!(read(ScreenMode::Halfscreen), (Some(7), Some((8, [0.75, 0.75]))));
+    assert_eq!(read(ScreenMode::QuarterscreenWide), (None, Some((6, [1.0, 1.0]))));
+    // A window of a split screen is half the original's 480 units high, and
+    // keeps the full screen's margins.
+    let globals = super::read_h2::h2_hud_globals();
+    let full = globals.curvature(ScreenMode::FullscreenWide);
+    let half = globals.curvature(ScreenMode::Halfscreen);
+    let quarter = globals.curvature(ScreenMode::QuarterscreenWide);
+    assert_eq!((full.virtual_size, full.anchor_inset), ([1707.0, 960.0], [48.0, 48.0]));
+    assert_eq!((half.virtual_size, half.anchor_inset), ([853.0, 240.0], [24.0, 24.0]));
+    assert_eq!((quarter.virtual_size, quarter.anchor_inset), ([427.0, 240.0], [24.0, 24.0]));
+}
 
 /// With `BLAM_TEST_H2EK`: Halo 2's widget effects scale, turn and move a
 /// widget by their functions, read with the game values its inputs name.
@@ -444,7 +504,7 @@ fn halo_2s_widget_effects_scale_turn_and_move() {
     let reader = crate::app::model_preview::load::TagReader::new(&source);
     let effect = |path: (&str, &str), name: &str| {
         let tag = h2_hud(&reader, path.0, path.1);
-        let hud = super::read_h2::read_h2_hud_definition(&tag);
+        let hud = super::read_h2::read_h2_hud_definition(&tag, super::read::ScreenMode::FullscreenWide);
         let widget = hud.collections.iter().flat_map(|collection| &collection.widgets).find(|widget| widget.base.name == name).unwrap();
         (widget.base.clone(), widget.base.h2_effect.clone().expect("an effect"))
     };
@@ -480,7 +540,7 @@ fn halo_2_and_ce_widgets_name_the_fields_a_move_writes() {
     if let Some(source) = kit_source(GameId::Halo2) {
         let reader = TagReader::new(&source);
         let tag = h2_hud(&reader, "battle_rifle", r"objects\weapons\rifle\battle_rifle\battle_rifle");
-        let hud = super::read_h2::read_h2_hud_definition(&tag);
+        let hud = super::read_h2::read_h2_hud_definition(&tag, super::read::ScreenMode::FullscreenWide);
         let meter = find(&hud, "ammo_meter_single");
         // Each screen mode's offset and registration point, of the widget.
         let fullscreen = &meter.base.placements[0];
@@ -492,7 +552,7 @@ fn halo_2_and_ce_widgets_name_the_fields_a_move_writes() {
     }
     if let Some(source) = kit_source(GameId::HaloCe) {
         let reader = TagReader::new(&source);
-        let unit = super::read_ce::load_ce_hud(&reader, r"ui\hud\cyborg").unwrap();
+        let unit = super::read_ce::load_ce_hud(&reader, r"ui\hud\cyborg", super::read::ScreenMode::FullscreenWide).unwrap();
         // The shield meter, a fixed run of the unit HUD's fields: its
         // anchor offset counts inward from the right edge.
         let shield = find(&unit, "shield meter");
@@ -501,7 +561,7 @@ fn halo_2_and_ce_widgets_name_the_fields_a_move_writes() {
         assert!(shield.base.fields_at.as_deref().is_some_and(|at| at.steps.is_empty() && at.run.is_some()));
         // The rifle's ammo count is its child HUD's, a digit cell left of
         // its anchor offset of 58.
-        let weapon = super::read_ce::load_ce_hud(&reader, r"weapons\assault rifle\assault rifle").unwrap();
+        let weapon = super::read_ce::load_ce_hud(&reader, r"weapons\assault rifle\assault rifle", super::read::ScreenMode::FullscreenWide).unwrap();
         let count = find(&weapon, "number 0");
         let placement = &count.base.placements[0];
         assert_eq!(placement.write.as_deref().unwrap().stored(placement.offset), [58.0, 6.0]);

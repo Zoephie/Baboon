@@ -77,6 +77,17 @@ impl HudKind {
             _ => HudKind::Chud,
         }
     }
+
+    /// The screen mode standing for those a HUD reads the same in as
+    /// `mode`: Halo 2's and CE's name other sprites in split screen, where
+    /// the rest read one HUD and place it by mode.
+    fn read_as(self, mode: ScreenMode) -> ScreenMode {
+        match (self, mode) {
+            (Self::Chud, _) | (_, ScreenMode::FullscreenStandard) => ScreenMode::FullscreenWide,
+            (_, ScreenMode::QuarterscreenStandard) => ScreenMode::QuarterscreenWide,
+            (_, mode) => mode,
+        }
+    }
 }
 
 impl HudPreviewState {
@@ -107,13 +118,13 @@ fn hud_group_name(group: u32) -> Option<&'static str> {
 
 /// The HUD definition at `path`, a `chud_definition` or in Halo 2 a
 /// `new_hud_definition`, read.
-fn load_hud(reader: &TagReader, path: &str, kind: HudKind) -> Option<HudDefinition> {
+fn load_hud(reader: &TagReader, path: &str, kind: HudKind, mode: ScreenMode) -> Option<HudDefinition> {
     match kind {
         HudKind::H2 => {
             let tag = reader.load(path, "new_hud_definition", *b"nhdt").ok()?;
-            Some(super::read_h2::read_h2_hud_definition(&tag))
+            Some(super::read_h2::read_h2_hud_definition(&tag, mode))
         }
-        HudKind::Ce => super::read_ce::load_ce_hud(reader, path),
+        HudKind::Ce => super::read_ce::load_ce_hud(reader, path, mode),
         HudKind::Chud => {
             let tag = reader.load(path, "chud_definition", *b"chdt").ok()?;
             Some(read_hud_definition(reader, &tag))
@@ -224,6 +235,8 @@ struct Built {
     other_huds: Vec<String>,
     /// The skin read.
     skin: usize,
+    /// The screen mode it was read for ([`HudKind::read_as`]).
+    read_as: ScreenMode,
     /// The unsaved HUD definitions it read in place of their files.
     live: Vec<(String, ContentStamp)>,
     /// The weapons a biped's HUD shows it holding, in hand and on its back.
@@ -814,15 +827,24 @@ struct HudPage<'a> {
     weapon: Option<&'a str>,
 }
 
+/// The state of the page a build is for.
+#[derive(Clone, Copy)]
+struct Shown {
+    revision: DrawRevision,
+    skin: usize,
+    /// As [`HudKind::read_as`] gives it.
+    mode: ScreenMode,
+}
+
 fn build(
     tag: &TagFile,
     page: Option<HudPage<'_>>,
     hud_path: Option<&str>,
     weapons: &Weapons,
     reads: Reads<'_>,
-    revision: DrawRevision,
-    skin: usize,
+    shown: Shown,
 ) -> Built {
+    let Shown { revision, skin, mode } = shown;
     let Reads { source, live } = reads;
     let reader = TagReader::new(source);
     let kind = HudKind::of(source.game());
@@ -837,11 +859,11 @@ fn build(
     let mut other_huds = Vec::new();
     let mut hud = match hud_path {
         None => match kind {
-            HudKind::H2 => super::read_h2::read_h2_hud_definition(tag),
-            HudKind::Ce => super::read_ce::read_ce_hud_definition(&reader, tag),
+            HudKind::H2 => super::read_h2::read_h2_hud_definition(tag, mode),
+            HudKind::Ce => super::read_ce::read_ce_hud_definition(&reader, tag, mode),
             HudKind::Chud => read_hud_definition(&reader, tag),
         },
-        Some(path) => load_hud(&reader, path, kind).unwrap_or_default(),
+        Some(path) => load_hud(&reader, path, kind, mode).unwrap_or_default(),
     };
     // The weapon the HUD is for rests at its least bloom: the page's own
     // weapon, the one a biped holds, or the one naming a HUD's own page.
@@ -874,7 +896,7 @@ fn build(
         let Some(chud) = super::sources::weapon_hud(&weapon) else {
             continue;
         };
-        let Some(mut read) = load_hud(&reader, &chud, kind) else {
+        let Some(mut read) = load_hud(&reader, &chud, kind, mode) else {
             continue;
         };
         *weapon_hud = Some(chud);
@@ -897,7 +919,7 @@ fn build(
     if kind == HudKind::Ce
         && hud_path.is_some()
         && let Some(path) = super::sources::ce_grenade_hud(&reader)
-        && let Some(mut read) = load_hud(&reader, &path, kind)
+        && let Some(mut read) = load_hud(&reader, &path, kind, mode)
     {
         hud.collections.append(&mut read.collections);
         other_huds.push(path);
@@ -953,6 +975,10 @@ fn build(
                     // its outline.
                     if widget.base.ce.is_some() {
                         image.reach = image.size;
+                    }
+                    if kind == HudKind::H2 && mode.is_split() {
+                        image.size = image.size.map(|side| side * super::read_h2::SPLIT_ART);
+                        image.reach = image.reach.map(|side| side * super::read_h2::SPLIT_ART);
                     }
                     image
                 };
@@ -1013,7 +1039,10 @@ fn build(
             }
         }
     }
-    let text = HudText::read(&reader, &hud, &globals);
+    let mut text = HudText::read(&reader, &hud, &globals);
+    if kind == HudKind::H2 && mode.is_split() {
+        text.scale(super::read_h2::SPLIT_ART);
+    }
     Built {
         revision,
         kind,
@@ -1030,6 +1059,7 @@ fn build(
         },
         other_huds,
         skin,
+        read_as: mode,
         live: live.iter().map(|(path, stamp, _)| (path.clone(), *stamp)).collect(),
         weapons: weapons.clone(),
         weapon_huds,
@@ -1062,11 +1092,16 @@ pub(in crate::app) fn draw_hud_preview(
         return;
     };
     let skin = state.skin.unwrap_or(0);
+    let mode = HudKind::of(source.game()).read_as(state.mode);
     take_finished(ui.ctx(), state);
     if state.pending.is_none()
         && state.failed != Some(revision)
         && state.built.as_ref().is_none_or(|built| {
-            built.revision != revision || built.hud_path.is_some() || built.skin != skin || !same_live(&built.live, &state.live)
+            built.revision != revision
+                || built.hud_path.is_some()
+                || built.skin != skin
+                || built.read_as != mode
+                || !same_live(&built.live, &state.live)
         })
     {
         let job = BuildJob {
@@ -1077,8 +1112,7 @@ pub(in crate::app) fn draw_hud_preview(
             source: source.clone(),
             // A CE weapon HUD's held children draw their unsaved edits.
             live: state.live.clone(),
-            revision,
-            skin,
+            shown: Shown { revision, skin, mode },
         };
         start_build(ui.ctx(), state, job);
     }
@@ -1096,8 +1130,7 @@ struct BuildJob {
     weapons: Weapons,
     source: TagSource,
     live: Vec<(String, ContentStamp, Arc<TagFile>)>,
-    revision: DrawRevision,
-    skin: usize,
+    shown: Shown,
 }
 
 /// A finished build, and the weapon it found for a HUD's own page.
@@ -1131,9 +1164,9 @@ fn start_build(ctx: &egui::Context, state: &mut HudPreviewState, job: BuildJob) 
     };
     let (send, receive) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
-    let revision = job.revision;
+    let revision = job.shown.revision;
     crate::app::shell::worker::spawn_background("Building the HUD Preview", move || {
-        let BuildJob { tag, page, hud_path, weapons, source, live, revision, skin } = job;
+        let BuildJob { tag, page, hud_path, weapons, source, live, shown } = job;
         // The weapon whose HUD a HUD page is, found once a page: among the
         // weapons the kit's reference index names, or by searching the
         // kit before the index is built.
@@ -1156,7 +1189,7 @@ fn start_build(ctx: &egui::Context, state: &mut HudPreviewState, job: BuildJob) 
             (path.clone(), weapon)
         });
         let page = page_weapon.as_ref().map(|(path, weapon)| HudPage { path, weapon: weapon.as_deref() });
-        let built = build(&tag, page, hud_path.as_deref(), &weapons, Reads { source: &source, live: &live }, revision, skin);
+        let built = build(&tag, page, hud_path.as_deref(), &weapons, Reads { source: &source, live: &live }, shown);
         if send.send(Finished { built, page_weapon }).is_ok() {
             ctx.request_repaint();
         }
@@ -1174,6 +1207,12 @@ fn take_finished(ctx: &egui::Context, state: &mut HudPreviewState) {
             state.pending = None;
             if page_weapon.is_some() {
                 state.page_weapon = page_weapon;
+            }
+            // CE's split screen has other elements, so what was picked or
+            // hidden by its place is another's now.
+            if built.kind == HudKind::Ce && state.built.as_ref().is_some_and(|last| last.read_as != built.read_as) {
+                (state.selected, state.group_picked) = (None, None);
+                state.hidden = Default::default();
             }
             state.built = Some(built);
             rest_values(state);
@@ -1254,6 +1293,7 @@ pub(in crate::app) fn draw_object_hud_preview(
         return;
     };
     let skin = state.skin.unwrap_or(choice.skin);
+    let mode = HudKind::of(source.game()).read_as(state.mode);
     let path = choice.path.clone();
     take_finished(ui.ctx(), state);
     if state.pending.is_none()
@@ -1262,6 +1302,7 @@ pub(in crate::app) fn draw_object_hud_preview(
             built.revision != revision
                 || built.hud_path.as_deref() != Some(path.as_str())
                 || built.skin != skin
+                || built.read_as != mode
                 || built.weapons != state.weapons
                 || !same_live(&built.live, &state.live)
         })
@@ -1273,8 +1314,7 @@ pub(in crate::app) fn draw_object_hud_preview(
             weapons: state.weapons.clone(),
             source: source.clone(),
             live: state.live.clone(),
-            revision,
-            skin,
+            shown: Shown { revision, skin, mode },
         };
         start_build(ui.ctx(), state, job);
     }

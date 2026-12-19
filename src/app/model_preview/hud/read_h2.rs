@@ -63,6 +63,22 @@ pub(crate) const NHDT: u32 = u32::from_be_bytes(*b"nhdt");
 
 /// A unit's share of the screen's height.
 pub(crate) const UNITS_HIGH: f32 = 960.0;
+
+/// How a split screen's units compare with the full screen's: a unit is
+/// the original game's, a 480th of the whole television's height, where
+/// MCC's full screen halved it for art at twice the size. So a player's
+/// window is 240 high, and art is half as many units as full screen.
+///
+/// Read from the shipped tags, not measured in game: their split offsets
+/// are half the full screen's (an ammo meter 205 wide sits at -204, and at
+/// -98 in split screen), and the two sides of a scope, 94 wide, meet only
+/// drawn 47 wide.
+pub(crate) const SPLIT_ART: f32 = 0.5;
+
+/// The units a player's window is high in `mode`.
+fn units_high(mode: ScreenMode) -> f32 {
+    if mode.is_split() { UNITS_HIGH * SPLIT_ART / mode.split()[1] } else { UNITS_HIGH }
+}
 /// How far in from the screen's edges the anchors sit, in units.
 pub(crate) const ANCHOR_INSET: f32 = 48.0;
 /// How far below the screen's centre the crosshair and lock-on anchors
@@ -85,23 +101,27 @@ const MODES: [(&str, ScreenModes); 3] = [
     ("quarterscreen", ScreenModes::of(&[ScreenMode::QuarterscreenWide, ScreenMode::QuarterscreenStandard])),
 ];
 
-/// `tag`, a Halo 2 `new_hud_definition`.
-pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
+/// `tag`, a Halo 2 `new_hud_definition`, with the sprites, fonts and text
+/// sizes its widgets name for the screen `mode`: split screen has smaller
+/// ones of its own.
+pub(crate) fn read_h2_hud_definition(tag: &TagFile, mode: ScreenMode) -> HudDefinition {
     let root = tag.root();
+    let split = MODES.iter().find(|(_, modes)| modes.covers(mode)).map_or("fullscreen", |(name, _)| name);
+    let (sequence_field, font_field) = (format!("{split} sequence index"), format!("{split} font index"));
     let mut hud = HudDefinition::default();
     for (index, widget) in elements(root, "bitmap widgets").into_iter().enumerate() {
         let flip = |flag| has_flag(widget, "flags", flag);
+        // No sequence (-1, the scoreboard's in quarter screen) draws
+        // nothing there.
+        let sequence = usize::try_from(widget.read_int_any(&sequence_field).unwrap_or(0)).ok();
         hud.add(
             &enum_name(widget, "anchor"),
             Widget {
                 source: ("bitmap widgets", index),
                 base: read_base(widget, true, ("bitmap widgets", index)),
                 kind: WidgetKind::Bitmap {
-                    bitmap: ref_path(widget, "bitmap"),
-                    sequence: widget
-                        .read_int_any("fullscreen sequence index")
-                        .and_then(|value| usize::try_from(value).ok())
-                        .unwrap_or(0),
+                    bitmap: sequence.and_then(|_| ref_path(widget, "bitmap")),
+                    sequence: sequence.unwrap_or(0),
                     manual: None,
                     mirror_horizontal: flip("(scope) mirror horizontally"),
                     mirror_vertical: flip("(scope) mirror vertically"),
@@ -122,7 +142,7 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
                     // The engine's font slot, a line of `font_table.txt`:
                     // `default` is the full screen HUD message font (6),
                     // `number font` the HUD number font (8).
-                    font: if enum_name(widget, "fullscreen font index") == "number font" { 8 } else { 6 },
+                    font: if enum_name(widget, &font_field) == "number font" { 8 } else { 6 },
                     input: widget.read_string_id("string").unwrap_or_default(),
                     format: TextFormat { number: has_flag(widget, "flags", "string is a number"), ..TextFormat::default() },
                 },
@@ -159,7 +179,8 @@ fn read_base(widget: TagStruct<'_>, registered: bool, at: (&'static str, usize))
                 anchor: anchor.clone(),
                 origin,
                 offset: point(widget, &format!("{mode} offset")),
-                scale: [0.0, 0.0],
+                // Text has a size of its own; sprites don't.
+                scale: if registered { [0.0; 2] } else { [widget.read_real(&format!("{mode} scale")).unwrap_or(0.0); 2] },
                 index,
                 templated: false,
                 // Each mode's offset and registration point, fields of the
@@ -339,15 +360,20 @@ fn unnamed_holding<'a>(widget: TagStruct<'a>, start: &str) -> Option<TagStruct<'
     })
 }
 
-/// Halo 2's screen in each mode: flat, a unit a 960th of the player's
-/// window's height, with nothing kept back for a title-safe area and the
-/// anchors inset instead.
+/// Halo 2's screen in each mode: flat, [`units_high`], with nothing kept
+/// back for a title-safe area and the anchors inset instead, by as much of
+/// the television in split screen as in full. The crosshair is as far down
+/// its window in each.
 pub(crate) fn h2_hud_globals() -> HudGlobals {
-    HudGlobals::flat(UNITS_HIGH, |screen| Curvature {
-        anchor_inset: [ANCHOR_INSET; 2],
-        sensor_origin: [ANCHOR_INSET, UNITS_HIGH - ANCHOR_INSET],
-        crosshair: [0.0, CROSSHAIR_DROP],
-        ..screen
+    HudGlobals::flat(units_high, |screen| {
+        let high = screen.virtual_size[1];
+        let inset = if high < UNITS_HIGH { ANCHOR_INSET * SPLIT_ART } else { ANCHOR_INSET };
+        Curvature {
+            anchor_inset: [inset; 2],
+            sensor_origin: [inset, high - inset],
+            crosshair: [0.0, CROSSHAIR_DROP * high / UNITS_HIGH],
+            ..screen
+        }
     })
 }
 
