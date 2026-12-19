@@ -31,19 +31,24 @@ impl Harness {
             .as_ref()
             .and_then(|recording| recording.wgpu.clone())
             .expect("a shooting harness (Harness::shooting)");
-        let started = Instant::now();
-        let image = loop {
-            let image = self.shoot_wgpu(&render_state);
-            if self.views_settled(&render_state) || started.elapsed() > SHOT_SETTLE {
-                break image;
-            }
-            self.frame(Vec::new());
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let image = self.shoot_settled(&render_state);
         if let Some(folder) = path.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
         image.save(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+
+    /// [`Harness::shoot_wgpu`], running frames until the views have settled.
+    fn shoot_settled(&mut self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
+        let started = Instant::now();
+        loop {
+            let image = self.shoot_wgpu(render_state);
+            if self.views_settled(render_state) || started.elapsed() > SHOT_SETTLE {
+                return image;
+            }
+            self.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Whether the last frame's views are drawn whole: none queued a paint
@@ -57,7 +62,7 @@ impl Harness {
         let idle = renderer
             .callback_resources
             .get::<blam_render::render::views::render_view::ViewportResources>()
-            .is_none_or(blam_render::render::views::render_view::ViewportResources::pipelines_idle);
+            .is_none_or(|resources| resources.pipelines_idle() && resources.hud_settled());
         idle && crate::app::model_preview::next::host::object_view::last_view_settled(&self.ctx)
     }
 }
@@ -1164,20 +1169,20 @@ fn a_hud_draws_the_same_after_a_lost_device() {
     h.idle(400);
     let [screen] = h.paint_callback_rects()[..] else { panic!("the HUD alone is painted") };
     // The screen's own pixels: the status line clears in its own time.
-    let hud = |h: &Harness, state: &eframe::egui_wgpu::RenderState| {
+    let hud = |h: &mut Harness, state: &eframe::egui_wgpu::RenderState| {
         let [left, top, width, height] = [screen.left(), screen.top(), screen.width(), screen.height()].map(|side| side as u32);
-        image::imageops::crop_imm(&h.shoot_wgpu(state), left, top, width, height).to_image()
+        image::imageops::crop_imm(&h.shoot_settled(state), left, top, width, height).to_image()
     };
-    let before = hud(&h, &first);
+    let before = hud(&mut h, &first);
     assert!(before.pixels().any(|pixel| pixel != before.get_pixel(0, 0)), "the HUD is drawn");
     h.idle(3);
-    assert!(before == hud(&h, &first), "it holds still with no loss");
+    assert!(before == hud(&mut h, &first), "it holds still with no loss");
 
     first.device.destroy();
     let second = wgpu_render_state().expect("a second device");
     assert!(host(&h, &second, 1), "installed again");
     h.idle(3);
-    assert!(before == hud(&h, &second), "the same picture on the new device");
+    assert!(before == hud(&mut h, &second), "the same picture on the new device");
 }
 
 /// Reach's assault rifle HUD in its HUD Preview tab, as `app_hud_ar.png` in
