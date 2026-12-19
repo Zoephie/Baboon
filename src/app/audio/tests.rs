@@ -318,7 +318,7 @@ fn stopping_a_failed_fmod_open_does_not_spend_the_next_play_on_its_error() {
         let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
         process_until_fmod_opened(&mut audio);
         assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1);
-        let actual = root.join("fmod/pc").display().to_string();
+        let actual = root.join("fmod").join("pc").display().to_string();
         assert!(audio.status_text().is_some_and(|reason| reason.contains(&actual)));
         assert!(audio.status_is_for(&a));
         for tab in [a.clone(), owner(1, "file:b.sound")] {
