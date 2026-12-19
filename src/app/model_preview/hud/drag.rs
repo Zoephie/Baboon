@@ -274,7 +274,9 @@ impl Drag {
                         (origin * 100.0).round() / 100.0
                     }
                 });
-                // Where that origin is, so the sprite stays put.
+                // Where that origin is, so the sprite stays put: to a tenth
+                // of a unit, where a move's offset is whole, or the sprite
+                // would jump by up to half a unit as its origin moved.
                 let moved = sprite.apply(std::array::from_fn(|axis| 0.5 + placement.origin[axis] * 0.5 * share[axis]));
                 let offset = self.hang.offset_to(moved);
                 let rest = self.hang.offset_to(self.point);

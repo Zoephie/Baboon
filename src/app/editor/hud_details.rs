@@ -241,9 +241,10 @@ fn draw_details_header(
     unsaveable: Option<&str>,
 ) {
     let confirm_id = egui::Id::unique(("hud_details_confirm_discard", key));
+    let game = cx.model.kit_index(kit).and_then(|index| cx.model.kits[index].source.as_ref()?.source.game());
     ui.horizontal(|ui| {
         let (icon, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(entry.group_tag), Some(GameId::HaloReach), icon);
+        crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(entry.group_tag), game, icon);
         let name = crate::core::tag_path::name(&entry.display_path);
         let width = (ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x)).max(40.0);
         let text = if dirty { format!("● {name}") } else { name.to_owned() };

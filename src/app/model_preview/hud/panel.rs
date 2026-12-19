@@ -235,6 +235,8 @@ struct Built {
     other_huds: Vec<String>,
     /// The skin read.
     skin: usize,
+    /// Every game state its widgets name, in order.
+    conditions: Vec<String>,
     /// The screen mode it was read for ([`HudKind::read_as`]).
     read_as: ScreenMode,
     /// The unsaved HUD definitions it read in place of their files.
@@ -246,7 +248,7 @@ struct Built {
     /// How long the HUD takes to boot up, in milliseconds.
     boot_length: f32,
     /// The grenades its grenade collections were drawn for, by name.
-    grenades: Vec<String>,
+    grenades: Arc<[String]>,
     hud: HudDefinition,
     globals: HudGlobals,
     images: HashMap<(usize, usize), WidgetImage>,
@@ -342,6 +344,8 @@ pub(in crate::app) struct HudPreviewState {
     drag: Option<Drag>,
     /// The last scene drawn, which a drag's first press is measured on.
     last_scene: Option<Arc<HudScene>>,
+    /// What that was built for, while nothing in it moves.
+    scene_for: Option<SceneFor>,
     /// Placements Edit mode moved, for the Details card's side to write.
     edits: Vec<HudPlacementEdit>,
     /// Why the last drag in Edit mode moved nothing.
@@ -493,6 +497,7 @@ impl Default for HudPreviewState {
             editing: false,
             drag: None,
             last_scene: None,
+            scene_for: None,
             edits: Vec::new(),
             notice: None,
             guides: Vec::new(),
@@ -665,6 +670,12 @@ impl HudPreviewState {
     /// For tests: nudges what is picked, as the arrow keys do in Edit mode.
     pub(in crate::app) fn nudge_for_test(&mut self, by: [f32; 2]) {
         nudge_picked(self, by);
+    }
+
+    /// For tests: the scene last drawn.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(in crate::app) fn scene_for_test(&self) -> Option<Arc<HudScene>> {
+        self.last_scene.clone()
     }
 
     /// For tests: the picked widget's offset, as the preview draws it.
@@ -1064,7 +1075,8 @@ fn build(
         weapons: weapons.clone(),
         weapon_huds,
         boot_length: super::layout::boot_length(&hud),
-        grenades,
+        conditions: hud.conditions(),
+        grenades: grenades.into(),
         hud,
         globals,
         images,
@@ -1214,7 +1226,16 @@ fn take_finished(ctx: &egui::Context, state: &mut HudPreviewState) {
                 (state.selected, state.group_picked) = (None, None);
                 state.hidden = Default::default();
             }
+            // A widget taken out of the HUD (or a HUD that no longer reads)
+            // can't stay picked, or be dragged.
+            let widgets = |collection: usize| built.hud.collections.get(collection).map(|group| group.widgets.len());
+            state.selected = state.selected.filter(|&(group, widget)| widgets(group).is_some_and(|count| widget < count));
+            state.group_picked = state.group_picked.filter(|&group| widgets(group).is_some());
+            state.drag = state.drag.take().filter(|drag| {
+                widgets(drag.collection).is_some_and(|count| drag.widget.is_none_or(|widget| widget < count))
+            });
             state.built = Some(built);
+            state.scene_for = None;
             rest_values(state);
             select_grenade(state);
         }
@@ -1255,7 +1276,8 @@ pub(in crate::app) fn has_object_huds(
     source: &TagSource,
     revision: DrawRevision,
 ) -> bool {
-    if holds_weapons && state.unit.is_none() {
+    // Again when the page's tag is renamed.
+    if holds_weapons && state.unit.as_deref() != Some(tag_path) {
         state.unit = Some(tag_path.to_owned());
     }
     if state.choices.as_ref().is_none_or(|(read, _)| *read != revision) {
@@ -1397,7 +1419,7 @@ fn select_grenade(state: &mut HudPreviewState) {
 /// back, whose HUDs show over its own; on any HUD with grenades, which one
 /// is selected.
 fn draw_weapons_card(ui: &mut Ui, state: &mut HudPreviewState) {
-    let grenades = state.built.as_ref().map_or(&[][..], |built| built.grenades.as_slice()).to_vec();
+    let grenades = state.built.as_ref().map_or_else(Default::default, |built| Arc::clone(&built.grenades));
     if state.unit.is_none() && grenades.is_empty() {
         return;
     }
@@ -1887,10 +1909,58 @@ fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), Wi
     texts
 }
 
+/// What a scene at rest was built for. A new reading of the HUD, or a move
+/// the preview makes to it, forgets it.
+struct SceneFor {
+    mode: ScreenMode,
+    hidden: HiddenLayers,
+    states: GameStates,
+    show_every_widget: bool,
+    values: Values,
+    animate: bool,
+    look: Look,
+    curved: bool,
+    lowered_crosshair: bool,
+    background: [f32; 3],
+    crisp_pixels: bool,
+}
+
+impl SceneFor {
+    fn of(state: &HudPreviewState, background: [f32; 3]) -> Self {
+        Self {
+            mode: state.mode,
+            hidden: state.hidden.clone(),
+            states: state.states.clone(),
+            show_every_widget: state.show_every_widget,
+            values: state.values.clone(),
+            animate: state.animate,
+            look: state.look,
+            curved: state.curved,
+            lowered_crosshair: state.lowered_crosshair,
+            background,
+            crisp_pixels: state.crisp_pixels,
+        }
+    }
+
+    /// Whether the page is as it was then.
+    fn is(&self, state: &HudPreviewState, background: [f32; 3]) -> bool {
+        self.mode == state.mode
+            && self.hidden == state.hidden
+            && self.states == state.states
+            && self.show_every_widget == state.show_every_widget
+            && self.values == state.values
+            && self.animate == state.animate
+            && self.look == state.look
+            && self.curved == state.curved
+            && self.lowered_crosshair == state.lowered_crosshair
+            && self.background == background
+            && self.crisp_pixels == state.crisp_pixels
+    }
+}
+
 /// Draws the screen in `view`, fitted to `fit` and zoomed as `state` has
 /// it; returns the widget under the pointer.
 fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) -> Option<(usize, usize)> {
-    let texts = write_texts(state.built.as_mut()?, &state.values);
     state.screen_rect = Some(view);
     // Zoomed in, a drag in View mode moves the screen; in Edit mode the
     // middle button does.
@@ -1924,7 +1994,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
     if state.editing {
         edit_step(ui, &response, rect, state);
     }
-    let built = state.built.as_ref()?;
+    let boot_length = state.built.as_ref()?.boot_length;
     let theme = crate::app::model_preview::common::grid::preview_background(ui.visuals());
     // The boot-up plays once, then the HUD stands booted.
     let now = ui.input(|input| input.time);
@@ -1936,7 +2006,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         state.clock_from = Some(now);
     }
     let clock = state.clock_from.map_or(f32::INFINITY, |from| ((now - from) * 1000.0) as f32);
-    let boot = state.boot_from.map(|from| ((now - from) * 1000.0) as f32).filter(|at| *at < built.boot_length);
+    let boot = state.boot_from.map(|from| ((now - from) * 1000.0) as f32).filter(|at| *at < boot_length);
     #[cfg(test)]
     let boot = state.boot_held.or(boot);
     if boot.is_some() {
@@ -1944,31 +2014,44 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
     } else {
         state.boot_from = None;
     }
-    let sources = HudSources {
-        hud: &built.hud,
-        globals: &built.globals,
-        images: &built.images,
-        elite_images: &built.elite_images,
-        texts: &texts,
-        passes: &built.passes,
-        h2_shading: &built.h2_shading,
-        h2_screen_readers: &built.h2_screen_readers,
+    let background = state.background.color(theme);
+    // At rest with nothing changed, the last scene is this one.
+    let still = boot.is_none() && clock.is_infinite() && state.drag.is_none();
+    let kept = state.last_scene.clone().filter(|_| still && state.scene_for.as_ref().is_some_and(|of| of.is(state, background)));
+    let scene = if let Some(scene) = kept {
+        scene
+    } else {
+        let texts = write_texts(state.built.as_mut()?, &state.values);
+        let built = state.built.as_ref()?;
+        let sources = HudSources {
+            hud: &built.hud,
+            globals: &built.globals,
+            images: &built.images,
+            elite_images: &built.elite_images,
+            texts: &texts,
+            passes: &built.passes,
+            h2_shading: &built.h2_shading,
+            h2_screen_readers: &built.h2_screen_readers,
+        };
+        let states = state.shown_states();
+        let settings = SceneSettings {
+            mode: state.mode,
+            hidden: &state.hidden,
+            states: &states,
+            values: &state.values,
+            motion: Motion { animate: state.animate, boot, clock },
+            look: state.look,
+            curved: state.curved,
+            lowered_crosshair: state.lowered_crosshair,
+            background,
+            crisp_pixels: state.crisp_pixels,
+        };
+        let scene = Arc::new(build_scene(&sources, &settings));
+        state.last_scene = Some(Arc::clone(&scene));
+        state.scene_for = (still && !scene.moving).then(|| SceneFor::of(state, background));
+        scene
     };
-    let states = state.shown_states();
-    let settings = SceneSettings {
-        mode: state.mode,
-        hidden: &state.hidden,
-        states: &states,
-        values: &state.values,
-        motion: Motion { animate: state.animate, boot, clock },
-        look: state.look,
-        curved: state.curved,
-        lowered_crosshair: state.lowered_crosshair,
-        background: state.background.color(theme),
-        crisp_pixels: state.crisp_pixels,
-    };
-    let scene = Arc::new(build_scene(&sources, &settings));
-    state.last_scene = Some(Arc::clone(&scene));
+    let built = state.built.as_ref()?;
     // Loops keep drawing; once every `time` animation on screen has
     // finished, the clock settles.
     if scene.moving {
@@ -2619,6 +2702,7 @@ fn nudge_picked(state: &mut HudPreviewState, by: [f32; 2]) {
         return;
     };
     placement.offset = [placement.offset[0] + by[0], placement.offset[1] + by[1]];
+    state.scene_for = None;
     let offset = placement.offset;
     let write = placement.write.clone();
     if let Some(target) = target_of(built, collection, widget) {
@@ -3137,13 +3221,17 @@ fn draw_game_state_card(ui: &mut Ui, state: &mut HudPreviewState) {
             groups.flat_map(|group| std::iter::once(&group.base).chain(group.widgets.iter().map(|widget| &widget.base))).collect()
         })
     };
-    let mut conditions: Vec<String> = match &picked {
-        None => built.hud.conditions(),
-        Some(bases) => bases.iter().flat_map(|base| base.states.conditions()).map(|condition| condition.name.clone()).collect(),
+    let mut conditions: Vec<&str> = match &picked {
+        None => built.conditions.iter().map(String::as_str).collect(),
+        Some(bases) => {
+            let named = bases.iter().flat_map(|base| base.states.conditions()).map(|condition| condition.name.as_str());
+            let mut named: Vec<&str> = named.collect();
+            named.sort_unstable();
+            named.dedup();
+            named
+        }
     };
-    conditions.sort();
-    conditions.dedup();
-    conditions.retain(|condition| !mode_conditions.contains(&condition.as_str()));
+    conditions.retain(|condition| !mode_conditions.contains(condition));
     let game_states = &mut state.states;
     let show_every_widget = &mut state.show_every_widget;
     let states_changed = *game_states != default_states() || *show_every_widget;
@@ -3158,12 +3246,12 @@ fn draw_game_state_card(ui: &mut Ui, state: &mut HudPreviewState) {
         if conditions.is_empty() {
             ui.weak(if picked.is_some() { "Shows in every game state." } else { "No widget depends on the game state." });
         }
-        for condition in &conditions {
+        for &condition in &conditions {
             let mut on = game_states.contains(condition);
-            let shown = ui.add_enabled_ui(!*show_every_widget, |ui| ui.baboon_checkbox(&mut on, condition.as_str())).inner;
+            let shown = ui.add_enabled_ui(!*show_every_widget, |ui| ui.baboon_checkbox(&mut on, condition)).inner;
             if shown.changed() {
                 if on {
-                    game_states.insert(condition.clone());
+                    game_states.insert(condition.to_owned());
                     state.clock_wanted = true;
                 } else {
                     game_states.remove(condition);
@@ -3267,7 +3355,8 @@ fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
 struct RowLook<'a> {
     indent: usize,
     open: Option<bool>,
-    hud: bool,
+    /// A whole HUD's row: the tag's group and game, for its icon.
+    hud: Option<(u32, Option<GameId>)>,
     name: &'a str,
     weak: bool,
     strong: bool,
@@ -3289,12 +3378,12 @@ const HUD_BUTTON_INSET: f32 = 4.0;
 const HUD_ROW_HEIGHT: f32 = crate::app::ui_kit::style::ICON_BUTTON_SIZE.y + 2.0 * HUD_BUTTON_INSET;
 
 fn draw_widget_row(ui: &mut Ui, look: &RowLook<'_>, shown: &mut bool) -> RowAction {
-    let height = if look.hud { HUD_ROW_HEIGHT } else { ROW_HEIGHT };
+    let height = if look.hud.is_some() { HUD_ROW_HEIGHT } else { ROW_HEIGHT };
     let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     let painter = ui.painter().clone();
     if look.picked {
         painter.rect_filled(row, 0.0, ui.visuals().selection.bg_fill);
-    } else if look.hud {
+    } else if look.hud.is_some() {
         painter.rect_filled(row, 0.0, foundation_section_bar());
     } else if response.hovered() {
         painter.rect_filled(row, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -3316,14 +3405,14 @@ fn draw_widget_row(ui: &mut Ui, look: &RowLook<'_>, shown: &mut bool) -> RowActi
         .new_child(egui::UiBuilder::new().max_rect(check_rect).layout(egui::Layout::left_to_right(egui::Align::Center)))
         .baboon_checkbox(shown, "");
     x += 24.0;
-    if look.hud {
+    if let Some((group, game)) = look.hud {
         let icon = Rect::from_center_size(egui::pos2(x + 8.0, row.center().y), Vec2::splat(16.0));
-        crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(u32::from_be_bytes(*b"chdt")), Some(GameId::HaloReach), icon);
+        crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(group), game, icon);
         x += 22.0;
     }
     let mut opened = false;
     let mut right = row.right() - 6.0;
-    if look.hud {
+    if look.hud.is_some() {
         let size = crate::app::ui_kit::style::ICON_BUTTON_SIZE;
         let button = Rect::from_min_size(egui::pos2(row.right() - HUD_BUTTON_INSET - size.x, row.top() + HUD_BUTTON_INSET), size);
         let open = crate::app::ui_kit::button_icons::icon_button(
@@ -3390,9 +3479,12 @@ fn draw_widget_rows(
                 // The icon says it is a HUD definition.
                 let name = crate::core::tag_path::name(path);
                 let picked = *picks.hud == Some(collection.layer);
+                // A weapon's HUD, or the page's own (a CE unit's is a unit
+                // HUD).
+                let group = if collection.layer == Layer::Own { built.main_group } else { built.kind.weapon_group() };
                 let action = draw_widget_row(
                     ui,
-                    &RowLook { indent: 0, open: Some(!folded), hud: true, name, weak: false, strong: true, picked },
+                    &RowLook { indent: 0, open: Some(!folded), hud: Some((group, built.game)), name, weak: false, strong: true, picked },
                     &mut shown,
                 );
                 action.response.on_hover_text(path);
@@ -3417,9 +3509,6 @@ fn draw_widget_rows(
                     }
                 }
                 if action.opened {
-                    // A weapon's HUD, or the page's own (a CE unit's is
-                    // a unit HUD).
-                    let group = if collection.layer == Layer::Own { built.main_group } else { built.kind.weapon_group() };
                     *open_request = Some((path.to_owned(), group));
                 }
                 (hud_folded, hud_off, indent) = (folded, !shown, 1);
@@ -3439,7 +3528,7 @@ fn draw_widget_rows(
             &RowLook {
                 indent,
                 open: has_widgets.then_some(is_open),
-                hud: false,
+                hud: None,
                 name: &collection.base.name,
                 weak: collection_hidden.is_some() || hud_off,
                 strong: false,
@@ -3480,7 +3569,7 @@ fn draw_widget_rows(
                 &RowLook {
                     indent: indent + 1,
                     open: None,
-                    hud: false,
+                    hud: None,
                     name: &widget.base.name,
                     weak: state_hidden.is_some() || !shown || hud_off,
                     strong: false,

@@ -502,8 +502,8 @@ impl HudResources {
                 set("chud_widget_transform2", [transform.y[0], transform.y[1], 0.0, transform.y[2]]);
                 set("chud_widget_transform3", [0.0, 0.0, 1.0, 0.0]);
                 set("chud_texture_transform", quad.image.as_ref().map_or([1.0, 1.0, 0.0, 0.0], |image| image.uv));
-                for (letter, color) in ["A", "B", "C", "D", "E", "F"].iter().zip(quad.colors) {
-                    set(&format!("chud_color_output_{letter}"), color);
+                for (name, color) in COLOR_OUTPUTS.into_iter().zip(quad.colors) {
+                    set(name, color);
                 }
                 let scalars = quad.scalars;
                 set("chud_scalar_output_ABCD", [scalars[0], scalars[1], scalars[2], scalars[3]]);
@@ -514,7 +514,9 @@ impl HudResources {
                     set("c0", [0.0, 0.0, 0.0, quad.alpha]);
                 } else {
                     for (register, value) in &quad.constants {
-                        set(&format!("c{register}"), *value);
+                        if let Some(name) = REGISTERS.get(*register as usize) {
+                            set(name, *value);
+                        }
                     }
                 }
             }
@@ -583,6 +585,21 @@ fn align(bytes: &mut Vec<u8>, alignment: u64) -> usize {
     bytes.resize(at as usize, 0);
     at as usize
 }
+
+/// The HUD shaders' colour outputs, A to F.
+const COLOR_OUTPUTS: [&str; 6] = [
+    "chud_color_output_A",
+    "chud_color_output_B",
+    "chud_color_output_C",
+    "chud_color_output_D",
+    "chud_color_output_E",
+    "chud_color_output_F",
+];
+
+/// A pixel shader's constant registers by name, `c0` up: as many as shader
+/// model 3 has.
+static REGISTERS: std::sync::LazyLock<[String; 224]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|register| format!("c{register}")));
 
 /// Writes `value` into `name`'s place in `block`, as its type takes it:
 /// nothing when the pass doesn't read it. `cN` falls back to element N of

@@ -92,7 +92,7 @@ impl Case {
 /// picked.
 struct Page {
     h: Harness,
-    _kit: LooseKit,
+    kit: LooseKit,
     id: KitId,
     weapon: String,
     hud: String,
@@ -108,7 +108,7 @@ impl Page {
         let id = h.app.model.kits[h.app.model.active].id;
         h.app.views[id].caches.model_previews.entry(weapon.clone()).or_default().active_tab = ModelTagPanelTab::HudPreview;
         let hud = kit.key(case.hud);
-        let mut page = Self { h, _kit: kit, id, weapon, hud };
+        let mut page = Self { h, kit, id, weapon, hud };
         page.settle();
         page
     }
@@ -256,7 +256,7 @@ fn the_materials_card_leaves_a_held_hud_alone() {
 #[test]
 fn a_hud_that_wont_open_is_not_asked_for_every_frame() {
     let mut page = Page::open(&REACH);
-    let path = page._kit.path(REACH.hud);
+    let path = page.kit.path(REACH.hud);
     std::fs::write(&path, b"not a tag").unwrap();
     page.preview().select_for_shot(REACH.widget);
     page.h.idle(10);
@@ -264,4 +264,44 @@ fn a_hud_that_wont_open_is_not_asked_for_every_frame() {
     frames_until(&mut page.h, "the failed load", move |h| !h.app.model.kits[0].loading_tags.contains(&hud));
     assert!(page.goes_idle(), "{}: {:?}", REACH.group(), page.h.painted);
     assert!(!page.h.app.model.kits[0].loading_tags.contains(&page.hud));
+}
+
+/// At rest the preview keeps the scene it drew, and builds another once
+/// something it shows changes: the screen mode, a game state, a move.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_hud_at_rest_keeps_its_scene_until_something_changes() {
+    let mut page = Page::open(&REACH);
+    page.pick(&REACH);
+    page.h.idle(10);
+    let scene = |page: &mut Page| page.preview().scene_for_test().expect("a scene");
+    let rest = scene(&mut page);
+    page.h.idle(3);
+    assert!(std::sync::Arc::ptr_eq(&rest, &scene(&mut page)), "nothing changed");
+    page.preview().mode_for_shot(2);
+    page.h.idle(3);
+    let half = scene(&mut page);
+    assert!(!std::sync::Arc::ptr_eq(&rest, &half), "another screen mode");
+    page.preview().turn_on_for_shot(["zoom lvl 1"]);
+    page.h.idle(3);
+    let zoomed = scene(&mut page);
+    assert!(!std::sync::Arc::ptr_eq(&half, &zoomed), "a game state");
+    page.preview().nudge_for_test([4.0, 0.0]);
+    page.h.idle(1);
+    assert!(!std::sync::Arc::ptr_eq(&zoomed, &scene(&mut page)), "a move");
+}
+
+/// A HUD read again without the widget picked lets it go. Another screen
+/// mode reads Halo 2's again, here from a file that has lost its widgets.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_picked_widget_gone_from_its_hud_is_let_go() {
+    let mut page = Page::open(&HALO_2);
+    page.pick(&HALO_2);
+    let (hud, group) = HALO_2.hud.rsplit_once('.').unwrap();
+    page.kit.write_mcc(hud, group, |_| {});
+    page.preview().mode_for_shot(2);
+    page.settle();
+    page.h.idle(3);
+    assert!(page.preview().details_target().is_none(), "nothing picked");
 }
