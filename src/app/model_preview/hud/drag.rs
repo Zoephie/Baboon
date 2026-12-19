@@ -10,7 +10,9 @@
 //! that puts it there.
 
 use super::layout::{Affine, anchor_point, scale_of, tilt_of};
-use super::read::{Curvature, Placement};
+use blam_sim::interface::chud::chud_definitions::Placement;
+use blam_sim::interface::chud::chud_globals_definitions::Curvature;
+use blam_tags::math::RealPoint2d;
 
 /// Something a dragged widget or group can line up with, on one axis.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,7 +233,7 @@ impl Drag {
                 };
                 // Whatever its animation slides it by, it keeps.
                 let slide = {
-                    let rest = self.hang.place(self.start.offset);
+                    let rest = self.hang.place(self.start.offset.to_array());
                     [self.point[0] - rest[0], self.point[1] - rest[1]]
                 };
                 let at = [moved[0] - slide[0], moved[1] - slide[1]];
@@ -243,21 +245,21 @@ impl Drag {
                 if let Some(name) = self.snap {
                     name.clone_into(&mut placement.anchor);
                 }
-                placement.offset = round(hang.offset_to(at), 1.0);
+                placement.offset = round(hang.offset_to(at), 1.0).into();
             }
             DragKind::Origin => {
                 let Some((sprite, share)) = self.sprite else {
                     return placement;
                 };
-                let Some(pivot) = on_sprite.or_else(|| sprite.invert(moved)) else {
+                let Some(pivot) = on_sprite.or_else(|| sprite.invert(moved.into(), 1e-6).map(RealPoint2d::to_array)) else {
                     return placement;
                 };
                 // Within a few virtual pixels of where it was on an axis, it
                 // stays there (a level drag along a thin, bent sprite leaves
                 // its height alone); else near an edge, the middle or a
                 // quarter, it catches there.
-                let spans = [sprite.x[0].hypot(sprite.y[0]), sprite.x[1].hypot(sprite.y[1])];
-                placement.origin = std::array::from_fn(|axis| {
+                let spans = [sprite.across.length(), sprite.down.length()];
+                placement.origin = std::array::from_fn::<f32, 2, _>(|axis| {
                     let origin = (pivot[axis] - 0.5) / (0.5 * nonzero(share[axis]));
                     let near = |to: f32| {
                         let miss = (origin - to).abs();
@@ -273,15 +275,17 @@ impl Drag {
                     } else {
                         (origin * 100.0).round() / 100.0
                     }
-                });
+                })
+                .into();
                 // Where that origin is, so the sprite stays put: to a tenth
                 // of a unit, where a move's offset is whole, or the sprite
                 // would jump by up to half a unit as its origin moved.
-                let moved = sprite.apply(std::array::from_fn(|axis| 0.5 + placement.origin[axis] * 0.5 * share[axis]));
-                let offset = self.hang.offset_to(moved);
+                let local: [f32; 2] = std::array::from_fn(|axis| 0.5 + placement.origin[axis] * 0.5 * share[axis]);
+                let moved = sprite.apply(local.into());
+                let offset = self.hang.offset_to(moved.to_array());
                 let rest = self.hang.offset_to(self.point);
                 placement.offset =
-                    round(std::array::from_fn(|axis| self.start.offset[axis] + offset[axis] - rest[axis]), 10.0);
+                    round(std::array::from_fn(|axis| self.start.offset[axis] + offset[axis] - rest[axis]), 10.0).into();
             }
         }
         if self.lock {
@@ -292,19 +296,20 @@ impl Drag {
                 DragKind::Origin => {
                     // The origin keeps to its axis, and the offset follows
                     // it so the sprite stays put.
-                    let origin = keep(placement.origin, self.start.origin);
-                    if origin != placement.origin
+                    let origin = keep(placement.origin.to_array(), self.start.origin.to_array());
+                    if origin != placement.origin.to_array()
                         && let Some((sprite, share)) = self.sprite
                     {
-                        placement.origin = origin;
-                        let at = sprite.apply(std::array::from_fn(|axis| 0.5 + origin[axis] * 0.5 * share[axis]));
-                        let offset = self.hang.offset_to(at);
+                        placement.origin = origin.into();
+                        let local: [f32; 2] = std::array::from_fn(|axis| 0.5 + origin[axis] * 0.5 * share[axis]);
+                        let at = sprite.apply(local.into());
+                        let offset = self.hang.offset_to(at.to_array());
                         let rest = self.hang.offset_to(self.point);
                         placement.offset =
-                            round(std::array::from_fn(|axis| self.start.offset[axis] + offset[axis] - rest[axis]), 10.0);
+                            round(std::array::from_fn(|axis| self.start.offset[axis] + offset[axis] - rest[axis]), 10.0).into();
                     }
                 }
-                _ => placement.offset = keep(placement.offset, self.start.offset),
+                _ => placement.offset = keep(placement.offset.to_array(), self.start.offset.to_array()).into(),
             }
         }
         placement
@@ -325,21 +330,22 @@ fn round(point: [f32; 2], steps: f32) -> [f32; 2] {
 mod tests {
     use super::*;
     use crate::app::model_preview::hud::layout::{Extent, Pose, widget_transform};
+    use blam_sim::interface::chud::chud_definitions::ScreenModes;
 
     fn curvature() -> Curvature {
         let mut curvature = Curvature::flat();
-        curvature.virtual_size = [1280.0, 720.0];
-        curvature.sensor_origin = [200.0, 600.0];
+        curvature.virtual_size = [1280.0, 720.0].into();
+        curvature.sensor_origin = [200.0, 600.0].into();
         curvature
     }
 
     fn placement(anchor: &str, origin: [f32; 2], offset: [f32; 2]) -> Placement {
         Placement {
-            modes: crate::app::model_preview::hud::read::ScreenModes::NONE,
+            modes: ScreenModes::NONE,
             anchor: anchor.to_owned(),
-            origin,
-            offset,
-            scale: [0.0, 0.0],
+            origin: origin.into(),
+            offset: offset.into(),
+            scale: [0.0, 0.0].into(),
             index: 0,
             templated: false,
             write: None,
@@ -372,13 +378,13 @@ mod tests {
     fn a_widget_follows_the_pointer_through_its_groups_scale() {
         let curvature = curvature();
         let group = placement("top left", [0.0, 0.0], [100.0, 50.0]);
-        let group = Placement { scale: [2.0, 0.5], ..group };
+        let group = Placement { scale: [2.0, 0.5].into(), ..group };
         let hang = Hang::group(Some(&group), &curvature);
         let start = placement("parent", [0.0, 0.0], [10.0, 10.0]);
-        let point = hang.place(start.offset);
+        let point = hang.place(start.offset.to_array());
         let moved = drag(DragKind::Widget, start, hang, point).placement([40.0, 20.0], None, &curvature);
-        assert_eq!(moved.offset, [30.0, 50.0]);
-        assert_eq!(hang.place(moved.offset), [point[0] + 40.0, point[1] + 20.0]);
+        assert_eq!(moved.offset.to_array(), [30.0, 50.0]);
+        assert_eq!(hang.place(moved.offset.to_array()), [point[0] + 40.0, point[1] + 20.0]);
     }
 
     #[test]
@@ -387,10 +393,10 @@ mod tests {
         curvature.sensor_squash = 0.5;
         let hang = Hang::anchor("motion sensor", &curvature);
         let start = placement("motion sensor", [0.0, 0.0], [0.0, -100.0]);
-        let point = hang.place(start.offset);
+        let point = hang.place(start.offset.to_array());
         assert_eq!(point, [200.0, 550.0]);
         let moved = drag(DragKind::Widget, start, hang, point).placement([0.0, -10.0], None, &curvature);
-        assert_eq!(moved.offset, [0.0, -120.0]);
+        assert_eq!(moved.offset.to_array(), [0.0, -120.0]);
     }
 
     #[test]
@@ -402,7 +408,7 @@ mod tests {
         moving.snap = Some("center");
         let moved = moving.placement([600.0, 330.0], None, &curvature);
         assert_eq!(moved.anchor, "center");
-        assert_eq!(moved.offset, [-20.0, -10.0]);
+        assert_eq!(moved.offset.to_array(), [-20.0, -10.0]);
     }
 
     #[test]
@@ -413,18 +419,18 @@ mod tests {
         // whatever offset that takes.
         let hang = Hang::anchor("motion sensor", &curvature);
         let start = placement("motion sensor", [0.0, 0.0], [0.0, 0.0]);
-        let point = hang.place(start.offset);
+        let point = hang.place(start.offset.to_array());
         let mut moving = drag(DragKind::Widget, start, hang, point);
         moving.grid = Some(20.0);
         let moved = moving.placement([33.0, -27.0], None, &curvature);
-        let at = hang.place(moved.offset);
-        let middle = curvature.virtual_size.map(|side| side * 0.5);
+        let at = hang.place(moved.offset.to_array());
+        let middle = curvature.virtual_size.to_array().map(|side| side * 0.5);
         for axis in 0..2 {
             assert_eq!((at[axis] - middle[axis]) % 20.0, 0.0, "axis {axis} at {at:?}");
         }
         // With Ctrl held there is no grid, and it goes where it is put.
         moving.grid = None;
-        assert_eq!(moving.placement([33.0, -27.0], None, &curvature).offset, [33.0, -54.0]);
+        assert_eq!(moving.placement([33.0, -27.0], None, &curvature).offset.to_array(), [33.0, -54.0]);
     }
 
     #[test]
@@ -457,17 +463,17 @@ mod tests {
     fn moving_an_origin_leaves_the_widget_where_it_is() {
         let curvature = curvature();
         let start = placement("center", [0.0, 0.0], [0.0, 0.0]);
-        let extent = Extent { size: [100.0, 50.0], reach: [100.0, 50.0] };
+        let extent = Extent { size: [100.0, 50.0].into(), reach: [100.0, 50.0].into() };
         let laid = |placement: &Placement| {
             widget_transform(None, Some(placement), extent, [false, false], &curvature, &Pose::REST, false)
         };
         let sprite = laid(&start);
-        let point = sprite.apply([0.5, 0.5]);
+        let point = sprite.apply([0.5, 0.5].into()).to_array();
         let mut moving = drag(DragKind::Origin, start, Hang::anchor("center", &curvature), point);
         moving.sprite = Some((sprite, [1.0, 1.0]));
         // To the sprite's right edge, halfway down.
         let moved = moving.placement([50.0, 0.0], None, &curvature);
-        assert_eq!(moved.origin, [1.0, 0.0]);
+        assert_eq!(moved.origin.to_array(), [1.0, 0.0]);
         let after = laid(&moved);
         for (was, now) in sprite.corners().iter().zip(after.corners()) {
             assert!((was[0] - now[0]).abs() < 0.01 && (was[1] - now[1]).abs() < 0.01, "{was:?} {now:?}");

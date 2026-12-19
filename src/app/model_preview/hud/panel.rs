@@ -17,10 +17,27 @@ use super::layout::{
     GameStates, Motion, SNAP_ANCHORS, Values, snap_anchors, anchor_point, default_states, group_point, is_count, layer_states,
     missing, placement_for, safe_area, shows,
 };
-use super::read::{HudDefinition, HudGlobals, Layer, Placement, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
-use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
-use super::sources::{HudChoice, SKIN_NAMES, own_huds, player_huds, resting_values, weapon_of_hud};
-use super::text::HudText;
+use super::sources::weapon_of_hud;
+use blam_sim::interface::chud::chud_bitmaps::{WidgetImage, meter_rounds, widget_frame, widget_image};
+use blam_sim::interface::chud::chud_definitions::{
+    Base, FieldsAt, HudDefinition, Layer, Placement, PlacementWrite, Render, ScreenMode, WidgetKind, read_hud_definition,
+};
+use blam_sim::interface::chud::chud_globals_definitions::{HudGlobals, read_hud_globals};
+use blam_sim::interface::chud::chud_sources::{
+    HudChoice, SKIN_NAMES, ce_grenade_hud, grenade_names, own_huds, player_huds, resting_values, tag_path_key, weapon_hud,
+};
+use blam_sim::interface::chud::chud_text::HudText;
+use blam_sim::interface::chud::hud_interfaces_halo1 as read_ce;
+use blam_sim::interface::chud::new_hud_definitions_halo2 as read_h2;
+use blam_render::interface::chud::chud_draw::{HiddenLayers, HudQuad, HudScene, HudSources, Look, SceneSettings, build_scene, scalars};
+use blam_render::interface::chud::chud_load::HudArt;
+use blam_render::interface::chud::chud_shader_definitions::{HudPass, chud_pass};
+use blam_render::interface::chud::chud_shaders_halo2::{H2Shading, h2_shader_reads_scene, h2_shading};
+use blam_render::render::views::render_view::ViewportResources;
+use blam_render::interface::chud::chud_rasterizer::HudFrame;
+use blam_tags::math::{RealPoint2d, RealVector2d};
+use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
+use eframe::epaint::PaintCallbackInfo;
 use crate::app::editor::DrawRevision;
 use crate::app::editor::fields::{BoxPart, draw_foundation_card, draw_resettable_card};
 use blam_render::rasterizer::rasterizer_shader_definitions_gen3::Gen3Sources;
@@ -45,8 +62,8 @@ use crate::core::game::GameId;
 /// Whether a page of `group_tag` in `game` has a HUD Preview tab.
 pub(in crate::app) fn has_hud_preview(group_tag: u32, game: Option<GameId>) -> bool {
     (group_tag == u32::from_be_bytes(*b"chdt") && matches!(game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst)))
-        || (group_tag == super::read_h2::NHDT && game == Some(GameId::Halo2))
-        || (super::read_ce::is_ce_hud(group_tag) && game == Some(GameId::HaloCe))
+        || (group_tag == read_h2::NHDT && game == Some(GameId::Halo2))
+        || (read_ce::is_ce_hud(group_tag) && game == Some(GameId::HaloCe))
 }
 
 /// Which game's HUD definitions a page's preview reads.
@@ -64,8 +81,8 @@ impl HudKind {
     /// The group a weapon's HUD of this kind is.
     fn weapon_group(self) -> u32 {
         match self {
-            Self::H2 => super::read_h2::NHDT,
-            Self::Ce => super::read_ce::WPHI,
+            Self::H2 => read_h2::NHDT,
+            Self::Ce => read_ce::WPHI,
             Self::Chud => u32::from_be_bytes(*b"chdt"),
         }
     }
@@ -122,9 +139,9 @@ fn load_hud(reader: &TagReader, path: &str, kind: HudKind, mode: ScreenMode) -> 
     match kind {
         HudKind::H2 => {
             let tag = reader.load(path, "new_hud_definition", *b"nhdt").ok()?;
-            Some(super::read_h2::read_h2_hud_definition(&tag, mode))
+            Some(read_h2::read_h2_hud_definition(&tag, mode))
         }
-        HudKind::Ce => super::read_ce::load_ce_hud(reader, path, mode),
+        HudKind::Ce => read_ce::load_ce_hud(reader, path, mode),
         HudKind::Chud => {
             let tag = reader.load(path, "chud_definition", *b"chdt").ok()?;
             Some(read_hud_definition(reader, &tag))
@@ -218,11 +235,6 @@ struct Built {
     kind: HudKind,
     /// The game's units dual wield: the Weapons card offers a Secondary.
     dual_wield: bool,
-    /// Each Halo 2 widget's shading, by collection and widget.
-    h2_shading: HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
-    /// Halo 2 widgets whose shader distorts the world behind the HUD but
-    /// can't be drawn here: left out, as a drawn one is.
-    h2_screen_readers: HashSet<(usize, usize)>,
     /// The HUD an object page names, `None` on a HUD's own page.
     hud_path: Option<String>,
     /// The kit's game: which anchors a drag can join.
@@ -251,9 +263,9 @@ struct Built {
     grenades: Arc<[String]>,
     hud: HudDefinition,
     globals: HudGlobals,
-    images: HashMap<(usize, usize), WidgetImage>,
-    elite_images: HashMap<(usize, usize), WidgetImage>,
-    passes: HashMap<String, Result<Arc<super::pass::HudPass>, String>>,
+    /// Its widgets' bitmaps and shaders, as the engine's scene builder reads
+    /// them (its images, Elite images, shader passes and Halo 2 shading).
+    art: HudArt,
     /// The text widgets' fonts and messages.
     text: HudText,
     /// Text written out so far, by font and string: a number changes as
@@ -552,7 +564,7 @@ pub(in crate::app) struct HudDetailsTarget {
     pub(in crate::app) widget: Option<(&'static str, usize)>,
     /// Halo 2's and CE's: where the widget's own fields are, in place of
     /// `collection` and `widget`.
-    pub(in crate::app) at: Option<Arc<super::read::FieldsAt>>,
+    pub(in crate::app) at: Option<Arc<FieldsAt>>,
 }
 
 /// A placement Edit mode moved, for the Details card's side to write into
@@ -570,7 +582,7 @@ pub(in crate::app) struct HudPlacementEdit {
     /// The widget's or group's name, to say what moved.
     pub(in crate::app) name: String,
     /// Halo 2's and CE's: how the move is written into its fields.
-    pub(in crate::app) write: Option<Arc<super::read::PlacementWrite>>,
+    pub(in crate::app) write: Option<Arc<PlacementWrite>>,
 }
 
 /// Where widget `widget` of collection `collection` (or the group itself)
@@ -682,7 +694,7 @@ impl HudPreviewState {
     pub(in crate::app) fn picked_offset_for_test(&self) -> Option<[f32; 2]> {
         let (collection, widget) = self.selected?;
         let widget = self.built.as_ref()?.hud.collections.get(collection)?.widgets.get(widget)?;
-        Some(widget.base.placements.first()?.offset)
+        Some(widget.base.placements.first()?.offset.to_array())
     }
 }
 
@@ -810,7 +822,7 @@ fn rest_values(state: &mut HudPreviewState) {
 /// Each kit's HUD shader passes, by kit folder, game and shader file:
 /// translated once a session rather than on every rebuild, as a HUD's
 /// edits never change them.
-type KitPasses = HashMap<(Option<std::path::PathBuf>, Option<crate::core::game::GameId>, String), Result<Arc<super::pass::HudPass>, String>>;
+type KitPasses = HashMap<(Option<std::path::PathBuf>, Option<crate::core::game::GameId>, String), Result<Arc<HudPass>, String>>;
 static KIT_PASSES: std::sync::LazyLock<std::sync::Mutex<KitPasses>> = std::sync::LazyLock::new(Default::default);
 
 /// The pass for the shader `file` of `source`'s kit, made by `make` the
@@ -818,8 +830,8 @@ static KIT_PASSES: std::sync::LazyLock<std::sync::Mutex<KitPasses>> = std::sync:
 fn kit_pass(
     source: &TagSource,
     file: &str,
-    make: impl FnOnce() -> Result<Arc<super::pass::HudPass>, String>,
-) -> Result<Arc<super::pass::HudPass>, String> {
+    make: impl FnOnce() -> Result<Arc<HudPass>, String>,
+) -> Result<Arc<HudPass>, String> {
     let key = (source.loose_root().map(std::path::Path::to_path_buf), source.game(), file.to_owned());
     if let Some(known) = KIT_PASSES.lock().ok().and_then(|passes| passes.get(&key).cloned()) {
         return known;
@@ -859,6 +871,11 @@ fn build(
     let Reads { source, live } = reads;
     let reader = TagReader::new(source);
     let kind = HudKind::of(source.game());
+    // The kit's game (the preview is only shown for a known one) and its
+    // loose `tags` folder, which the engine reads fonts and Halo 2 shader
+    // sources from.
+    let game = source.game().unwrap_or(GameId::Halo3);
+    let kit = reader.kit_root();
     // Held HUD definitions with unsaved edits, read in place of their
     // files, each under its own group (a CE HUD is one of three).
     for (path, _, tag) in live {
@@ -870,8 +887,8 @@ fn build(
     let mut other_huds = Vec::new();
     let mut hud = match hud_path {
         None => match kind {
-            HudKind::H2 => super::read_h2::read_h2_hud_definition(tag, mode),
-            HudKind::Ce => super::read_ce::read_ce_hud_definition(&reader, tag, mode),
+            HudKind::H2 => read_h2::read_h2_hud_definition(tag, mode),
+            HudKind::Ce => read_ce::read_ce_hud_definition(&reader, tag, mode),
             HudKind::Chud => read_hud_definition(&reader, tag),
         },
         Some(path) => load_hud(&reader, path, kind, mode).unwrap_or_default(),
@@ -883,8 +900,8 @@ fn build(
         Some(page) => page
             .weapon
             .and_then(|path| reader.load(path, "weapon", *b"weap").ok())
-            .map(|weapon| resting_values(&weapon, kind == HudKind::Ce)),
-        None => Some(resting_values(tag, kind == HudKind::Ce)),
+            .map(|weapon| resting_values(&weapon, game)),
+        None => Some(resting_values(tag, game)),
     }
     .unwrap_or_default();
     // An Elite's HUD (the Dervish's, multiplayer Elites') starts in its
@@ -902,9 +919,9 @@ fn build(
             continue;
         };
         if layer == Layer::Held {
-            resting = resting_values(&weapon, kind == HudKind::Ce);
+            resting = resting_values(&weapon, game);
         }
-        let Some(chud) = super::sources::weapon_hud(&weapon) else {
+        let Some(chud) = weapon_hud(&weapon, game) else {
             continue;
         };
         let Some(mut read) = load_hud(&reader, &chud, kind, mode) else {
@@ -921,7 +938,7 @@ fn build(
     }
     // Grenade collections, once per grenade.
     let grenades = if hud.collections.iter().any(|collection| collection.datasource.as_deref() == Some("grenades")) {
-        super::sources::grenade_names(&reader)
+        grenade_names(&reader)
     } else {
         Vec::new()
     };
@@ -929,7 +946,7 @@ fn build(
     // A CE unit's grenades show from the globals' first grenade's HUD.
     if kind == HudKind::Ce
         && hud_path.is_some()
-        && let Some(path) = super::sources::ce_grenade_hud(&reader)
+        && let Some(path) = ce_grenade_hud(&reader)
         && let Some(mut read) = load_hud(&reader, &path, kind, mode)
     {
         hud.collections.append(&mut read.collections);
@@ -937,9 +954,9 @@ fn build(
     }
     // A CE weapon HUD's children, the page's own's and each shown one's.
     if kind == HudKind::Ce {
-        let page = hud_path.is_none().then(|| super::read_ce::ce_child_huds(&reader, tag));
+        let page = hud_path.is_none().then(|| read_ce::ce_child_huds(&reader, tag));
         let shown = hud_path.into_iter().chain(weapon_huds.iter().flatten().map(String::as_str)).filter_map(|path| {
-            reader.load(path, "weapon_hud_interface", *b"wphi").ok().map(|tag| super::read_ce::ce_child_huds(&reader, &tag))
+            reader.load(path, "weapon_hud_interface", *b"wphi").ok().map(|tag| read_ce::ce_child_huds(&reader, &tag))
         });
         for path in page.into_iter().chain(shown).flatten() {
             if !other_huds.contains(&path) {
@@ -948,8 +965,8 @@ fn build(
         }
     }
     let globals = match kind {
-        HudKind::H2 => super::read_h2::h2_hud_globals(),
-        HudKind::Ce => super::read_ce::ce_hud_globals(),
+        HudKind::H2 => read_h2::h2_hud_globals(),
+        HudKind::Ce => read_ce::ce_hud_globals(),
         HudKind::Chud => read_hud_globals(&reader, skin),
     };
     let mut images = HashMap::new();
@@ -958,11 +975,11 @@ fn build(
     let mut h2_shading = HashMap::new();
     let mut h2_screen_readers = HashSet::new();
     // Halo 2's shaders, read once each, for their widgets to share.
-    let mut shaders: HashMap<String, Option<Arc<super::read_h2::H2Shading>>> = HashMap::new();
+    let mut shaders: HashMap<String, Option<Arc<H2Shading>>> = HashMap::new();
     let mut inputs = BTreeSet::new();
     let mut shader_reads_of = Vec::new();
     let mut sources = None;
-    let no_render = super::read::Render::default();
+    let no_render = Render::default();
     for (collection_index, collection) in hud.collections.iter().enumerate() {
         for (widget_index, widget) in collection.widgets.iter().enumerate() {
             let shader_file = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render));
@@ -971,7 +988,7 @@ fn build(
             {
                 let prepare = |mut image: WidgetImage| {
                     if matches!(shader_file, Some("chud_meter" | "chud_meter_shield")) {
-                        image.meter_rounds = super::scene::meter_rounds(&image);
+                        image.meter_rounds = meter_rounds(&image);
                     }
                     // Halo 2's and CE's HUD shaders work on the texels as they
                     // are stored, with no sRGB curve: read through one, the
@@ -988,15 +1005,15 @@ fn build(
                         image.reach = image.size;
                     }
                     if kind == HudKind::H2 && mode.is_split() {
-                        image.size = image.size.map(|side| side * super::read_h2::SPLIT_ART);
-                        image.reach = image.reach.map(|side| side * super::read_h2::SPLIT_ART);
+                        image.size = image.size * read_h2::SPLIT_ART;
+                        image.reach = image.reach * read_h2::SPLIT_ART;
                     }
                     image
                 };
                 let key = (collection_index, widget_index);
                 images.insert(key, prepare(image));
                 if kind == HudKind::H2
-                    && let Some(elite) = super::scene::widget_frame(&reader, path, *sequence, 1, *manual)
+                    && let Some(elite) = widget_frame(&reader, path, *sequence, 1, *manual)
                 {
                     elite_images.insert(key, prepare(elite));
                     shader_reads_of.push((key, vec![super::layout::ELITE.to_owned()]));
@@ -1008,14 +1025,14 @@ fn build(
             {
                 let pass = kit_pass(source, file, || {
                     let sources = sources.get_or_insert_with(|| Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), source));
-                    super::pass::chud_pass(sources, file).and_then(super::pass::HudPass::of_linked).map(Arc::new)
+                    chud_pass(sources, file).and_then(HudPass::of_linked).map(Arc::new)
                 });
                 passes.insert(file.to_owned(), pass);
             }
             if let Some(path) = &widget.base.h2_shader {
                 let shading = shaders
                     .entry(path.clone())
-                    .or_insert_with(|| match super::read_h2::h2_shading(&reader, path) {
+                    .or_insert_with(|| match h2_shading(&reader, kit.as_deref(), path) {
                         Ok(shading) => Some(Arc::new(shading)),
                         Err(error) => {
                             eprintln!("hud preview: {error}");
@@ -1024,7 +1041,7 @@ fn build(
                     });
                 if let Some(shading) = shading {
                     h2_shading.insert((collection_index, widget_index), shading.clone());
-                } else if super::read_h2::h2_shader_reads_scene(&reader, path) {
+                } else if h2_shader_reads_scene(&reader, path) {
                     h2_screen_readers.insert((collection_index, widget_index));
                 }
             }
@@ -1050,21 +1067,19 @@ fn build(
             }
         }
     }
-    let mut text = HudText::read(&reader, &hud, &globals);
+    let mut text = HudText::read(&reader, kit.as_deref(), &hud, &globals);
     if kind == HudKind::H2 && mode.is_split() {
-        text.scale(super::read_h2::SPLIT_ART);
+        text.scale(read_h2::SPLIT_ART);
     }
     Built {
         revision,
         kind,
         dual_wield: dual_wields(source.game()),
-        h2_shading,
-        h2_screen_readers,
         hud_path: hud_path.map(str::to_owned),
         game: source.game(),
         main_group: match kind {
             HudKind::Ce => hud_path
-                .and_then(|path| super::read_ce::load_ce_hud_tag(&reader, path))
+                .and_then(|path| read_ce::load_ce_hud_tag(&reader, path))
                 .map_or(tag.group().tag, |hud| hud.group().tag),
             _ => kind.weapon_group(),
         },
@@ -1079,9 +1094,7 @@ fn build(
         grenades: grenades.into(),
         hud,
         globals,
-        images,
-        elite_images,
-        passes,
+        art: HudArt { images, elite_images, passes, h2_shading, h2_screen_readers, errors: Vec::new() },
         text,
         written: HashMap::new(),
         inputs: inputs.into_iter().collect(),
@@ -1185,16 +1198,17 @@ fn start_build(ctx: &egui::Context, state: &mut HudPreviewState, job: BuildJob) 
         let page_weapon = page.as_ref().map(|(path, known)| {
             let weapon = known.clone().unwrap_or_else(|| {
                 let reader = TagReader::new(&source);
-                let key = super::sources::tag_path_key(path);
+                let game = reader.game().unwrap_or(GameId::Halo3);
+                let key = tag_path_key(path);
                 let names_it = |weapon: &String| {
                     reader
                         .load(weapon, "weapon", *b"weap")
                         .ok()
-                        .and_then(|weapon| super::sources::weapon_hud(&weapon))
-                        .is_some_and(|hud| super::sources::tag_path_key(&hud) == key)
+                        .and_then(|weapon| weapon_hud(&weapon, game))
+                        .is_some_and(|hud| tag_path_key(&hud) == key)
                 };
                 match candidates {
-                    Some(weapons) => weapons.iter().map(|weapon| super::sources::tag_path_key(weapon)).find(names_it),
+                    Some(weapons) => weapons.iter().map(|weapon| tag_path_key(weapon)).find(names_it),
                     None => weapon_of_hud(&reader, path),
                 }
             });
@@ -1286,7 +1300,8 @@ pub(in crate::app) fn has_object_huds(
             state.player_huds = Some((tag_path.to_owned(), player_huds(&TagReader::new(source), tag_path)));
         }
         let mut choices = state.player_huds.as_ref().map(|(_, huds)| huds.clone()).unwrap_or_default();
-        for own in own_huds(tag) {
+        let game = source.game().unwrap_or(GameId::Halo3);
+        for own in own_huds(tag, game) {
             if !choices.iter().any(|choice| choice.path == own.path) {
                 choices.push(own);
             }
@@ -1848,7 +1863,7 @@ fn draw_scroll_bars(ui: &mut Ui, canvas: Rect, view: Rect, fit: Rect, state: &mu
 /// Each text widget's string for `values`, written in its font: composed
 /// the first time a string shows, then kept.
 fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), WidgetImage> {
-    let no_render = super::read::Render::default();
+    let no_render = Render::default();
     let mut texts = HashMap::new();
     for (collection_index, collection) in built.hud.collections.iter().enumerate() {
         for (widget_index, widget) in collection.widgets.iter().enumerate() {
@@ -1885,7 +1900,7 @@ fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), Wi
             let output = input.strip_prefix("chud_out_").and_then(|letter| letter.bytes().next()).map_or(0, |letter| {
                 usize::from(letter.to_ascii_lowercase().saturating_sub(b'a')).min(5)
             });
-            let value = super::scene::scalars(render, values.of(&widget.base))[output];
+            let value = scalars(render, values.of(&widget.base))[output];
             // A count is written as the number it is, not as a share.
             let counted = render.scalar_outputs[output]
                 .strip_prefix("external input ")
@@ -1958,6 +1973,90 @@ impl SceneFor {
     }
 }
 
+/// Where a point of the virtual screen lands in the `screen` (width, height)
+/// picture, as the engine's scene projects it: through the host's array API.
+fn page_project(scene: &HudScene, point: impl Into<RealPoint2d>, screen: [f32; 2], flat: bool) -> [f32; 2] {
+    scene.project(point.into(), RealVector2d::from(screen), flat).to_array()
+}
+
+/// The point of the virtual screen that lands at `point` of the picture.
+fn page_unproject(scene: &HudScene, point: impl Into<RealPoint2d>, screen: [f32; 2], flat: bool) -> [f32; 2] {
+    scene.unproject(point.into(), RealVector2d::from(screen), flat).to_array()
+}
+
+/// The point the curvature takes to `target` of the safe area.
+fn page_unbend(scene: &HudScene, target: [f32; 2]) -> [f32; 2] {
+    scene.unbend(target.into()).to_array()
+}
+
+/// `rect` in pixels, rounded as egui rounds its viewports.
+fn pixels(rect: egui::Rect, per_point: f32) -> [f32; 4] {
+    let left = (rect.min.x * per_point).round();
+    let top = (rect.min.y * per_point).round();
+    let right = (rect.max.x * per_point).round();
+    let bottom = (rect.max.y * per_point).round();
+    [left, top, right - left, bottom - top]
+}
+
+/// One HUD view's paint, drawn by the host's shared [`ViewportResources`]
+/// into egui's own render pass (as the 3D object view's callback does for its
+/// targets): `prepare` writes the frame, `paint` replays it.
+struct HudCallback {
+    /// The view, so its buffers are its own.
+    view: u64,
+    scene: Arc<HudScene>,
+    /// The window's surface format, for the HUD's pipelines.
+    format: wgpu::TextureFormat,
+    /// The whole screen, in points: past the window's edges when zoomed in.
+    whole: egui::Rect,
+    /// The part of it in view, in points.
+    clip: egui::Rect,
+    /// egui's frame, for letting go of views no longer drawn.
+    frame: u64,
+}
+
+impl CallbackTrait for HudCallback {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        screen: &ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(resources) = resources.get_mut::<ViewportResources>() {
+            let per_point = screen.pixels_per_point;
+            let scene: &HudScene = &self.scene;
+            let frame = HudFrame {
+                view: self.view,
+                scene,
+                whole: pixels(self.whole, per_point),
+                clip: pixels(self.clip.intersect(self.whole), per_point),
+                target: screen.size_in_pixels,
+                format: self.format,
+                frame: self.frame,
+                owner: None,
+            };
+            let _ = resources.prepare_hud(&frame);
+        }
+        Vec::new()
+    }
+
+    fn paint(&self, _info: PaintCallbackInfo, render_pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
+        if let Some(resources) = resources.get::<ViewportResources>() {
+            resources.paint_hud(self.view, render_pass);
+        }
+    }
+}
+
+/// The paint callback for `scene` over `whole`, drawn where `clip` shows,
+/// through the host's shared viewport resources.
+fn hud_paint_callback(ctx: &egui::Context, view: egui::Id, scene: Arc<HudScene>, whole: egui::Rect, clip: egui::Rect) -> Option<egui::PaintCallback> {
+    let host = crate::app::model_preview::next::host::state::host(ctx)?;
+    let callback = HudCallback { view: view.value(), scene, format: host.target_format, whole, clip, frame: ctx.cumulative_frame_nr() };
+    Some(egui_wgpu::Callback::new_paint_callback(whole, callback))
+}
+
 /// Draws the screen in `view`, fitted to `fit` and zoomed as `state` has
 /// it; returns the widget under the pointer.
 fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) -> Option<(usize, usize)> {
@@ -2026,12 +2125,8 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         let sources = HudSources {
             hud: &built.hud,
             globals: &built.globals,
-            images: &built.images,
-            elite_images: &built.elite_images,
+            art: &built.art,
             texts: &texts,
-            passes: &built.passes,
-            h2_shading: &built.h2_shading,
-            h2_screen_readers: &built.h2_screen_readers,
         };
         let states = state.shown_states();
         let settings = SceneSettings {
@@ -2067,7 +2162,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     // fixed: the scene's own background, chosen in the View menu
     painter.rect_filled(clip, 0.0, egui::Color32::from_rgb(channel(red), channel(green), channel(blue)));
-    if let Some(callback) = super::gpu::hud_paint_callback(ui.ctx(), ui.scope_id(), Arc::clone(&scene), rect, clip) {
+    if let Some(callback) = hud_paint_callback(ui.ctx(), ui.scope_id(), Arc::clone(&scene), rect, clip) {
         painter.with_clip_rect(rect).add(callback);
     }
 
@@ -2176,7 +2271,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         // Once however many mirrored copies share it.
         let mut drawn: Vec<Pos2> = Vec::new();
         for quad in scene.quads.iter().filter(|quad| (quad.collection, quad.widget) == selected) {
-            let [x, y] = scene.project(quad.origin, [rect.width(), rect.height()], quad.flat);
+            let [x, y] = page_project(&scene, quad.origin, [rect.width(), rect.height()], quad.flat);
             let at = rect.min + Vec2::new(x, y);
             if drawn.iter().any(|done| done.distance(at) < 1.0) {
                 continue;
@@ -2190,7 +2285,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         mark(&|index| scene.quads[index].collection == group, &collection.base.name, true, true);
         if let Some(point) = group_point(collection, state.mode, &scene.curvature) {
             let flat = collection.base.flat || !state.curved;
-            let [x, y] = scene.project(point, [rect.width(), rect.height()], flat);
+            let [x, y] = page_project(&scene, point, [rect.width(), rect.height()], flat);
             origin_mark(rect.min + Vec2::new(x, y));
         }
     }
@@ -2205,7 +2300,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
     if let Some(drag) = &state.drag {
         let screen = [rect.width(), rect.height()];
         let page = |point: [f32; 2]| {
-            let [x, y] = scene.project(point, screen, drag.flat);
+            let [x, y] = page_project(&scene, point, screen, drag.flat);
             rect.min + Vec2::new(x, y)
         };
         let mut anchors: Vec<(&str, Pos2)> = Vec::new();
@@ -2247,7 +2342,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
     {
         let screen = [rect.width(), rect.height()];
         let page = |point: [f32; 2]| {
-            let [x, y] = scene.project(point, screen, flat);
+            let [x, y] = page_project(&scene, point, screen, flat);
             rect.min + Vec2::new(x, y)
         };
         let length = page(from).distance(page(to));
@@ -2275,7 +2370,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         let guide_color = egui::Color32::from_rgb(255, 64, 160);
         let screen = [rect.width(), rect.height()];
         let page = |point: [f32; 2]| {
-            let [x, y] = scene.project(point, screen, drag.flat);
+            let [x, y] = page_project(&scene, point, screen, drag.flat);
             rect.min + Vec2::new(x, y)
         };
         // The widgets lined up with, outlined in the guides' colour, half
@@ -2313,10 +2408,10 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
             None => &group.base,
         };
         if let Some(placement) = base.placements.iter().find(|placement| placement.index == drag.start.index && !placement.templated) {
-            let [x, y] = placement.offset;
+            let [x, y] = placement.offset.to_array();
             let mut text = match drag.kind {
                 DragKind::Origin => {
-                    let [u, v] = placement.origin;
+                    let [u, v] = placement.origin.to_array();
                     format!("origin {u}, {v}\noffset {x}, {y}")
                 }
                 _ => format!("offset {x}, {y}"),
@@ -2357,7 +2452,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
 fn offset_line(state: &HudPreviewState, built: &Built, scene: &HudScene) -> Option<([f32; 2], [f32; 2], bool)> {
     let curvature = &scene.curvature;
     let origin_of = |collection: usize, widget: usize| {
-        scene.quads.iter().find(|quad| (quad.collection, quad.widget) == (collection, widget)).map(|quad| (quad.origin, quad.flat))
+        scene.quads.iter().find(|quad| (quad.collection, quad.widget) == (collection, widget)).map(|quad| (quad.origin.to_array(), quad.flat))
     };
     let group_at = |collection: usize| {
         let group = built.hud.collections.get(collection)?;
@@ -2406,10 +2501,10 @@ const ALIGN_CATCH: f32 = 6.0;
 /// centre, the HUD area's edges and every other widget showing: their
 /// edges, centres and origins.
 fn prepare_alignment(drag: &mut Drag, scene: &HudScene) {
-    let mine = |quad: &super::scene::HudQuad| quad.collection == drag.collection && drag.widget.is_none_or(|widget| quad.widget == widget);
-    let showing = |quad: &&super::scene::HudQuad| quad.alpha > 0.01;
-    let bounds = |quads: &mut dyn Iterator<Item = &super::scene::HudQuad>| {
-        quads.flat_map(|quad| quad.transform.corners()).fold(None, |all: Option<[[f32; 2]; 2]>, [x, y]| {
+    let mine = |quad: &HudQuad| quad.collection == drag.collection && drag.widget.is_none_or(|widget| quad.widget == widget);
+    let showing = |quad: &&HudQuad| quad.alpha > 0.01;
+    let bounds = |quads: &mut dyn Iterator<Item = &HudQuad>| {
+        quads.flat_map(|quad| quad.transform.corners().map(RealPoint2d::to_array)).fold(None, |all: Option<[[f32; 2]; 2]>, [x, y]| {
             Some(match all {
                 Some([[left, top], [right, bottom]]) => [[left.min(x), top.min(y)], [right.max(x), bottom.max(y)]],
                 None => [[x, y], [x, y]],
@@ -2465,7 +2560,7 @@ fn origin_under(state: &HudPreviewState, scene: &HudScene, rect: Rect, pointer: 
     };
     let screen = [rect.width(), rect.height()];
     scene.quads.iter().filter(|quad| (quad.collection, quad.widget) == selected).any(|quad| {
-        let [x, y] = scene.project(quad.origin, screen, quad.flat);
+        let [x, y] = page_project(scene, quad.origin, screen, quad.flat);
         (rect.min + Vec2::new(x, y)).distance(pointer) < ORIGIN_GRAB
     })
 }
@@ -2529,7 +2624,7 @@ fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer
     let on_group_mark = state.group_picked.is_some_and(|group| {
         built.hud.collections.get(group).and_then(|collection| group_point(collection, mode, curvature)).is_some_and(|point| {
             let flat = built.hud.collections[group].base.flat || !state.curved;
-            let [x, y] = scene.project(point, screen, flat);
+            let [x, y] = page_project(scene, point, screen, flat);
             (rect.min + Vec2::new(x, y)).distance(pointer) < ORIGIN_GRAB
         })
     });
@@ -2571,11 +2666,11 @@ fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer
                         collection,
                         widget: Some(widget),
                         start: placement.clone(),
-                        from: scene.unproject(local, screen, quad.flat),
-                        point: quad.origin,
+                        from: page_unproject(scene, local, screen, quad.flat),
+                        point: quad.origin.to_array(),
                         hang,
                         group: group_placement.map(|_| group_hang),
-                        sprite: (kind == DragKind::Origin).then_some((quad.transform, quad.share)),
+                        sprite: (kind == DragKind::Origin).then_some((quad.transform, quad.share.to_array())),
                         flat: quad.flat,
                         snap: None,
                         free: false,
@@ -2601,8 +2696,8 @@ fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer
                     collection,
                     widget: None,
                     start: placement.clone(),
-                    from: scene.unproject(local, screen, flat),
-                    point: hang.place(placement.offset),
+                    from: page_unproject(scene, local, screen, flat),
+                    point: hang.place(placement.offset.to_array()),
                     hang,
                     group: None,
                     sprite: None,
@@ -2701,9 +2796,9 @@ fn nudge_picked(state: &mut HudPreviewState, by: [f32; 2]) {
     let Some(placement) = placement_mut(built, collection, widget, index.0) else {
         return;
     };
-    placement.offset = [placement.offset[0] + by[0], placement.offset[1] + by[1]];
+    placement.offset = [placement.offset[0] + by[0], placement.offset[1] + by[1]].into();
     state.scene_for = None;
-    let offset = placement.offset;
+    let offset = placement.offset.to_array();
     let write = placement.write.clone();
     if let Some(target) = target_of(built, collection, widget) {
         state.notice = None;
@@ -2757,7 +2852,7 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
         // The grid catches it while it shows; Ctrl places it freely.
         drag.grid = grid.filter(|_| !ctrl);
         let press = ui.input(|input| input.pointer.press_origin()).unwrap_or(pointer);
-        let at = scene.unproject([pointer.x - rect.min.x, pointer.y - rect.min.y], screen, drag.flat);
+        let at = page_unproject(&scene, [pointer.x - rect.min.x, pointer.y - rect.min.y], screen, drag.flat);
         // Lined up with the screen's centre, the HUD area's edges or another
         // widget, within a few points at any zoom; Shift lines up only
         // along the axis it moves on.
@@ -2775,7 +2870,7 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
         // Halo 2's and CE's anchors are fields of their own, left as they are.
         if drag.kind != DragKind::Origin && !drag.free && !drag.lock && drag.start.write.is_none() {
             let page = |point: [f32; 2]| {
-                let [x, y] = scene.project(point, screen, drag.flat);
+                let [x, y] = page_project(&scene, point, screen, drag.flat);
                 Pos2::new(x, y)
             };
             let here = page([drag.point[0] + at[0] - drag.from[0], drag.point[1] + at[1] - drag.from[1]]);
@@ -2803,7 +2898,7 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
         // where the pointer has taken the mark.
         let on_sprite = drag.sprite.filter(|_| drag.kind == DragKind::Origin).map(|(sprite, share)| {
             let page = |[u, v]: [f32; 2]| {
-                let [x, y] = scene.project(sprite.apply([u, v]), screen, drag.flat);
+                let [x, y] = page_project(&scene, sprite.apply([u, v].into()), screen, drag.flat);
                 [x, y]
             };
             let pivot = std::array::from_fn(|axis| 0.5 + drag.start.origin[axis] * 0.5 * share[axis]);
@@ -2831,8 +2926,8 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
             target,
             index: now.index,
             anchor: (now.anchor != drag.start.anchor).then(|| now.anchor.clone()),
-            offset: now.offset,
-            origin: (drag.kind == DragKind::Origin).then_some(now.origin),
+            offset: now.offset.to_array(),
+            origin: (drag.kind == DragKind::Origin).then_some(now.origin.to_array()),
             write: now.write,
         });
     }
@@ -2860,7 +2955,7 @@ fn draw_guide(painter: &egui::Painter, scene: &HudScene, rect: Rect, bounds: Rec
             let at = from.lerp(to, step as f32 / STEPS as f32) - rect.min;
             // The screen point as a share of the safe area, -1 to 1, back
             // to where the unbent layout puts it.
-            let [x, y] = scene.unbend([(at.x - left) / half_width - 1.0, (at.y - top) / half_height - 1.0]);
+            let [x, y] = page_unbend(scene, [(at.x - left) / half_width - 1.0, (at.y - top) / half_height - 1.0]);
             points.push(rect.min + Vec2::new(left + half_width * (1.0 + x), top + half_height * (1.0 + y)));
         }
     }
@@ -2879,7 +2974,7 @@ fn draw_grid(painter: &egui::Painter, scene: &HudScene, rect: Rect, spacing: f32
     let painter = painter.with_clip_rect(rect);
     let screen = [rect.width(), rect.height()];
     let virtual_size = scene.curvature.virtual_size;
-    let middle = virtual_size.map(|side| side * 0.5);
+    let middle = virtual_size.to_array().map(|side| side * 0.5);
     // How far past its edges the virtual screen reaches the picture's: the
     // margin round the safe area, in virtual pixels, with room for the
     // bend.
@@ -2889,7 +2984,7 @@ fn draw_grid(painter: &egui::Painter, scene: &HudScene, rect: Rect, spacing: f32
     let outside_stroke = Stroke::new(1.0, grid_line().gamma_multiply(0.14));
     let middle_stroke = Stroke::new(1.0, grid_line());
     let on_page = |point: [f32; 2]| {
-        let [x, y] = scene.project(point, screen, !curved);
+        let [x, y] = page_project(scene, point, screen, !curved);
         rect.min + Vec2::new(x, y)
     };
     // Draws the line at `at` across `axis`, from `from` to `to` along it.
@@ -2933,7 +3028,7 @@ fn outline(scene: &HudScene, rect: Rect, index: usize) -> [Pos2; 4] {
     let quad = &scene.quads[index];
     let screen = [rect.width(), rect.height()];
     quad.transform.corners().map(|corner| {
-        let [x, y] = scene.project(corner, screen, quad.flat);
+        let [x, y] = page_project(scene, corner, screen, quad.flat);
         rect.min + Vec2::new(x, y)
     })
 }
@@ -2965,7 +3060,7 @@ fn draw_footer(ui: &mut Ui, state: &mut HudPreviewState, hovered: Option<(usize,
     let Some(built) = &state.built else {
         return;
     };
-    let [width, height] = built.globals.curvature(state.mode).virtual_size;
+    let [width, height] = built.globals.curvature(state.mode).virtual_size.to_array();
     let mut text = format!("{}  ·  {width} × {height} virtual", mode_label(state.mode));
     // A widget picked on another HUD may not be on this one.
     if let Some((collection, widget)) = hovered.or(state.selected)
@@ -3084,7 +3179,7 @@ fn set_zoom(state: &mut HudPreviewState, view: Rect, zoom: f32) {
 }
 
 /// Why `base` is not drawn in `states`, or `None` when it is.
-fn why_hidden(base: &super::read::Base, states: &GameStates) -> Option<String> {
+fn why_hidden(base: &Base, states: &GameStates) -> Option<String> {
     if shows(base, states) {
         return None;
     }
@@ -3152,7 +3247,7 @@ fn draw_values_card(ui: &mut Ui, state: &mut HudPreviewState) {
         // Only the values the picked widget, group or HUD reads: a whole
         // page's are too many to find one in.
         let collections = &built.hud.collections;
-        let (bases, name): (Vec<&super::read::Base>, String) = if let Some((collection, widget)) = selected {
+        let (bases, name): (Vec<&Base>, String) = if let Some((collection, widget)) = selected {
             let Some(widget) = collections.get(collection).and_then(|group| group.widgets.get(widget)) else {
                 return;
             };
@@ -3209,7 +3304,7 @@ fn draw_game_state_card(ui: &mut Ui, state: &mut HudPreviewState) {
     // Only the states the picked widget, group or HUD names, or with
     // nothing picked, every state a widget names.
     let collections = &built.hud.collections;
-    let picked: Option<Vec<&super::read::Base>> = if let Some((collection, widget)) = selected {
+    let picked: Option<Vec<&Base>> = if let Some((collection, widget)) = selected {
         let group = collections.get(collection);
         let widget = group.and_then(|group| group.widgets.get(widget));
         Some(group.map(|group| &group.base).into_iter().chain(widget.map(|widget| &widget.base)).collect())

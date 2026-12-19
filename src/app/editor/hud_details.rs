@@ -384,7 +384,8 @@ fn element_field_edits(
         let (_, holder_path, field) = fields.iter().find(|(_, _, field)| field.name() == name)?;
         Some(PendingFieldEdit { path: crate::core::document::value::append_field_path_for(holder_path, field), input })
     };
-    let [x, y] = write.stored(edit.offset);
+    let stored = write.stored(edit.offset.into());
+    let (x, y) = (stored.i, stored.j);
     // A registration point is a share of the sprite, where the preview's
     // origin runs -1 to 1.
     let origin = edit.origin.zip(write.origin.as_deref()).and_then(|([u, v], name)| {
