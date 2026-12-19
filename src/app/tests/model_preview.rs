@@ -217,9 +217,7 @@ fn refresh_model_is_in_the_viewport_header_and_reloads() {
     // Reset. The sidebar starts 36 points left of the card's title (8 of
     // padding, a 24-point toggle and a 4-point gap), and the panel's
     // border and padding before that.
-    // The width kept is the cards', the tab strip beside them.
-    let sidebar_right =
-        setup.left() - 36.0 - inset + h.app.model.prefs.model_setup_width + crate::app::ui_kit::dock::TAB_RAIL_WIDTH;
+    let sidebar_right = setup.left() - 36.0 - inset + h.app.model.prefs.model_setup_width;
     let reset = h.ctx.viewport(|viewport| {
         viewport
             .prev_pass
@@ -347,20 +345,20 @@ fn dragging_the_model_setup_edge_sets_and_saves_its_width() {
     let title = setup_title(&h);
     h.drag(title.center(), egui::vec2(-100.0, 0.0));
     assert_eq!(h.app.model.prefs.model_setup_width, DEFAULT_MODEL_SETUP_WIDTH);
-    // The gap left of the sidebar (the title sits past 8 points of header
-    // padding, 8 of the panel's, the border and the 34-point tab strip; then the
+    // The gap left of the card (the title sits past 8 points of header
+    // padding and a 24-point toggle with its 8-point gap; then the
     // 8-point gap): wider by what it moved.
-    let edge = egui::pos2(title.left() - 47.0, title.center().y + 100.0);
+    let edge = egui::pos2(title.left() - 44.0, title.center().y + 100.0);
     h.drag(edge, egui::vec2(-100.0, 0.0));
     let widened = h.app.model.prefs.model_setup_width;
     assert!((widened - (DEFAULT_MODEL_SETUP_WIDTH + 100.0)).abs() < 1.0, "{widened}");
     assert!((setup_title(&h).left() - (title.left() - 100.0)).abs() < 1.0);
     // Far to the right: no narrower than its least.
-    let edge = egui::pos2(setup_title(&h).left() - 47.0, edge.y);
+    let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
     h.drag(edge, egui::vec2(2_000.0, 0.0));
     assert_eq!(h.app.model.prefs.model_setup_width, MIN_MODEL_SETUP_WIDTH);
     // Far to the left: the viewport keeps its least width.
-    let edge = egui::pos2(setup_title(&h).left() - 47.0, edge.y);
+    let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
     h.drag(edge, egui::vec2(-3_000.0, 0.0));
     let widest = h.app.model.prefs.model_setup_width;
     assert!(widest > DEFAULT_MODEL_SETUP_WIDTH + 400.0, "{widest}");
@@ -637,9 +635,7 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
             picked = true;
         }
         let now = shown(&h);
-        // The Model tab's cards are the ones on show (Object Functions has
-        // a tab of its own).
-        if now.contains(&"Permutations") && now.contains(&"body") && now.contains(&"combat:rifle:idle") {
+        if now.contains(&"Object Functions") && now.contains(&"combat:rifle:idle") {
             break;
         }
         assert!(started.elapsed().as_secs() < 120, "never settled: {now:?}");

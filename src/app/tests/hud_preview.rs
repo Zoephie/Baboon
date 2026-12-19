@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app::loose_fixture::LooseKit;
-use crate::app::model_preview::state::{ModelTagPanelTab, SetupTab};
+use crate::app::model_preview::state::ModelTagPanelTab;
 use blam_tags::{TagFieldData, TagReferenceData, TagStructMut};
 
 /// A weapon whose HUD holds one bitmap widget, in one game.
@@ -233,6 +233,23 @@ fn an_unpicked_hud_is_let_go_unless_it_has_unsaved_edits() {
     assert!(prompt.dirty_tags.iter().any(|entry| entry.tag_id == page.hud), "about the HUD tag");
 }
 
+/// Clicking the sidebar's strip shows that tab's cards alone; its top
+/// button folds the sidebar away, and clicking a tab while folded opens it.
+#[test]
+fn clicking_the_sidebars_strip_changes_folds_and_opens_it() {
+    let mut page = Page::open(&REACH);
+    // A card's title is drawn once its tab shows; the strip's are hovers.
+    let shows = |page: &Page, card: &str| page.h.painted.iter().any(|text| text.trim() == card);
+    page.h.click_rail("Values");
+    assert!(shows(&page, "Values") && !shows(&page, "Game State"), "{:?}", page.h.painted);
+    page.h.click_rail("Game State");
+    assert!(shows(&page, "Game State") && !shows(&page, "Values"), "{:?}", page.h.painted);
+    page.h.click_rail("Hide the sidebar");
+    assert!(!shows(&page, "Game State"), "{:?}", page.h.painted);
+    page.h.click_rail("Values");
+    assert!(shows(&page, "Values"), "{:?}", page.h.painted);
+}
+
 /// The Materials card on "None" counts only its own documents: a HUD tag
 /// the Details card holds for the same page is neither let go of nor asked
 /// to be, every frame.
@@ -248,7 +265,9 @@ fn the_materials_card_leaves_a_held_hud_alone() {
     loaded.hud = previews.remove(&page.weapon).unwrap().hud;
     loaded.active_tab = ModelTagPanelTab::ModelPreview;
     previews.insert(page.weapon.clone(), loaded);
-    page.h.pick_setup_tab(SetupTab::Materials);
+    page.h.idle(4);
+    page.h.toggle("Materials");
+    page.h.idle(4);
     assert!(page.h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", page.h.painted);
     assert!(page.h.app.model.kits[0].held_documents.contains_key(&page.hud), "still held");
     assert!(page.goes_idle(), "nothing asked for every frame");

@@ -3,7 +3,7 @@
 //! pointer is over it, and edits the one picked with the same editor its
 //! own tab has.
 //!
-//! The card's room is left by the preview's sidebar (`MaterialSlot`), and
+//! The card's room is left by the preview's sidebar (`CardSlot`), and
 //! filled by the tag pane once its own drawing is done: the editor edits a
 //! document and draws it with [`draw_tag_body`], so the shader is drawn,
 //! edited, undone and has its popups stamped exactly as in its tab, under a

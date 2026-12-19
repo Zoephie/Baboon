@@ -5,10 +5,9 @@
 
 use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button};
 use crate::app::ui_kit::dock::{
-    SidebarLimits, SidebarSplit, TAB_RAIL_WIDTH, draw_sidebar_resize_handle, draw_tab_rail, tab_content_rect,
-    split_tabbed_sidebar,
+    SidebarLimits, SidebarSplit, draw_sidebar_resize_handle, split_sidebar,
 };
-use crate::app::ui_kit::style::{subtle_dark, text_dark};
+use crate::app::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
 use crate::app::{GameId, TagEntry, TagNameIndex};
 use crate::app::editor::FieldEditContext;
 use crate::app::editor::is_previewable_geometry_group_for_game;
@@ -154,7 +153,7 @@ pub(in crate::app) fn draw_model_preview_panel(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     let mut draw_page = |ui: &mut Ui| {
-        let rects = panel_rects(page, setup_width_for(state, *model_setup_width), state.setup_folded);
+        let rects = panel_rects(page, setup_width_for(state, *model_setup_width));
 
         let own_view = crate::app::model_preview::load::own_view_settings(tag);
         if state.needs_preview_load(&entry.key) {
@@ -242,9 +241,7 @@ pub(in crate::app) fn draw_model_preview_panel(
         };
 
         let mut requests = SetupRequests::default();
-        if !state.setup_folded {
-            draw_setup_resize_handle(ui, &rects, page.width(), model_setup_width);
-        }
+        draw_setup_resize_handle(ui, &rects, page.width(), model_setup_width);
         in_rect(ui, rects.preview, "model_preview_viewport_card", |ui| {
             draw_preview_card(ui, &panel, state, &mut requests, rects.preview.height());
         });
@@ -336,9 +333,7 @@ fn draw_reloading_page(
     // a shading change, starts its own load next pass. Says whether Refresh
     // Model was clicked.
     let mut requests = SetupRequests::default();
-    if !state.setup_folded {
-        draw_setup_resize_handle(ui, rects, page_width, model_setup_width);
-    }
+    draw_setup_resize_handle(ui, rects, page_width, model_setup_width);
     in_rect(ui, rects.preview, "model_preview_viewport_card", |ui| {
         draw_preview_card(ui, panel, state, &mut requests, rects.preview.height());
     });
@@ -397,19 +392,15 @@ pub(in crate::app::model_preview) struct PanelRects {
 }
 
 /// The Model Setup sidebar's limits.
-/// The sidebar with its tab strip: the width the preferences keep is its
-/// cards' alone, as before the strip, so a saved width shows the cards as
-/// wide as it did.
 const SETUP_LIMITS: SidebarLimits = SidebarLimits {
-    min: MIN_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH,
-    max: MAX_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH,
+    min: MIN_MODEL_SETUP_WIDTH,
+    max: MAX_MODEL_SETUP_WIDTH,
     min_main: MIN_MODEL_VIEWPORT_WIDTH,
     gap: MODEL_PREVIEW_SECTION_GAP,
 };
 
-/// Splits `page` into the panel's cards for a sidebar `setup_width` wide,
-/// or with `folded`, only its tab strip.
-pub(in crate::app::model_preview) fn panel_rects(page: Rect, setup_width: f32, folded: bool) -> PanelRects {
+/// Splits `page` into the panel's cards for a sidebar `setup_width` wide.
+pub(in crate::app::model_preview) fn panel_rects(page: Rect, setup_width: f32) -> PanelRects {
     let gap = MODEL_PREVIEW_SECTION_GAP;
     let animation_height = animation_card_height(page.width());
     let animation = Rect::from_min_max(
@@ -418,7 +409,7 @@ pub(in crate::app::model_preview) fn panel_rects(page: Rect, setup_width: f32, f
     );
     let top_bottom = (animation.top() - gap).max(page.top());
     let top = Rect::from_min_max(page.min, egui::pos2(page.right(), top_bottom));
-    let split = split_tabbed_sidebar(top, setup_width + TAB_RAIL_WIDTH, SETUP_LIMITS, folded);
+    let split = split_sidebar(top, setup_width, SETUP_LIMITS);
     PanelRects {
         preview: split.main,
         handle: split.handle,
@@ -435,8 +426,8 @@ fn setup_width_for(state: &ModelPreviewState, setup_width: f32) -> f32 {
     if editing { setup_width.max(MATERIALS_SETUP_WIDTH) } else { setup_width }
 }
 
-/// The sidebar's cards' width for a shader's grid: the grid's least, with
-/// the sidebar's and the card's padding.
+/// The sidebar's width for a shader's grid: the grid's least, with the
+/// sidebar's and the card's padding.
 const MATERIALS_SETUP_WIDTH: f32 = crate::app::editor::SHADER_GRID_MIN_WIDTH + 4.0 * SETUP_PANEL_PADDING + 24.0;
 
 /// The sidebar's left edge: dragging it widens or narrows the sidebar, and
@@ -452,10 +443,7 @@ fn draw_setup_resize_handle(
         handle: rects.handle,
         sidebar: rects.setup,
     };
-    // Dragged with its tab strip, kept without it.
-    let mut whole = *setup_width + TAB_RAIL_WIDTH;
-    draw_sidebar_resize_handle(ui, &split, panel_width, &mut whole, SETUP_LIMITS, "model_setup_resize");
-    *setup_width = whole - TAB_RAIL_WIDTH;
+    draw_sidebar_resize_handle(ui, &split, panel_width, setup_width, SETUP_LIMITS, "model_setup_resize");
 }
 
 /// What every section of a loaded preview's panel draws from.
@@ -512,9 +500,8 @@ pub(in crate::app::model_preview) fn draw_preview_card(
 /// The Model Preview card's header height: one row.
 pub(in crate::app::model_preview) const PREVIEW_HEADER_HEIGHT: f32 = 40.0;
 
-/// The Model Setup sidebar: a strip of tabs down its left, then the tab's
-/// cards, scrolling together, clear of the scroll bar that floats over its
-/// right edge. Folded, only the strip.
+/// The Model Setup sidebar: its cards, scrolling together, clear of the
+/// scroll bar that floats over its right edge.
 pub(in crate::app::model_preview) fn draw_setup_cards(
     ui: &mut Ui,
     panel: &PreviewPanel<'_>,
@@ -522,7 +509,7 @@ pub(in crate::app::model_preview) fn draw_setup_cards(
     edit: &mut FieldEditContext<'_>,
     requests: &mut SetupRequests,
 ) {
-    // An object's Scene Sound tab (the same section the scenario's Sound
+    // An object's Scene Sound card (the same section the scenario's Sound
     // card shows; a bare model, render model or structure has no sound
     // owner, spec §5.1). Read before the cards borrow `edit`.
     let scene_sound = match (panel.source_game, edit.kit) {
@@ -531,48 +518,14 @@ pub(in crate::app::model_preview) fn draw_setup_cards(
         }
         _ => None,
     };
-    let sidebar = ui.max_rect();
-    let materials = panel.supports_textures;
-    let tabs = if state.setup_folded {
-        super::functions::hide_materials(state, ui.is_enabled());
-        super::functions::setup_tabs(panel.data, state, materials, scene_sound.is_some())
-    } else {
-        let content = tab_content_rect(sidebar);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-            draw_setup_panel(ui, panel, state, edit, requests, scene_sound.as_ref())
-        })
-        .inner
-    };
-    // The rail marks the tab that shows, though the one picked stays.
-    let mut tab = super::functions::shown_tab(&tabs, state.setup_tab);
-    let mut folded = state.setup_folded;
-    let shown = tab;
-    draw_tab_rail(ui, sidebar, "model_setup_rail", &tabs, &mut tab, &mut folded);
-    if ui.is_enabled() {
-        if tab != shown {
-            state.setup_tab = tab;
-        }
-        state.setup_folded = folded;
-    }
-}
-
-/// The shown tab's cards in their bordered panel: the tabs there are.
-fn draw_setup_panel(
-    ui: &mut Ui,
-    panel: &PreviewPanel<'_>,
-    state: &mut ModelPreviewState,
-    edit: &mut FieldEditContext<'_>,
-    requests: &mut SetupRequests,
-    scene_sound: Option<&(GameId, crate::app::audio::scene::PlaybackKey)>,
-) -> Vec<crate::app::ui_kit::dock::RailTab<crate::app::model_preview::state::SetupTab>> {
     // One bordered panel holds the cards, so they read as one sidebar, with
     // the same padding all round. The scroll area reaches the border at the
     // right, so its scroll bar, which floats and shows only while used,
     // rides in that padding rather than taking room of its own.
     let padding = SETUP_PANEL_PADDING as i8;
-    let mut tabs = Vec::new();
-    // The tab strip draws the border round the sidebar.
     egui::Frame::NONE
+        .stroke(egui::Stroke::new(1.0, foundation_group_edge()))
+        .corner_radius(egui::CornerRadius::same(5))
         .inner_margin(egui::Margin {
             left: padding,
             right: 0,
@@ -595,14 +548,11 @@ fn draw_setup_panel(
                     // the viewport's card.
                     ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
                     let materials = panel.supports_textures;
-                    let shown = Some(state.setup_tab);
-                    tabs = draw_setup_body(ui, panel.data, state, materials, scene_sound.is_some(), shown, &mut |ui, state| {
+                    draw_setup_body(ui, panel.data, state, materials, &mut |ui, state| {
                         draw_setup_header_actions(ui, panel, state, edit, requests)
                     });
-                    // The Scene Sound tab's card.
-                    if let Some((game, key)) = scene_sound
-                        && super::functions::shown_tab(&tabs, state.setup_tab) == crate::app::model_preview::state::SetupTab::Sound
-                    {
+                    if let Some((game, key)) = &scene_sound {
+                        ui.add_space(8.0 - ui.spacing().item_spacing.y);
                         draw_model_preview_section(ui, SCENE_SOUND_TITLE, None, |ui, part| {
                             if part == ModelPreviewSectionPart::Body {
                                 crate::app::audio::scene::draw_scene_sound(ui, Some(key), Some(*game));
@@ -612,7 +562,6 @@ fn draw_setup_panel(
                 });
         });
         });
-    tabs
 }
 
 /// The room between the setup panel's border and its cards.
