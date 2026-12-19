@@ -14,17 +14,7 @@
 use super::*;
 use crate::app::model_preview::hud::{HudDetailsTarget, HudPlacementEdit};
 use crate::core::document::{apply::{DeferredOps, UndoStep}, ops::PendingFieldEdit};
-use crate::app::shell::AppAction;
-
-/// The HUD groups the card edits: Reach's and Halo 3's `chud_definition`,
-/// Halo 2's `new_hud_definition`, and CE's unit, weapon and grenade HUDs.
-pub(in crate::app) const HUD_GROUPS: [u32; 5] = [
-    u32::from_be_bytes(*b"chdt"),
-    u32::from_be_bytes(*b"nhdt"),
-    u32::from_be_bytes(*b"unhi"),
-    u32::from_be_bytes(*b"wphi"),
-    u32::from_be_bytes(*b"grhi"),
-];
+use super::held_card::{self, HeldCard};
 
 /// What the Details card asks the app for.
 pub(in crate::app) enum HudDetailsCommand {
@@ -35,10 +25,6 @@ pub(in crate::app) enum HudDetailsCommand {
     /// Nothing is picked, or the card is closed: let go of the clean HUD
     /// definitions held for the page `preview`.
     Release { kit: KitId, preview: String },
-    /// Save the document at `key`, where its tag saves.
-    Save { kit: KitId, key: String },
-    /// Throw away the unsaved edits of the document at `key`.
-    Reset { kit: KitId, key: String },
     /// Write a placement the preview's Edit mode moved into the document
     /// at `key`, as one step of its undo.
     Place { kit: KitId, key: String, edits: Vec<PendingFieldEdit>, said: String },
@@ -51,7 +37,7 @@ impl Baboon {
                 let Some(index) = self.model.kit_index(kit) else { return };
                 // The first of the HUD groups a tag at the path is in.
                 let mut result = Err(format!("No HUD definition at {path}"));
-                for group in HUD_GROUPS {
+                for group in HeldCard::hud_groups() {
                     result = self.reference_entry_key(index, group, &path);
                     if result.is_ok() {
                         break;
@@ -60,17 +46,11 @@ impl Baboon {
                 if let Ok(key) = &result
                     && *key != preview
                 {
-                    self.release_held_huds(index, &preview, Some(key));
-                    self.model.kits[index].hold_document(key, &preview);
-                    if !self.model.kits[index].parsed_tags.contains_key(key) {
-                        self.load_tag_in(index, key.clone(), &ctx.clone(), false);
-                    }
+                    self.release_for_card(index, HeldCard::HudDetails, &preview, &[key.as_str()]);
+                    self.hold_for_card(index, key, &preview, ctx);
                 }
                 // Its fields' help is its own definitions', not the page's.
-                let docs = result.as_ref().ok().and_then(|key| {
-                    let entry = self.model.entry_for_key_in(index, key)?.clone();
-                    Some((key.clone(), self.def_docs_for_entry(index, &entry)?))
-                });
+                let docs = result.as_ref().ok().and_then(|key| self.docs_for_card(index, key));
                 if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) {
                     if let Some((key, docs)) = docs {
                         state.hud.details_docs.insert(key, docs);
@@ -80,29 +60,7 @@ impl Baboon {
             }
             HudDetailsCommand::Release { kit, preview } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
-                self.release_held_huds(index, &preview, None);
-            }
-            HudDetailsCommand::Save { kit, key } => {
-                let Some(index) = self.model.kit_index(kit) else { return };
-                // The save paths act on the active kit.
-                self.focus_kit(index);
-                let name = crate::core::tag_path::name(&key).to_owned();
-                match self.save_tag_routed(&key) {
-                    Ok(_) => self.model.info(format!("Saved {name}")),
-                    Err(error) => self.model.set_status(Status::error(format!("Could not save {name}: {error}"))),
-                }
-            }
-            HudDetailsCommand::Reset { kit, key } => {
-                let Some(index) = self.model.kit_index(kit) else { return };
-                // Discarding forgets what the page held for the tag, its
-                // preview among it: a HUD definition's own page keeps its
-                // HUD Preview open, with what was picked, and reads the tag
-                // again as its file has it.
-                let preview = self.views[kit].caches.model_previews.remove(&key);
-                self.discard_tag_changes_keeping_selection(index, &key, ctx);
-                if let Some(preview) = preview {
-                    self.views[kit].caches.model_previews.insert(key, preview);
-                }
+                self.release_for_card(index, HeldCard::HudDetails, &preview, &[]);
             }
             HudDetailsCommand::Place { kit, key, edits, said } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
@@ -116,35 +74,11 @@ impl Baboon {
     }
 }
 
-impl Baboon {
-    /// Let go of the clean HUD definitions held for the page `preview`, but
-    /// `keep`. Only those: a biped's Materials card holds its shaders for
-    /// the same page.
-    fn release_held_huds(&mut self, index: usize, preview: &str, keep: Option<&str>) {
-        let kit = &self.model.kits[index];
-        let kept: Vec<String> = kit
-            .held_documents
-            .iter()
-            .filter(|(held, holders)| {
-                holders.contains(preview)
-                    && (Some(held.as_str()) == keep || kit.entry_for_key(held).is_none_or(|entry| !HUD_GROUPS.contains(&entry.group_tag)))
-            })
-            .map(|(held, _)| held.clone())
-            .collect();
-        let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
-        self.kit_and_view(index).release_clean_documents_held_by(preview, &kept);
-    }
-}
-
 /// The scope the card draws its HUD definition under: the pane's own, apart
 /// from that tag's tab.
 fn details_scope(scope: &str) -> String {
     format!("{scope}\u{1f}hud_details")
 }
-
-/// The height the card lays out in: more than its fields take, finite so
-/// nothing sized to what is left grows forever.
-const UNBOUNDED_HEIGHT: f32 = 100_000.0;
 
 /// Draw the HUD Preview's Details card for the page `pane` shows, in the room
 /// its sidebar left, while a widget or group is picked; and hand the preview
@@ -171,6 +105,14 @@ pub(in crate::app) fn draw_hud_details_section(
     let hud = &mut state.hud;
     // What the preview's Edit mode moved, written into the HUD definition
     // each comes from; one still opening waits a frame.
+    let hold = |path: &str| {
+        cx.send(EditorCommand::HudDetails(HudDetailsCommand::Hold {
+            kit: kit_id,
+            preview: page.key.clone(),
+            path: path.to_owned(),
+        }));
+    };
+    let section_id = egui::Id::unique(("hud_details", scope, &page.key));
     let mut waiting = Vec::new();
     for edit in hud.take_placement_edits() {
         let key = match &edit.target.hud {
@@ -179,11 +121,7 @@ pub(in crate::app) fn draw_hud_details_section(
                 Some(Ok(key)) => key.clone(),
                 Some(Err(_)) => continue,
                 None => {
-                    cx.send(EditorCommand::HudDetails(HudDetailsCommand::Hold {
-                        kit: kit_id,
-                        preview: page.key.clone(),
-                        path: path.clone(),
-                    }));
+                    hold(path);
                     waiting.push(edit);
                     continue;
                 }
@@ -194,13 +132,9 @@ pub(in crate::app) fn draw_hud_details_section(
             // Details hidden): held again, so the edit lands rather than
             // waiting for Details to show.
             if let Some(path) = &edit.target.hud
-                && !kit.loading_tags.contains(&key)
+                && held_card::hold_due(ui.ctx(), kit, &page.key, &key)
             {
-                cx.send(EditorCommand::HudDetails(HudDetailsCommand::Hold {
-                    kit: kit_id,
-                    preview: page.key.clone(),
-                    path: path.clone(),
-                }));
+                hold(path);
             }
             waiting.push(edit);
             continue;
@@ -216,8 +150,7 @@ pub(in crate::app) fn draw_hud_details_section(
             cx.send(EditorCommand::HudDetails(HudDetailsCommand::Place { kit: kit_id, key, edits, said }));
             // What it moved is the card's now, so Undo steps it: the press
             // that began the drag may have picked it.
-            let active_id = egui::Id::unique(("hud_details", scope, &page.key)).with("active");
-            ui.ctx().data_mut(|data| data.insert_temp(active_id, true));
+            held_card::set_active(ui.ctx(), section_id);
         }
     }
     hud.keep_placement_edits(waiting);
@@ -239,7 +172,7 @@ pub(in crate::app) fn draw_hud_details_section(
     let target = hud.details_target();
     let Some(target) = target else {
         // Nothing picked: what it held and left clean goes.
-        if target_released(kit, &page.key) {
+        if HeldCard::HudDetails.has_clean(kit, &page.key) {
             cx.send(EditorCommand::HudDetails(HudDetailsCommand::Release { kit: kit_id, preview: page.key.clone() }));
         }
         return;
@@ -248,121 +181,52 @@ pub(in crate::app) fn draw_hud_details_section(
     let Some(slot) = slot else {
         return;
     };
-    let hold = |path: &str| {
-        cx.send(EditorCommand::HudDetails(HudDetailsCommand::Hold {
-            kit: kit_id,
-            preview: page.key.clone(),
-            path: path.to_owned(),
-        }));
-    };
-    let section_id = egui::Id::unique(("hud_details", scope, &page.key));
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(section_id)
-            .layer_id(slot.layer)
-            .max_rect(egui::Rect::from_min_size(slot.rect.min, egui::vec2(slot.rect.width(), UNBOUNDED_HEIGHT)))
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    child.set_clip_rect(slot.clip.intersect(slot.rect));
-    if !slot.enabled {
-        child.visuals_mut().disabled_alpha = 1.0;
-        child.disable();
-    }
+    let mut child = slot.ui(ui, section_id);
     // The document the card edits: the page's own, or the HUD it names.
-    let key = match &target.hud {
-        None => Ok(page.key.clone()),
-        Some(path) => match hud.details_documents.get(path) {
-            None => {
-                hold(path);
-                Err("Opening the HUD definition…".to_owned())
-            }
-            Some(Err(error)) => Err(error.clone()),
-            Some(Ok(key)) => Ok(key.clone()),
-        },
+    let own = Ok(page.key.clone());
+    let (what, found) = match &target.hud {
+        None => ("", Some(&own)),
+        Some(path) => (path.as_str(), hud.details_documents.get(path)),
     };
-    let docs = key.as_ref().ok().and_then(|key| hud.details_docs.get(key).cloned());
-    let drew = (|| {
-        let key = match key {
-            Ok(key) => key,
-            Err(message) => {
-                child.label(RichText::new(message).color(subtle_dark()));
-                return None;
-            }
-        };
-        let Some(entry) = cx.model.entry_for_key_in(kit_index, &key).cloned() else {
-            child.colored_label(crate::app::ui_kit::panel_error_text(), "The HUD definition is no longer in this kit.");
-            return None;
-        };
-        let Some(document) = kit.parsed_tags.get(&key) else {
-            // Not open, and not opening: held again (Hold opens a held
-            // document that isn't), as Discard drops its document while it
-            // stays held.
-            if let Some(path) = &target.hud
-                && !kit.loading_tags.contains(&key)
-            {
-                hold(path);
-            }
-            child.label(RichText::new("Loading the HUD definition…").color(subtle_dark()));
-            return None;
-        };
+    let held = held_card::HeldTag { card: HeldCard::HudDetails, page: &page.key, what, found };
+    let entry = held_card::open_document(cx, &mut child, kit_index, &held, || {
+        if let Some(path) = &target.hud {
+            hold(path);
+        }
+    });
+    let docs = entry.as_ref().and_then(|entry| hud.details_docs.get(&entry.key).cloned());
+    if let Some(entry) = &entry
+        && let Some(document) = kit.parsed_tags.get(&entry.key)
+    {
         let dirty = document.dirty.is_set();
-        let unsaveable = unsaveable_reason(&entry, document.tag());
-        draw_details_header(cx, &mut child, kit_id, &key, &entry, dirty, unsaveable);
-        Some((key, entry))
-    })();
-    if let Some((key, entry)) = drew {
+        let unsaveable = unsaveable_reason(entry, document.tag());
+        draw_details_header(cx, &mut child, kit_id, &entry.key, entry, dirty, unsaveable);
+        let own = entry.key == page.key;
+        if !own {
+            // The page shows its own tag's.
+            disk_banner::draw_disk_banner(cx, &mut child, kit_index, entry);
+        }
         let inputs = PaneInputs {
             field_nav: None,
             live_preview: Some(page.key.clone()),
             // The page's own definitions are its own; another HUD's were
             // read when it was held.
-            def_docs: if key == page.key { inputs.def_docs.clone() } else { docs },
+            def_docs: if own { inputs.def_docs.clone() } else { docs },
             ce_sound: None,
             hud_details: Some(target),
             ..inputs.clone()
         };
-        draw_tag_body(cx, &mut child, PaneTag { kit_index, entry: &entry, scope: &details_scope(scope) }, inputs, view, editor);
-        // Pressing in the card makes its HUD definition the one Undo steps.
-        let ctx = ui.ctx();
-        let active_id = section_id.with("active");
-        if ctx.input(|input| input.pointer.any_pressed()) {
-            let pos = ctx.input(|input| input.pointer.interact_pos());
-            // In the card, or on the preview's screen in Edit mode, which
-            // moves what the card shows.
-            let layer = ui.layer_id();
-            let inside = pos.is_some_and(|pos| {
-                let at = ctx.layer_id_at(pos);
-                (slot.clip.intersect(slot.rect).contains(pos) && at == Some(slot.layer))
-                    || (edit_screen.is_some_and(|screen| screen.contains(pos)) && at == Some(layer))
-            });
-            ctx.data_mut(|data| data.insert_temp(active_id, inside));
-            if inside {
-                cx.send(AppAction::FocusKit(kit_id));
-            }
-        }
-        if ctx.data(|data| data.get_temp::<bool>(active_id)).unwrap_or(false) {
-            crate::app::documents::claim_history_target(ctx, kit_id, &key);
-        }
+        draw_tag_body(cx, &mut child, PaneTag { kit_index, entry, scope: &details_scope(scope) }, inputs, view, editor);
+        // Pressing on the preview's screen in Edit mode counts as the card:
+        // it moves what the card shows.
+        let page_layer = ui.layer_id();
+        held_card::claim_undo(cx, section_id, &slot, kit_id, Some(&entry.key), |pos, layer| {
+            edit_screen.is_some_and(|screen| screen.contains(pos)) && layer == Some(page_layer)
+        });
     }
-    let drawn = child.min_rect().height().ceil();
-    if let Some(state) = view.caches.model_previews.get_mut(&page.key)
-        && slot.enabled
-        && state.hud.details_height != Some(drawn)
-    {
-        // Drawn again at once in the right room, never cut short for a frame.
-        state.hud.details_height = Some(drawn);
-        ui.ctx().request_discard("the HUD Details card changed height");
+    if let Some(state) = view.caches.model_previews.get_mut(&page.key) {
+        slot.measure(&child, &mut state.hud.details_height, "the HUD Details card changed height");
     }
-}
-
-/// Whether the page holds a clean HUD definition it no longer needs: the
-/// card closed, or nothing is picked.
-fn target_released(kit: &crate::app::kits::Kit, page: &str) -> bool {
-    kit.held_documents.iter().any(|(key, holders)| {
-        holders.iter().any(|holder| holder == page)
-            && kit.entry_for_key(key).is_some_and(|entry| HUD_GROUPS.contains(&entry.group_tag))
-            && !kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
-    })
 }
 
 /// The card's first row: the HUD definition's icon and name (a dot before
@@ -391,7 +255,7 @@ fn draw_details_header(
             None => save,
         };
         if save.clicked() {
-            cx.send(EditorCommand::HudDetails(HudDetailsCommand::Save { kit, key: key.to_owned() }));
+            cx.send(EditorCommand::HeldCard(HeldCardCommand::Save { kit, card: HeldCard::HudDetails, keys: vec![key.to_owned()] }));
         }
         crate::app::ui_kit::button_icons::icon_menu_button(ui, ButtonIcon::Other, "More", |ui| {
             if ui.add_enabled(dirty, egui::Button::new("Discard Unsaved Changes…")).clicked() {
@@ -440,7 +304,7 @@ fn draw_details_header(
             },
         );
         if discard {
-            cx.send(EditorCommand::HudDetails(HudDetailsCommand::Reset { kit, key: key.to_owned() }));
+            cx.send(EditorCommand::HeldCard(HeldCardCommand::Reset { kit, card: HeldCard::HudDetails, keys: vec![key.to_owned()] }));
         }
         if discard || keep || !open || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
@@ -528,8 +392,6 @@ fn element_field_edits(
     [field(&write.offset, format!("{x}, {y}")), origin].into_iter().flatten().collect()
 }
 
-/// A Halo 2 or CE widget's fields: its name, a Position group, then the
-/// rest of its element (or of its run of a CE HUD's fixed fields), its
 /// A Halo 2 or CE widget's fields: every one of its element (or of its
 /// run of a CE HUD's fixed fields), each struct's together.
 fn draw_element_details(

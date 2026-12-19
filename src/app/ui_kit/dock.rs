@@ -279,6 +279,13 @@ pub(in crate::app) fn draw_tab_rail<T: Copy + PartialEq>(
     (!*folded).then(|| tab_content_rect(sidebar))
 }
 
+/// Where the strip's button called `tip` was last drawn, for a test to
+/// press it.
+#[cfg(test)]
+pub(in crate::app) fn rail_button_id(tip: &str) -> egui::Id {
+    egui::Id::unique(("rail_button", tip))
+}
+
 /// A tab's button: its icon, filled with the page's colour and outlined
 /// on three sides while `picked`, lit while hovered.
 fn rail_button(
@@ -290,6 +297,9 @@ fn rail_button(
     picked: bool,
 ) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
+    // Icons paint no text for a test to find them by.
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| data.insert_temp(rail_button_id(tip), rect));
     let radius = crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS as u8;
     let painter = ui.painter();
     if picked {

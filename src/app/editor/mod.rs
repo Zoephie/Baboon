@@ -53,8 +53,10 @@ pub(in crate::app) mod string_row_clipboard;
 use string_list::draw_string_list_tag;
 mod layout_diff;
 pub(in crate::app) use layout_diff::*;
+mod held_card;
 mod material_editor;
 mod hud_details;
+pub(in crate::app) use held_card::{CardSlot, HeldCardCommand};
 pub(in crate::app) use hud_details::HudDetailsCommand;
 pub(in crate::app) use material_editor::*;
 

@@ -389,8 +389,14 @@ impl Harness {
         self.idle(4);
     }
 
-    /// Click the chevron of the container titled `title`: its title is a
-    /// label, and only the chevron opens and closes it.
+    /// Click the button called `tip` on a sidebar's strip of tabs.
+    pub(super) fn click_rail(&mut self, tip: &str) {
+        let id = crate::app::ui_kit::dock::rail_button_id(tip);
+        let rect = self.ctx.data(|data| data.get_temp::<egui::Rect>(id)).unwrap_or_else(|| panic!("no {tip:?} on the strip"));
+        self.click_at(rect.center());
+        self.idle(4);
+    }
+
     /// Shows the Model Preview sidebar's `tab` on every preview, as its tab
     /// strip does, and lets the frames after it settle.
     pub(super) fn pick_setup_tab(&mut self, tab: crate::app::model_preview::state::SetupTab) {
@@ -404,6 +410,8 @@ impl Harness {
         self.idle(4);
     }
 
+    /// Click the chevron of the container titled `title`: its title is a
+    /// label, and only the chevron opens and closes it.
     pub(super) fn toggle(&mut self, title: &str) -> Vec<egui::OutputCommand> {
         let rect = self
             .painted_rects

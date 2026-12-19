@@ -19,7 +19,7 @@ use super::*;
 use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_step};
 use crate::app::editor::dialogs::ShaderSwitchTarget;
 use crate::app::model_preview::material_editor::{EditorMaterial, MaterialKey, editor_materials_of};
-use crate::app::shell::AppAction;
+use super::held_card::{self, HeldCard, lookup_generation_moved};
 
 /// What the Material Editor asks the app for.
 pub(in crate::app) enum MaterialEditorCommand {
@@ -44,10 +44,6 @@ pub(in crate::app) enum MaterialEditorCommand {
     /// `render_model` to `input`, as one edit, and show the material in
     /// `slot` once the preview has loaded again.
     SwitchShader { kit: KitId, preview: String, render_model: String, paths: Vec<String>, input: String, slot: u16, opened_at: crate::core::document::LayoutStamp },
-    /// Save the shader documents at `keys`, each where its tag saves.
-    Save { kit: KitId, keys: Vec<String> },
-    /// Throw away the unsaved edits of the shader documents at `keys`.
-    Reset { kit: KitId, keys: Vec<String> },
 }
 
 impl Baboon {
@@ -60,21 +56,17 @@ impl Baboon {
                 let result = self.reference_entry_key(index, group, &path);
                 if let Ok(key) = &result {
                     let render_model = self.views[kit]
-                    .caches
-                    .model_previews
-                    .get(&preview)
-                    .and_then(|state| state.material_live.render_model.as_ref()?.key.clone().ok());
-                let keep: Vec<&str> = std::iter::once(key.as_str()).chain(render_model.as_deref()).collect();
-                self.release_documents_held_by_preview(index, kit, &preview, &keep);
-                    self.model.kits[index].hold_document(key, &preview);
-                    self.load_tag_in(index, key.clone(), &ctx.clone(), false);
+                        .caches
+                        .model_previews
+                        .get(&preview)
+                        .and_then(|state| state.material_live.render_model.as_ref()?.key.clone().ok());
+                    let keep: Vec<&str> = std::iter::once(key.as_str()).chain(render_model.as_deref()).collect();
+                    self.release_documents_held_by_preview(index, kit, &preview, &keep);
+                    self.hold_for_card(index, key, &preview, ctx);
                 }
                 // The card draws the shader with its own group's docs; the
                 // pane's are the previewed model's.
-                let docs = result.as_ref().ok().and_then(|key| {
-                    let entry = self.model.entry_for_key_in(index, key)?.clone();
-                    Some((key.clone(), self.def_docs_for_entry(index, &entry)?))
-                });
+                let docs = result.as_ref().ok().and_then(|key| self.docs_for_card(index, key));
                 let file = result.as_ref().ok().and_then(|key| match &self.model.entry_for_key_in(index, key)?.location {
                     TagEntryLocation::LooseFile(path) => Some(path.clone()),
                     _ => None,
@@ -96,13 +88,7 @@ impl Baboon {
                 let key = self.reference_entry_key(index, group, &path);
                 let mut allowed = Vec::new();
                 if let Ok(key) = &key {
-                    // The previewed tag itself is its tab's.
-                    if *key != preview {
-                        self.model.kits[index].hold_document(key, &preview);
-                        if !self.model.kits[index].parsed_tags.contains_key(key) {
-                            self.load_tag_in(index, key.clone(), &ctx.clone(), false);
-                        }
-                    }
+                    self.hold_for_card(index, key, &preview, ctx);
                     let field = if group == u32::from_be_bytes(*b"mod2") { "shader" } else { "render method" };
                     if let Some(entry) = self.model.entry_for_key_in(index, key).cloned()
                         && let Some(docs) = self.def_docs_for_entry(index, &entry)
@@ -158,36 +144,6 @@ impl Baboon {
                     {
                         editor.follow_slot = Some((slot, geometry));
                     }
-                }
-            }
-            MaterialEditorCommand::Save { kit, keys } => {
-                let Some(index) = self.model.kit_index(kit) else { return };
-                // The save paths act on the active kit.
-                self.focus_kit(index);
-                let total = keys.len();
-                let mut saved = 0;
-                let mut failure = None;
-                for key in keys {
-                    match self.save_tag_routed(&key) {
-                        Ok(_) => saved += 1,
-                        // One refused stops the rest, as a disk conflict
-                        // opens its window and waits on it.
-                        Err(error) => {
-                            failure = Some(error);
-                            break;
-                        }
-                    }
-                }
-                let kind = if failure.is_some() { StatusKind::Error } else { StatusKind::Info };
-                self.model.set_status(Status::new(kind, material_save_status(saved, total, failure.as_deref())));
-            }
-            MaterialEditorCommand::Reset { kit, keys } => {
-                let Some(index) = self.model.kit_index(kit) else { return };
-                for key in &keys {
-                    self.discard_tag_changes_keeping_selection(index, key, ctx);
-                }
-                if keys.len() > 1 {
-                    self.model.info(format!("Discarded the unsaved changes to {} materials", keys.len()));
                 }
             }
             MaterialEditorCommand::Release { kit, preview } => {
@@ -253,32 +209,10 @@ impl Baboon {
     /// its file being `Live` left a change on disk unseen. Picking another
     /// material and closing the card both come here.
     fn release_documents_held_by_preview(&mut self, index: usize, kit: KitId, preview: &str, keep: &[&str]) {
-        let held_by = |kit_state: &crate::app::kits::Kit, key: &str| {
-            kit_state.held_documents.get(key).is_some_and(|holders| holders.contains(preview))
-        };
-        let held: Vec<String> = self.model.kits[index]
-            .held_documents
-            .keys()
-            .filter(|key| held_by(&self.model.kits[index], key))
-            .cloned()
-            .collect();
-        // A HUD Preview's Details card holds its HUD definitions for the same
-        // page: those are its own to let go.
-        let huds: Vec<&str> = held
-            .iter()
-            .filter(|key| {
-                self.model.kits[index]
-                    .entry_for_key(key)
-                    .is_some_and(|entry| super::hud_details::HUD_GROUPS.contains(&entry.group_tag))
-            })
-            .map(String::as_str)
-            .collect();
-        let keep: Vec<&str> = keep.iter().copied().chain(huds).collect();
-        self.kit_and_view(index).release_clean_documents_held_by(preview, &keep);
+        let released = self.release_for_card(index, HeldCard::Materials, preview, keep);
         let kit_state = &self.model.kits[index];
-        let released: Vec<PathBuf> = held
+        let released: Vec<PathBuf> = released
             .iter()
-            .filter(|key| !held_by(kit_state, key))
             .filter_map(|key| match &kit_state.entry_for_key(key)?.location {
                 TagEntryLocation::LooseFile(path) => Some(path.clone()),
                 _ => None,
@@ -297,10 +231,6 @@ impl Baboon {
 fn editor_scope(scope: &str) -> String {
     format!("{scope}\u{1f}material_editor")
 }
-
-/// The height the Material Editor lays out in: more than any shader's
-/// fields take, finite so nothing sized to what is left grows forever.
-const UNBOUNDED_HEIGHT: f32 = 100_000.0;
 
 /// Draw the Material Editor of the preview of `model`, the tag the pane
 /// shows, in the room the sidebar's Materials card left for it, while the
@@ -325,13 +255,8 @@ pub(in crate::app) fn draw_material_editor_section(
     let documents = state.material_live.documents.clone();
     let shader_docs = state.material_live.docs.clone();
     let Some(mut editor_state) = state.material_editor.clone() else {
-        // Closed: what it held and left clean goes. The HUD Details card's
-        // HUD definitions, held for the same page, are its own and stay;
-        // counting them would send a Release every frame.
-        let hud = |key: &str| {
-            kit.entry_for_key(key).is_some_and(|entry| super::hud_details::HUD_GROUPS.contains(&entry.group_tag))
-        };
-        if kit.holds_clean_document_but(&model.key, hud) {
+        // Closed: what it held and left clean goes.
+        if HeldCard::Materials.has_clean(kit, &model.key) {
             cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Release {
                 kit: kit_id,
                 preview: model.key.clone(),
@@ -365,21 +290,7 @@ pub(in crate::app) fn draw_material_editor_section(
     let was_hovered = editor_state.hovered.take();
 
     let section_id = egui::Id::unique(("material_editor", scope, &model.key));
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(section_id)
-            .layer_id(slot.layer)
-            // Laid out at the card's width and as tall as it needs, which is
-            // measured for the room it leaves next pass; shown within the
-            // room it has now.
-            .max_rect(egui::Rect::from_min_size(slot.rect.min, egui::vec2(slot.rect.width(), UNBOUNDED_HEIGHT)))
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    child.set_clip_rect(slot.clip.intersect(slot.rect));
-    if !slot.enabled {
-        child.visuals_mut().disabled_alpha = 1.0;
-        child.disable();
-    }
+    let mut child = slot.ui(ui, section_id);
     let mut contents = |ui: &mut Ui| {
         let modified = modified_materials(cx, kit_index, &materials, &documents);
         let picked = draw_material_header(ui, section_id, &materials, &modified, &mut editor_state, |ui, state, picked| {
@@ -392,7 +303,7 @@ pub(in crate::app) fn draw_material_editor_section(
         // "None": the dropdown alone, and the shaders it held and left
         // clean let go.
         let Some(material) = picked else {
-            if kit.holds_clean_document_for(&model.key) {
+            if HeldCard::Materials.has_clean(kit, &model.key) {
                 cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Release {
                     kit: kit_id,
                     preview: model.key.clone(),
@@ -413,27 +324,11 @@ pub(in crate::app) fn draw_material_editor_section(
     // At the card's width, never scrolling sideways: the sidebar widens for
     // a shader's grid while one is picked, as far as the page allows.
     contents(&mut child);
-    // The card is as tall as what it drew, which the sidebar scrolls: the
-    // room it leaves next pass.
-    let drawn = child.min_rect().height().ceil();
 
     // Pressing in the card makes its shader the one Undo steps, as pressing
     // in the shader's own pane does.
-    let active_id = section_id.with("active");
-    if ctx.input(|input| input.pointer.any_pressed()) {
-        let pos = ctx.input(|input| input.pointer.interact_pos());
-        let inside = pos.is_some_and(|pos| slot.clip.intersect(slot.rect).contains(pos) && ctx.layer_id_at(pos) == Some(slot.layer));
-        ctx.data_mut(|data| data.insert_temp(active_id, inside));
-        if inside {
-            cx.send(AppAction::FocusKit(kit_id));
-        }
-    }
-    let active = ctx.data(|data| data.get_temp::<bool>(active_id)).unwrap_or(false);
-    if active
-        && let Some(Ok(key)) = editor_state.selected.as_ref().and_then(|selected| documents.get(selected))
-    {
-        crate::app::documents::claim_history_target(ctx, kit_id, key);
-    }
+    let key = editor_state.selected.as_ref().and_then(|selected| documents.get(selected)?.as_deref().ok());
+    held_card::claim_undo(cx, section_id, &slot, kit_id, key, |_, _| false);
 
     if editor_state.hovered != was_hovered {
         // The viewport drew before the card: draw again, lit as it is now.
@@ -443,12 +338,7 @@ pub(in crate::app) fn draw_material_editor_section(
         if state.material_editor.is_some() {
             state.material_editor = Some(editor_state);
         }
-        // Its room was another height: drawn again at once in the right
-        // one, so the card never shows cut short or with a gap for a frame.
-        if slot.enabled && state.material_content_height != Some(drawn) {
-            state.material_content_height = Some(drawn);
-            ctx.request_discard("the Materials card changed height");
-        }
+        slot.measure(&child, &mut state.material_content_height, "the Materials card changed height");
     }
 }
 
@@ -592,45 +482,16 @@ fn draw_material_body(
             path: material.path.clone(),
         }))
     };
-    let key = match documents.get(&material.key) {
-        None => {
-            hold();
-            ui.label(RichText::new("Opening the shader…").color(subtle_dark()));
-            return;
-        }
-        Some(Err(error)) => {
-            // A shader that was missing may be there once the kit's tags
-            // change: look again then, once.
-            if lookup_generation_moved(ui.ctx(), &model.key, &material.key, kit.generation) == Some(false) {
-                hold();
-            }
-            ui.colored_label(crate::app::ui_kit::panel_error_text(), error);
-            return;
-        }
-        Some(Ok(key)) => key.clone(),
+    let held = held_card::HeldTag {
+        card: HeldCard::Materials,
+        page: &model.key,
+        what: &material.key,
+        found: documents.get(&material.key),
     };
-    let Some(entry) = cx.model.entry_for_key_in(kit_index, &key).cloned() else {
-        // The key it found has gone (deleted, or renamed): look the shader
-        // up again by its path, once per change of the kit's tags.
-        if lookup_generation_moved(ui.ctx(), &model.key, &material.key, kit.generation).is_some() {
-            hold();
-        }
-        ui.colored_label(crate::app::ui_kit::panel_error_text(), "The shader is no longer in this kit.");
+    let Some(entry) = held_card::open_document(cx, ui, kit_index, &held, hold) else {
         return;
     };
-    let Some(document) = kit.parsed_tags.get(&key) else {
-        // Not open yet, or dropped (its edits discarded): open it again.
-        // Held and not loading with no document is a load that ended without
-        // one (failed, or dropped): ask again once per change of the kit's
-        // tags, not every frame, as a failed lookup does.
-        let held = kit.held_documents.contains_key(&key);
-        let loading = kit.loading_tags.contains(&key);
-        if !held || (!loading && load_retry_due(ui.ctx(), &model.key, &key, kit.generation)) {
-            hold();
-        }
-        ui.label(RichText::new("Loading the shader…").color(subtle_dark()));
-        return;
-    };
+    let Some(document) = kit.parsed_tags.get(&entry.key) else { return };
     if let Some(reason) = unsaveable_reason(&entry, document.tag()) {
         ui.label(RichText::new(format!("Cannot be saved: {reason}")).small().color(subtle_dark()));
     }
@@ -640,7 +501,7 @@ fn draw_material_body(
     let inputs = PaneInputs {
         field_nav: None,
         live_preview: Some(model.key.clone()),
-        def_docs: shader_docs.get(&key).cloned(),
+        def_docs: shader_docs.get(&entry.key).cloned(),
         ce_sound: None,
         ..inputs.clone()
     };
@@ -664,34 +525,6 @@ fn unswitchable_reason(
         }
         (false, _) => "The render model is opening.".to_owned(),
     }
-}
-
-/// Whether the kit's tags have changed since a material's shader lookup last
-/// came back without a usable document: `None` when they have not,
-/// `Some(true)` the first time it is asked, `Some(false)` once the kit's
-/// generation has moved on since. The answer is remembered, so each
-/// generation asks once and a lookup that fails again is not repeated every
-/// frame.
-fn lookup_generation_moved(ctx: &egui::Context, preview: &str, material: &MaterialKey, generation: u64) -> Option<bool> {
-    let id = egui::Id::unique(("material_shader_lookup", preview, material));
-    let seen = ctx.data(|data| data.get_temp::<u64>(id));
-    if seen == Some(generation) {
-        return None;
-    }
-    ctx.data_mut(|data| data.insert_temp(id, generation));
-    Some(seen.is_none())
-}
-
-/// Whether a held shader document that is neither open nor loading should be
-/// asked for again: once for each `generation` of the kit's tags, so a load
-/// that fails is not sent again every frame.
-fn load_retry_due(ctx: &egui::Context, preview: &str, key: &str, generation: u64) -> bool {
-    let id = egui::Id::unique(("material_shader_load_retry", preview, key));
-    let due = ctx.data(|data| data.get_temp::<u64>(id)) != Some(generation);
-    if due {
-        ctx.data_mut(|data| data.insert_temp(id, generation));
-    }
-    due
 }
 
 /// Once the preview has loaded again after a shader switch, show the
@@ -758,7 +591,7 @@ fn draw_shader_reference_row(
         && !kit.parsed_tags.contains_key(key)
         && !kit.loading_tags.contains(key)
         && let Some((group, path)) = render_model_reference(render_model_path)
-        && lookup_generation_moved(ui.ctx(), &model.key, &MaterialKey::new(group, &path), kit.generation) == Some(false)
+        && lookup_generation_moved(ui.ctx(), &model.key, MaterialKey::new(group, &path), kit.generation) == Some(false)
     {
         cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::HoldRenderModel {
             kit: kit.id,
@@ -936,7 +769,7 @@ fn draw_material_actions(
     if save.clicked()
         && let Some(item) = this
     {
-        cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Save { kit, keys: vec![item.document.clone()] }));
+        cx.send(EditorCommand::HeldCard(HeldCardCommand::Save { kit, card: HeldCard::Materials, keys: vec![item.document.clone()] }));
     }
     let reset = icon_button(ui, ButtonIcon::Reset, "Discard this material's unsaved changes", this.is_some(), text_dark());
     if reset.clicked()
@@ -946,7 +779,7 @@ fn draw_material_actions(
     }
     let save_all = icon_button(ui, ButtonIcon::SaveAll, "Save every modified material", !saveable.is_empty(), text_dark());
     if save_all.clicked() {
-        cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Save { kit, keys: saveable }));
+        cx.send(EditorCommand::HeldCard(HeldCardCommand::Save { kit, card: HeldCard::Materials, keys: saveable }));
     }
     let reset_all =
         icon_button(ui, ButtonIcon::ResetAll, "Discard the unsaved changes to every modified material", !modified.is_empty(), text_dark());
@@ -995,25 +828,13 @@ fn draw_reset_confirmation(
     ui.label(RichText::new(text).color(save_error_text()));
     ui.horizontal(|ui| {
         if icon_text_button(ui, ButtonIcon::Clear, "Discard", true).clicked() {
-            cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Reset { kit, keys: keys.clone() }));
+            cx.send(EditorCommand::HeldCard(HeldCardCommand::Reset { kit, card: HeldCard::Materials, keys: keys.clone() }));
             state.confirm_reset = None;
         }
         if ui.button("Keep").clicked() {
             state.confirm_reset = None;
         }
     });
-}
-
-/// The status after saving materials. A failure stops the rest, so it says
-/// how many were saved, why the next one wasn't, and how many weren't tried.
-fn material_save_status(saved: usize, total: usize, failure: Option<&str>) -> String {
-    match failure {
-        None => format!("Saved {saved} material(s)"),
-        Some(error) => {
-            let untried = total.saturating_sub(saved + 1);
-            format!("Saved {saved} of {total} material(s); the next failed: {error}; {untried} not tried")
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1030,38 +851,6 @@ mod tests {
         assert!(unswitchable_reason(false, Some(&key), false).contains("did not load"));
         assert_eq!(unswitchable_reason(false, None, false), "The render model is opening.");
         assert!(unswitchable_reason(true, Some(&key), false).starts_with("Named by"));
-    }
-
-    /// A failed shader lookup is tried again once each time the kit's tags
-    /// change, never every frame: a shader created after the material was
-    /// picked is found.
-    #[test]
-    fn a_failed_shader_lookup_retries_once_per_kit_generation() {
-        let ctx = egui::Context::default();
-        let material = MaterialKey::new(u32::from_be_bytes(*b"rmsh"), r"shaders\missing");
-        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 3), Some(true));
-        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 3), None);
-        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 4), Some(false));
-        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 4), None);
-        assert_eq!(lookup_generation_moved(&ctx, "other model", &material, 4), Some(true));
-    }
-
-    /// A held shader whose load ended without a document is asked for again
-    /// once per kit generation, not on every frame.
-    #[test]
-    fn a_failed_shader_load_retries_once_per_kit_generation() {
-        let ctx = egui::Context::default();
-        assert!(load_retry_due(&ctx, "model", "file:a.shader", 3));
-        assert!(!load_retry_due(&ctx, "model", "file:a.shader", 3));
-        assert!(load_retry_due(&ctx, "model", "file:b.shader", 3));
-        assert!(load_retry_due(&ctx, "model", "file:a.shader", 4));
-        assert!(!load_retry_due(&ctx, "model", "file:a.shader", 4));
-    }
-
-    #[test]
-    fn a_failed_material_save_says_what_was_saved_and_what_was_not_tried() {
-        assert_eq!(material_save_status(2, 2, None), "Saved 2 material(s)");
-        assert_eq!(material_save_status(1, 4, Some("disk full")), "Saved 1 of 4 material(s); the next failed: disk full; 2 not tried");
     }
 
     /// After a switch, the editor shows the material in the switched slot

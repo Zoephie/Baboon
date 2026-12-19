@@ -49,19 +49,6 @@ pub(in crate::app) struct MaterialEditorState {
     pub(in crate::app) follow_slot: Option<(u16, u64)>,
 }
 
-/// Where the sidebar's Materials card left room for the Material Editor
-/// this pass: the tag pane draws it there once its own drawing is done,
-/// since the editor draws a tag of its own with the pane's machinery.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::app) struct MaterialSlot {
-    pub(in crate::app) rect: eframe::egui::Rect,
-    /// What the sidebar's scroll area shows of it.
-    pub(in crate::app) clip: eframe::egui::Rect,
-    pub(in crate::app) layer: eframe::egui::LayerId,
-    /// Drawn still, taking no clicks, while the model loads again.
-    pub(in crate::app) enabled: bool,
-}
-
 /// How tall the Materials card's room is before the editor has drawn in
 /// it: its dropdown's row.
 pub(in crate::app) const MATERIAL_SLOT_PICKER_HEIGHT: f32 = 28.0;

@@ -69,6 +69,7 @@ mod widgets;
 mod links;
 mod material_editor;
 mod model_preview;
+mod hud_preview;
 mod menus;
 mod editor;
 mod new_tag;

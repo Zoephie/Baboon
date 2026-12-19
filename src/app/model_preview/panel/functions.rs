@@ -285,14 +285,7 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
             let height = state
                 .material_content_height
                 .unwrap_or(crate::app::model_preview::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
-            let size = eframe::egui::vec2(ui.available_width(), height);
-            let (rect, _) = ui.allocate_exact_size(size, eframe::egui::Sense::hover());
-            slot = Some(crate::app::model_preview::material_editor::MaterialSlot {
-                rect,
-                clip: ui.clip_rect(),
-                layer: ui.layer_id(),
-                enabled: ui.is_enabled(),
-            });
+            slot = Some(crate::app::editor::CardSlot::reserve(ui, height));
         }
     });
     state.material_slot = slot;

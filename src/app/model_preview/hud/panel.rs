@@ -351,7 +351,7 @@ pub(in crate::app) struct HudPreviewState {
     screen_focus: bool,
     /// The Details card's room in the sidebar, which the tag pane fills
     /// once its own drawing is done, as the Model Preview's Materials card.
-    pub(in crate::app) details_slot: Option<crate::app::model_preview::material_editor::MaterialSlot>,
+    pub(in crate::app) details_slot: Option<crate::app::editor::CardSlot>,
     /// How tall the Details card drew last pass.
     pub(in crate::app) details_height: Option<f32>,
     /// The HUD definitions Details opened for this page, by path: the key
@@ -623,6 +623,45 @@ impl HudPreviewState {
     }
 }
 
+#[cfg(test)]
+impl HudPreviewState {
+    /// For tests: the HUD is read, with no newer reading under way.
+    pub(in crate::app) fn is_read_for_shot(&self) -> bool {
+        self.built.is_some() && self.pending.is_none()
+    }
+
+    /// For tests: picks the first widget named `name`, or with
+    /// `group:` before it, the first group.
+    pub(in crate::app) fn select_for_shot(&mut self, name: &str) {
+        let Some(built) = &self.built else {
+            return;
+        };
+        if let Some(group) = name.strip_prefix("group:") {
+            self.group_picked = built.hud.collections.iter().position(|collection| collection.base.name == group);
+            return;
+        }
+        let (group, name) = name.split_once('/').map_or((None, name), |(group, widget)| (Some(group), widget));
+        self.selected = built.hud.collections.iter().enumerate().find_map(|(index, collection)| {
+            if group.is_some_and(|group| group != collection.base.name) {
+                return None;
+            }
+            collection.widgets.iter().position(|widget| widget.base.name == name).map(|widget| (index, widget))
+        });
+    }
+
+    /// For tests: nudges what is picked, as the arrow keys do in Edit mode.
+    pub(in crate::app) fn nudge_for_test(&mut self, by: [f32; 2]) {
+        nudge_picked(self, by);
+    }
+
+    /// For tests: the picked widget's offset, as the preview draws it.
+    pub(in crate::app) fn picked_offset_for_test(&self) -> Option<[f32; 2]> {
+        let (collection, widget) = self.selected?;
+        let widget = self.built.as_ref()?.hud.collections.get(collection)?.widgets.get(widget)?;
+        Some(widget.base.placements.first()?.offset)
+    }
+}
+
 #[cfg(all(test, any(target_os = "macos", windows)))]
 impl HudPreviewState {
     /// Sets a game value and the look, for the app shots.
@@ -655,11 +694,6 @@ impl HudPreviewState {
     /// For screenshots: the Green Screen background, to show dark widgets.
     pub(in crate::app) fn green_screen_for_shot(&mut self) {
         self.background = ModelPreviewBackground::GreenScreen;
-    }
-
-    /// For screenshots: the HUD is read, with no newer reading under way.
-    pub(in crate::app) fn is_read_for_shot(&self) -> bool {
-        self.built.is_some() && self.pending.is_none()
     }
 
     /// For screenshots: every `time` animation played out, as long after
@@ -710,25 +744,6 @@ impl HudPreviewState {
     /// For screenshots: an object page's `index`th HUD.
     pub(in crate::app) fn pick_hud_for_shot(&mut self, index: usize) {
         self.choice = index;
-    }
-
-    /// For screenshots: picks the first widget named `name`, or with
-    /// `group:` before it, the first group.
-    pub(in crate::app) fn select_for_shot(&mut self, name: &str) {
-        let Some(built) = &self.built else {
-            return;
-        };
-        if let Some(group) = name.strip_prefix("group:") {
-            self.group_picked = built.hud.collections.iter().position(|collection| collection.base.name == group);
-            return;
-        }
-        let (group, name) = name.split_once('/').map_or((None, name), |(group, widget)| (Some(group), widget));
-        self.selected = built.hud.collections.iter().enumerate().find_map(|(index, collection)| {
-            if group.is_some_and(|group| group != collection.base.name) {
-                return None;
-            }
-            collection.widgets.iter().position(|widget| widget.base.name == name).map(|widget| (index, widget))
-        });
     }
 
     /// For screenshots: the grid, a line every `spacing` virtual pixels.
@@ -2524,9 +2539,14 @@ fn nudge(ui: &Ui, state: &mut HudPreviewState) {
             }
         }
     });
-    if by == [0.0, 0.0] {
-        return;
+    if by != [0.0, 0.0] {
+        nudge_picked(state, by);
     }
+}
+
+/// Moves the picked widget, or group, by `by` virtual pixels, and has the
+/// move written.
+fn nudge_picked(state: &mut HudPreviewState, by: [f32; 2]) {
     let (collection, widget) = match (state.selected, state.group_picked) {
         (Some((collection, widget)), _) => (collection, Some(widget)),
         (None, Some(collection)) => (collection, None),
@@ -3135,13 +3155,7 @@ fn draw_details_card(ui: &mut Ui, state: &mut HudPreviewState) {
             ui.weak("Pick a widget or widget group to see and edit its fields.");
             return;
         }
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        slot = Some(crate::app::model_preview::material_editor::MaterialSlot {
-            rect,
-            clip: ui.clip_rect(),
-            layer: ui.layer_id(),
-            enabled: ui.is_enabled(),
-        });
+        slot = Some(crate::app::editor::CardSlot::reserve(ui, height));
     });
     state.details_slot = slot;
 }

@@ -212,7 +212,7 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) material_editor_closed: Option<super::material_editor::MaterialEditorState>,
     /// Where the Materials card left room for the editor this pass, for the
     /// tag pane to draw it in; taken when drawn.
-    pub(in crate::app) material_slot: Option<super::material_editor::MaterialSlot>,
+    pub(in crate::app) material_slot: Option<crate::app::editor::CardSlot>,
     /// How tall the Material Editor drew last pass: the room the Materials
     /// card leaves it.
     pub(in crate::app) material_content_height: Option<f32>,

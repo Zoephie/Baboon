@@ -35,6 +35,26 @@ fn the_material_editor_is_always_simplified() {
     assert!(h.app.model.prefs.shader_grid_classic, "the shader pages keep Classic");
 }
 
+/// Clicking the sidebar's strip shows that tab's cards alone; its top
+/// button folds the sidebar away, and clicking a tab while folded opens it.
+#[test]
+fn clicking_the_sidebars_strip_changes_folds_and_opens_it() {
+    let mut h = Harness::new();
+    let (_kit, model) = switch_card(&mut h, "sidebar_strip", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke")]);
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.idle(4);
+    let shows = |h: &Harness, card: &str| h.painted.iter().any(|text| text.trim() == card);
+    let folded = |h: &Harness| h.app.views[id].caches.model_previews[&model].setup_folded;
+    h.click_rail("Permutations");
+    assert!(shows(&h, "Permutations") && !shows(&h, "Materials"), "{:?}", h.painted);
+    h.click_rail("Materials");
+    assert!(shows(&h, "Materials") && !shows(&h, "Permutations"), "{:?}", h.painted);
+    h.click_rail("Hide the sidebar");
+    assert!(folded(&h) && !shows(&h, "Materials"), "{:?}", h.painted);
+    h.click_rail("Permutations");
+    assert!(!folded(&h) && shows(&h, "Permutations"), "{:?}", h.painted);
+}
+
 /// The Material Editor is the sidebar's Materials card, on a tab of its
 /// own after Permutations', closed at first. Shown, it shows its dropdown
 /// alone, on "None", holding nothing; a material picked, it opens that

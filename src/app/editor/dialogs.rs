@@ -429,6 +429,7 @@ pub(in crate::app) enum EditorCommand {
     /// What a Model Preview's Material Editor asked for.
     MaterialEditor(MaterialEditorCommand),
     HudDetails(crate::app::editor::HudDetailsCommand),
+    HeldCard(HeldCardCommand),
     StringRows(Box<super::string_row_clipboard::RowCommand>),
     /// The pane showing `key` in `kit` took focus: it is the tag the file
     /// actions act on.
@@ -466,6 +467,7 @@ impl Baboon {
             EditorCommand::PaneDrawn(drawn) => return self.apply_pane_drawn(*drawn, ctx),
             EditorCommand::MaterialEditor(command) => self.apply_material_editor_command(command, ctx),
             EditorCommand::HudDetails(command) => self.apply_hud_details_command(command, ctx),
+            EditorCommand::HeldCard(command) => self.apply_held_card_command(command, ctx),
             EditorCommand::SyncOpenTabs { kit } => {
                 return self
                     .model

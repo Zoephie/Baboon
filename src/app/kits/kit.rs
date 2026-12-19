@@ -627,20 +627,14 @@ pub(in crate::app) fn is_shader_grid_template_group(group_tag: u32, game: Option
 }
 
 impl Kit {
-    /// Whether `holder` holds a document with no unsaved edits: one that
-    /// [`KitMut::release_clean_documents_held_by`] would let go of. A holder
-    /// whose held documents are all dirty has nothing to release, so asking
-    /// every frame would only keep the app repainting.
-    pub(in crate::app) fn holds_clean_document_for(&self, holder: &str) -> bool {
-        self.holds_clean_document_but(holder, |_| false)
-    }
-
-    /// As [`Self::holds_clean_document_for`], leaving out the documents
-    /// `skip` names (another card's under the same holder).
-    pub(in crate::app) fn holds_clean_document_but(&self, holder: &str, skip: impl Fn(&str) -> bool) -> bool {
+    /// Whether `holder` holds a document `counts` names with no unsaved
+    /// edits: one that [`KitMut::release_clean_documents_held_by`] would let
+    /// go of. A holder whose held documents are all dirty has nothing to
+    /// release, so asking every frame would only keep the app repainting.
+    pub(in crate::app) fn holds_clean_document_for(&self, holder: &str, counts: impl Fn(&str) -> bool) -> bool {
         self.held_documents.iter().any(|(key, holders)| {
             holders.contains(holder)
-                && !skip(key)
+                && counts(key)
                 && !self.parsed_tags.get(key.as_str()).is_some_and(|doc| doc.dirty.is_set())
         })
     }
@@ -1003,14 +997,14 @@ mod tests {
             .entry("file:a.shader".to_owned())
             .or_default()
             .insert("file:m.render_model".to_owned());
-        assert!(!kit.holds_clean_document_for("file:m.render_model"));
+        assert!(!kit.holds_clean_document_for("file:m.render_model", |_| true));
         kit.parsed_tags.insert("file:b.shader".to_owned(), TagDocument::clean(tag()));
         kit.held_documents
             .entry("file:b.shader".to_owned())
             .or_default()
             .insert("file:m.render_model".to_owned());
-        assert!(kit.holds_clean_document_for("file:m.render_model"));
-        assert!(!kit.holds_clean_document_for("file:other.render_model"));
+        assert!(kit.holds_clean_document_for("file:m.render_model", |_| true));
+        assert!(!kit.holds_clean_document_for("file:other.render_model", |_| true));
     }
 
     /// F15: a scenario tab's moves of resource-tag placements are steps in
