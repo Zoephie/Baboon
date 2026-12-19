@@ -149,10 +149,15 @@ impl Page {
         }
     }
 
-    /// Whether the app stops asking for frames.
+    /// Whether the app stops asking for a frame after every frame. Timers
+    /// that run out on their own (the status line's, the window layout's
+    /// save) don't count, however near they are.
     fn goes_idle(&mut self) -> bool {
         self.h.idle(60);
-        self.h.repaint_delay > Duration::from_millis(250)
+        (0..5).any(|_| {
+            self.h.idle(1);
+            !self.h.repaint_delay.is_zero()
+        })
     }
 }
 
@@ -246,10 +251,7 @@ fn the_materials_card_leaves_a_held_hud_alone() {
     page.h.pick_setup_tab(SetupTab::Materials);
     assert!(page.h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", page.h.painted);
     assert!(page.h.app.model.kits[0].held_documents.contains_key(&page.hud), "still held");
-    // A loaded preview looks in on its scene sound 20 times a second;
-    // asking to let go of something would draw again at once.
-    page.h.idle(60);
-    assert!(page.h.repaint_delay >= Duration::from_millis(50), "nothing asked for every frame");
+    assert!(page.goes_idle(), "nothing asked for every frame");
 }
 
 /// A HUD whose tag won't open is asked for once, not every frame.
