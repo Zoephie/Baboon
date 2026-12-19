@@ -151,11 +151,19 @@ struct PassGpu {
     texture_groups: HashMap<TextureGroupKey, Arc<wgpu::BindGroup>>,
 }
 
-/// A texture bind group's bitmap (`None`: the blank texture), whether it
-/// repeats across, and a Halo 2 shader's own bitmaps. Bitmaps go by the
-/// image they were made from ([`image_id`]), so a re-uploaded one, or
-/// another kit's at the same path, gets a group of its own.
-type TextureGroupKey = (Option<usize>, bool, Option<Arc<str>>);
+/// A texture bind group's bitmap (`None`: the blank texture), its
+/// sampler ([`Sampling`]), and a Halo 2 shader's own bitmaps. Bitmaps go
+/// by the image they were made from ([`arc_id`]), so a re-uploaded one,
+/// or another kit's at the same path, gets a group of its own.
+type TextureGroupKey = (Option<usize>, Sampling, Option<Arc<str>>);
+
+/// How a quad samples its bitmaps: repeating across or clamped, and
+/// magnified crisp or smooth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Sampling {
+    repeats: bool,
+    crisp: bool,
+}
 
 /// What identifies a pass or an image on the GPU: the `Arc` it was made
 /// from. Every view and kit has its own, so two never share or swap one;
@@ -196,24 +204,25 @@ pub(crate) struct HudResources {
     frame: u64,
     /// What a quad with no bitmap samples.
     blank: wgpu::TextureView,
-    /// Across: clamped to the sprite's edge, or repeating (a sliding
-    /// window, the compass past north).
-    clamped: wgpu::Sampler,
-    repeating: wgpu::Sampler,
+    /// By [`Sampling`]: across, clamped to the sprite's edge or repeating
+    /// (a sliding window, the compass past north); magnified smooth, as
+    /// the game draws, or crisp.
+    samplers: HashMap<Sampling, wgpu::Sampler>,
     views: HashMap<u64, View>,
     alignment: u64,
 }
 
-/// A bitmap drawn larger than its pixels shows them as crisp squares (as
-/// a design tool shows an image), never blurred between; drawn smaller, its
-/// pixels are averaged through its mip levels, as the game does.
-fn sampler(gpu: &Gpu, across: wgpu::AddressMode) -> wgpu::Sampler {
+/// A bitmap drawn larger than its pixels is smoothed between them, as the
+/// game draws it, or with `crisp` shows them as squares (the View menu's
+/// Crisp Pixels When Zoomed); drawn smaller, its pixels are averaged
+/// through its mip levels, as the game does.
+fn sampler(gpu: &Gpu, sampling: Sampling) -> wgpu::Sampler {
     gpu.device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("hud sampler"),
-        address_mode_u: across,
+        address_mode_u: if sampling.repeats { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge },
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Nearest,
+        mag_filter: if sampling.crisp { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
         // (No anisotropic filtering: wgpu allows it only with every filter
@@ -233,8 +242,11 @@ impl HudResources {
             textures: HashMap::new(),
             frame: 0,
             blank,
-            clamped: sampler(&gpu, wgpu::AddressMode::ClampToEdge),
-            repeating: sampler(&gpu, wgpu::AddressMode::Repeat),
+            samplers: [false, true]
+                .into_iter()
+                .flat_map(|repeats| [false, true].map(|crisp| Sampling { repeats, crisp }))
+                .map(|sampling| (sampling, sampler(&gpu, sampling)))
+                .collect(),
             views: HashMap::new(),
             alignment: u64::from(gpu.limits.min_uniform_buffer_offset_alignment).max(16),
             gpu,
@@ -429,7 +441,8 @@ impl HudResources {
             let wraps = quad.wraps;
             let bitmap_key = quad.image.as_ref().filter(|_| texture.is_some()).map(|image| arc_id(&image.bitmap.0));
             let target = self.target;
-            let sampler = if wraps { self.repeating.clone() } else { self.clamped.clone() };
+            let sampling = Sampling { repeats: wraps, crisp: scene.crisp_pixels };
+            let sampler = self.samplers[&sampling].clone();
             let blank = self.blank.clone();
             let gpu = self.gpu.clone();
             let alignment = self.alignment;
@@ -441,7 +454,7 @@ impl HudResources {
             };
             let textures = pass
                 .texture_groups
-                .entry((bitmap_key, wraps, maps_key))
+                .entry((bitmap_key, sampling, maps_key))
                 .or_insert_with(|| {
                     let widget = texture.as_ref().unwrap_or(&blank);
                     Arc::new(texture_group(&gpu, &pass.source, &pass.texture_layout, widget, &maps, &sampler))

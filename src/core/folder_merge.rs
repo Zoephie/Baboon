@@ -200,6 +200,21 @@ pub(crate) fn matching_path(path: &Path) -> Result<Option<PathBuf>, String> {
     FolderListings::default().matching_path(path)
 }
 
+/// The file or folder under `root` that `names` lead to, one folder at a
+/// time, each name matched ignoring case: [`matching_path`] matches only
+/// the last, and on a case-sensitive disk every folder on the way must
+/// match too (a kit's `Rasterizer` for `rasterizer`).
+pub(crate) fn matching_path_under(root: &Path, names: &[&str]) -> Result<Option<PathBuf>, String> {
+    let mut path = root.to_path_buf();
+    for name in names {
+        match matching_path(&path.join(name))? {
+            Some(found) => path = found,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(path))
+}
+
 /// Folder listings read once and kept for one pass that does not write, so
 /// [`matching_path`] questions about many siblings cost one directory read
 /// per folder instead of one per question. A plan over thousands of files
@@ -974,6 +989,19 @@ mod tests {
         assert!(!meta_a.same_contents(&meta_b), "equal sizes alone say nothing");
         assert!(!fingerprint(&a).unwrap().same_contents(&fingerprint(&b).unwrap()));
         assert!(fingerprint(&a).unwrap().same_contents(&fingerprint(&a).unwrap()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Every folder on the way is matched ignoring case, not only the
+    /// last name: a kit's `Maps\Fonts` for `maps/fonts`.
+    #[test]
+    fn a_path_under_a_root_matches_each_folder_ignoring_case() {
+        let dir = crate::core::test_kits::unique_temp_dir("merge-under");
+        fs::create_dir_all(dir.join("Maps").join("Fonts")).unwrap();
+        fs::write(dir.join("Maps").join("Fonts").join("Font_Package.bin"), b"x").unwrap();
+        let found = matching_path_under(&dir, &["maps", "fonts", "font_package.bin"]).unwrap();
+        assert_eq!(found, Some(dir.join("Maps").join("Fonts").join("Font_Package.bin")));
+        assert_eq!(matching_path_under(&dir, &["maps", "missing", "font_package.bin"]).unwrap(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 

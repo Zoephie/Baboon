@@ -37,7 +37,7 @@ impl H2Font {
     /// The font in engine slot `slot`: the file `font_table.txt`'s line of
     /// that number names, in `h2_fonts` under `kit_root`.
     pub(crate) fn load(kit_root: &Path, slot: usize) -> Option<Self> {
-        let folder = kit_root.join("h2_fonts");
+        let folder = crate::core::folder_merge::matching_path_under(kit_root, &["h2_fonts"]).ok()??;
         let table = crate::core::folder_merge::matching_path(&folder.join("font_table.txt")).ok()??;
         let table = std::fs::read_to_string(table).ok()?;
         let name = table.lines().nth(slot)?.trim();

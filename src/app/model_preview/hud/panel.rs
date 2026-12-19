@@ -306,6 +306,8 @@ pub(in crate::app) struct HudPreviewState {
     boot_held: Option<f32>,
     /// Draw the title-safe guide, 10% in from the screen's edges.
     title_safe: bool,
+    /// Zoomed in, a bitmap's pixels show as crisp squares.
+    crisp_pixels: bool,
     /// Draw the outline of where the game stretches the HUD.
     hud_area: bool,
     /// A grid in the HUD's virtual pixels, bent as the widgets are.
@@ -468,6 +470,7 @@ impl Default for HudPreviewState {
             #[cfg(test)]
             boot_held: None,
             title_safe: false,
+            crisp_pixels: false,
             hud_area: false,
             grid: HudGrid::Off,
             selected: None,
@@ -1600,6 +1603,9 @@ fn draw_view_menu(ui: &mut Ui, state: &mut HudPreviewState) {
             "Pose widgets by their animations at the game values set in Values, such as a crosshair's bloom. \
              Foundation shows them unanimated.",
         );
+        ui.baboon_checkbox(&mut state.crisp_pixels, "Crisp Pixels When Zoomed").on_hover_text(
+            "Zoomed in, show each bitmap pixel as a sharp square to inspect the art. The game smooths between them.",
+        );
         let replay = ui
             .add_enabled(state.animate, egui::Button::new("Replay Boot-Up"))
             .on_hover_text("Play the HUD's boot-up animations again, as when the preview opened.");
@@ -1899,6 +1905,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         curved: state.curved,
         lowered_crosshair: state.lowered_crosshair,
         background: state.background.color(theme),
+        crisp_pixels: state.crisp_pixels,
     };
     let scene = Arc::new(build_scene(&sources, &settings));
     state.last_scene = Some(Arc::clone(&scene));

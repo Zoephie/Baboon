@@ -74,7 +74,7 @@ impl FontPackage {
     /// `maps\fonts` under `kit_root`.
     pub(crate) fn load(kit_root: &Path, high_resolution: bool) -> Option<Self> {
         let name = if high_resolution { "font_package_x3.bin" } else { "font_package.bin" };
-        let path = crate::core::folder_merge::matching_path(&kit_root.join("maps").join("fonts").join(name)).ok()??;
+        let path = crate::core::folder_merge::matching_path_under(kit_root, &["maps", "fonts", name]).ok()??;
         Self::read(std::fs::read(path).ok()?)
     }
 

@@ -372,7 +372,7 @@ fn h2_hud(reader: &crate::app::model_preview::load::TagReader, name: &str, elsew
 #[test]
 fn halo_2s_fonts_read_their_glyphs() {
     let Some(root) = kit_root(GameId::Halo2).and_then(|tags| tags.parent().map(std::path::Path::to_path_buf)) else { return };
-    if crate::core::folder_merge::matching_path(&root.join("h2_fonts")).ok().flatten().is_none() {
+    if crate::core::folder_merge::matching_path_under(&root, &["h2_fonts"]).ok().flatten().is_none() {
         eprintln!("skipped: no h2_fonts folder in the Halo 2 kit");
         return;
     }

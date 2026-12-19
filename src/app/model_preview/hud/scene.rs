@@ -252,6 +252,9 @@ pub(crate) struct HudScene {
     /// A widget on screen is still playing a `time` animation, so the
     /// preview must draw again.
     pub(crate) moving: bool,
+    /// Bitmaps drawn larger than their pixels show them as crisp squares,
+    /// not smoothed between as the game does.
+    pub(crate) crisp_pixels: bool,
 }
 
 impl HudScene {
@@ -517,6 +520,8 @@ pub(crate) struct SceneSettings<'a> {
     /// shipped, not at the centre (MCC's Centered Crosshair setting).
     pub(crate) lowered_crosshair: bool,
     pub(crate) background: [f32; 3],
+    /// Show a bitmap's pixels as crisp squares when zoomed in.
+    pub(crate) crisp_pixels: bool,
 }
 
 /// The widget groups (by collection) and widgets (by collection and
@@ -539,7 +544,7 @@ impl HiddenLayers {
 /// The scene `settings` ask for.
 pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>) -> HudScene {
     let HudSources { hud, globals, images, elite_images, texts, passes, h2_shading, h2_screen_readers } = *sources;
-    let SceneSettings { mode, hidden, states, values, motion, look, curved, lowered_crosshair, background } = *settings;
+    let SceneSettings { mode, hidden, states, values, motion, look, curved, lowered_crosshair, background, crisp_pixels } = *settings;
     let elite = values.get(super::layout::ELITE) >= 0.5;
     let image_of = |key: &(usize, usize)| {
         elite.then(|| elite_images.get(key)).flatten().or_else(|| images.get(key)).or_else(|| texts.get(key))
@@ -650,6 +655,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
         background,
         look,
         moving,
+        crisp_pixels,
     }
 }
 
@@ -750,6 +756,7 @@ mod tests {
             background: [0.0; 3],
             look: Look::Game,
             moving: false,
+            crisp_pixels: false,
         };
         for target in [[0.0, -1.0], [0.5, 0.9], [-1.1, 1.08]] {
             let back = scene.bend(scene.unbend(target));
@@ -788,6 +795,7 @@ mod tests {
             background: [0.0; 3],
             look: Look::Game,
             moving: false,
+            crisp_pixels: false,
         };
         let [x, y] = scene.project([0.0, 0.0], [1000.0, 500.0], false);
         assert!((x - 50.0).abs() < 1e-3 && (y - 25.0).abs() < 1e-3, "{x} {y}");

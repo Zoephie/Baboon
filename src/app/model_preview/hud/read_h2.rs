@@ -495,8 +495,10 @@ pub(crate) fn h2_shading(reader: &TagReader, path: &str) -> Result<H2Shading, St
     let pass = h2_pass_of(reader, path)?;
     let root = reader.source().loose_root().ok_or("Halo 2 HUD shaders need a loose kit")?;
     // The tag names the file in whatever case; Linux's disks care.
-    let named = root.join("rasterizer").join("pixel_shaders_dx9").join(pass.pixel_shader_file());
-    let file = crate::core::folder_merge::matching_path(&named)?.ok_or_else(|| format!("{}: not found", named.display()))?;
+    let shader_file = pass.pixel_shader_file();
+    let names = ["rasterizer", "pixel_shaders_dx9", shader_file.as_str()];
+    let file = crate::core::folder_merge::matching_path_under(root, &names)?
+        .ok_or_else(|| format!("{}: not found", names.join("/")))?;
     let psh = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let psh = String::from_utf8_lossy(&psh);
     let alpha = translate(&psh, PASS_GLSL_VERSION, &PixelShaderOptions::default())?
