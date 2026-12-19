@@ -1,168 +1,64 @@
 //! The Model Setup sidebar: a card per part of the object's setup, each
-//! with a Reset in its header, and each shown only when the object has
-//! something for it. A strip of tabs picks which part shows.
+//! collapsible with a Reset in its header, and each shown only when the
+//! object has something for it.
 
-use crate::app::editor::fields::{BoxPart, draw_resettable_card};
+use crate::app::editor::fields::{BoxPart, draw_resettable_box};
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
-use crate::app::model_preview::{
-    data::ModelPreviewData, state::{ModelPreviewState, SetupTab},
-    selection::{compute_variant_selection, default_permutation, is_model_physics_overlay_region, reset_model_preview_selection},
-    frame,
-};
+use crate::app::model_preview::selection::compute_variant_selection;
+use crate::app::model_preview::selection::default_permutation;
+use crate::app::model_preview::selection::is_model_physics_overlay_region;
+use crate::app::model_preview::selection::reset_model_preview_selection;
+use crate::app::model_preview::frame;
 use super::rows::CardRows;
 use super::setup::draw_scenario_setup;
 use super::variants::{draw_variant_controls, draw_variant_selector};
 use super::weapons::{carry_through_reload, draw_unit_weapon_pickers};
-use crate::app::ui_kit::ButtonIcon;
-use crate::app::ui_kit::dock::{RailIcon, RailTab};
 use eframe::egui::Ui;
 
-/// Which of the sidebar's sections the object has something for.
-#[derive(Clone, Copy, Default)]
-struct Sections {
-    bsps: bool,
-    decorators: bool,
-    permutations: bool,
-    materials: bool,
-    weapons: bool,
-    effects: bool,
-    functions: bool,
-    /// The object owns a scene sound world (its Scene Sound card).
-    sound: bool,
-}
-
-impl Sections {
-    /// The tabs for the sections there are, in the strip's order.
-    fn tabs(self) -> Vec<RailTab<SetupTab>> {
-        let model = if self.decorators {
-            "Decorators"
-        } else if self.bsps && !self.permutations {
-            "Structure BSPs"
-        } else {
-            "Permutations"
-        };
-        [
-            (self.bsps || self.decorators || self.permutations, SetupTab::Model, RailIcon::Tag(*b"mode"), model),
-            (self.materials, SetupTab::Materials, RailIcon::Tag(*b"rmsh"), "Materials"),
-            (self.weapons, SetupTab::Weapons, RailIcon::Tag(*b"weap"), "Weapons"),
-            (self.effects, SetupTab::Effects, RailIcon::Tag(*b"effe"), "Effects"),
-            (self.functions, SetupTab::Functions, RailIcon::Button(ButtonIcon::Function), "Object Functions"),
-            (self.sound, SetupTab::Sound, RailIcon::Tag(*b"snd!"), "Scene Sound"),
-        ]
-        .into_iter()
-        .filter(|(has, ..)| *has)
-        .map(|(_, tab, icon, name)| RailTab { tab, icon, name })
-        .collect()
-    }
-}
-
-/// The tab the sidebar shows: `picked` when it is one of `tabs`, else the
-/// first.
-pub(in crate::app::model_preview) fn shown_tab(tabs: &[RailTab<SetupTab>], picked: SetupTab) -> SetupTab {
-    if tabs.iter().any(|rail| rail.tab == picked) { picked } else { tabs.first().map_or(picked, |rail| rail.tab) }
-}
-
-/// What the object has for each section, with its effects' and functions'
-/// names read: Game Shaders' alone (off, the load reads none).
-fn sections(data: &ModelPreviewData, state: &ModelPreviewState, materials: bool, sound: bool, events: bool, sliders: bool) -> Sections {
-    let own = crate::app::model_preview::panel::games::game_panel(data.model.game).object_controls;
-    let shared_weapons = data.weapons.as_ref().is_some_and(|weapons| weapons.can_hold());
-    let shaders = state.game_shaders;
-    Sections {
-        bsps: !data.scenario_bsps.is_empty(),
-        decorators: data.model.decorators.is_some(),
-        permutations: data.model.decorators.is_none() && has_permutations(data),
-        materials: materials && names_materials(data),
-        weapons: shared_weapons || (own.weapons.has)(data),
-        effects: shaders && (events || (own.effects.has)(data)),
-        functions: shaders && (sliders || (own.functions.has)(data)),
-        sound,
-    }
-}
-
-/// The sidebar's tabs while it is folded, its cards undrawn. The effect
-/// events still settle, as they do with the cards drawn.
-pub(in crate::app::model_preview) fn setup_tabs(
-    data: &ModelPreviewData,
-    state: &mut ModelPreviewState,
-    materials: bool,
-    // The object owns a scene sound world: the Scene Sound tab shows.
-    sound: bool,
-) -> Vec<RailTab<SetupTab>> {
-    let (events, sliders) = match data.object_functions.as_ref().filter(|_| state.game_shaders) {
-        Some(functions) => {
-            let shader_inputs = frame::shader_input_names(data, 0);
-            let (events, sliders) = crate::app::model_preview::functions::function_names(functions, &shader_inputs);
-            crate::app::model_preview::functions::settle_event_effects(&events, data.geometry_id, &mut state.function_inputs);
-            (!events.is_empty(), !sliders.is_empty())
-        }
-        None => (false, false),
-    };
-    sections(data, state, materials, sound, events, sliders).tabs()
-}
-
-/// The sidebar's cards for `shown` (a tab's, or with `None` every one):
-/// a scenario's BSPs, the permutations (with the variant picker and
-/// `variant_actions` in its header), the materials, the weapons, and, with
-/// Game Shaders on, the effects and the object's functions. A tab the
-/// object has nothing for shows the first it has. The tabs there are.
+/// The sidebar's cards: a scenario's BSPs, the permutations (with the
+/// variant picker and `variant_actions` in its header), the weapons, and,
+/// with Game Shaders on, the effects and the object's functions.
 pub(in crate::app::model_preview) fn draw_setup_body(
     ui: &mut Ui,
     data: &ModelPreviewData,
     state: &mut ModelPreviewState,
     // The game's materials are drawn: the Materials card shows.
     materials: bool,
-    // The object owns a scene sound world: the Scene Sound tab shows (the
-    // caller draws its card).
-    sound: bool,
-    shown: Option<SetupTab>,
     variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
-) -> Vec<RailTab<SetupTab>> {
+) {
     let own = crate::app::model_preview::panel::games::game_panel(data.model.game).object_controls;
-    let shader_inputs = frame::shader_input_names(data, 0);
-    let (events, sliders) = match data.object_functions.as_ref().filter(|_| state.game_shaders) {
-        Some(functions) => crate::app::model_preview::functions::function_names(functions, &shader_inputs),
-        None => Default::default(),
-    };
-    let key = data.geometry_id;
-    if state.game_shaders {
-        crate::app::model_preview::functions::settle_event_effects(&events, key, &mut state.function_inputs);
-    }
-    let has = sections(data, state, materials, sound, !events.is_empty(), !sliders.is_empty());
-    let tabs = has.tabs();
-    // A picked tab the object has nothing for (Game Shaders turned off
-    // under Effects) shows the first instead, and stays picked, to show
-    // again when it's back.
-    let shown = shown.map(|tab| shown_tab(&tabs, tab));
-    let shows = |tab: SetupTab| shown.is_none_or(|shown| shown == tab);
-    if shows(SetupTab::Model) {
-        if has.bsps {
-            let changed = !state.scenario_bsp_selection.is_empty();
-            if setup_section(ui, "Structure BSPs", changed, |ui, part| {
-                if part == BoxPart::Body {
-                    draw_scenario_setup(ui, data, state);
-                }
-            }) {
-                state.scenario_bsp_selection.clear();
+    if !data.scenario_bsps.is_empty() {
+        let changed = !state.scenario_bsp_selection.is_empty();
+        if setup_section(ui, "Structure BSPs", changed, |ui, part| {
+            if part == BoxPart::Body {
+                draw_scenario_setup(ui, data, state);
             }
-        }
-        if has.decorators {
-            super::decorators::draw_decorator_cards(ui, data, state);
-        } else if has.permutations {
-            let changed = permutations_changed(data, state);
-            if setup_section(ui, "Permutations", changed, |ui, part| {
-                if part == BoxPart::Body {
-                    let mut rows = CardRows::default();
-                    draw_variant_selector(ui, data, state, &mut rows, variant_actions);
-                    draw_variant_controls(ui, data, state, &mut rows);
-                }
-            }) {
-                reset_model_preview_selection(state, data, state.selected_variant);
-            }
+        }) {
+            state.scenario_bsp_selection.clear();
         }
     }
-    draw_materials_card(ui, data, state, materials, shows(SetupTab::Materials));
-    if has.weapons && shows(SetupTab::Weapons) {
+    if data.model.decorators.is_some() {
+        super::decorators::draw_decorator_cards(ui, data, state);
+    } else if has_permutations(data) {
+        let changed = permutations_changed(data, state);
+        if setup_section(ui, "Permutations", changed, |ui, part| {
+            if part == BoxPart::Body {
+                let mut rows = CardRows::default();
+                draw_variant_selector(ui, data, state, &mut rows, variant_actions);
+                draw_variant_controls(ui, data, state, &mut rows);
+            }
+        }) {
+            reset_model_preview_selection(state, data, state.selected_variant);
+        }
+    }
+    draw_materials_card(ui, data, state, materials);
+    let shared_weapons = data
+        .weapons
+        .as_ref()
+        .is_some_and(|weapons| weapons.can_hold());
+    if shared_weapons || (own.weapons.has)(data) {
         let changed = weapons_changed(state) || (own.weapons.changed)(data, state);
         if setup_section(ui, "Weapons", changed, |ui, part| {
             if part == BoxPart::Body {
@@ -176,7 +72,19 @@ pub(in crate::app::model_preview) fn draw_setup_body(
             (own.weapons.reset)(data, state);
         }
     }
-    if has.effects && shows(SetupTab::Effects) {
+    // Effects and functions are Game Shaders' alone: off, the load reads none.
+    if !state.game_shaders {
+        return;
+    }
+    let shader_inputs = frame::shader_input_names(data, 0);
+    let (events, sliders) = data
+        .object_functions
+        .as_ref()
+        .map(|functions| crate::app::model_preview::functions::function_names(functions, &shader_inputs))
+        .unwrap_or_default();
+    let key = data.geometry_id;
+    crate::app::model_preview::functions::settle_event_effects(&events, key, &mut state.function_inputs);
+    if !events.is_empty() || (own.effects.has)(data) {
         let changed = held_inputs(state, key, &events)
             || state.shield_plays.contains_key(&key)
             || (own.effects.changed)(data, state);
@@ -217,7 +125,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
             ui.ctx().request_repaint();
         }
     }
-    if has.functions && shows(SetupTab::Functions) {
+    if !sliders.is_empty() || (own.functions.has)(data) {
         let changed = held_inputs(state, key, &sliders) || (own.functions.changed)(data, state);
         if setup_section(ui, "Object Functions", changed, |ui, part| {
             if part != BoxPart::Body {
@@ -251,66 +159,62 @@ pub(in crate::app::model_preview) fn draw_setup_body(
             (own.functions.reset)(data, state);
         }
     }
-    tabs
-}
-
-/// Whether the model names any shader.
-fn names_materials(data: &ModelPreviewData) -> bool {
-    data.model.materials.iter().any(|material| !material.shader_path.trim().is_empty())
 }
 
 /// The Materials card: room for the Material Editor, which the tag pane
-/// draws there once its own drawing is done. Shown, the editor is open;
-/// hidden (another tab, or the sidebar folded), it lets go of the shaders
-/// it holds that have no unsaved edits. Only for a game whose materials the
-/// preview draws, and a model that names some.
-fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState, materials: bool, shown: bool) {
+/// draws there once its own drawing is done. Open, the editor is; closed,
+/// it lets go of the shaders it holds that have no unsaved edits. Only for a
+/// game whose materials the preview draws, and a model that names some.
+fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState, materials: bool) {
     let live = ui.is_enabled();
-    if !materials || !names_materials(data) {
+    let names_some = data.model.materials.iter().any(|material| !material.shader_path.trim().is_empty());
+    if !materials || !names_some {
         state.material_slot = None;
         if live {
             state.material_editor = None;
         }
         return;
     }
-    if !shown {
-        hide_materials(state, live);
-        return;
-    }
     let mut slot = None;
-    crate::app::editor::fields::draw_foundation_card(ui, "Materials", ("model_setup_section", "Materials"), |ui, part| {
-        if part == BoxPart::Body {
-            // As tall as the editor drew last pass; its dropdown's height
-            // before it has drawn.
-            let height = state
-                .material_content_height
-                .unwrap_or(crate::app::model_preview::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
-            slot = Some(crate::app::editor::CardSlot::reserve(ui, height));
-        }
-    });
+    let open = crate::app::editor::fields::draw_foundation_box_opened(
+        ui,
+        "Materials",
+        ("model_setup_section", "Materials"),
+        Some(state.material_editor.is_some()),
+        |ui, part| {
+            if part == BoxPart::Body {
+                // As tall as the editor drew last pass; its dropdown's height
+                // before it has drawn.
+                let height = state
+                    .material_content_height
+                    .unwrap_or(crate::app::model_preview::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
+                slot = Some(crate::app::editor::CardSlot::reserve(ui, height));
+            }
+        },
+    );
     state.material_slot = slot;
     // Still, while the model loads again: shown as it was, kept as it is.
-    if live && state.material_editor.is_none() {
-        state.material_editor = Some(state.material_editor_closed.take().unwrap_or_default());
+    // Closed, it is kept as it was, to show again when opened.
+    if live {
+        match (open, state.material_editor.is_some()) {
+            (true, false) => {
+                state.material_editor = Some(state.material_editor_closed.take().unwrap_or_default());
+            }
+            (false, true) => {
+                let mut kept = state.material_editor.take();
+                if let Some(kept) = kept.as_mut() {
+                    kept.hovered = None;
+                    kept.confirm_reset = None;
+                }
+                state.material_editor_closed = kept;
+            }
+            _ => {}
+        }
     }
 }
 
-/// The Material Editor put away while its card doesn't show: kept as it
-/// was, to show again when the card does.
-pub(in crate::app::model_preview) fn hide_materials(state: &mut ModelPreviewState, live: bool) {
-    state.material_slot = None;
-    if !live {
-        return;
-    }
-    if let Some(mut kept) = state.material_editor.take() {
-        kept.hovered = None;
-        kept.confirm_reset = None;
-        state.material_editor_closed = Some(kept);
-    }
-}
-
-/// A card titled `title`, boxed like a tag block, with a Reset at the
-/// right of its header that is enabled when `changed`;
+/// A card titled `title`, boxed like a tag block and open until collapsed,
+/// with a Reset at the right of its header that is enabled when `changed`;
 /// `contents` draws its other header controls and its body. Whether Reset
 /// was pressed.
 pub(in crate::app::model_preview) fn setup_section(
@@ -319,7 +223,7 @@ pub(in crate::app::model_preview) fn setup_section(
     changed: bool,
     contents: impl FnMut(&mut Ui, BoxPart),
 ) -> bool {
-    draw_resettable_card(ui, title, ("model_setup_section", title), changed, contents)
+    draw_resettable_box(ui, title, ("model_setup_section", title), changed, contents)
 }
 
 /// Whether any region shows in the Permutations section.
