@@ -32,7 +32,7 @@ use blam_sim::interface::chud::new_hud_definitions_halo2 as read_h2;
 use blam_render::interface::chud::chud_draw::{HiddenLayers, HudQuad, HudScene, HudSources, Look, SceneSettings, build_scene, scalars};
 use blam_render::interface::chud::chud_load::HudArt;
 use blam_render::interface::chud::chud_shader_definitions::{HudPass, chud_pass};
-use blam_render::interface::chud::chud_shaders_halo2::{H2Shading, h2_shader_reads_scene, h2_shading};
+use blam_render::interface::chud::chud_shaders_halo2::{H2Shading, h2_shader_reads_scene, h2_shading as read_h2_shading};
 use blam_render::render::views::render_view::ViewportResources;
 use blam_render::interface::chud::chud_rasterizer::HudFrame;
 use blam_tags::math::{RealPoint2d, RealVector2d};
@@ -914,7 +914,7 @@ fn build(
         });
     // A biped's weapons add their own HUDs over its own.
     let mut weapon_huds = [None, None, None];
-    for ((weapon, (_, layer)), weapon_hud) in weapons.iter().zip(WEAPON_SLOTS).zip(&mut weapon_huds) {
+    for ((weapon, (_, layer)), slot) in weapons.iter().zip(WEAPON_SLOTS).zip(&mut weapon_huds) {
         let Some(weapon) = weapon.as_deref().and_then(|path| reader.load(path, "weapon", *b"weap").ok()) else {
             continue;
         };
@@ -927,7 +927,7 @@ fn build(
         let Some(mut read) = load_hud(&reader, &chud, kind, mode) else {
             continue;
         };
-        *weapon_hud = Some(chud);
+        *slot = Some(chud);
         {
             let weapon_hud = &mut read;
             for collection in &mut weapon_hud.collections {
@@ -1032,7 +1032,7 @@ fn build(
             if let Some(path) = &widget.base.h2_shader {
                 let shading = shaders
                     .entry(path.clone())
-                    .or_insert_with(|| match h2_shading(&reader, kit.as_deref(), path) {
+                    .or_insert_with(|| match read_h2_shading(&reader, kit.as_deref(), path) {
                         Ok(shading) => Some(Arc::new(shading)),
                         Err(error) => {
                             eprintln!("hud preview: {error}");

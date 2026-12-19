@@ -15,8 +15,8 @@ use blam_sim::interface::chud::chud_definitions::{Collection, Placement, ScreenM
 use blam_sim::interface::chud::chud_globals_definitions::Curvature;
 
 pub(crate) use blam_sim::interface::chud::chud_layout::{
-    Affine, Extent, GameStates, Motion, Pose, Values, ELITE, SHOW_EVERY_WIDGET, boot_length, default_states, is_count,
-    layer_states, missing, most_of, placement_for, shows, still_moving, tilt_of, widget_transform,
+    Affine, GameStates, Motion, Values, ELITE, SHOW_EVERY_WIDGET, boot_length, default_states, is_count,
+    layer_states, missing, most_of, placement_for, shows, tilt_of,
 };
 
 /// Where the screen's anchor `anchor` lands, in virtual pixels.

@@ -329,7 +329,7 @@ fn round(point: [f32; 2], steps: f32) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::hud::layout::{Extent, Pose, widget_transform};
+    use blam_sim::interface::chud::chud_layout::{Extent, Pose, widget_transform};
     use blam_sim::interface::chud::chud_definitions::ScreenModes;
 
     fn curvature() -> Curvature {

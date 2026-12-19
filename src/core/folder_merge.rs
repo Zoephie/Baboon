@@ -204,6 +204,7 @@ pub(crate) fn matching_path(path: &Path) -> Result<Option<PathBuf>, String> {
 /// time, each name matched ignoring case: [`matching_path`] matches only
 /// the last, and on a case-sensitive disk every folder on the way must
 /// match too (a kit's `Rasterizer` for `rasterizer`).
+#[cfg(test)]
 pub(crate) fn matching_path_under(root: &Path, names: &[&str]) -> Result<Option<PathBuf>, String> {
     let mut path = root.to_path_buf();
     for name in names {
