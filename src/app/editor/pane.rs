@@ -653,6 +653,23 @@ pub(in crate::app) fn draw_tag_body(
             local_model_preview = ModelPreviewState::default();
             &mut local_model_preview
         };
+        // A HUD page's weapon, from the kit's reference index: looked up
+        // once a page, never by walking the kit.
+        if crate::app::model_preview::hud::has_hud_preview(entry.group_tag, game)
+            && model_preview.hud.open
+            && model_preview.hud.wants_page_weapon(&entry.display_path)
+        {
+            let weapons = source.and_then(|source| source.reverse_dependencies.as_ref()).map(|index| {
+                index
+                    .dependents_for(entry.group_tag, &crate::app::model_preview::hud::tag_path_key(&entry.display_path))
+                    .iter()
+                    .filter_map(|referrer| kit.entry_for_key(referrer))
+                    .filter(|referrer| referrer.group_tag == u32::from_be_bytes(*b"weap"))
+                    .map(|referrer| referrer.display_path.clone())
+                    .collect()
+            });
+            model_preview.hud.offer_page_weapons(&entry.display_path, weapons);
+        }
         // One projection for every pane, as the bitmap view settings are:
         // applied going in, and a toggle in this pane written back.
         model_preview.perspective = model_preview_perspective;

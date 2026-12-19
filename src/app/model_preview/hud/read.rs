@@ -70,22 +70,26 @@ impl ScreenMode {
         }
     }
 
-    /// Halo 3's `res flags` (`chud_curvature_res_flags`) as Reach's
-    /// [`Self::bit`]s: 720p fullscreen, 720p halfscreen, 480p and 480i
-    /// fullscreen, 720p quarterscreen, 480 halfscreen, 480p and 480i
-    /// quarterscreen.
-    fn from_halo3_res_flags(flags: u32) -> u32 {
-        const MODES: [ScreenMode; 8] = [
-            ScreenMode::FullscreenWide,
-            ScreenMode::Halfscreen,
-            ScreenMode::FullscreenStandard,
-            ScreenMode::FullscreenStandard,
-            ScreenMode::QuarterscreenWide,
-            ScreenMode::Halfscreen,
-            ScreenMode::QuarterscreenStandard,
-            ScreenMode::QuarterscreenStandard,
-        ];
-        MODES.iter().enumerate().filter(|(bit, _)| flags & (1 << bit) != 0).fold(0, |all, (_, mode)| all | mode.bit())
+    /// Every mode.
+    pub(crate) const ALL: [ScreenMode; 5] = [
+        Self::FullscreenWide,
+        Self::FullscreenStandard,
+        Self::Halfscreen,
+        Self::QuarterscreenWide,
+        Self::QuarterscreenStandard,
+    ];
+
+    /// The modes a `window state` or `res flags` field covers, as
+    /// [`Self::bit`]s, read by its options' names: Reach's
+    /// (`fullscreen wide`...) and Halo 3's and ODST's (`720p fullscreen`...)
+    /// come in different orders, so their bit numbers can't be shared.
+    fn of_flag_names(holder: TagStruct<'_>, field: &str) -> u32 {
+        holder.read_flag_names(field).map_or(0, |names| {
+            names.iter().fold(0, |all, (_, name)| {
+                let name = plain(name);
+                Self::ALL.iter().find(|mode| mode.conditions().contains(&name.as_str())).map_or(all, |mode| all | mode.bit())
+            })
+        })
     }
 }
 
@@ -510,6 +514,24 @@ pub(crate) struct Curvature {
     /// Reach's `fireteam state h. offset` and `v. offset`: where its
     /// fireteam state message anchor sits, as shares of the virtual screen.
     pub(crate) fireteam: Option<[f32; 2]>,
+    /// The HUD globals' own spacings for the backpack, scoreboard and
+    /// metagame anchors (Halo 3, ODST and Reach).
+    pub(crate) spacing: Option<GlobalsSpacing>,
+}
+
+/// Where the HUD globals hang the anchors the game moves with the player:
+/// in virtual pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GlobalsSpacing {
+    /// The skin's `backpack_equipment v.offset` with one weapon held: how
+    /// far below the top the backpack weapon and equipment sit.
+    pub(crate) backpack: f32,
+    /// The skin's `scoreboard spacing size`: the enemy's score above the
+    /// friendly one.
+    pub(crate) scoreboard: f32,
+    /// `metagame s.b. primary height` and `other height`: the metagame bar
+    /// above the first player, and each player below the one before.
+    pub(crate) metagame: [f32; 2],
 }
 
 /// Halo 3's curvature: the virtual screen laid on a sphere between four
@@ -605,6 +627,7 @@ impl Curvature {
             message_across: None,
             pda: None,
             fireteam: None,
+            spacing: None,
         }
     }
 }
@@ -705,6 +728,30 @@ fn enum_index(holder: TagStruct<'_>, field: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// The engine's font id (its `global_font_id`, the font package's own
+/// numbering) for a text widget's `font type`, read by the option's name:
+/// Reach stores the id itself, while Halo 3's and ODST's
+/// `chud_widget_text_font_type_enum` lists the same fonts in another order
+/// ("full screen hud message" first).
+fn font_id(widget: TagStruct<'_>) -> usize {
+    const IDS: [&str; 11] = [
+        "terminal",
+        "body text",
+        "title",
+        "super large",
+        "large body text",
+        "split screen hud message",
+        "full screen hud message",
+        "english body text",
+        "hud number",
+        "subtitle",
+        "main menu",
+    ];
+    let name = enum_name(widget, "font type");
+    let name = name.strip_suffix(" font").unwrap_or(&name);
+    IDS.iter().position(|id| *id == name).unwrap_or_else(|| enum_index(widget, "font type"))
+}
+
 /// A bitmap widget's `manual texture coordinates`, when it sets them.
 fn manual_coordinates(widget: TagStruct<'_>) -> Option<[f32; 4]> {
     match widget.field("manual texture coordinates")?.value()? {
@@ -719,13 +766,6 @@ pub(crate) fn has_flag(holder: TagStruct<'_>, field: &str, flag: &str) -> bool {
     holder
         .read_flag_names(field)
         .is_some_and(|names| names.iter().any(|(_, name)| plain(name) == flag))
-}
-
-fn flag_bits(holder: TagStruct<'_>, field: &str) -> u32 {
-    holder
-        .read_int_any(field)
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(0)
 }
 
 fn point(holder: TagStruct<'_>, field: &str) -> [f32; 2] {
@@ -805,7 +845,7 @@ fn read_flag_states(element: TagStruct<'_>) -> States {
 
 fn read_placement(element: TagStruct<'_>, index: usize, templated: bool) -> Placement {
     Placement {
-        modes: flag_bits(element, "window state"),
+        modes: ScreenMode::of_flag_names(element, "window state"),
         anchor: enum_name(element, "anchor type"),
         origin: point(element, "widget origin"),
         offset: point(element, "origin offset"),
@@ -1042,7 +1082,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                     source: ("text widgets", index),
                     base: read_base(reader, widget),
                     kind: WidgetKind::Text {
-                        font: enum_index(widget, "font type"),
+                        font: font_id(widget),
                         input: widget.read_string_id("input string").unwrap_or_default(),
                         format: TextFormat::read(widget),
                     },
@@ -1100,6 +1140,18 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
     } else {
         1.0
     };
+    let config = skin.and_then(|skin| skin.field("config info")).and_then(|field| field.as_struct());
+    let number = |holder: TagStruct<'_>, name: &str| {
+        holder.read_real(name).or_else(|| holder.read_int_any(name).map(|value| value as f32))
+    };
+    let spacing = (|| {
+        let config = config?;
+        Some(GlobalsSpacing {
+            backpack: number(config, "backpack_equipment v.offset (single)")?,
+            scoreboard: number(config, "scoreboard spacing size")?,
+            metagame: [number(root, "metagame s.b. primary height")?, number(root, "metagame s.b. other height").unwrap_or(0.0)],
+        })
+    })();
     let curvatures = skin
         .map(|skin| {
             elements(skin, "curvature infos")
@@ -1127,8 +1179,8 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                         )
                     });
                     let (points, modes) = match &sphere {
-                        Some(sphere) => (sphere.points(), ScreenMode::from_halo3_res_flags(flag_bits(info, "res flags"))),
-                        None => (points, flag_bits(info, "res flags")),
+                        Some(sphere) => (sphere.points(), ScreenMode::of_flag_names(info, "res flags")),
+                        None => (points, ScreenMode::of_flag_names(info, "res flags")),
                     };
                     Curvature {
                         modes,
@@ -1166,11 +1218,8 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                         message_across: info.read_real("message anchor h. offset"),
                         pda: (|| Some([info.read_real("pda message horizontal offset")?, info.read_real("pda message vertical offset")?]))(),
                         fireteam: (|| Some([info.read_real("fireteam state h. offset")?, info.read_real("fireteam state v. offset")?]))(),
-                        grenade_spacing: skin
-                            .field("config info")
-                            .and_then(|field| field.as_struct())
-                            .and_then(|config| config.read_real("grenade anchor offset"))
-                            .unwrap_or(0.0),
+                        grenade_spacing: config.and_then(|config| config.read_real("grenade anchor offset")).unwrap_or(0.0),
+                        spacing,
                     }
                 })
                 .collect()

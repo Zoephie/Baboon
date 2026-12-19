@@ -632,8 +632,15 @@ impl Kit {
     /// whose held documents are all dirty has nothing to release, so asking
     /// every frame would only keep the app repainting.
     pub(in crate::app) fn holds_clean_document_for(&self, holder: &str) -> bool {
+        self.holds_clean_document_but(holder, |_| false)
+    }
+
+    /// As [`Self::holds_clean_document_for`], leaving out the documents
+    /// `skip` names (another card's under the same holder).
+    pub(in crate::app) fn holds_clean_document_but(&self, holder: &str, skip: impl Fn(&str) -> bool) -> bool {
         self.held_documents.iter().any(|(key, holders)| {
             holders.contains(holder)
+                && !skip(key)
                 && !self.parsed_tags.get(key.as_str()).is_some_and(|doc| doc.dirty.is_set())
         })
     }

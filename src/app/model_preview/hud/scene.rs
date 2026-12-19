@@ -1,6 +1,8 @@
 //! A laid-out HUD turned into what the GPU draws: one quad per widget, with
 //! the shader, bitmap and colour and scalar inputs the game would give it.
 
+use blam_sim::render::render_blend_dx9::Dx9Blend;
+use blam_tags::render_method::AlphaBlendMode;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -23,8 +25,7 @@ use crate::app::model_preview::load::TagReader;
 /// The image a bitmap widget shows and the part of it its sprite covers.
 #[derive(Clone)]
 pub(crate) struct WidgetImage {
-    /// `path` and image index: what the texture is kept under.
-    pub(crate) key: (String, usize),
+    /// The decoded image: the GPU keeps its texture by this `Arc`.
     pub(crate) bitmap: Gen3Bitmap,
     /// The texture coordinates' scale (xy) and offset (zw).
     pub(crate) uv: [f32; 4],
@@ -145,7 +146,6 @@ pub(crate) fn widget_frame(
     };
     let reach = size.map(|side| (side - padding).max(0.0));
     Some(WidgetImage {
-        key: (path.to_owned(), index),
         bitmap,
         uv: [right - left, bottom - top, left, top],
         size,
@@ -164,51 +164,48 @@ pub(crate) enum Look {
     Bitmaps,
 }
 
-/// How a quad blends over what is under it (`render_blend_mode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// How a quad blends over what is under it: a Reach, Halo 3 or ODST
+/// widget's `render_blend_mode` (the engine's [`AlphaBlendMode`]), or a
+/// Halo 2 pass's D3D9 blend, kept whole (equation, factors and constant).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Blend {
     Opaque,
-    Additive,
-    Multiply,
-    DoubleMultiply,
-    PremultipliedAlpha,
-    Alpha,
-    /// Added only where its alpha lets it (Halo 2's `add src times
-    /// srcalpha`): a glow that keeps its mask.
-    AdditiveAlpha,
+    Gen3(AlphaBlendMode),
+    Dx9(Dx9Blend),
+}
+
+// A D3D9 blend holds only enums and bytes, so it compares exactly.
+impl Eq for Blend {}
+
+impl std::hash::Hash for Blend {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Opaque => {}
+            Self::Gen3(mode) => mode.hash(state),
+            Self::Dx9(blend) => {
+                (blend.equation as u8, blend.source as u8, blend.destination as u8, blend.constant).hash(state);
+            }
+        }
+    }
 }
 
 impl Blend {
-    /// A Halo 2 pass's `alpha-blend`: added (`add`), multiplied, laid over
-    /// already weighed by its alpha (custom, one and inverse alpha), or laid
-    /// over.
-    fn of_h2(blend: Option<blam_sim::render::render_blend_dx9::Dx9Blend>) -> Self {
-        use blam_sim::render::render_blend_dx9::Dx9BlendFactor;
-        match blend {
-            None => Self::Opaque,
-            Some(blend) if blend.destination == Dx9BlendFactor::One && blend.source == Dx9BlendFactor::SrcAlpha => {
-                Self::AdditiveAlpha
-            }
-            Some(blend) if blend.destination == Dx9BlendFactor::One => Self::Additive,
-            Some(blend) if blend.source == Dx9BlendFactor::DstColor => Self::Multiply,
-            // The shield bar's: its colour as it is, over what it lets through.
-            Some(blend)
-                if blend.source == Dx9BlendFactor::One && blend.destination == Dx9BlendFactor::OneMinusSrcAlpha =>
-            {
-                Self::PremultipliedAlpha
-            }
-            Some(_) => Self::Alpha,
-        }
+    /// Laid over by its alpha: the Bitmaps look, CE's tints.
+    pub(crate) const ALPHA: Self = Self::Gen3(AlphaBlendMode::AlphaBlend);
+
+    /// A Halo 2 pass's `alpha-blend`, `None` where it draws opaque.
+    fn of_h2(blend: Option<Dx9Blend>) -> Self {
+        blend.map_or(Self::Opaque, Self::Dx9)
     }
 
+    /// A widget's `render_blend_mode` by its option name (`"alpha blend"`):
+    /// every mode the enum names, laid over by alpha where it names none.
     fn of(name: &str) -> Self {
-        match name {
-            "opaque" => Self::Opaque,
-            "additive" => Self::Additive,
-            "multiply" => Self::Multiply,
-            "double multiply" => Self::DoubleMultiply,
-            "pre multiplied alpha" => Self::PremultipliedAlpha,
-            _ => Self::Alpha,
+        match name.parse::<AlphaBlendMode>() {
+            Ok(AlphaBlendMode::Opaque) => Self::Opaque,
+            Ok(mode) => Self::Gen3(mode),
+            Err(_) => Self::ALPHA,
         }
     }
 }
@@ -631,7 +628,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                 ),
                 blend: match h2 {
                     Some(shading) if look == Look::Game => Blend::of_h2(shading.draw.blend),
-                    _ if look == Look::Bitmaps || unshaded => Blend::Alpha,
+                    _ if look == Look::Bitmaps || unshaded => Blend::ALPHA,
                     _ => Blend::of(&render.blend),
                 },
                 // Halo 2's colours, as they stand once the HUD has settled.

@@ -33,7 +33,20 @@ pub(crate) fn may_reference_huds(group_tag: u32) -> bool {
 
 /// The HUDs `tag` (at `tag_path`, a tag path with or without its
 /// extension) references, in the order its fields hold them.
+#[cfg(test)]
 pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> Vec<HudChoice> {
+    let mut choices = player_huds(reader, tag_path);
+    for own in own_huds(tag) {
+        if !choices.iter().any(|choice| choice.path == own.path) {
+            choices.push(own);
+        }
+    }
+    choices
+}
+
+/// The HUDs the game globals give the object at `tag_path`, a player
+/// biped: read from the globals, so once a page rather than every edit.
+pub(crate) fn player_huds(reader: &TagReader, tag_path: &str) -> Vec<HudChoice> {
     let mut choices = Vec::new();
     let mut add = |label: String, path: Option<String>, skin: usize| {
         if let Some(path) = path
@@ -42,7 +55,6 @@ pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> 
             choices.push(HudChoice { label, path, skin });
         }
     };
-    let root = tag.root();
     // A player biped's HUD, and the skin of its representation: the
     // globals list Spartan, Elite and Monitor as the skins are listed.
     if let Ok(globals) = reader.load(GAME_GLOBALS_PATH, "globals", *b"matg") {
@@ -55,6 +67,20 @@ pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> 
             }
         }
     }
+    choices
+}
+
+/// The HUDs `tag` names in its own fields.
+pub(crate) fn own_huds(tag: &TagFile) -> Vec<HudChoice> {
+    let mut choices = Vec::new();
+    let mut add = |label: String, path: Option<String>, skin: usize| {
+        if let Some(path) = path
+            && !choices.iter().any(|choice: &HudChoice| choice.path == path)
+        {
+            choices.push(HudChoice { label, path, skin });
+        }
+    };
+    let root = tag.root();
     // Halo 2's.
     if let Some(weapon) = holder_of(root, "new hud interface") {
         add("HUD".to_owned(), ref_path(weapon, "new hud interface"), 0);
@@ -130,10 +156,12 @@ pub(crate) fn weapon_hud(weapon: &TagFile) -> Option<String> {
 /// bloom (`weapon barrel error scale`), the first barrel's least error over
 /// its most, as a gun at rest still has its least error. Measured in game,
 /// the magnum's and assault rifle's crosshair dashes rest there.
-pub(crate) fn resting_values(weapon: &TagFile) -> Vec<(String, f32)> {
-    // Halo CE's ammo counts: a full magazine and the rounds a weapon
-    // starts with.
-    if let Some(magazine) = holder_of(weapon.root(), "magazines").and_then(|holder| elements(holder, "magazines").first().copied())
+pub(crate) fn resting_values(weapon: &TagFile, ce: bool) -> Vec<(String, f32)> {
+    // Halo CE's ammo counts (`ce`): a full magazine and the rounds a weapon
+    // starts with. Every game's weapons have these fields, but only CE's
+    // HUD reads them, and the others rest at their bloom.
+    if ce
+        && let Some(magazine) = holder_of(weapon.root(), "magazines").and_then(|holder| elements(holder, "magazines").first().copied())
         && let (Some(loaded), Some(total)) =
             (magazine.read_int_any("rounds loaded maximum"), magazine.read_int_any("rounds total initial"))
     {
@@ -155,7 +183,7 @@ pub(crate) fn resting_values(weapon: &TagFile) -> Vec<(String, f32)> {
 
 /// The weapon whose own HUD is `hud_path`, in a loose kit: each weapon's
 /// file is searched for the path before the one naming it is read.
-pub(crate) fn weapon_of_hud(reader: &TagReader, hud_path: &str) -> Option<std::sync::Arc<TagFile>> {
+pub(crate) fn weapon_of_hud(reader: &TagReader, hud_path: &str) -> Option<String> {
     let root = reader.source().loose_root()?;
     let key = tag_path_key(hud_path);
     let needle = key.as_bytes();
@@ -165,7 +193,7 @@ pub(crate) fn weapon_of_hud(reader: &TagReader, hud_path: &str) -> Option<std::s
         let bytes = std::fs::read(&file).ok()?;
         bytes.windows(needle.len()).any(|window| window.eq_ignore_ascii_case(needle)).then_some(())?;
         let weapon = reader.load(&path, "weapon", *b"weap").ok()?;
-        weapon_hud(&weapon).is_some_and(|hud| tag_path_key(&hud) == key).then_some(weapon)
+        weapon_hud(&weapon).is_some_and(|hud| tag_path_key(&hud) == key).then_some(path)
     })
 }
 

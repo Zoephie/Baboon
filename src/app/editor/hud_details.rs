@@ -190,6 +190,18 @@ pub(in crate::app) fn draw_hud_details_section(
             },
         };
         let Some(document) = kit.parsed_tags.get(&key) else {
+            // Let go of since it was found (picked off, then dragged with
+            // Details hidden): held again, so the edit lands rather than
+            // waiting for Details to show.
+            if let Some(path) = &edit.target.hud
+                && !kit.loading_tags.contains(&key)
+            {
+                cx.send(EditorCommand::HudDetails(HudDetailsCommand::Hold {
+                    kit: kit_id,
+                    preview: page.key.clone(),
+                    path: path.clone(),
+                }));
+            }
             waiting.push(edit);
             continue;
         };
@@ -282,9 +294,11 @@ pub(in crate::app) fn draw_hud_details_section(
             return None;
         };
         let Some(document) = kit.parsed_tags.get(&key) else {
+            // Not open, and not opening: held again (Hold opens a held
+            // document that isn't), as Discard drops its document while it
+            // stays held.
             if let Some(path) = &target.hud
                 && !kit.loading_tags.contains(&key)
-                && !kit.held_documents.contains_key(&key)
             {
                 hold(path);
             }

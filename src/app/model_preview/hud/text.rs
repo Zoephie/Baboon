@@ -97,20 +97,18 @@ impl HudText {
                 wanted
                     .into_iter()
                     .filter_map(|(slot, characters)| {
-                        let font = crate::core::h2_font::H2Font::load(&root, slot)?;
+                        let font = h2_font(&root, slot)?;
                         let glyphs = characters
                             .into_iter()
                             .filter_map(|character| Some((character, font.glyph(character)?)))
                             .collect();
-                        Some((slot, HudFont { info: font.info, glyphs, units_per_texel: 1.0 }))
+                        Some((slot, HudFont { info: font.info.clone(), glyphs, units_per_texel: 1.0 }))
                     })
                     .collect()
             });
             return Self { fonts, messages };
         }
-        let Some(package) = reader.kit_root().and_then(|root| {
-            FontPackage::load(&root, true).or_else(|| FontPackage::load(&root, false))
-        }) else {
+        let Some(package) = reader.kit_root().and_then(|root| font_package(&root)) else {
             return Self { fonts: HashMap::new(), messages };
         };
         let fonts = wanted
@@ -132,6 +130,9 @@ impl HudText {
     /// (its scalar output), written as `format` says.
     pub(crate) fn string(&self, input: &str, format: TextFormat, value: f32) -> String {
         if format.number {
+            // A count (rounds, grenades) is written as it is; any other
+            // value runs 0 to 1, and reads better as a fraction of 100.
+            let value = if super::layout::is_count(input) { value } else { value * NUMBER_AT_FULL };
             number_text(value, format)
         } else {
             self.messages.get(input).cloned().unwrap_or_default()
@@ -190,7 +191,6 @@ impl HudText {
             scale: [1.0, 1.0],
         });
         Some(WidgetImage {
-            key: (format!("<text {font}> {text}"), 0),
             bitmap: (Arc::new(image), ImageTexels::Linear, None),
             uv: [1.0, 1.0, 0.0, 0.0],
             size: [width as f32 * units, height as f32 * units],
@@ -198,6 +198,33 @@ impl HudText {
             meter_rounds: None,
         })
     }
+}
+
+/// Each kit's compiled font package, read once a session (by kit
+/// folder): a HUD's edits never change it, and it's several megabytes.
+static FONT_PACKAGES: std::sync::LazyLock<std::sync::Mutex<HashMap<std::path::PathBuf, Option<Arc<FontPackage>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Halo 2's fonts, by kit folder and slot, read once a session.
+type H2Fonts = HashMap<(std::path::PathBuf, usize), Option<Arc<crate::core::h2_font::H2Font>>>;
+static H2_FONTS: std::sync::LazyLock<std::sync::Mutex<H2Fonts>> = std::sync::LazyLock::new(Default::default);
+
+/// The kit's font package, the high-resolution one where it has both.
+fn font_package(root: &std::path::Path) -> Option<Arc<FontPackage>> {
+    let mut packages = FONT_PACKAGES.lock().ok()?;
+    packages
+        .entry(root.to_path_buf())
+        .or_insert_with(|| FontPackage::load(root, true).or_else(|| FontPackage::load(root, false)).map(Arc::new))
+        .clone()
+}
+
+/// The Halo 2 kit's font in `slot`.
+fn h2_font(root: &std::path::Path, slot: usize) -> Option<Arc<crate::core::h2_font::H2Font>> {
+    let mut fonts = H2_FONTS.lock().ok()?;
+    fonts
+        .entry((root.to_path_buf(), slot))
+        .or_insert_with(|| crate::core::h2_font::H2Font::load(root, slot).map(Arc::new))
+        .clone()
 }
 
 /// What each of Halo CE's digit sprites writes, in the sheet's order.
@@ -216,19 +243,29 @@ fn ce_digits(reader: &TagReader) -> Option<HudFont> {
     let texels = if super::read::has_flag(bitmap.root(), "flags", "hud scale 0.5") { 2 } else { 1 };
     let definition = blam_tags::bitmap::BitmapDefinition::from_tag(&bitmap);
     let sprites = &definition.sequences.first()?.sprites;
-    let (image, _, _) = super::scene::read_hud_bitmap(reader, &bitmap_path, 0)?;
-    let Image::Flat(image) = image.as_ref() else { return None };
+    // Each sprite's own image of the bitmap, read once each.
+    let mut images: HashMap<i16, Option<Arc<Image>>> = HashMap::new();
     let int = |name: &str| root.read_int_any(name).and_then(|value| i32::try_from(value).ok()).unwrap_or(0);
     let advance = int("screen digit width") * texels;
     let nudge = [int("x offset") * texels, int("y offset") * texels];
     let mut glyphs = HashMap::new();
     let mut ascent = 0;
     for (character, sprite) in CE_DIGITS.into_iter().zip(sprites) {
-        let [left, right, top, bottom] = sprite.rect();
-        let column = |share: f32| (share * image.width as f32).round() as usize;
-        let row = |share: f32| (share * image.height as f32).round() as usize;
-        let (x0, x1, y0, y1) = (column(left), column(right).min(image.width), row(top), row(bottom).min(image.height));
-        let (width, height) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        let index = sprite.bitmap_index.max(0);
+        let image = images
+            .entry(index)
+            .or_insert_with(|| super::scene::read_hud_bitmap(reader, &bitmap_path, index).map(|(image, _, _)| image));
+        let Some(Image::Flat(image)) = image.as_deref() else { continue };
+        // Clamped to the image both ways, so a sprite with its edges
+        // crossed or outside it (edited by hand) crops nothing.
+        let [left, right, top, bottom] = sprite.pixel_rect(image.width as u32, image.height as u32);
+        let clamp = |edge: f32, size: usize| (edge.round().max(0.0) as usize).min(size);
+        let (x0, x1) = (clamp(left, image.width), clamp(right, image.width));
+        let (y0, y1) = (clamp(top, image.height), clamp(bottom, image.height));
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let (width, height) = (x1 - x0, y1 - y0);
         let mut rgba = Vec::with_capacity(width * height * 4);
         for y in y0..y1 {
             rgba.extend_from_slice(&image.rgba[(y * image.width + x0) * 4..(y * image.width + x1) * 4]);
@@ -264,11 +301,8 @@ fn blend_over(target: &mut [u8], source: &[u8]) {
 /// run 0 to 1, and a count reads better than a fraction.
 const NUMBER_AT_FULL: f32 = 100.0;
 
-/// `value` written as a text widget's `format` says. A value of at most 1
-/// is a fraction of [`NUMBER_AT_FULL`]; a larger one (a meter's maximum)
-/// is written as it is.
+/// `value` written as a text widget's `format` says.
 pub(crate) fn number_text(value: f32, format: TextFormat) -> String {
-    let value = if value.abs() <= 1.0 { value * NUMBER_AT_FULL } else { value };
     let mut text = if format.time {
         let seconds = value.max(0.0).round() as u32;
         format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -299,11 +333,12 @@ mod tests {
     #[test]
     fn numbers_follow_their_widgets_flags() {
         let plain = TextFormat { number: true, ..TextFormat::default() };
-        assert_eq!(number_text(1.0, plain), "100");
-        assert_eq!(number_text(0.06, TextFormat { digits: 3, ..plain }), "006");
-        assert_eq!(number_text(0.5, TextFormat { kudos: true, ..plain }), "+50");
-        assert_eq!(number_text(0.25, TextFormat { decimals: 1, meters: true, ..plain }), "25.0m");
-        assert_eq!(number_text(0.75, TextFormat { time: true, ..plain }), "1:15");
+        assert_eq!(number_text(100.0, plain), "100");
+        assert_eq!(number_text(1.0, plain), "1", "a count of one is one");
+        assert_eq!(number_text(6.0, TextFormat { digits: 3, ..plain }), "006");
+        assert_eq!(number_text(50.0, TextFormat { kudos: true, ..plain }), "+50");
+        assert_eq!(number_text(25.0, TextFormat { decimals: 1, meters: true, ..plain }), "25.0m");
+        assert_eq!(number_text(75.0, TextFormat { time: true, ..plain }), "1:15");
         assert_eq!(number_text(12.0, TextFormat { brackets: true, times: true, ..plain }), "[12x]");
     }
 

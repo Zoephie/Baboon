@@ -19,6 +19,7 @@ use eframe::epaint::PaintCallbackInfo;
 use super::layout::{curvature_basis, safe_area};
 use super::pass::{BITMAPS_PASS, HUD_BLOCK_BYTES, HudPass, HudVertex};
 use super::scene::{Blend, HudQuad, HudScene, Look, quad_mesh};
+use blam_tags::render_method::AlphaBlendMode;
 use blam_sim::bitmaps::bitmap_images::{Image, ImageTexels};
 use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 use blam_render::rasterizer::rasterizer::Gpu;
@@ -124,8 +125,10 @@ struct Draw {
 struct View {
     uniforms: wgpu::Buffer,
     vertices: wgpu::Buffer,
-    /// Each pass's uniform bind group over `uniforms`, by pass key.
-    groups: HashMap<String, Arc<wgpu::BindGroup>>,
+    /// Each pass's uniform bind group over `uniforms`, by pass
+    /// ([`arc_id`]): a pass made again is a new key, so a group made for
+    /// another uniform layout is never bound to it.
+    groups: HashMap<usize, Arc<wgpu::BindGroup>>,
     draws: Vec<Draw>,
     /// Where it draws, in pixels; `None` when nothing of it is in view.
     viewport: Option<Pixels>,
@@ -149,21 +152,48 @@ struct PassGpu {
 }
 
 /// A texture bind group's bitmap (`None`: the blank texture), whether it
-/// repeats across, and a Halo 2 shader's own bitmaps.
-type TextureGroupKey = (Option<(String, usize)>, bool, Option<Arc<str>>);
+/// repeats across, and a Halo 2 shader's own bitmaps. Bitmaps go by the
+/// image they were made from ([`image_id`]), so a re-uploaded one, or
+/// another kit's at the same path, gets a group of its own.
+type TextureGroupKey = (Option<usize>, bool, Option<Arc<str>>);
+
+/// What identifies a pass or an image on the GPU: the `Arc` it was made
+/// from. Every view and kit has its own, so two never share or swap one;
+/// the cache keeps the `Arc`, so its address can't be reused while kept.
+fn arc_id<T: ?Sized>(arc: &Arc<T>) -> usize {
+    Arc::as_ptr(arc).cast::<()>() as usize
+}
+
+/// How many frames a pass or bitmap no view drew stays on the GPU.
+const GPU_KEEP_FRAMES: u64 = 600;
 
 /// A bitmap on the GPU, and the image it was made from.
 struct HudTexture {
-    image: Arc<Image>,
+    /// What it was made from, kept so the address it's keyed by
+    /// ([`arc_id`]) isn't another image's while it's here.
+    _image: Arc<Image>,
     view: Option<wgpu::TextureView>,
+    /// The last frame a view drew it.
+    used: u64,
+}
+
+/// A pass made on the GPU (or why it couldn't be), and the last frame a
+/// view drew with it.
+struct PassEntry {
+    made: Result<PassGpu, String>,
+    used: u64,
 }
 
 /// What every HUD view shares, in egui-wgpu's `CallbackResources`.
 pub(crate) struct HudResources {
     gpu: Gpu,
     target: wgpu::TextureFormat,
-    passes: HashMap<String, Result<PassGpu, String>>,
-    textures: HashMap<(String, usize), HudTexture>,
+    /// By the `HudPass` each was made from ([`arc_id`]).
+    passes: HashMap<usize, PassEntry>,
+    /// By the decoded image each was made from ([`arc_id`]).
+    textures: HashMap<usize, HudTexture>,
+    /// The frame being prepared, for what it uses.
+    frame: u64,
     /// What a quad with no bitmap samples.
     blank: wgpu::TextureView,
     /// Across: clamped to the sprite's edge, or repeating (a sliding
@@ -201,6 +231,7 @@ impl HudResources {
             target: host.target_format,
             passes: HashMap::new(),
             textures: HashMap::new(),
+            frame: 0,
             blank,
             clamped: sampler(&gpu, wgpu::AddressMode::ClampToEdge),
             repeating: sampler(&gpu, wgpu::AddressMode::Repeat),
@@ -210,44 +241,68 @@ impl HudResources {
         }
     }
 
-    /// The pass a quad draws with, made the first time it is asked for.
-    fn pass(&mut self, key: &str, source: &Arc<HudPass>) -> Option<&mut PassGpu> {
-        let stale = match self.passes.get(key) {
-            Some(Ok(made)) => !Arc::ptr_eq(&made.source, source),
-            Some(Err(_)) => false,
-            None => true,
-        };
-        if stale {
-            let made = make_pass(&self.gpu, source);
+    /// The pass a quad draws with, made the first time it is asked for
+    /// (`name` for a message if it can't be).
+    fn pass(&mut self, name: &str, source: &Arc<HudPass>) -> Option<&mut PassGpu> {
+        let frame = self.frame;
+        let gpu = &self.gpu;
+        let entry = self.passes.entry(arc_id(source)).or_insert_with(|| {
+            let made = make_pass(gpu, source);
             if let Err(error) = &made {
-                eprintln!("hud preview: {key}: {error}");
+                eprintln!("hud preview: {name}: {error}");
             }
-            self.passes.insert(key.to_owned(), made);
-        }
-        self.passes.get_mut(key)?.as_mut().ok()
+            PassEntry { made, used: frame }
+        });
+        entry.used = frame;
+        entry.made.as_mut().ok()
     }
 
     /// A quad's bitmap on the GPU, uploaded the first time it is asked for.
     fn texture(&mut self, quad: &HudQuad) -> Option<wgpu::TextureView> {
         let image = quad.image.as_ref()?;
-        self.texture_of(&image.key, &image.bitmap)
+        self.texture_of(&image.bitmap)
     }
 
-    /// The bitmap kept under `key` on the GPU, uploaded when it's new.
-    fn texture_of(&mut self, key: &(String, usize), bitmap: &Gen3Bitmap) -> Option<wgpu::TextureView> {
+    /// The bitmap on the GPU, uploaded the first time it is asked for.
+    fn texture_of(&mut self, bitmap: &Gen3Bitmap) -> Option<wgpu::TextureView> {
         let (decoded, texels, mips) = bitmap;
-        let fresh = self.textures.get(key).is_none_or(|known| !Arc::ptr_eq(&known.image, decoded));
-        if fresh {
-            let view = upload_stored(&self.gpu, decoded, *texels)
-                .or_else(|| upload_image(&self.gpu, decoded, *texels, mips.as_deref()));
-            self.textures.insert(key.clone(), HudTexture { image: Arc::clone(decoded), view });
-        }
-        self.textures.get(key)?.view.clone()
+        let frame = self.frame;
+        let gpu = &self.gpu;
+        let texture = self.textures.entry(arc_id(decoded)).or_insert_with(|| HudTexture {
+            _image: Arc::clone(decoded),
+            view: upload_stored(gpu, decoded, *texels).or_else(|| upload_image(gpu, decoded, *texels, mips.as_deref())),
+            used: frame,
+        });
+        texture.used = frame;
+        texture.view.clone()
     }
 
     fn prepare(&mut self, call: &HudCallback, screen: &ScreenDescriptor) {
         let frame = call.frame;
+        self.frame = frame;
         self.views.retain(|_, view| view.last_frame + VIEW_KEEP_FRAMES >= frame);
+        // What no view has drawn with for a while leaves the GPU, and the
+        // bind groups made over it go with it.
+        let before = (self.passes.len(), self.textures.len());
+        self.passes.retain(|_, pass| pass.used + GPU_KEEP_FRAMES >= frame);
+        self.textures.retain(|_, texture| texture.used + GPU_KEEP_FRAMES >= frame);
+        if before.0 != self.passes.len() {
+            let passes = &self.passes;
+            for view in self.views.values_mut() {
+                view.groups.retain(|id, _| passes.contains_key(id));
+            }
+        }
+        if before.1 != self.textures.len() {
+            let textures = &self.textures;
+            for pass in self.passes.values_mut().filter_map(|pass| pass.made.as_mut().ok()) {
+                pass.texture_groups.retain(|(bitmap, ..), _| bitmap.is_none_or(|id| textures.contains_key(&id)));
+            }
+            // A Halo 2 shader's own bitmaps aren't in the key by image, so
+            // its groups are made again.
+            for pass in self.passes.values_mut().filter_map(|pass| pass.made.as_mut().ok()) {
+                pass.texture_groups.retain(|(_, _, maps), _| maps.is_none());
+            }
+        }
         let per_point = screen.pixels_per_point;
         let whole = pixels(call.whole, per_point);
         let target = [screen.size_in_pixels[0] as f32, screen.size_in_pixels[1] as f32];
@@ -280,13 +335,13 @@ impl HudResources {
         // The uniform bind groups, over this view's buffer.
         let mut draws = Vec::with_capacity(planned.len());
         for plan in planned {
-            let Some(Ok(pass)) = self.passes.get(&plan.key) else {
+            let Some(PassEntry { made: Ok(pass), .. }) = self.passes.get(&plan.key) else {
                 continue;
             };
             let view = self.views.get_mut(&call.view).expect("made above");
             let group = view
                 .groups
-                .entry(plan.key.clone())
+                .entry(plan.key)
                 .or_insert_with(|| Arc::new(uniform_group(&self.gpu, pass, &view.uniforms)))
                 .clone();
             draws.push(Draw {
@@ -366,13 +421,13 @@ impl HudResources {
                 (Some(maps), false) => maps
                     .maps
                     .iter()
-                    .filter_map(|map| Some((map.slot, self.texture_of(&map.key, &map.bitmap)?)))
+                    .filter_map(|map| Some((map.slot, self.texture_of(&map.bitmap)?)))
                     .collect(),
                 _ => Vec::new(),
             };
             let maps_key = quad.maps.as_ref().filter(|_| !is_bitmaps).map(|maps| Arc::clone(&maps.key));
             let wraps = quad.wraps;
-            let bitmap_key = quad.image.as_ref().filter(|_| texture.is_some()).map(|image| image.key.clone());
+            let bitmap_key = quad.image.as_ref().filter(|_| texture.is_some()).map(|image| arc_id(&image.bitmap.0));
             let target = self.target;
             let sampler = if wraps { self.repeating.clone() } else { self.clamped.clone() };
             let blank = self.blank.clone();
@@ -470,7 +525,7 @@ impl HudResources {
                     .flat_map(|&[u, v]| [u, v, 0.0, 1.0, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0), 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
             );
             let last = (vertices.len() / VERTEX_FLOATS) as u32;
-            planned.push(Planned { key: key.to_owned(), pipeline, offsets, textures, vertices: first..last });
+            planned.push(Planned { key: arc_id(source), pipeline, offsets, textures, vertices: first..last });
         }
     }
 
@@ -494,7 +549,8 @@ impl HudResources {
 
 /// A draw `plan` worked out, before its uniform bind group.
 struct Planned {
-    key: String,
+    /// The pass's [`arc_id`].
+    key: usize,
     pipeline: Arc<wgpu::RenderPipeline>,
     offsets: Vec<u32>,
     textures: Arc<wgpu::BindGroup>,
@@ -696,20 +752,50 @@ fn make_pass(gpu: &Gpu, source: &Arc<HudPass>) -> Result<PassGpu, String> {
 
 /// How `blend` mixes a quad over what is under it.
 fn blend_state(blend: Blend) -> Option<wgpu::BlendState> {
+    match blend {
+        Blend::Opaque => None,
+        // Halo 2's, as the engine turns a D3D9 blend into wgpu's.
+        Blend::Dx9(blend) => Some(blam_render::render_methods::render_method_submit_halo1::materials::blend_state(blend)),
+        Blend::Gen3(mode) => gen3_blend_state(mode),
+    }
+}
+
+/// A gen3 `render_blend_mode` as wgpu's state, colour and alpha, as the
+/// engine's render methods set it (`gen3_blend_state`, private to
+/// blam-render's `render_method_submit` until the HUD renderer moves
+/// into the engine). Halo 4's own modes, which no HUD names, lay over by
+/// alpha.
+fn gen3_blend_state(mode: AlphaBlendMode) -> Option<wgpu::BlendState> {
     use wgpu::BlendFactor as F;
-    let (source, destination) = match blend {
-        Blend::Opaque => return None,
-        Blend::Additive => (F::One, F::One),
-        Blend::AdditiveAlpha => (F::SrcAlpha, F::One),
-        Blend::Multiply => (F::Dst, F::Zero),
-        Blend::DoubleMultiply => (F::Dst, F::Src),
-        Blend::PremultipliedAlpha => (F::One, F::OneMinusSrcAlpha),
-        Blend::Alpha => (F::SrcAlpha, F::OneMinusSrcAlpha),
-    };
-    Some(wgpu::BlendState {
-        color: wgpu::BlendComponent { src_factor: source, dst_factor: destination, operation: wgpu::BlendOperation::Add },
-        alpha: wgpu::BlendComponent { src_factor: F::One, dst_factor: F::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
-    })
+    let component = |src, dst| wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
+    let pair = |color, alpha| Some(wgpu::BlendState { color, alpha });
+    match mode {
+        AlphaBlendMode::Opaque => None,
+        AlphaBlendMode::Additive => pair(component(F::One, F::One), component(F::One, F::One)),
+        AlphaBlendMode::Multiply => pair(component(F::Dst, F::Zero), component(F::DstAlpha, F::Zero)),
+        AlphaBlendMode::InvAlphaBlend => pair(component(F::OneMinusSrcAlpha, F::SrcAlpha), component(F::OneMinusSrcAlpha, F::SrcAlpha)),
+        AlphaBlendMode::DoubleMultiply => pair(component(F::Dst, F::Src), component(F::DstAlpha, F::SrcAlpha)),
+        AlphaBlendMode::PreMultipliedAlpha | AlphaBlendMode::MultiplyAdd => {
+            pair(component(F::One, F::OneMinusSrcAlpha), component(F::One, F::OneMinusSrcAlpha))
+        }
+        AlphaBlendMode::Maximum | AlphaBlendMode::AlphaBlendMax => {
+            let max = wgpu::BlendComponent { src_factor: F::One, dst_factor: F::One, operation: wgpu::BlendOperation::Max };
+            pair(max, max)
+        }
+        AlphaBlendMode::Minimum => {
+            let min = wgpu::BlendComponent { src_factor: F::One, dst_factor: F::One, operation: wgpu::BlendOperation::Min };
+            pair(min, min)
+        }
+        AlphaBlendMode::RevSubtract => {
+            let subtract = wgpu::BlendComponent { src_factor: F::One, dst_factor: F::One, operation: wgpu::BlendOperation::ReverseSubtract };
+            pair(subtract, subtract)
+        }
+        AlphaBlendMode::AddSrcTimesDstAlpha => pair(component(F::DstAlpha, F::One), component(F::DstAlpha, F::One)),
+        AlphaBlendMode::AddSrcTimesSrcAlpha | AlphaBlendMode::AddSrcTimesSrcAlphaAccumAlpha => {
+            pair(component(F::SrcAlpha, F::One), component(F::SrcAlpha, F::One))
+        }
+        _ => pair(component(F::SrcAlpha, F::OneMinusSrcAlpha), component(F::SrcAlpha, F::OneMinusSrcAlpha)),
+    }
 }
 
 /// The pass's pipeline for `blend`, made the first time it is asked for.

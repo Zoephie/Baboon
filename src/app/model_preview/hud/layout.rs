@@ -193,11 +193,12 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
         "gren. brute" => [curvature.grenade_spacing * 2.0, 0.0],
         "gren. fire" => [curvature.grenade_spacing * 3.0, 0.0],
         "d-damge" => anchor_point("crosshair", curvature),
-        // ODST's backpack and equipment sit low on the left, 0.78 down
-        // (measured; no globals field); Halo 3's and Reach's, and Reach's
-        // one grenade anchor, at the top left.
-        "backpack weapon" | "equipment" if curvature.pda.is_some() => [left, height * 0.78],
-        "backpack weapon" | "equipment" | "grenade" => [left, top],
+        // The backpack weapon and equipment on the left, the globals'
+        // `backpack_equipment v.offset` below the top (ODST's 560, low on
+        // the screen; Halo 3's and Reach's 0); Reach's one grenade anchor
+        // at the top left.
+        "backpack weapon" | "equipment" => [left, top + curvature.spacing.map_or(0.0, |spacing| spacing.backpack)],
+        "grenade" => [left, top],
         // ODST's center2 is its pda message's point; Halo 3's the centre.
         "pda message" | "center2" if curvature.pda.is_some() => curvature.pda.map_or([0.0; 2], |[x, y]| [width * x, height * y]),
         "state msg fireteam" => curvature.fireteam.map_or([width * 0.5, height * 0.5], |[x, y]| [width * x, height * y]),
@@ -221,6 +222,8 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
 fn gen3_anchor_share(anchor: &str, curvature: &Curvature) -> Option<[f32; 2]> {
     let height = curvature.virtual_size[1];
     let odst = curvature.pda.is_some();
+    // The globals' spacings (Halo 3's, ODST's, Reach's), else Halo 3's.
+    let (scoreboard, [bar, player]) = curvature.spacing.map_or((26.0, [35.0, 26.0]), |spacing| (spacing.scoreboard, spacing.metagame));
     let [state, bottom_state, bottom_primary, messaging] = curvature.message_downs.unwrap_or([0.15, 0.07, -1.0, 0.72]);
     let across = curvature.message_across.unwrap_or(0.0);
     // So many virtual pixels below the bottom-right corner (above, if negative).
@@ -235,16 +238,21 @@ fn gen3_anchor_share(anchor: &str, curvature: &Curvature) -> Option<[f32; 2]> {
         "state msg right" => [1.0, state],
         "messaging" | "territory 1" | "territory 2" | "territory 3" | "territory 4" | "territory 5" => [across, messaging],
         "s.b. friendly" | "s.b. friendly score offset" => corner(0.0),
-        "s.b. enemy" | "s.b. enemy score offset" => corner(if odst { -26.0 } else { -30.0 }),
+        // The enemy's score `scoreboard spacing size` above the friendly.
+        "s.b. enemy" | "s.b. enemy score offset" => corner(-scoreboard),
+        // The metagame players `metagame s.b. other height` apart: ODST's
+        // down from the top-right corner, its bar on the first player;
+        // Halo 3's and Reach's from the bottom-right one, the bar `primary
+        // height` above the first.
         "metagame bar" | "metagame p1" if odst => [1.0, 0.0],
-        "metagame p2" if odst => [1.0, 30.0 / height],
-        "metagame p3" if odst => [1.0, 57.0 / height],
-        "metagame p4" if odst => [1.0, 87.0 / height],
-        "metagame bar" => corner(-35.0),
+        "metagame p2" if odst => [1.0, player / height],
+        "metagame p3" if odst => [1.0, player * 2.0 / height],
+        "metagame p4" if odst => [1.0, player * 3.0 / height],
+        "metagame bar" => corner(-bar),
         "metagame p1" => corner(0.0),
-        "metagame p2" => corner(24.0),
-        "metagame p3" => corner(50.0),
-        "metagame p4" => corner(77.0),
+        "metagame p2" => corner(player),
+        "metagame p3" => corner(player * 2.0),
+        "metagame p4" => corner(player * 3.0),
         _ => return None,
     })
 }
@@ -288,6 +296,13 @@ pub(crate) const SNAP_ANCHORS: [&str; 9] = [
     "crosshair",
     "motion sensor",
 ];
+
+/// The anchors a widget can be dropped on in `game`: its
+/// `chud_anchor_type_enum`'s, of those the preview places. Only Reach's
+/// has the motion sensor.
+pub(crate) fn snap_anchors(game: Option<crate::core::game::GameId>) -> &'static [&'static str] {
+    if game == Some(crate::core::game::GameId::HaloReach) { &SNAP_ANCHORS } else { &SNAP_ANCHORS[..8] }
+}
 
 pub(crate) fn scale_of(placement: &Placement) -> [f32; 2] {
     placement.scale.map(|axis| if axis == 0.0 { 1.0 } else { axis })
@@ -1170,15 +1185,17 @@ mod tests {
     /// the screen; ones the game moves at run time stay centred.
     #[test]
     fn halo_3s_measured_anchors_follow_the_screen() {
-        let lowered = Curvature { crosshair: [0.0, 97.9], ..Curvature::flat() };
+        // Halo 3's globals' spacings.
+        let spacing = Some(super::super::read::GlobalsSpacing { backpack: 0.0, scoreboard: 26.0, metagame: [35.0, 26.0] });
+        let lowered = Curvature { crosshair: [0.0, 97.9], spacing, ..Curvature::flat() };
         assert_eq!(anchor_point("d-damge", &lowered), anchor_point("crosshair", &lowered));
         assert_eq!(anchor_point("equipment", &lowered), [0.0, 0.0]);
         let [x, y] = anchor_point("state msg left", &lowered);
         assert!(x.abs() < 0.01 && (y - 108.0).abs() < 0.01);
         let [x, y] = anchor_point("s.b. enemy", &lowered);
-        assert!((x - 1280.0).abs() < 0.01 && (y - 690.0).abs() < 0.01);
+        assert!((x - 1280.0).abs() < 0.01 && (y - 694.0).abs() < 0.01);
         let [x, y] = anchor_point("metagame p3", &lowered);
-        assert!((x - 1280.0).abs() < 0.01 && (y - 770.0).abs() < 0.01);
+        assert!((x - 1280.0).abs() < 0.01 && (y - 772.0).abs() < 0.01);
         assert_eq!(anchor_point("weapon target", &lowered), [640.0, 360.0]);
         let globals = Curvature { message_downs: Some([0.15, 0.07, -1.0, 0.72]), ..Curvature::flat() };
         assert_eq!(anchor_point("msg bottom prim", &globals), [640.0, -720.0]);
@@ -1208,15 +1225,17 @@ mod tests {
     /// on a half-height tilt about the crosshair.
     #[test]
     fn odsts_anchors_follow_its_globals_and_tag_test() {
-        let odst = Curvature { message_downs: Some([0.6, 0.07, 0.76, 0.6]), message_across: Some(1.0), pda: Some([0.5, 0.65]), ..Curvature::flat() };
+        // ODST's globals' spacings: the backpack 560 below the top.
+        let spacing = Some(super::super::read::GlobalsSpacing { backpack: 560.0, scoreboard: 26.0, metagame: [39.0, 29.0] });
+        let odst = Curvature { message_downs: Some([0.6, 0.07, 0.76, 0.6]), message_across: Some(1.0), pda: Some([0.5, 0.65]), spacing, ..Curvature::flat() };
         let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
         assert!(close(anchor_point("messaging", &odst), [1280.0, 432.0]));
         assert!(close(anchor_point("state msg left", &odst), [0.0, 432.0]));
         assert!(close(anchor_point("center2", &odst), [640.0, 468.0]));
-        assert!(close(anchor_point("equipment", &odst), [0.0, 561.6]));
+        assert!(close(anchor_point("equipment", &odst), [0.0, 560.0]));
         assert!(close(anchor_point("s.b. enemy", &odst), [1280.0, 694.0]));
         assert!(close(anchor_point("metagame bar", &odst), [1280.0, 0.0]));
-        assert!(close(anchor_point("metagame p3", &odst), [1280.0, 57.0]));
+        assert!(close(anchor_point("metagame p3", &odst), [1280.0, 58.0]));
         assert_eq!(tilt_of("d-damge", &odst), Some([360.0, 0.5]));
         assert_eq!(tilt_of("d-damge", &Curvature::flat()), None);
         assert!(close(anchor_point("center2", &Curvature::flat()), [640.0, 360.0]));

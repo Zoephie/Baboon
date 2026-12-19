@@ -14,12 +14,12 @@ use crate::core::document::ContentStamp;
 
 use super::drag::{AlignTarget, Drag, DragKind, Guide, Hang};
 use super::layout::{
-    GameStates, Motion, SNAP_ANCHORS, Values, anchor_point, default_states, group_point, is_count, layer_states,
+    GameStates, Motion, SNAP_ANCHORS, Values, snap_anchors, anchor_point, default_states, group_point, is_count, layer_states,
     missing, placement_for, safe_area, shows,
 };
 use super::read::{HudDefinition, HudGlobals, Layer, Placement, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
 use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
-use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_of_hud};
+use super::sources::{HudChoice, SKIN_NAMES, own_huds, player_huds, resting_values, weapon_of_hud};
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
 use crate::app::editor::fields::{BoxPart, draw_foundation_card, draw_resettable_card};
@@ -61,6 +61,15 @@ enum HudKind {
 }
 
 impl HudKind {
+    /// The group a weapon's HUD of this kind is.
+    fn weapon_group(self) -> u32 {
+        match self {
+            Self::H2 => super::read_h2::NHDT,
+            Self::Ce => super::read_ce::WPHI,
+            Self::Chud => u32::from_be_bytes(*b"chdt"),
+        }
+    }
+
     fn of(game: Option<GameId>) -> Self {
         match game {
             Some(GameId::Halo2) => HudKind::H2,
@@ -82,15 +91,18 @@ impl HudPreviewState {
         std::borrow::Cow::Owned(states)
     }
 
-    /// The group of the HUD definitions the page's preview reads: Halo 2's
-    /// `new_hud_definition`, else `chud_definition`.
-    pub(in crate::app) fn hud_group(&self) -> u32 {
-        match self.built.as_ref().map(|built| built.kind) {
-            Some(HudKind::H2) => super::read_h2::NHDT,
-            Some(HudKind::Ce) => super::read_ce::WPHI,
-            _ => u32::from_be_bytes(*b"chdt"),
-        }
-    }
+}
+
+/// A HUD definition group's name, for reading a tag of it.
+fn hud_group_name(group: u32) -> Option<&'static str> {
+    Some(match &group.to_be_bytes() {
+        b"chdt" => "chud_definition",
+        b"nhdt" => "new_hud_definition",
+        b"unhi" => "unit_hud_interface",
+        b"wphi" => "weapon_hud_interface",
+        b"grhi" => "grenade_hud_interface",
+        _ => return None,
+    })
 }
 
 /// The HUD definition at `path`, a `chud_definition` or in Halo 2 a
@@ -202,6 +214,14 @@ struct Built {
     h2_screen_readers: HashSet<(usize, usize)>,
     /// The HUD an object page names, `None` on a HUD's own page.
     hud_path: Option<String>,
+    /// The kit's game: which anchors a drag can join.
+    game: Option<GameId>,
+    /// The group of the HUD the page shows (a CE unit's, weapon's or
+    /// grenades' interface), for its Open button.
+    main_group: u32,
+    /// Other HUD definitions it read: a CE weapon HUD's children and a CE
+    /// unit's grenade HUD, which the Details card and Edit mode edit too.
+    other_huds: Vec<String>,
     /// The skin read.
     skin: usize,
     /// The unsaved HUD definitions it read in place of their files.
@@ -234,6 +254,16 @@ struct Built {
 pub(in crate::app) struct HudPreviewState {
     /// The HUD Preview tab is the one showing, not Tag Fields.
     pub(in crate::app) open: bool,
+    /// On a HUD's own page: the page's path, and the weapon whose HUD it
+    /// is, once looked up (`None` inside: no weapon names it). Found once a
+    /// page, as its resting bloom comes from that weapon.
+    page_weapon: Option<(String, Option<String>)>,
+    /// On an object page: its path, and the HUDs the game globals give it
+    /// (a player biped's), read once a page.
+    player_huds: Option<(String, Vec<HudChoice>)>,
+    /// The weapons the kit's reference index says reference the page's
+    /// HUD, by page path; `None` inside when the index isn't built yet.
+    page_weapon_candidates: Option<(String, Option<Vec<String>>)>,
     /// The footer's About button was pressed: open Help on the HUD Preview.
     pub(in crate::app) help_requested: bool,
     mode: ScreenMode,
@@ -264,7 +294,8 @@ pub(in crate::app) struct HudPreviewState {
     layers_of: Option<(Option<String>, Weapons)>,
     /// A HUD definition the Widgets card asked to open, for the page to
     /// open in a tab of its own.
-    open_request: Option<String>,
+    /// A HUD row's Open button was pressed: the HUD's path and group.
+    open_request: Option<(String, u32)>,
     /// When `time` animations started playing, in the UI's seconds: at the
     /// boot-up or the last change of game states. `None` once settled.
     clock_from: Option<f64>,
@@ -339,6 +370,12 @@ pub(in crate::app) struct HudPreviewState {
     /// several.
     folded_huds: std::collections::HashSet<Layer>,
     built: Option<Built>,
+    /// A build running on a worker thread: the revision it reads, and
+    /// where it reports.
+    pending: Option<(DrawRevision, std::sync::mpsc::Receiver<Finished>)>,
+    /// The revision whose build failed (a panic in it): not tried again
+    /// until the page changes.
+    failed: Option<DrawRevision>,
     /// An object page's HUDs, for one revision of the page.
     choices: Option<(DrawRevision, Vec<HudChoice>)>,
     /// The HUD picked among them.
@@ -389,10 +426,27 @@ fn dual_wields(game: Option<GameId>) -> bool {
     matches!(game, Some(GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst))
 }
 
+impl HudPreviewState {
+    /// Whether the weapon of the HUD page at `page` is still to be found.
+    pub(in crate::app) fn wants_page_weapon(&self, page: &str) -> bool {
+        self.page_weapon.as_ref().is_none_or(|(known, _)| known != page)
+            && self.page_weapon_candidates.as_ref().is_none_or(|(known, _)| known != page)
+    }
+
+    /// The weapons that reference the HUD page at `page`, from the kit's
+    /// reference index (`None`: no index yet, so the kit is searched).
+    pub(in crate::app) fn offer_page_weapons(&mut self, page: &str, weapons: Option<Vec<String>>) {
+        self.page_weapon_candidates = Some((page.to_owned(), weapons));
+    }
+}
+
 impl Default for HudPreviewState {
     fn default() -> Self {
         Self {
             open: false,
+            page_weapon: None,
+            player_huds: None,
+            page_weapon_candidates: None,
             help_requested: false,
             mode: ScreenMode::FullscreenWide,
             states: default_states(),
@@ -443,6 +497,8 @@ impl Default for HudPreviewState {
             widgets_width: 260.0,
             folded_huds: std::collections::HashSet::new(),
             built: None,
+            pending: None,
+            failed: None,
             choices: None,
             choice: 0,
             skin: None,
@@ -457,7 +513,7 @@ impl Default for HudPreviewState {
 impl HudPreviewState {
     /// The HUD definition the Widgets card asked to open, if any: taken,
     /// so it opens once.
-    pub(in crate::app) fn take_open_request(&mut self) -> Option<String> {
+    pub(in crate::app) fn take_open_request(&mut self) -> Option<(String, u32)> {
         self.open_request.take()
     }
 }
@@ -550,7 +606,7 @@ impl HudPreviewState {
         let Some(built) = &self.built else {
             return Vec::new();
         };
-        built.hud_path.iter().chain(built.weapon_huds.iter().flatten()).cloned().collect()
+        built.hud_path.iter().chain(built.weapon_huds.iter().flatten()).chain(&built.other_huds).cloned().collect()
     }
 
     /// The held HUD definitions with unsaved edits, to draw in place of
@@ -704,9 +760,40 @@ fn rest_values(state: &mut HudPreviewState) {
 
 /// `tag` is a HUD's own page at `page_path`, or names the HUD at
 /// `hud_path`.
+/// Each kit's HUD shader passes, by kit folder, game and shader file:
+/// translated once a session rather than on every rebuild, as a HUD's
+/// edits never change them.
+type KitPasses = HashMap<(Option<std::path::PathBuf>, Option<crate::core::game::GameId>, String), Result<Arc<super::pass::HudPass>, String>>;
+static KIT_PASSES: std::sync::LazyLock<std::sync::Mutex<KitPasses>> = std::sync::LazyLock::new(Default::default);
+
+/// The pass for the shader `file` of `source`'s kit, made by `make` the
+/// first time it's asked for.
+fn kit_pass(
+    source: &TagSource,
+    file: &str,
+    make: impl FnOnce() -> Result<Arc<super::pass::HudPass>, String>,
+) -> Result<Arc<super::pass::HudPass>, String> {
+    let key = (source.loose_root().map(std::path::Path::to_path_buf), source.game(), file.to_owned());
+    if let Some(known) = KIT_PASSES.lock().ok().and_then(|passes| passes.get(&key).cloned()) {
+        return known;
+    }
+    let made = make();
+    if let Ok(mut passes) = KIT_PASSES.lock() {
+        passes.insert(key, made.clone());
+    }
+    made
+}
+
+/// A HUD's own page: its path, and the weapon whose HUD it is.
+#[derive(Clone, Copy)]
+struct HudPage<'a> {
+    path: &'a str,
+    weapon: Option<&'a str>,
+}
+
 fn build(
     tag: &TagFile,
-    page_path: Option<&str>,
+    page: Option<HudPage<'_>>,
     hud_path: Option<&str>,
     weapons: &Weapons,
     reads: Reads<'_>,
@@ -716,10 +803,15 @@ fn build(
     let Reads { source, live } = reads;
     let reader = TagReader::new(source);
     let kind = HudKind::of(source.game());
-    // Held HUD definitions with unsaved edits, read in place of their files.
+    // Held HUD definitions with unsaved edits, read in place of their
+    // files, each under its own group (a CE HUD is one of three).
     for (path, _, tag) in live {
-        reader.seed(path, "chud_definition", *b"chdt", tag.clone());
+        let group = tag.group().tag;
+        if let Some(name) = hud_group_name(group) {
+            reader.seed(path, name, group.to_be_bytes(), tag.clone());
+        }
     }
+    let mut other_huds = Vec::new();
     let mut hud = match hud_path {
         None => match kind {
             HudKind::H2 => super::read_h2::read_h2_hud_definition(tag),
@@ -730,9 +822,13 @@ fn build(
     };
     // The weapon the HUD is for rests at its least bloom: the page's own
     // weapon, the one a biped holds, or the one naming a HUD's own page.
-    let mut resting = match page_path {
-        Some(path) => weapon_of_hud(&reader, path).map(|weapon| resting_values(&weapon)),
-        None => Some(resting_values(tag)),
+    let page_path = page.map(|page| page.path);
+    let mut resting = match page {
+        Some(page) => page
+            .weapon
+            .and_then(|path| reader.load(path, "weapon", *b"weap").ok())
+            .map(|weapon| resting_values(&weapon, kind == HudKind::Ce)),
+        None => Some(resting_values(tag, kind == HudKind::Ce)),
     }
     .unwrap_or_default();
     // An Elite's HUD (the Dervish's, multiplayer Elites') starts in its
@@ -750,7 +846,7 @@ fn build(
             continue;
         };
         if layer == Layer::Held {
-            resting = resting_values(&weapon);
+            resting = resting_values(&weapon, kind == HudKind::Ce);
         }
         let Some(chud) = super::sources::weapon_hud(&weapon) else {
             continue;
@@ -781,6 +877,19 @@ fn build(
         && let Some(mut read) = load_hud(&reader, &path, kind)
     {
         hud.collections.append(&mut read.collections);
+        other_huds.push(path);
+    }
+    // A CE weapon HUD's children, the page's own's and each shown one's.
+    if kind == HudKind::Ce {
+        let page = hud_path.is_none().then(|| super::read_ce::ce_child_huds(&reader, tag));
+        let shown = hud_path.into_iter().chain(weapon_huds.iter().flatten().map(String::as_str)).filter_map(|path| {
+            reader.load(path, "weapon_hud_interface", *b"wphi").ok().map(|tag| super::read_ce::ce_child_huds(&reader, &tag))
+        });
+        for path in page.into_iter().chain(shown).flatten() {
+            if !other_huds.contains(&path) {
+                other_huds.push(path);
+            }
+        }
     }
     let globals = match kind {
         HudKind::H2 => super::read_h2::h2_hud_globals(),
@@ -796,7 +905,7 @@ fn build(
     let mut shaders: HashMap<String, Option<Arc<super::read_h2::H2Shading>>> = HashMap::new();
     let mut inputs = BTreeSet::new();
     let mut shader_reads_of = Vec::new();
-    let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), source);
+    let mut sources = None;
     let no_render = super::read::Render::default();
     for (collection_index, collection) in hud.collections.iter().enumerate() {
         for (widget_index, widget) in collection.widgets.iter().enumerate() {
@@ -837,7 +946,11 @@ fn build(
             if let Some(file) = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render))
                 && !passes.contains_key(file)
             {
-                passes.insert(file.to_owned(), super::pass::chud_pass(&mut sources, file).and_then(super::pass::HudPass::of_linked).map(Arc::new));
+                let pass = kit_pass(source, file, || {
+                    let sources = sources.get_or_insert_with(|| Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), source));
+                    super::pass::chud_pass(sources, file).and_then(super::pass::HudPass::of_linked).map(Arc::new)
+                });
+                passes.insert(file.to_owned(), pass);
             }
             if let Some(path) = &widget.base.h2_shader {
                 let shading = shaders
@@ -885,6 +998,14 @@ fn build(
         h2_shading,
         h2_screen_readers,
         hud_path: hud_path.map(str::to_owned),
+        game: source.game(),
+        main_group: match kind {
+            HudKind::Ce => hud_path
+                .and_then(|path| super::read_ce::load_ce_hud_tag(&reader, path))
+                .map_or(tag.group().tag, |hud| hud.group().tag),
+            _ => kind.weapon_group(),
+        },
+        other_huds,
         skin,
         live: live.iter().map(|(path, stamp, _)| (path.clone(), *stamp)).collect(),
         weapons: weapons.clone(),
@@ -918,12 +1039,145 @@ pub(in crate::app) fn draw_hud_preview(
         return;
     };
     let skin = state.skin.unwrap_or(0);
-    if state.built.as_ref().is_none_or(|built| {
-        built.revision != revision || built.hud_path.is_some() || built.skin != skin
-    }) {
-        state.built = Some(build(tag, Some(tag_path), None, &[None, None, None], Reads { source, live: &[] }, revision, skin));
-        rest_values(state);
-        select_grenade(state);
+    take_finished(ui.ctx(), state);
+    if state.pending.is_none()
+        && state.failed != Some(revision)
+        && state.built.as_ref().is_none_or(|built| {
+            built.revision != revision || built.hud_path.is_some() || built.skin != skin || !same_live(&built.live, &state.live)
+        })
+    {
+        let job = BuildJob {
+            tag: tag.clone(),
+            page: Some((tag_path.to_owned(), state.known_page_weapon(tag_path))),
+            hud_path: None,
+            weapons: [None, None, None],
+            source: source.clone(),
+            // A CE weapon HUD's held children draw their unsaved edits.
+            live: state.live.clone(),
+            revision,
+            skin,
+        };
+        start_build(ui.ctx(), state, job);
+    }
+    draw_built_page(ui, state);
+}
+
+/// What a worker needs to build a HUD Preview: owned, as the page may
+/// change while it reads.
+struct BuildJob {
+    tag: TagFile,
+    /// A HUD's own page: its path, and the weapon whose HUD it is if that
+    /// was found already (`None`: still to look for, `Some(None)`: none).
+    page: Option<(String, Option<Option<String>>)>,
+    hud_path: Option<String>,
+    weapons: Weapons,
+    source: TagSource,
+    live: Vec<(String, ContentStamp, Arc<TagFile>)>,
+    revision: DrawRevision,
+    skin: usize,
+}
+
+/// A finished build, and the weapon it found for a HUD's own page.
+struct Finished {
+    built: Built,
+    page_weapon: Option<(String, Option<String>)>,
+}
+
+impl HudPreviewState {
+    /// The weapon of the HUD page at `page` if it was looked up already,
+    /// or the candidates the reference index offered, checked off the UI
+    /// thread.
+    fn known_page_weapon(&mut self, page: &str) -> Option<Option<String>> {
+        if let Some((known, weapon)) = &self.page_weapon
+            && known == page
+        {
+            return Some(weapon.clone());
+        }
+        None
+    }
+}
+
+/// Starts building the preview `job` describes on a worker thread: a
+/// HUD's shaders, bitmaps and fonts take long enough to stall the page,
+/// and every edit to the HUD reads them again. The last build stays on
+/// show until it's done.
+fn start_build(ctx: &egui::Context, state: &mut HudPreviewState, job: BuildJob) {
+    let candidates = match (&job.page, state.page_weapon_candidates.take()) {
+        (Some((page, None)), Some((offered, weapons))) if *page == offered => weapons,
+        _ => None,
+    };
+    let (send, receive) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    let revision = job.revision;
+    crate::app::shell::worker::spawn_background("Building the HUD Preview", move || {
+        let BuildJob { tag, page, hud_path, weapons, source, live, revision, skin } = job;
+        // The weapon whose HUD a HUD page is, found once a page: among the
+        // weapons the kit's reference index names, or by searching the
+        // kit before the index is built.
+        let page_weapon = page.as_ref().map(|(path, known)| {
+            let weapon = known.clone().unwrap_or_else(|| {
+                let reader = TagReader::new(&source);
+                let key = super::sources::tag_path_key(path);
+                let names_it = |weapon: &String| {
+                    reader
+                        .load(weapon, "weapon", *b"weap")
+                        .ok()
+                        .and_then(|weapon| super::sources::weapon_hud(&weapon))
+                        .is_some_and(|hud| super::sources::tag_path_key(&hud) == key)
+                };
+                match candidates {
+                    Some(weapons) => weapons.iter().map(|weapon| super::sources::tag_path_key(weapon)).find(names_it),
+                    None => weapon_of_hud(&reader, path),
+                }
+            });
+            (path.clone(), weapon)
+        });
+        let page = page_weapon.as_ref().map(|(path, weapon)| HudPage { path, weapon: weapon.as_deref() });
+        let built = build(&tag, page, hud_path.as_deref(), &weapons, Reads { source: &source, live: &live }, revision, skin);
+        if send.send(Finished { built, page_weapon }).is_ok() {
+            ctx.request_repaint();
+        }
+    });
+    state.pending = Some((revision, receive));
+}
+
+/// Shows the build that finished, if one has: the last one stays on show
+/// until then.
+fn take_finished(ctx: &egui::Context, state: &mut HudPreviewState) {
+    let Some((revision, pending)) = &state.pending else { return };
+    let revision = *revision;
+    match pending.try_recv() {
+        Ok(Finished { built, page_weapon }) => {
+            state.pending = None;
+            if page_weapon.is_some() {
+                state.page_weapon = page_weapon;
+            }
+            state.built = Some(built);
+            rest_values(state);
+            select_grenade(state);
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+        // The build failed (a panic in it, reported where it happened):
+        // tried again once the page changes.
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            state.pending = None;
+            state.failed = Some(revision);
+        }
+    }
+}
+
+/// The page, or while its first build reads, a note saying so.
+fn draw_built_page(ui: &mut Ui, state: &mut HudPreviewState) {
+    if state.built.is_none() && state.pending.is_none() {
+        ui.label(RichText::new("The HUD Preview couldn't read this HUD.").color(crate::app::ui_kit::panel_error_text()));
+        return;
+    }
+    if state.built.is_none() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Reading the HUD…");
+        });
+        return;
     }
     draw_page(ui, state);
 }
@@ -943,7 +1197,16 @@ pub(in crate::app) fn has_object_huds(
         state.unit = Some(tag_path.to_owned());
     }
     if state.choices.as_ref().is_none_or(|(read, _)| *read != revision) {
-        let choices = object_huds(&TagReader::new(source), tag, tag_path);
+        // The globals' player HUDs once a page; the page's own each edit.
+        if state.player_huds.as_ref().is_none_or(|(page, _)| page != tag_path) {
+            state.player_huds = Some((tag_path.to_owned(), player_huds(&TagReader::new(source), tag_path)));
+        }
+        let mut choices = state.player_huds.as_ref().map(|(_, huds)| huds.clone()).unwrap_or_default();
+        for own in own_huds(tag) {
+            if !choices.iter().any(|choice| choice.path == own.path) {
+                choices.push(own);
+            }
+        }
         state.choice = state.choice.min(choices.len().saturating_sub(1));
         state.choices = Some((revision, choices));
     }
@@ -968,20 +1231,32 @@ pub(in crate::app) fn draw_object_hud_preview(
         return;
     };
     let skin = state.skin.unwrap_or(choice.skin);
-    if state.built.as_ref().is_none_or(|built| {
-        built.revision != revision
-            || built.hud_path.as_deref() != Some(choice.path.as_str())
-            || built.skin != skin
-            || built.weapons != state.weapons
-            || !same_live(&built.live, &state.live)
-    }) {
-        let path = choice.path.clone();
-        state.built = Some(build(tag, None, Some(&path), &state.weapons, Reads { source, live: &state.live }, revision, skin));
-        rest_values(state);
-        select_grenade(state);
+    let path = choice.path.clone();
+    take_finished(ui.ctx(), state);
+    if state.pending.is_none()
+        && state.failed != Some(revision)
+        && state.built.as_ref().is_none_or(|built| {
+            built.revision != revision
+                || built.hud_path.as_deref() != Some(path.as_str())
+                || built.skin != skin
+                || built.weapons != state.weapons
+                || !same_live(&built.live, &state.live)
+        })
+    {
+        let job = BuildJob {
+            tag: tag.clone(),
+            page: None,
+            hud_path: Some(path),
+            weapons: state.weapons.clone(),
+            source: source.clone(),
+            live: state.live.clone(),
+            revision,
+            skin,
+        };
+        start_build(ui.ctx(), state, job);
     }
     list_weapons(ui.ctx(), state, source);
-    draw_page(ui, state);
+    draw_built_page(ui, state);
 }
 
 /// Where a build reads its tags: the kit, and the held HUD definitions
@@ -1785,7 +2060,8 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         };
         let mut anchors: Vec<(&str, Pos2)> = Vec::new();
         if drag.kind != DragKind::Origin {
-            anchors.extend(SNAP_ANCHORS.iter().map(|name| (*name, page(anchor_point(name, &scene.curvature)))));
+            let snaps = state.built.as_ref().map_or(&SNAP_ANCHORS[..0], |built| snap_anchors(built.game));
+            anchors.extend(snaps.iter().map(|name| (*name, page(anchor_point(name, &scene.curvature)))));
             if let Some(group) = drag.group {
                 anchors.push(("parent", page(group.place([0.0, 0.0]))));
             }
@@ -2355,7 +2631,7 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
                     nearest = Some((name, distance));
                 }
             };
-            for name in SNAP_ANCHORS {
+            for &name in snap_anchors(built.game) {
                 if name != current {
                     consider(name, anchor_point(name, &scene.curvature));
                 }
@@ -3028,7 +3304,7 @@ fn draw_widget_rows(
     hidden: &mut HiddenLayers,
     expanded: &mut std::collections::HashSet<usize>,
     folded_huds: &mut std::collections::HashSet<Layer>,
-    open_request: &mut Option<String>,
+    open_request: &mut Option<(String, u32)>,
 ) {
     let mut layer = None;
     // Whether the HUD the rows are under is folded (its groups skipped) and
@@ -3075,7 +3351,10 @@ fn draw_widget_rows(
                     }
                 }
                 if action.opened {
-                    *open_request = Some(path.to_owned());
+                    // A weapon's HUD, or the page's own (a CE unit's is
+                    // a unit HUD).
+                    let group = if collection.layer == Layer::Own { built.main_group } else { built.kind.weapon_group() };
+                    *open_request = Some((path.to_owned(), group));
                 }
                 (hud_folded, hud_off, indent) = (folded, !shown, 1);
             }

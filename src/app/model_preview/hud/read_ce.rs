@@ -156,6 +156,26 @@ pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDe
     HudDefinition { collections: hud.collections }
 }
 
+/// The weapon HUDs a CE weapon HUD (`tag`) draws as its children
+/// (`child hud`, then the child's own), by path: held to a few, as a tag
+/// could name itself.
+pub(crate) fn ce_child_huds(reader: &TagReader, tag: &TagFile) -> Vec<String> {
+    let mut paths = Vec::new();
+    if tag.group().tag != WPHI {
+        return paths;
+    }
+    let mut child = Fields::of(tag.root()).reference("child hud");
+    while let Some(path) = child.take() {
+        if paths.len() == 4 || paths.contains(&path) {
+            break;
+        }
+        let Ok(tag) = reader.load(&path, "weapon_hud_interface", *b"wphi") else { break };
+        child = Fields::of(tag.root()).reference("child hud");
+        paths.push(path);
+    }
+    paths
+}
+
 /// The game globals' `hud digits definition`, the `hud_number` every CE
 /// number is written with, and its path.
 pub(crate) fn hud_digits(reader: &TagReader) -> Option<(String, Arc<TagFile>)> {
@@ -170,10 +190,14 @@ pub(crate) fn hud_digits(reader: &TagReader) -> Option<(String, Arc<TagFile>)> {
 
 /// The CE HUD at `path`, whichever of the three groups it is.
 pub(crate) fn load_ce_hud(reader: &TagReader, path: &str) -> Option<HudDefinition> {
+    load_ce_hud_tag(reader, path).map(|tag| read_ce_hud_definition(reader, &tag))
+}
+
+/// The CE HUD interface at `path`, whichever of the three it is.
+pub(crate) fn load_ce_hud_tag(reader: &TagReader, path: &str) -> Option<Arc<TagFile>> {
     [("unit_hud_interface", *b"unhi"), ("weapon_hud_interface", *b"wphi"), ("grenade_hud_interface", *b"grhi")]
         .into_iter()
         .find_map(|(group, tag)| reader.load(path, group, tag).ok())
-        .map(|tag| read_ce_hud_definition(reader, &tag))
 }
 
 /// A struct's fields in order, with any unnamed structs' fields in their
@@ -256,6 +280,13 @@ impl<'a> Fields<'a> {
     /// Whether any field called `name` has `option` set.
     fn flag(&self, name: &str, option: &str) -> bool {
         self.0.iter().filter(|field| field.name() == name).any(|field| field.flag(option).is_some_and(|flag| flag.is_set()))
+    }
+
+    /// Whether the `n`th field called `name` has `option` set: a struct
+    /// with several of one name (a screen effect's mask, convolution,
+    /// night-vision and desaturation `flags`) means one of them.
+    fn flag_nth(&self, name: &str, n: usize, option: &str) -> bool {
+        self.nth(name, n).and_then(|field| field.flag(option)).is_some_and(|flag| flag.is_set())
     }
 
     fn block(&self, name: &str) -> Vec<Fields<'a>> {
@@ -429,7 +460,8 @@ impl Hud {
             let mut widget = widget(effect, &format!("scope mask {index}"), "center", bitmap, black, ("screen effect", index));
             widget.base.fills_screen = true;
             widget.base.placements.clear();
-            if effect.flag("flags", "only when zoomed") {
+            // The mask's own `flags`, the first of the effect's four.
+            if effect.flag_nth("flags", 0, "only when zoomed") {
                 let zoomed = |name: &str| Condition { name: name.to_owned(), invert: false };
                 widget.base.states.active = vec![vec![zoomed("zoom lvl 1"), zoomed("zoom lvl 2")]];
             }
@@ -517,21 +549,23 @@ fn number(fields: &Fields<'_>, name: &str, anchor: &str, input: &str, source: (&
         number: true,
         digits: if fields.flag("flags", "show leading zeros") { digits } else { 0 },
         decimals,
-        meters: fields.flag("flags", "show trailing m"),
+        meters: fields.flag("flags", "draw a trailing m"),
         ..TextFormat::default()
     };
-    Some(Widget {
-        source,
-        base: Base {
-            name: name.to_owned(),
-            external_inputs: [input.to_owned(), "zero".to_owned()],
-            flat: true,
-            placements: vec![place(anchor, fields)],
-            ce: Some(CeLook::Tint(fields.argb("default color"))),
-            ..Base::default()
-        },
-        kind: WidgetKind::Text { font: 0, input: input.to_owned(), format },
-    })
+    let mut base = Base {
+        name: name.to_owned(),
+        external_inputs: [input.to_owned(), "zero".to_owned()],
+        flat: true,
+        placements: vec![place(anchor, fields)],
+        ce: Some(CeLook::Tint(fields.argb("default color"))),
+        ..Base::default()
+    };
+    // A number shown only zoomed in (a sniper's range), as a scope mask is.
+    if fields.flag("flags", "only show when zoomed") {
+        let zoomed = |name: &str| Condition { name: name.to_owned(), invert: false };
+        base.states.active = vec![vec![zoomed("zoom lvl 1"), zoomed("zoom lvl 2")]];
+    }
+    Some(Widget { source, base, kind: WidgetKind::Text { font: 0, input: input.to_owned(), format } })
 }
 
 /// An overlay or crosshair: a sprite of a bitmap its block names, tinted.

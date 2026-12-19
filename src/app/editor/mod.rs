@@ -267,9 +267,9 @@ pub(super) fn draw_tag(
         );
         // The Widgets card's Open button: the HUD (or a held weapon's) in a
         // tab of its own.
-        if let Some(rel_path) = model_preview.hud.take_open_request() {
+        if let Some((rel_path, group_tag)) = model_preview.hud.take_open_request() {
             edit.out.open_request = Some(crate::app::editor::state::OpenTagRequest {
-                group_tag: model_preview.hud.hud_group(),
+                group_tag,
                 rel_path,
                 float: false,
             });

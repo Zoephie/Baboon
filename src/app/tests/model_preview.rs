@@ -598,9 +598,13 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
     // among them.
     h.screen = egui::vec2(SCREEN.x, SCREEN.y + 200.0);
     h.frame(Vec::new());
-    let entries =
-        install_kit_subtree(&mut h, &root, GameId::Halo2, "objects/characters/brute");
-    let key = open_model_page(&mut h, &entries, "objects/characters/brute/brute.biped");
+    // Kits lay the brute out either way.
+    let folder = ["objects/characters/brute", "objects/characters/covenant/brute"]
+        .into_iter()
+        .find(|folder| folder.split('/').fold(root.clone(), |path, name| path.join(name)).is_dir())
+        .expect("the kit's brute");
+    let entries = install_kit_subtree(&mut h, &root, GameId::Halo2, folder);
+    let key = open_model_page(&mut h, &entries, &format!("{folder}/brute.biped"));
     let id = h.app.model.kits[h.app.model.active].id;
     let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
     state.set_shading(crate::app::model_preview::ModelShading::GameShaders);
@@ -631,7 +635,9 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
             picked = true;
         }
         let now = shown(&h);
-        if now.contains(&"Object Functions") && now.contains(&"combat:rifle:idle") {
+        // The Model tab's cards are the ones on show (Object Functions has
+        // a tab of its own).
+        if now.contains(&"Permutations") && now.contains(&"body") && now.contains(&"combat:rifle:idle") {
             break;
         }
         assert!(started.elapsed().as_secs() < 120, "never settled: {now:?}");

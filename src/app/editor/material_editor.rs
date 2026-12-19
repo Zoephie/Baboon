@@ -325,8 +325,13 @@ pub(in crate::app) fn draw_material_editor_section(
     let documents = state.material_live.documents.clone();
     let shader_docs = state.material_live.docs.clone();
     let Some(mut editor_state) = state.material_editor.clone() else {
-        // Closed: what it held and left clean goes.
-        if kit.holds_clean_document_for(&model.key) {
+        // Closed: what it held and left clean goes. The HUD Details card's
+        // HUD definitions, held for the same page, are its own and stay;
+        // counting them would send a Release every frame.
+        let hud = |key: &str| {
+            kit.entry_for_key(key).is_some_and(|entry| super::hud_details::HUD_GROUPS.contains(&entry.group_tag))
+        };
+        if kit.holds_clean_document_but(&model.key, hud) {
             cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Release {
                 kit: kit_id,
                 preview: model.key.clone(),

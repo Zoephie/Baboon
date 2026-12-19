@@ -46,11 +46,17 @@ fn every_chud_shader_translates() {
             continue;
         };
         let mut sources = Gen3Sources::new(&crate::app::model_preview::load::render_host::render_host(), &source);
+        let before = translated;
         for file in chud_files(game) {
             match super::pass::chud_pass(&mut sources, &file) {
                 Ok(_) => translated += 1,
                 Err(error) => failures.push(format!("{game:?} {file}: {error}")),
             }
+        }
+        // A kit set but no shaders found (a folder that didn't read) is a
+        // failure, not a pass.
+        if translated == before && failures.is_empty() {
+            failures.push(format!("{game:?}: no HUD shaders found in the kit"));
         }
     }
     for failure in &failures {
@@ -317,9 +323,7 @@ fn halo_2s_master_chief_hud_reads_and_lays_out() {
         return;
     };
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let tag = reader
-        .load(r"objects\characters\unsc\masterchief\masterchief", "new_hud_definition", *b"nhdt")
-        .unwrap();
+    let tag = h2_hud(&reader, "masterchief", r"objects\characters\unsc\masterchief\masterchief");
     let hud = super::read_h2::read_h2_hud_definition(&tag);
     let widget = |name: &str| {
         hud.collections
@@ -353,11 +357,25 @@ fn halo_2s_master_chief_hud_reads_and_lays_out() {
     assert!(laid_out.len() >= 4, "{} widgets drawn", laid_out.len());
 }
 
-/// Halo 2's font files decode, and its HUD numbers draw in them.
+/// A Halo 2 HUD definition: the stock kit keeps it at `ui\hud\<name>`,
+/// some kits (Halo 2 Rebalanced's) beside its object at `elsewhere`.
+fn h2_hud(reader: &crate::app::model_preview::load::TagReader, name: &str, elsewhere: &str) -> std::sync::Arc<blam_tags::TagFile> {
+    let stock = format!(r"ui\hud\{name}");
+    reader
+        .load(&stock, "new_hud_definition", *b"nhdt")
+        .or_else(|_| reader.load(elsewhere, "new_hud_definition", *b"nhdt"))
+        .unwrap_or_else(|error| panic!("{name}'s HUD, at {stock} or {elsewhere}: {error}"))
+}
+
+/// Halo 2's font files decode, and its HUD numbers draw in them. The
+/// stock kit ships no `h2_fonts` folder, so it's skipped without one.
 #[test]
 fn halo_2s_fonts_read_their_glyphs() {
-    let Ok(tags) = std::env::var("BLAM_TEST_H2EK") else { return };
-    let root = std::path::Path::new(&tags).parent().expect("the kit's root").to_path_buf();
+    let Some(root) = kit_root(GameId::Halo2).and_then(|tags| tags.parent().map(std::path::Path::to_path_buf)) else { return };
+    if crate::core::folder_merge::matching_path(&root.join("h2_fonts")).ok().flatten().is_none() {
+        eprintln!("skipped: no h2_fonts folder in the Halo 2 kit");
+        return;
+    }
     let font = crate::core::h2_font::H2Font::load(&root, 0).expect("font slot 0 loads");
     for digit in '0'..='9' {
         let glyph = font.glyph(digit).expect("every digit has a glyph");
@@ -424,15 +442,15 @@ fn halo_2s_widget_effects_scale_turn_and_move() {
         return;
     };
     let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let effect = |path: &str, name: &str| {
-        let tag = reader.load(path, "new_hud_definition", *b"nhdt").unwrap();
+    let effect = |path: (&str, &str), name: &str| {
+        let tag = h2_hud(&reader, path.0, path.1);
         let hud = super::read_h2::read_h2_hud_definition(&tag);
         let widget = hud.collections.iter().flat_map(|collection| &collection.widgets).find(|widget| widget.base.name == name).unwrap();
         (widget.base.clone(), widget.base.h2_effect.clone().expect("an effect"))
     };
     let mut values = Values::default();
     // The battle rifle's headshot crosshair grows 1.1 times its input 4.
-    let (base, headshot) = effect(r"objects\weapons\rifle\battle_rifle\battle_rifle", "crosshair_headshot");
+    let (base, headshot) = effect(("battle_rifle", r"objects\weapons\rifle\battle_rifle\battle_rifle"), "crosshair_headshot");
     let input = base.reads().next().unwrap().clone();
     values.0.insert(input, 1.0);
     let mut pose = Pose::REST;
@@ -441,7 +459,7 @@ fn halo_2s_widget_effects_scale_turn_and_move() {
     assert_eq!(pose.rotation, 0.0);
     // The warthog's pointer turns a whole turn, clockwise, over its input
     // 2, its scale and offset functions left unapplied.
-    let (base, pointer) = effect(r"objects\vehicles\warthog\warthog", "pointer");
+    let (base, pointer) = effect(("warthog", r"objects\vehicles\warthog\warthog"), "pointer");
     assert!(pointer.scale.is_none() && pointer.offset.is_none());
     let input = base.reads().next().unwrap().clone();
     values.0.insert(input, 0.25);
@@ -461,7 +479,7 @@ fn halo_2_and_ce_widgets_name_the_fields_a_move_writes() {
     };
     if let Some(source) = kit_source(GameId::Halo2) {
         let reader = TagReader::new(&source);
-        let tag = reader.load(r"objects\weapons\rifle\battle_rifle\battle_rifle", "new_hud_definition", *b"nhdt").unwrap();
+        let tag = h2_hud(&reader, "battle_rifle", r"objects\weapons\rifle\battle_rifle\battle_rifle");
         let hud = super::read_h2::read_h2_hud_definition(&tag);
         let meter = find(&hud, "ammo_meter_single");
         // Each screen mode's offset and registration point, of the widget.
