@@ -907,7 +907,7 @@ mod tests {
             caches.pipelines.wait_idle();
         }
         let depth = read_back_depth(gpu, &targets.depth);
-        let stencil = read_back(gpu, &targets.depth.texture, wgpu::TextureAspect::StencilOnly, 0, 0);
+        let stencil = read_back(gpu, &targets.depth.texture, wgpu::TextureAspect::StencilOnly, 0, 0).expect("the texture reads back");
         (depth, stencil, visible.instances.iter().map(|(i, _)| *i).collect())
     }
 
@@ -942,7 +942,7 @@ mod tests {
             }
             caches.pipelines.wait_idle();
         }
-        let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
+        let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
         bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
     }
 
@@ -975,7 +975,7 @@ mod tests {
             }
             caches.pipelines.wait_idle();
         }
-        let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
+        let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
         bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
     }
 
@@ -1019,7 +1019,7 @@ mod tests {
         assert_eq!(desc.format, wgpu::TextureFormat::Rg16Float, "frame target {target} ({}) is not Rg16Float", desc.name);
         let nth = frame.target_ordinals(size)[target as usize];
         let texture = caches.meshes.frame.target_nth(gpu, desc.format, desc.size_at(size), nth);
-        let bytes = read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0);
+        let bytes = read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
         bytes.as_chunks::<4>().0.iter().map(|t| [half_to_f32(u16::from_le_bytes([t[0], t[1]])), half_to_f32(u16::from_le_bytes([t[2], t[3]]))]).collect()
     }
 
@@ -4238,7 +4238,7 @@ mod tests {
                     }
                     caches.pipelines.wait_idle();
                 }
-                let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
+                let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
                 bytes.as_chunks::<8>().0.iter().map(|t| half_to_f32(u16::from_le_bytes([t[2], t[3]]))).collect()
             };
             let (black, white) = (over(0.0), over(1.0));

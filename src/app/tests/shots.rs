@@ -1135,7 +1135,7 @@ fn app_shots_of_the_theme_editor() {
 /// A windowless egui-wgpu render state whose device comes from the new
 /// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
 /// no adapter.
-pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
+pub(in crate::app) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
     use blam_render::rasterizer::Gpu;
     use blam_render::rasterizer::rasterizer::block_on;
     if blam_render::rasterizer::rasterizer::gpu_tests_skipped() {

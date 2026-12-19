@@ -136,7 +136,7 @@ mod level_shot {
             let (x, y) = ((px * extent[0] / size[0].max(1)).min(extent[0] - 1), extent[1] - 1 - (py * extent[1] / size[1].max(1)).min(extent[1] - 1));
             let format = texture.format();
             let Some(bytes_per) = format.block_copy_size(None).filter(|_| format.block_dimensions() == (1, 1)) else { return Err(format!("{format:?} unread")) };
-            let bytes = read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0);
+            let bytes = read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
             let at = ((y * extent[0] + x) * bytes_per) as usize;
             let Some(b) = bytes.get(at..at + bytes_per as usize) else { return Err("out of range".to_owned()) };
             use wgpu::TextureFormat as F;
@@ -689,10 +689,10 @@ mod level_shot {
                 .collect();
             let texels = |format: wgpu::TextureFormat, texture: &wgpu::Texture| -> Option<Vec<f32>> {
                 Some(match format {
-                    wgpu::TextureFormat::Rgba16Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).as_chunks::<2>().0.iter().map(|b| half_to_f32(u16::from_le_bytes(*b))).collect(),
-                    wgpu::TextureFormat::Rgba32Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
-                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).iter().map(|&b| f32::from(b) / 255.0).collect(),
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).as_chunks::<4>().0.iter().flat_map(|b| [b[2], b[1], b[0], b[3]]).map(|b| f32::from(b) / 255.0).collect(),
+                    wgpu::TextureFormat::Rgba16Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<2>().0.iter().map(|b| half_to_f32(u16::from_le_bytes(*b))).collect(),
+                    wgpu::TextureFormat::Rgba32Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").iter().map(|&b| f32::from(b) / 255.0).collect(),
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<4>().0.iter().flat_map(|b| [b[2], b[1], b[0], b[3]]).map(|b| f32::from(b) / 255.0).collect(),
                     _ => return None,
                 })
             };
@@ -752,7 +752,7 @@ mod level_shot {
                 let texture = caches.meshes.frame.target_nth(gpu, target.format, extent, ordinal);
                 let texels: Vec<f32> = match target.format {
                     wgpu::TextureFormat::Rgba16Float => read_back_rgba16f(gpu, &texture).into_iter().map(half_to_f32).collect(),
-                    wgpu::TextureFormat::Rgba32Float => read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+                    wgpu::TextureFormat::Rgba32Float => read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back").as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
                     _ => continue,
                 };
                 scan(target.name, &texels, extent[0]);

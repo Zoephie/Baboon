@@ -11,7 +11,11 @@ impl eframe::App for Baboon {
         self.native_clock = raw_input.time;
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // eframe replaced a lost GPU device (after sleep, a driver reset)
+        // before this pass: the previews' renderer goes on the new device
+        // before any view adds a paint callback.
+        crate::app::model_preview::next::host::sync_render_state(ctx, frame.wgpu_render_state(), frame.wgpu_generation());
         self.run_logic(ctx);
     }
 

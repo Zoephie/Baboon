@@ -84,7 +84,7 @@ mod git_review;
 mod port_tags;
 mod find;
 mod themes;
-mod shots;
+pub(in crate::app) mod shots;
 
 const SCREEN: egui::Vec2 = egui::vec2(1600.0, 1000.0);
 /// Inside the kit's browser side panel (330 points wide by default).

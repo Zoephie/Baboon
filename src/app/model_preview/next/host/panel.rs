@@ -1804,6 +1804,12 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         }
         inner.logged_problem = problem;
     }
+    // The warm walk sets the level's per-view state (its camera fx, sky
+    // and fog) from every cluster; the view's own walk must then set it
+    // back for the camera. On a first frame it does (its key is new). When
+    // the view is warmed again with its walk unchanged (a lost GPU device
+    // replaced: the new device's view is not shown yet), it is walked again.
+    let mut warmed = false;
     let warm = if report.shown {
         inner.warm = None;
         None
@@ -1813,6 +1819,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
             let mut state = CameraClusterState::default();
             let all = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, true, &mut state, inner.layers);
             inner.warm = Some((warm_key, Arc::new(all.visible)));
+            warmed = true;
         }
         inner.warm.as_ref().map(|(_, set)| Arc::clone(set))
     };
@@ -1822,7 +1829,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         super::present::draw_loading_card(ui, rect, super::present::BUILDING_NOTE, &report.progress());
     }
     let key = VisibleKey { level: loaded.id, camera, size, all_clusters: inner.all_clusters, layers: inner.layers, hidden };
-    if inner.visible.as_ref().is_none_or(|(k, _)| *k != key) || inner.live.has_overrides() {
+    if warmed || inner.visible.as_ref().is_none_or(|(k, _)| *k != key) || inner.live.has_overrides() {
         let mut visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, inner.all_clusters, &mut inner.cluster_state, inner.layers);
         inner.live.fix_visible(loaded, &mut visible, &camera.view(size), inner.all_clusters, inner.layers);
         super::sidebar::hierarchy::retain_shown(&mut visible.visible, &key.hidden, |i| scene.instances.get(i as usize).and_then(|instance| index.subject_of_pick(instance.pick)));

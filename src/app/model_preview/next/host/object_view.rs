@@ -586,7 +586,7 @@ mod tests {
             gpu.queue.submit([encoder.finish()]);
             assert!(stats.errors.is_empty(), "{:?}", stats.errors);
             let out = caches.meshes.frame.target_nth(gpu, RESULT_FORMAT, [MAX_FLARES, 1], 0);
-            let bytes = blam_render::rasterizer::rasterizer_readback::read_back(gpu, &out.texture, wgpu::TextureAspect::All, 0, 0);
+            let bytes = blam_render::rasterizer::rasterizer_readback::read_back(gpu, &out.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
             let texel: [f32; 4] = std::array::from_fn(|k| f32::from_le_bytes([bytes[k * 4], bytes[k * 4 + 1], bytes[k * 4 + 2], bytes[k * 4 + 3]]));
             println!("frame pass at stage {place}: {texel:?}");
             assert_eq!((texel[0], texel[2]), (want, 256.0), "the pass at stage {place}");

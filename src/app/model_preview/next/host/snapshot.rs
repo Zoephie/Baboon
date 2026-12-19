@@ -299,7 +299,9 @@ impl Snapshot<'_> {
                 gpu.queue.submit([encoder.finish()]);
             }
             let matte = self.matte.get_or_insert_with(|| Matte::new(gpu));
-            let rgba = matte.run(gpu, &black, &white, size);
+            // A device lost while the snapshot draws fails the read-back:
+            // the snapshot reports it rather than panicking.
+            let rgba = matte.run(gpu, &black, &white, size).map_err(|error| format!("the snapshot could not be read back (the graphics device may have been reset): {error}"))?;
             Ok((SnapshotImage { width: size[0] as usize, height: size[1] as usize, rgba, finish: None }, view_scale))
         });
         match made {
@@ -389,7 +391,7 @@ mod tests {
         white[..4].copy_from_slice(&[255, 255, 255, 255]);
         black[4..8].copy_from_slice(&[10, 20, 30, 255]);
         white[4..8].copy_from_slice(&[10, 20, 30, 255]);
-        let image = Matte::new(gpu).run(gpu, &texture_with(gpu, size, &black), &texture_with(gpu, size, &white), size);
+        let image = Matte::new(gpu).run(gpu, &texture_with(gpu, size, &black), &texture_with(gpu, size, &white), size).expect("the matte reads back");
         let expected = |x: usize, y: usize| {
             let at = (y * 16 + x) * 4;
             let unit = |bytes: &[u8]| -> [f32; 3] { std::array::from_fn(|c| f32::from(bytes[at + c]) / 255.0) };

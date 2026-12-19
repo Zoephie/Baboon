@@ -812,6 +812,17 @@ fn draw_help_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
             cx.egui.open_url(egui::OpenUrl::new_tab(url));
             close_menu(ui);
         }
+    // For checking the recovery from a lost GPU device in the real app:
+    // debug builds, or any build with `BABOON_DEBUG_DEVICE_LOSS=1`.
+    if crate::app::model_preview::next::host::device_loss_simulation_offered()
+        && crate::app::model_preview::next::host::active(cx.egui)
+    {
+        ui.separator();
+        if ui.button("Simulate GPU Device Loss").clicked() {
+            close_menu(ui);
+            crate::app::model_preview::next::host::simulate_device_loss(cx.egui);
+        }
+    }
 }
 
 /// The Editing Kits menu: one entry per configured editing kit.
