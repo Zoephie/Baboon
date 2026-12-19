@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::app::model_preview::hud::{HudDetailsTarget, HudPlacementEdit};
+use blam_tags::math::RealVector2d;
 use crate::core::document::{apply::{DeferredOps, UndoStep}, ops::PendingFieldEdit};
 use super::held_card::{self, HeldCard};
 
@@ -357,7 +358,7 @@ fn placement_field_edits(tag: &TagFile, edit: &HudPlacementEdit) -> Vec<PendingF
         let field = element.field(name)?;
         Some(PendingFieldEdit { path: crate::core::document::value::append_field_path_for(&path, &field), input })
     };
-    let point = |[x, y]: [f32; 2]| format!("{x}, {y}");
+    let point = |at: RealVector2d| format!("{}, {}", at.i, at.j);
     [
         edit.anchor.clone().and_then(|anchor| field("anchor type", anchor)),
         field("origin offset", point(edit.offset)),
@@ -384,12 +385,11 @@ fn element_field_edits(
         let (_, holder_path, field) = fields.iter().find(|(_, _, field)| field.name() == name)?;
         Some(PendingFieldEdit { path: crate::core::document::value::append_field_path_for(holder_path, field), input })
     };
-    let stored = write.stored(edit.offset.into());
-    let (x, y) = (stored.i, stored.j);
+    let RealVector2d { i: x, j: y } = write.stored(edit.offset);
     // A registration point is a share of the sprite, where the preview's
     // origin runs -1 to 1.
-    let origin = edit.origin.zip(write.origin.as_deref()).and_then(|([u, v], name)| {
-        field(name, format!("{}, {}", (u + 1.0) * 0.5, (v + 1.0) * 0.5))
+    let origin = edit.origin.zip(write.origin.as_deref()).and_then(|(origin, name)| {
+        field(name, format!("{}, {}", (origin.i + 1.0) * 0.5, (origin.j + 1.0) * 0.5))
     });
     [field(&write.offset, format!("{x}, {y}")), origin].into_iter().flatten().collect()
 }
