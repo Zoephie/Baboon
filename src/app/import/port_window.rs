@@ -12,6 +12,7 @@
 //! first (`port_convert`).
 
 use super::*;
+use super::port_convert::RENDER_ONLY_BSP_LIMITS;
 use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_action};
 use crate::app::ui_kit::review_rows::{RowIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
@@ -117,6 +118,10 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
             gap(ui);
             let (look, title, text) = compatibility(dialog);
             banner(ui, look, title, &text, None);
+            if has_render_only_bsp(dialog) {
+                gap(ui);
+                banner(ui, Look::Warning, "Render-only BSP conversion", RENDER_ONLY_BSP_LIMITS, None);
+            }
         }
         // The window's own kit, which needn't be the one focused. It closes
         // with its kit, so the kit is always there.
@@ -1214,6 +1219,19 @@ fn ported_losses<'a>(staged: &'a Staged, include: bool, ported: &HashSet<String>
                 .is_none_or(|output| ported.contains(&path_identity(output)))
         })
         .collect()
+}
+
+/// Warn about the BSPs in the current selection, including referenced BSPs
+/// brought in by either Include option.
+pub(super) fn has_render_only_bsp(dialog: &TagImportDialog) -> bool {
+    let (Some(staged), Some(review)) = (dialog.staged(), dialog.copy.review.as_ref()) else {
+        return false;
+    };
+    staged.loss_rows(dialog.copy.include_missing).into_iter().any(|row| {
+        row.render_only_bsp && row.output.as_ref().is_some_and(|output| {
+            review.lookups().ported.contains(&path_identity(output))
+        })
+    })
 }
 
 /// Room for a row's checkbox, before its icon.

@@ -1516,6 +1516,61 @@ mod tests {
         assert!(left_behind(&TagConversionReport::default()).is_empty());
     }
 
+    /// The Port worker's actual read, routing, template, loss display, and
+    /// output encoding, stopping before the first filesystem write.
+    #[test]
+    fn halo2_structure_port_prepares_the_reloaded_mesh_and_reports_omitted_vertex_data() {
+        let h2 = crate::core::test_kits::h2ek_tags();
+        let h3 = crate::core::test_kits::h3ek_tags();
+        for (kit, root) in [("BLAM_TEST_H2EK", &h2), ("BLAM_TEST_H3EK", &h3)] {
+            if !root.is_dir() {
+                crate::core::test_kits::skip_missing(kit, root);
+                return;
+            }
+        }
+        let definitions = locate_definitions_root();
+        let read = |file: &str| {
+            crate::core::source::read_tag_at_path(
+                &h2.join(file), Some(GameId::Halo2), Some(&definitions), u32::from_be_bytes(*b"sbsp"),
+            ).expect("classic loose BSP")
+        };
+        let mut cache = NativeTemplateCache::default();
+        let roots = HashMap::from([(GameId::Halo3.as_str().to_owned(), h3.clone())]);
+        let mut convert = |tag: &TagFile| convert_tag_outcome(
+            tag, GameId::Halo2, GameId::Halo3, &definitions, &roots, &mut cache,
+        );
+        let mut soccer = read("scenarios/multi/soccer/soccer.scenario_structure_bsp");
+        soccer.root_mut()
+            .field_path_mut("clusters[0]/cluster data[0]/section/raw vertices[0]/secondary texcoord").unwrap()
+            .set(blam_tags::TagFieldData::RealPoint2d(blam_tags::math::RealPoint2d { x: 0.5, y: 0.25 })).unwrap();
+        let mut draft = match convert(&soccer) {
+            ConversionOutcome::Clean(draft) | ConversionOutcome::Lossy { draft } => draft,
+            ConversionOutcome::Failed(error) => panic!("Soccer must convert: {error}"),
+        };
+        assert!(draft.native_layout_template.as_ref().is_some_and(|p| p.starts_with(&h3)));
+        assert!(draft.route.is_empty());
+        let losses = left_behind(&draft.report);
+        assert!(losses.iter().any(|field| field.path == "clusters/cluster data/section/raw vertices/secondary texcoord"));
+        assert!(!losses.iter().any(|field| field.path == "clusters/cluster data/section/raw vertices/position"));
+        let target = crate::core::test_kits::unique_temp_path("bsp-output");
+        let file = target.join("soccer.scenario_structure_bsp");
+        let schema = crate::core::bundled::dependency_schema_path(&definitions, GameId::Halo3.as_str());
+        let prepared = prepare_conversion_outputs(&mut draft, &file, &target, &schema).expect("prepare the Port worker's bytes");
+        let reloaded = TagFile::read_from_bytes(&prepared.main_bytes).expect("reopen H3 bytes");
+        let root = reloaded.root();
+        let mesh = root.descend("clusters[0]").unwrap().read_int_any("mesh index").unwrap();
+        let geometry = root.descend(&format!("render geometry/per mesh temporary[{mesh}]")).unwrap();
+        assert_eq!(geometry.field("raw vertices").unwrap().as_block().unwrap().len(), 909);
+        assert_eq!(geometry.field("raw indices").unwrap().as_block().unwrap().len(), 1_584);
+        assert!(!target.exists());
+
+        // The second attempt with loss accepted must still refuse to
+        // truncate a cluster table that cannot fit one Halo 3 BSP.
+        let oversized = read("scenarios/solo/06a_sentinelwalls/sentinelhq_1b.scenario_structure_bsp");
+        let ConversionOutcome::Failed(why) = convert(&oversized) else { panic!("274 clusters fit a 256-row block") };
+        assert!(why.contains("clusters count 274") && why.contains("limit of 256"), "{why}");
+    }
+
     /// A converted tag takes its extension from the target game's name for the
     /// group, not the cross-game table, which named a Halo CE `smet` (a
     /// shader_transparent_meter) after Reach's structure_meta.

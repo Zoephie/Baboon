@@ -1906,10 +1906,8 @@ mod tests {
     /// A pair the converter refuses is routed through the engines between them,
     /// and a pair it accepts goes direct.
     ///
-    /// Baboon's own half of the fallback, not the engine's. Not pinned here: the
-    /// early return for a refused pair with nothing between its profiles, which
-    /// gives back the direct refusal. Reaching it needs a tag the direct
-    /// converter refuses between adjacent profiles, and none is known.
+    /// Baboon's half of the fallback. The BSP Port worker test covers the
+    /// direct refusal between adjacent profiles with no possible waypoint.
     #[test]
     fn a_refused_pair_falls_back_to_a_route() {
         let definitions = locate_definitions_root();

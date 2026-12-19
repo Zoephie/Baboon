@@ -88,7 +88,13 @@ pub(in crate::app) struct FieldLoss {
     /// The converted copy in the staging folder, which the review ports:
     /// unticked there, the tag leaves this list too.
     pub(in crate::app) output: Option<PathBuf>,
+    /// The port carries the BSP's render geometry, with other work still needed.
+    pub(in crate::app) render_only_bsp: bool,
 }
+
+pub(super) const RENDER_ONLY_BSP_LIMITS: &str =
+    "Collision, partition data, and baked lightmaps are not rebuilt. \
+     Shader paths are kept; materials need Halo 3 render methods.";
 
 /// A staging folder, removed once nothing holds it: the window's staged
 /// conversion, and an Include These run still converting into it.
@@ -180,21 +186,42 @@ struct Tally {
 }
 
 impl Tally {
-    fn of(files: &[FolderConversionFileResult], in_kit: impl Fn(&str) -> String) -> Self {
+    fn of(report: &FolderConversionReport, in_kit: impl Fn(&str) -> String) -> Self {
         let mut tally = Tally { cant_port: Vec::new(), losses: Vec::new(), complete: 0, routed: Vec::new() };
-        for file in files {
+        let halo2_to_halo3 = report.source_game == GameId::Halo2 && report.target_game == GameId::Halo3;
+        for file in &report.files {
             tally.routed.extend(Routed::of(file));
-            match file.status {
-                FolderConversionFileStatus::Failed => tally.cant_port.push(CantPort {
+            if file.status == FolderConversionFileStatus::Failed {
+                tally.cant_port.push(CantPort {
                     path: in_kit(&file.source),
                     why: file.detail.clone(),
-                }),
-                _ if !file.left_behind.is_empty() => tally.losses.push(FieldLoss {
+                });
+                continue;
+            }
+            // This pair translates BSP render geometry only. Classify the written
+            // output rather than parsing the converter's diagnostic prose.
+            let render_only_bsp = halo2_to_halo3
+                && matches!(
+                    file.status, FolderConversionFileStatus::NativeLayout | FolderConversionFileStatus::GeneratedLayout
+                )
+                && file.output.as_ref().and_then(|path| path.extension())
+                    .is_some_and(|ext| ext == "scenario_structure_bsp");
+            if !file.left_behind.is_empty() || render_only_bsp {
+                let mut fields = file.left_behind.clone();
+                if render_only_bsp {
+                    fields.insert(0, LostField {
+                        path: "render geometry only".to_owned(),
+                        why: RENDER_ONLY_BSP_LIMITS.to_owned(),
+                    });
+                }
+                tally.losses.push(FieldLoss {
                     path: in_kit(&file.source),
-                    fields: file.left_behind.clone(),
+                    fields,
                     output: file.output.clone(),
-                }),
-                _ => tally.complete += 1,
+                    render_only_bsp,
+                });
+            } else {
+                tally.complete += 1;
             }
         }
         tally
@@ -777,7 +804,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
         };
         tag_path::join(&above, source)
     };
-    let tally = Tally::of(&report.files, in_kit);
+    let tally = Tally::of(&report, in_kit);
     staged.cant_port = tally.cant_port;
     staged.losses = tally.losses;
     staged.complete = tally.complete;
@@ -1045,7 +1072,7 @@ fn include_job(job: &IncludeJob) -> Result<Included, String> {
     let in_kit = |source: &str| {
         source.split_once(tag_path::SEPARATOR).map_or(source, |(_, rest)| rest).to_owned()
     };
-    let tally = Tally::of(&report?.files, in_kit);
+    let tally = Tally::of(&report?, in_kit);
     included.cant_port = tally.cant_port;
     included.losses = tally.losses;
     included.complete = tally.complete;
@@ -1108,17 +1135,30 @@ mod tests {
     }
 
     use super::*;
+    use super::super::port_window::has_render_only_bsp;
     use crate::app::loose_fixture::*;
 
     /// A converted reference carries the destination's group, and a group
-    /// renamed between games (`model_collision_geometry` in Halo CE is
-    /// `collision_model` in Halo 3) is held by the source under its own
+    /// renamed between games (`contrail_system` in Reach is `tracer_system`
+    /// in Halo 4) is held by the source under its own
     /// extension: it is still found, by what its group converts to.
     #[test]
     fn a_source_tag_is_found_under_its_own_games_extension() {
         let root = crate::core::test_kits::unique_temp_dir("source-candidates");
         let folder = root.join("objects").join("rock");
         fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("trail.contrail_system"), b"").unwrap();
+        let reach = SourceCandidates::new(root.clone(), GameId::HaloReach, GameId::Halo4);
+        let (target_group, target_name) = blam_tags::convert::converted_group(
+            "contrail_system", GameId::HaloReach.as_str(), GameId::Halo4.as_str(), &locate_definitions_root(),
+        ).expect("the conversion catalog").expect("the reviewed Reach → Halo 4 rename");
+        assert_eq!(target_name, "tracer_system");
+        assert_eq!(reach.find(r"objects\rock\trail", target_group).as_deref(), Some(r"objects\rock\trail.contrail_system"));
+        assert!(!folder.join(format!("trail.{target_name}")).exists());
+        assert_eq!(reach.find(r"objects\rock\stone", target_group), None);
+
+        // A shared FOURCC alone does not establish a conversion route.
+        // Exercise the CE lookup even when the catalog has no such route.
         fs::write(folder.join("rock.model_collision_geometry"), b"").unwrap();
         let candidates = SourceCandidates::new(
             root.clone(),
@@ -1131,9 +1171,10 @@ mod tests {
             "halo3_mcc",
             &locate_definitions_root(),
         )
-        .ok()
-        .flatten() else {
-            eprintln!("skipped: no conversion route for model_collision_geometry");
+        .expect("the conversion catalog") else {
+            let coll = u32::from_be_bytes(*b"coll");
+            assert_eq!(candidates.source_names().unwrap().group_tag_for("model_collision_geometry"), Some(coll));
+            assert_eq!(candidates.find(r"objects\rock\rock", coll), None);
             let _ = fs::remove_dir_all(&root);
             return;
         };
@@ -1175,6 +1216,88 @@ mod tests {
         app.stage_conversion(&ctx());
         pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
         app
+    }
+
+    const SOCCER_STEM: &str = r"scenarios\multi\soccer\soccer";
+    const SOCCER_BSP: &str = r"scenarios\multi\soccer\soccer.scenario_structure_bsp";
+
+    fn soccer_source() -> Option<LooseKit> {
+        let stock = crate::core::test_kits::h2ek_tags();
+        if !stock.is_dir() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &stock);
+            return None;
+        }
+        let source = LooseKit::new("port-soccer-source", "halo2_mcc");
+        let copy = source.path(SOCCER_BSP);
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::copy(stock.join(tag_path::to_relative(SOCCER_BSP)), &copy).unwrap();
+        Some(source)
+    }
+
+    #[test]
+    fn port_tags_warns_before_writing_the_selected_soccer_bsp() {
+        let Some(source) = soccer_source() else { return };
+        let destination = LooseKit::new("port-soccer-destination", "halo3_mcc");
+        let mut app = staged_port(&source, &destination, SOCCER_BSP);
+        assert_eq!(dialog(&app).error, None);
+        let staged = dialog(&app).staged().unwrap();
+        let losses = staged.loss_rows(false);
+        assert_eq!(losses.len(), 1);
+        assert!(losses[0].render_only_bsp);
+        assert_eq!(losses[0].path, SOCCER_BSP);
+        assert_eq!(losses[0].fields[0].why, RENDER_ONLY_BSP_LIMITS);
+        assert_eq!(staged.complete_count(false), 0);
+
+        let output = staged.picked.as_ref().unwrap();
+        let tag = blam_tags::TagFile::read(output).unwrap();
+        assert_eq!(
+            tag.root().descend("materials[3]").unwrap().read_tag_ref_with_group("render method"),
+            Some((u32::from_be_bytes(*b"rmsh"), r"scenarios\shaders\forerunner\industrial\glass\dcr_bridge".to_owned())),
+        );
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        assert!(has_render_only_bsp(dialog(&app)));
+        assert!(!destination.path(SOCCER_BSP).exists());
+    }
+
+    #[test]
+    fn port_tags_warns_for_soccer_bsp_brought_by_include() {
+        use blam_tags::tag_files::tag_fields::{TagFieldData, TagReferenceData};
+
+        let Some(source) = soccer_source() else { return };
+        source.write_mcc(SOCCER_STEM, "scenario", |tag| {
+            let mut root = tag.root_mut();
+            root.field_mut("structure bsps").unwrap().as_block_mut().unwrap().resize(1);
+            root.field_path_mut("structure bsps[0]/structure bsp").unwrap()
+                .set(TagFieldData::TagReference(TagReferenceData {
+                    group_tag_and_name: Some((u32::from_be_bytes(*b"sbsp"), SOCCER_STEM.to_owned())),
+                }))
+                .unwrap();
+        });
+        let destination = LooseKit::new("port-soccer-include-destination", "halo3_mcc");
+        let mut app = staged_port(&source, &destination, &format!("{SOCCER_STEM}.scenario"));
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        assert!(!has_render_only_bsp(dialog(&app)));
+        assert!(dialog(&app).copy.review.as_ref().unwrap().chain.iter().any(|row| {
+            row.path == SOCCER_BSP && row.in_source
+        }));
+
+        let copy = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
+        copy.include_missing = true;
+        copy.missing_chosen = true;
+        app.include_conversion(&ctx());
+        pump_until(&mut app, "the referenced tags", |app| !dialog(app).is_including());
+        assert_eq!(dialog(&app).error, None);
+        app.check_copy_import();
+        pump_until(&mut app, "the updated review", |app| !dialog(app).copy.checking);
+        assert!(has_render_only_bsp(dialog(&app)));
+        assert!(!destination.path(SOCCER_BSP).exists());
+
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().tick_missing(SOCCER_BSP, false);
+        app.check_copy_import();
+        pump_until(&mut app, "the review without the BSP", |app| !dialog(app).copy.checking);
+        assert!(!has_render_only_bsp(dialog(&app)));
     }
 
     /// Staging a new source lets go of an Include These run still converting

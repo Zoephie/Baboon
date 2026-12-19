@@ -19,6 +19,23 @@ fn a_field_losses_tag_opens_to_list_its_fields() {
     assert!(!h.painted_contains("variants \u{203a} voice"), "closed again");
 }
 
+#[test]
+fn render_only_bsp_warning_is_visible_with_all_tags_open() {
+    use crate::app::import::{PortTab, TagImportDialog};
+
+    let mut h = Harness::port_tags(seed_port_conversion);
+    let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
+    let output = dialog.copy.review.as_ref().unwrap().items[0].source.clone();
+    let loss = &mut dialog.copy.staged.as_mut().unwrap().losses[0];
+    loss.output = Some(output);
+    loss.render_only_bsp = true;
+    dialog.copy.tab = PortTab::AllTags;
+    h.idle(5);
+    assert!(h.painted_contains("Render-only BSP conversion"));
+    assert!(h.painted_contains("baked lightmaps"));
+    assert!(h.painted_contains("Halo 3 render methods"));
+}
+
 /// Missing References with nothing the source has: there is nothing to
 /// choose, so it reads Fix Later and Port doesn't wait for it.
 #[test]

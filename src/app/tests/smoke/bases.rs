@@ -197,6 +197,7 @@ pub(in crate::app::tests) fn seed_port_conversion(h: &mut Harness) {
                 },
             ],
             output: None,
+            render_only_bsp: false,
         }],
     ));
     dialog.copy.staged.as_mut().unwrap().complete = 1;
@@ -214,6 +215,7 @@ pub(in crate::app::tests) fn many_field_losses() -> Vec<crate::app::import::Fiel
             .map(|(path, why)| LostField { path: (*path).to_owned(), why: (*why).to_owned() })
             .collect(),
         output: None,
+        render_only_bsp: false,
     };
     vec![
         tag(
